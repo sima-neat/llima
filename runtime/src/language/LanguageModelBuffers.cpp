@@ -70,12 +70,13 @@ namespace simaai::llima
                || assets_->buffers.contains(name);
     }
 
-    void LanguageModel::define_buffer_freq_table(const std::string& name, uint32_t rope_dimension_count)
+    void LanguageModel::define_buffer_freq_table(const std::string& name, uint32_t layer_head_dim)
     {
-        define_buffer(fmt::format("{}_freq_real", name),
-                      { cfg_.pipeline_cfg.max_num_tokens, rope_dimension_count / 2 });
-        define_buffer(fmt::format("{}_freq_imag", name),
-                      { cfg_.pipeline_cfg.max_num_tokens, rope_dimension_count / 2 });
+        // The pre models take head_dim-wide cos and sin tables, which calc_freq_real_imag fills.
+        // The layers that bind "local" are exactly the ones whose head dim is sliding_head_dim, so
+        // one width per prefix is enough.
+        define_buffer(fmt::format("{}_freq_real", name), { cfg_.pipeline_cfg.max_num_tokens, layer_head_dim });
+        define_buffer(fmt::format("{}_freq_imag", name), { cfg_.pipeline_cfg.max_num_tokens, layer_head_dim });
     }
 
 
@@ -126,11 +127,10 @@ namespace simaai::llima
         }
 
         // Frequency tables.
-        define_buffer_freq_table("global", cfg_.lm_cfg.rope_cfg.get_rope_dimension_count(LayerType::FullAttention));
+        define_buffer_freq_table("global", cfg_.lm_cfg.attn_cfg.get_head_dim(LayerType::FullAttention));
         if (cfg_.lm_cfg.attn_cfg.swa_enable)
         {
-            define_buffer_freq_table("local",
-                                     cfg_.lm_cfg.rope_cfg.get_rope_dimension_count(LayerType::SlidingAttention));
+            define_buffer_freq_table("local", cfg_.lm_cfg.attn_cfg.get_head_dim(LayerType::SlidingAttention));
         }
 
         if (has_linear_attention_layers())
