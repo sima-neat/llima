@@ -461,6 +461,13 @@ namespace simaai::llima
                         define_buffer(fmt::format("n{}_lm_split{}", num_tokens, i), { output_rows, split_size });
                     }
                 }
+                if (cfg_.lm_cfg.is_dflash_draft() && cfg_.lm_cfg.speculative_decoding_cfg->is_dflash2())
+                {
+                    // DFlash 2 candidate selector projection of each proposal row.
+                    define_buffer(fmt::format("n{}_dflash2_selector_hidden", num_tokens),
+                                  { static_cast<uint16_t>(num_tokens - 1),
+                                    cfg_.lm_cfg.speculative_decoding_cfg->dflash_selector_rank });
+                }
             }
         }
     }
