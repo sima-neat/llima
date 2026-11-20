@@ -315,8 +315,16 @@ namespace simaai::llima
     {
         uint16_t num_experts;         // NOLINT(readability-identifier-naming): JSON key
         uint16_t num_experts_per_tok; // NOLINT(readability-identifier-naming): JSON key
+        bool streamed_experts = false;
+        bool host_topk        = false;
+        bool norm_topk_prob   = false;
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MixtureOfExpertsConfig, num_experts, num_experts_per_tok)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MixtureOfExpertsConfig,
+                                                    num_experts,
+                                                    num_experts_per_tok,
+                                                    streamed_experts,
+                                                    host_topk,
+                                                    norm_topk_prob)
 
 
     // Compiled language architecture and layer layout used to choose programs and buffers.
@@ -344,6 +352,7 @@ namespace simaai::llima
 
         // Mixture-of-Experts: the post block is replaced by router + experts + weighted-sum.
         [[nodiscard]] bool is_moe() const { return moe_cfg.has_value(); }
+        [[nodiscard]] bool is_streamed_moe() const { return moe_cfg && moe_cfg->streamed_experts; }
         // gpt_oss feeds a per-head "sink" logit into the attention softmax as an extra
         // per-layer input to the (shared) cache model.
         [[nodiscard]] bool uses_attention_sinks() const { return arch == "gpt_oss"; }

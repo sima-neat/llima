@@ -664,7 +664,7 @@ namespace simaai::llima
         {
             return ToolCallFormat::Qwen;
         }
-        if (model_type == "vlm-qwen3_5") { return ToolCallFormat::Qwen35; }
+        if (model_type == "vlm-qwen3_5" || model_type == "llm-qwen3_5_moe") { return ToolCallFormat::Qwen35; }
         if (model_type == "llm-gpt_oss") { return ToolCallFormat::GptOss; }
         if (model_type == "llm-llama") { return ToolCallFormat::Llama; }
         return ToolCallFormat::GenericJson;

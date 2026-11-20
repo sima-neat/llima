@@ -765,8 +765,8 @@ namespace simaai::llima
             }
             if (complete_sections && reloc.size != static_cast<uint64_t>(size))
             {
-                throw std::invalid_argument(fmt::format("LoRA tensor {} must contain exactly {} bytes for {}", name,
-                                                        size, get_path_for(program_->index)));
+                throw std::invalid_argument(fmt::format("Relocation section {} must contain exactly {} bytes for {}",
+                                                        name, size, get_path_for(program_->index)));
             }
             // Sections sharing an allocation share its import.
             const auto& lease = import_buffer(reloc.buffer);
@@ -776,6 +776,16 @@ namespace simaai::llima
         binding->neutral = program_->neutral_reloc;
         if (!binding->neutral) { binding->neutral = make_zero_relocation(lengths); }
         return binding;
+    }
+
+    void MlaModelWithBuffer::bind_expert_sections(std::map<std::string, MlaRelocBinding> sections)
+    {
+        if (sections.empty()) { throw std::invalid_argument("Expert template requires relocation sections"); }
+        std::lock_guard lock(get_runtime_state().execution_mutex);
+        // Each queued run retains its own binding. Runner switches relocation only after
+        // earlier jobs using this program have completed.
+        relocation_    = prepare_reloc(sections, true);
+        reloc_buffers_ = std::move(sections);
     }
 
     void MlaModelWithBuffer::refresh_reloc()

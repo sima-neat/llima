@@ -40,6 +40,8 @@ namespace simaai::llima
     {
         friend class LanguageModel;
         friend class LayerExecutor;
+        friend class ExpertSlotPool;
+        friend class FusedExpertTemplate;
         friend struct MlaModelTestAccess;
 
     public:
@@ -82,6 +84,7 @@ namespace simaai::llima
         std::shared_ptr<const RuntimeRelocation> prepare_reloc(const std::map<std::string, MlaRelocBinding>& relocs,
                                                                bool complete_sections = false);
         void refresh_reloc();
+        void bind_expert_sections(std::map<std::string, MlaRelocBinding> sections);
         void log_inputs_and_outputs(const std::string& name, std::map<uint8_t, MlaBufferSlice>* fm_map_ptr);
         void bind_ifm(uint8_t index, MlaBuffer* buffer, std::initializer_list<uint32_t> begins);
         void bind_ofm(uint8_t index, MlaBuffer* buffer, std::initializer_list<uint32_t> begins);

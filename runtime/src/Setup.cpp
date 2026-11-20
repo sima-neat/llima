@@ -57,7 +57,8 @@ namespace simaai::llima
 
     void initialize_default_sample_files()
     {
-        const std::filesystem::path assets_dir = SIMA_LMM_DEFAULT_ASSETS_DIR;
+        const auto assets                      = get_env_string("SIMA_LMM_ASSETS_DIR");
+        const std::filesystem::path assets_dir = assets.empty() ? SIMA_LMM_DEFAULT_ASSETS_DIR : assets;
         set_sample_image_file_name(assets_dir / "sjc.jpg");
         set_sample_audio_file_name(assets_dir / "why_is_the_sky_blue.wav");
     }
