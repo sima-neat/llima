@@ -179,12 +179,17 @@ namespace simaai::llima
         for (uint16_t query = 0; query < num_tokens; ++query)
         {
             const uint16_t query_position = token_idx + query;
-            const uint16_t end = bidirectional ? token_idx + num_tokens : static_cast<uint16_t>(query_position + 1);
-            const uint16_t begin =
-                layer_type == LayerType::SlidingAttention ?
-                    std::max<uint16_t>(cache_begin,
-                                       end - std::min<uint16_t>(end, cfg_.lm_cfg.attn_cfg.sliding_window.value())) :
-                    0;
+            const uint16_t causal_end     = query_position + 1;
+            uint16_t end                  = bidirectional ? token_idx + num_tokens : causal_end;
+            uint16_t begin                = 0;
+            if (layer_type == LayerType::SlidingAttention)
+            {
+                // The window limits keys on both sides of the query.
+                const uint32_t window = cfg_.lm_cfg.attn_cfg.sliding_window.value();
+                begin                 = std::max<uint16_t>(cache_begin,
+                                                           static_cast<uint16_t>(causal_end - std::min<uint32_t>(causal_end, window)));
+                end                   = static_cast<uint16_t>(std::min<uint32_t>(end, query_position + window));
+            }
             std::fill(mask.begin() + static_cast<size_t>(query) * aligned_context + begin - cache_begin,
                       mask.begin() + static_cast<size_t>(query) * aligned_context + end - cache_begin,
                       Eigen::bfloat16 { 0.0f });
@@ -347,7 +352,7 @@ namespace simaai::llima
         for (uint8_t layer_idx = 0; layer_idx < cfg_.lm_cfg.num_hidden_layers; ++layer_idx)
         {
             const auto& layer_type   = cfg_.lm_cfg.layer_types[layer_idx];
-            const bool bidirectional = layer_type == LayerType::FullAttention;
+            const bool bidirectional = !cfg_.lm_cfg.speculative_decoding_cfg->is_dflash_causal(layer_type);
             if (!active_mask_type.has_value() || *active_mask_type != layer_type)
             {
                 MlaModelWithBuffer::run_queue();
