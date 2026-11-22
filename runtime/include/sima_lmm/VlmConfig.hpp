@@ -299,6 +299,9 @@ namespace simaai::llima
         uint16_t dflash_conv_group_size  = 0; // NOLINT(readability-identifier-naming): JSON key
         uint32_t dflash_selector_rank    = 0; // NOLINT(readability-identifier-naming): JSON key
         uint32_t dflash_selector_top_k   = 0; // NOLINT(readability-identifier-naming): JSON key
+        // Scale on the draft logits before selection, then a soft cap when positive.
+        float dflash_output_multiplier       = 1.0f; // NOLINT(readability-identifier-naming): JSON key
+        float dflash_final_logit_softcapping = 0.0f; // NOLINT(readability-identifier-naming): JSON key
 
         [[nodiscard]] bool is_dflash() const { return method == "dflash"; }
         [[nodiscard]] bool is_dflash2() const { return is_dflash() && dflash_selector_rank > 0; }
@@ -323,7 +326,9 @@ namespace simaai::llima
                                                     dflash_conv_kernel_size,
                                                     dflash_conv_group_size,
                                                     dflash_selector_rank,
-                                                    dflash_selector_top_k)
+                                                    dflash_selector_top_k,
+                                                    dflash_output_multiplier,
+                                                    dflash_final_logit_softcapping)
 
     // Total expert count and the number selected for each token.
     struct MixtureOfExpertsConfig
