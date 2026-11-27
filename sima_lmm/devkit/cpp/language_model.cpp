@@ -347,7 +347,7 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
         }
 
         // Find all the start idx of the image tokens and create the ofm_maps for each image.
-        auto mm_tokens_per_image = _cfg.mm_cfg.value().mm_tokens_per_image;
+        uint32_t mm_tokens_per_image = _cfg.mm_cfg.value().mm_tokens_per_image;
         uint32_t token_idx = 0;
         do {
             auto it = std::find(
@@ -358,6 +358,15 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
 
             // Move the token_idx to the start of an image.
             token_idx = std::distance(input_token_ids.begin(), it);
+            if (_cfg.has_multiple_resolutions()) {
+                // Each image is one contiguous span whose length identifies its resolution.
+                const auto span_end = std::find_if(
+                    it, input_token_ids.end(),
+                    [this](uint32_t id) { return id != _image_token_id; }
+                );
+                mm_tokens_per_image = static_cast<uint32_t>(std::distance(it, span_end));
+                _cfg.resolution_for_image_tokens(mm_tokens_per_image);
+            }
 
             // Fill the ofm map.
             std::map<uint8_t, MLABufferSlice> ofm_map;
@@ -394,7 +403,7 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
                 );
             }
             vision_ofm_maps.emplace_back(ofm_map);
-            token_idx += _cfg.mm_cfg.value().mm_tokens_per_image;
+            token_idx += mm_tokens_per_image;
         } while (token_idx < input_token_ids.size());
     }
     return vision_ofm_maps;

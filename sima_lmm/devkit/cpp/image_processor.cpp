@@ -40,10 +40,35 @@ ImageProcessor::ImageProcessor(
         assert(_target_height == _target_width);
     if (_do_center_crop)
         assert(_target_height == _target_width);
+    if (_vlm_cfg.has_multiple_resolutions() && (_do_pad_to_square || _do_center_crop)) {
+        throw std::runtime_error(
+            "Multiple vision resolutions cannot be combined with padding or center cropping"
+        );
+    }
 }
 
 
 std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::filesystem::path image_path) {
+    size_t resolution_idx;
+    return preprocess(image_path, resolution_idx);
+}
+
+
+std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::vector<uint8_t>& image_bytes) {
+    size_t resolution_idx;
+    return preprocess(image_bytes, resolution_idx);
+}
+
+
+std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const cv::Mat& rgb_image) {
+    size_t resolution_idx;
+    return preprocess(rgb_image, resolution_idx);
+}
+
+
+std::vector<Eigen::bfloat16> ImageProcessor::preprocess(
+    const std::filesystem::path image_path, size_t& resolution_idx
+) {
     if (image_path.extension() == ".bin") {
         // Image is already preprocessed. Implicit assumption from the .bin extension.
         auto file_size = std::filesystem::file_size(image_path);
@@ -51,6 +76,7 @@ std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::filesystem::p
         std::ifstream ifs(image_path, std::ios::binary);
         ifs.read(reinterpret_cast<char*>(image.data()), file_size);
         ifs.close();
+        resolution_idx = _resolution_of_preprocessed_tensor(image.size());
         return image;
     } else {
         // Read image from file.
@@ -60,12 +86,14 @@ std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::filesystem::p
         image = _convert_to_rgb(std::move(image));
 
         // Preprocess.
-        return _preprocess(std::move(image));
+        return _preprocess(std::move(image), resolution_idx);
     }
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::vector<uint8_t>& image_bytes) {
+std::vector<Eigen::bfloat16> ImageProcessor::preprocess(
+    const std::vector<uint8_t>& image_bytes, size_t& resolution_idx
+) {
     // Decode the image from bytes.
     auto image = cv::imdecode(image_bytes, cv::IMREAD_COLOR);
 
@@ -73,22 +101,59 @@ std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::vector<uint8_
     image = _convert_to_rgb(std::move(image));
 
     // Preprocess.
-    return _preprocess(std::move(image));
+    return _preprocess(std::move(image), resolution_idx);
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const cv::Mat& rgb_image) {
+std::vector<Eigen::bfloat16> ImageProcessor::preprocess(
+    const cv::Mat& rgb_image, size_t& resolution_idx
+) {
     if (rgb_image.type() != CV_8UC3) {
         throw std::runtime_error("ImageProcessor::preprocess requires CV_8UC3 RGB input");
     }
 
-    return _preprocess(rgb_image.clone());
+    return _preprocess(rgb_image.clone(), resolution_idx);
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::_preprocess(cv::Mat image) {
+size_t ImageProcessor::_resolution_of_preprocessed_tensor(size_t num_elements) const {
+    if (!_vlm_cfg.has_multiple_resolutions())
+        return 0;
+    // Preprocessed multi-resolution inputs are patch tensors: identify them by patch count.
+    const auto& vm_cfg = _vlm_cfg.vm_cfg.value();
+    const size_t patch_dim = (
+        3 * vm_cfg.temporal_patch_size * vm_cfg.spatial_patch_size * vm_cfg.spatial_patch_size
+    );
+    for (size_t idx = 0; idx < vm_cfg.num_resolutions(); ++idx) {
+        const auto patches = vm_cfg.num_patches(idx);
+        if (static_cast<size_t>(patches[0]) * patches[1] * patch_dim == num_elements)
+            return idx;
+    }
+    throw std::runtime_error(
+        "Preprocessed image tensor of " + std::to_string(num_elements)
+        + " elements does not match any compiled vision resolution"
+    );
+}
+
+
+std::vector<Eigen::bfloat16> ImageProcessor::_preprocess(cv::Mat image, size_t& resolution_idx) {
     if (_do_pad_to_square)
         image = _pad_to_square(image);
+
+    // Keep an image that is already at a compiled resolution; resize anything else to the primary
+    // resolution.
+    resolution_idx = 0;
+    size_t target_height = _target_height;
+    size_t target_width = _target_width;
+    if (_vlm_cfg.has_multiple_resolutions()) {
+        const auto& vm_cfg = _vlm_cfg.vm_cfg.value();
+        if (auto idx = vm_cfg.resolution_index(image.rows, image.cols); idx.has_value()) {
+            resolution_idx = idx.value();
+            const auto size = vm_cfg.image_size(resolution_idx);
+            target_height = size[0];
+            target_width = size[1];
+        }
+    }
 
     int resize_height, resize_width;
     if (_do_center_crop) {
@@ -106,8 +171,8 @@ std::vector<Eigen::bfloat16> ImageProcessor::_preprocess(cv::Mat image) {
             );
         }
     } else {
-        resize_height = _target_height;
-        resize_width = _target_width;
+        resize_height = target_height;
+        resize_width = target_width;
     }
 
     // Note that the opencv resize is not using the same algorithm as PIL's resize used in the
@@ -289,16 +354,24 @@ std::vector<Eigen::bfloat16> ImageProcessor::_cast_and_patchify_cosmos3_edge(cv:
     // Cosmos3-Edge (Transformers Cosmos3EdgeImageProcessor.patchify): patches are emitted block by
     // block, each spatial_merge_size x spatial_merge_size block contiguous, and every patch is
     // flattened as (patch_h, patch_w, channel) with a temporal patch size of one.
+    // The grid follows the image, which is already at one of the compiled resolutions.
     const auto& vm_cfg = _vlm_cfg.vm_cfg.value();
     const Eigen::Index channel = 3;
     const Eigen::Index spatial_patch_size = vm_cfg.spatial_patch_size;
     const Eigen::Index spatial_merge_size = vm_cfg.spatial_merge_size;
-    const Eigen::Index num_grids_h = vm_cfg.num_spatial_patches[0] / spatial_merge_size;
-    const Eigen::Index num_grids_w = vm_cfg.num_spatial_patches[1] / spatial_merge_size;
+    const Eigen::Index merged_patch_size = spatial_patch_size * spatial_merge_size;
+    if (image.rows % merged_patch_size != 0 || image.cols % merged_patch_size != 0) {
+        throw std::runtime_error(fmt::format(
+            "Image {}x{} is not divisible by patch_size * spatial_merge_size ({})",
+            image.rows, image.cols, merged_patch_size
+        ));
+    }
+    const Eigen::Index num_grids_h = image.rows / merged_patch_size;
+    const Eigen::Index num_grids_w = image.cols / merged_patch_size;
 
     std::vector<Eigen::bfloat16> patched_tensor(image.total() * image.channels());
     Eigen::TensorMap<Tensor3Df> image_tensor_map(
-        reinterpret_cast<float*>(image.data), _target_height, _target_width, channel
+        reinterpret_cast<float*>(image.data), image.rows, image.cols, channel
     );
     Eigen::TensorMap<Tensor9Dbf> patched_tensor_map(
         patched_tensor.data(), 1, num_grids_h, num_grids_w, spatial_merge_size, spatial_merge_size,

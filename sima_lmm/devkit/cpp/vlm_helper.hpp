@@ -27,7 +27,16 @@ struct PreprocessedChat {
     std::vector<uint32_t> input_token_ids;
     uint16_t stable_prefix_token_count;
     std::vector<std::vector<Eigen::bfloat16>> image_tensors;
+    // Compiled vision resolution of each image tensor (0 unless the model has several).
+    std::vector<size_t> image_resolution_indices = {};
 };
+
+
+// Replace the i-th occurrence of placeholder with token_counts[i] copies of it, in prompt order.
+// Returns the number of placeholders found; only the first token_counts.size() are expanded.
+uint32_t expand_image_placeholders(
+    std::string& text, const std::string& placeholder, const std::vector<uint32_t>& token_counts
+);
 
 class Chat;
 class VlmHelper {
@@ -82,6 +91,9 @@ class VlmHelper {
         void _init_image_token_id(const nlohmann::json& tokenizer_config_json);
         void _init_pad_token_id(const nlohmann::json& tokenizer_config_json);
         void _init_image_processor(FileProvider& files);
+        std::vector<std::vector<Eigen::bfloat16>> _preprocess_images(
+            const Chat& chat, std::vector<size_t>& resolution_indices
+        );
 
         const VlmConfig& _vlm_cfg;
         std::unique_ptr<Tokenizer> _tokenizer_ptr;

@@ -30,6 +30,17 @@ class ImageProcessor {
         std::vector<Eigen::bfloat16> preprocess(const std::vector<uint8_t>& image_path);
         std::vector<Eigen::bfloat16> preprocess(const cv::Mat& rgb_image);
 
+        // As above, also reporting the compiled vision resolution (VisionModelConfig resolution
+        // index) the image was prepared for. An image already at a compiled resolution keeps it;
+        // any other image is resized to the primary resolution (index 0).
+        std::vector<Eigen::bfloat16> preprocess(
+            const std::filesystem::path image_path, size_t& resolution_idx
+        );
+        std::vector<Eigen::bfloat16> preprocess(
+            const std::vector<uint8_t>& image_bytes, size_t& resolution_idx
+        );
+        std::vector<Eigen::bfloat16> preprocess(const cv::Mat& rgb_image, size_t& resolution_idx);
+
         static void read_env_vars() {
             // Set the debug info from env variables.
             _do_save_preprocessed_images = get_env_var(
@@ -40,7 +51,8 @@ class ImageProcessor {
         }
 
     private:
-        std::vector<Eigen::bfloat16> _preprocess(cv::Mat image);
+        std::vector<Eigen::bfloat16> _preprocess(cv::Mat image, size_t& resolution_idx);
+        size_t _resolution_of_preprocessed_tensor(size_t num_elements) const;
         cv::Mat _convert_to_rgb(cv::Mat image);
         cv::Mat _pad_to_square(cv::Mat image);
         std::vector<Eigen::bfloat16> _cast_and_patchify(cv::Mat image);

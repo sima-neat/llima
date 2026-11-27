@@ -151,8 +151,18 @@ std::optional<std::vector<uint32_t>> VisionLanguageModel::_run_chat_model(
     // Encode the image tensors to embeddings. The image embeddings are directly written to the
     // input embeddings for the language models.
     ChronoTimer timer_image_encode(true);
+    if (vision_ofm_maps.size() != preprocessed_data.image_tensors.size()) {
+        throw std::runtime_error(fmt::format(
+            "Prompt has {} image spans for {} images",
+            vision_ofm_maps.size(), preprocessed_data.image_tensors.size()
+        ));
+    }
     for (size_t i = 0; i < vision_ofm_maps.size(); ++i) {
-        _vision_model_ptr->run_model(preprocessed_data.image_tensors[i], &vision_ofm_maps[i]);
+        const size_t resolution_idx = i < preprocessed_data.image_resolution_indices.size()
+            ? preprocessed_data.image_resolution_indices[i] : 0;
+        _vision_model_ptr->run_model(
+            preprocessed_data.image_tensors[i], &vision_ofm_maps[i], resolution_idx
+        );
     }
     _logger->info("Image encode time: {:.2f}s", timer_image_encode.stop());
 

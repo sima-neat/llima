@@ -1,7 +1,9 @@
 #ifndef _SIMA_LLIMA_VLM_CONFIG_
 #define _SIMA_LLIMA_VLM_CONFIG_
 
+#include <array>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -30,8 +32,40 @@ struct VisionModelConfig {
     uint16_t spatial_merge_size;
     uint32_t hidden_size;
     std::vector<uint8_t> deepstack_visual_indexes;
+    // Additional compiled [height, width] input resolutions (Cosmos3-Edge). Resolution index 0 is
+    // image_sizes; index i > 0 is extra_image_sizes[i - 1].
+    std::vector<std::vector<uint16_t>> extra_image_sizes;
 
     std::vector<uint16_t> num_spatial_patches;
+
+    size_t num_resolutions() const { return 1 + extra_image_sizes.size(); }
+
+    std::array<uint16_t, 2> image_size(size_t resolution_idx) const {
+        if (resolution_idx == 0)
+            return {image_sizes[0], image_sizes[1]};
+        if (resolution_idx > extra_image_sizes.size())
+            throw std::out_of_range("Vision resolution index is out of range");
+        const auto& size = extra_image_sizes[resolution_idx - 1];
+        return {size[0], size[1]};
+    }
+
+    // Patch grid [height, width] of a compiled resolution.
+    std::array<uint16_t, 2> num_patches(size_t resolution_idx) const {
+        const auto size = image_size(resolution_idx);
+        return {
+            static_cast<uint16_t>(size[0] / spatial_patch_size),
+            static_cast<uint16_t>(size[1] / spatial_patch_size)
+        };
+    }
+
+    std::optional<size_t> resolution_index(size_t height, size_t width) const {
+        for (size_t idx = 0; idx < num_resolutions(); ++idx) {
+            const auto size = image_size(idx);
+            if (size[0] == height && size[1] == width)
+                return idx;
+        }
+        return std::nullopt;
+    }
 };
 
 
@@ -45,6 +79,8 @@ inline void to_json(nlohmann::json& j, const VisionModelConfig& v) {
     j["temporal_patch_size"] = v.temporal_patch_size;
     j["hidden_size"] = v.hidden_size;
     j["deepstack_visual_indexes"] = v.deepstack_visual_indexes;
+    if (!v.extra_image_sizes.empty())
+        j["extra_image_sizes"] = v.extra_image_sizes;
 }
 
 
@@ -74,6 +110,17 @@ inline void from_json(const nlohmann::json& j, VisionModelConfig& v) {
 
     if (j.contains("deepstack_visual_indexes"))
         v.deepstack_visual_indexes = j["deepstack_visual_indexes"].get<std::vector<uint8_t>>();
+    v.extra_image_sizes.clear();
+    if (j.contains("extra_image_sizes")) {
+        v.extra_image_sizes = j["extra_image_sizes"].get<std::vector<std::vector<uint16_t>>>();
+        for (const auto& size: v.extra_image_sizes) {
+            if (size.size() != 2 || size[0] == 0 || size[1] == 0)
+                throw std::runtime_error(
+                    "extra_image_sizes entries must be [height, width]: "
+                    + j["extra_image_sizes"].dump()
+                );
+        }
+    }
 
     v.num_spatial_patches = {
         static_cast<uint16_t>(v.image_sizes[0] / v.spatial_patch_size),
@@ -380,10 +427,47 @@ struct VlmConfig {
     LanguageModelConfig lm_cfg;
     PipelineConfig pipeline_cfg;
     VisionModelNames vision_model_name = {};
+    // Vision model names of vm_cfg.extra_image_sizes, in the same order.
+    std::vector<VisionModelNames> extra_vision_model_names = {};
     std::string language_model_name;
     std::string gguf_file_name = "";
 
     bool is_multimodal() const { return vm_cfg.has_value(); }
+    bool has_multiple_resolutions() const {
+        return vm_cfg.has_value() && !vm_cfg.value().extra_image_sizes.empty();
+    }
+
+    const VisionModelNames& vision_model_names(size_t resolution_idx) const {
+        if (resolution_idx == 0)
+            return vision_model_name;
+        if (resolution_idx > extra_vision_model_names.size())
+            throw std::out_of_range("Vision resolution index is out of range");
+        return extra_vision_model_names[resolution_idx - 1];
+    }
+
+    // Language tokens of one image at a compiled resolution.
+    uint32_t mm_tokens_per_image(size_t resolution_idx) const {
+        if (resolution_idx == 0)
+            return mm_cfg.value().mm_tokens_per_image;
+        const auto& vm = vm_cfg.value();
+        const auto patches = vm.num_patches(resolution_idx);
+        return static_cast<uint32_t>(patches[0] / vm.spatial_merge_size)
+            * (patches[1] / vm.spatial_merge_size);
+    }
+
+    // Resolution of an image from its number of language tokens. Multi-resolution models keep one
+    // contiguous run of image tokens per image, and the token counts are distinct per resolution.
+    size_t resolution_for_image_tokens(uint32_t num_tokens) const {
+        const size_t num_resolutions = vm_cfg.has_value() ? vm_cfg.value().num_resolutions() : 1;
+        for (size_t idx = 0; idx < num_resolutions; ++idx) {
+            if (mm_tokens_per_image(idx) == num_tokens)
+                return idx;
+        }
+        throw std::runtime_error(
+            "An image span of " + std::to_string(num_tokens)
+            + " tokens does not match any compiled vision resolution"
+        );
+    }
     bool support_image() const {
         static bool disable_vision = get_env_var("SIMA_LLIMA_RUN_DISABLE_VISION", false);
         return (
@@ -395,7 +479,7 @@ struct VlmConfig {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     VlmConfig, model_name, model_type, vm_cfg, mm_cfg, lm_cfg, pipeline_cfg, vision_model_name,
-    language_model_name, gguf_file_name
+    extra_vision_model_names, language_model_name, gguf_file_name
 )
 
 }

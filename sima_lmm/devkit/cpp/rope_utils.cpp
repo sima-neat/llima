@@ -207,12 +207,13 @@ RopeTable calc_mrope_with_image(
     Eigen::Map<const ArrayXXbf> master_re(master_rope_table.re.data(), max_num_tokens, freq_dim);
     Eigen::Map<const ArrayXXbf> master_im(master_rope_table.im.data(), max_num_tokens, freq_dim);
 
-    // Since image size is fixed at the compile time, so the number of patches (or grids) per each
-    // side is fixed.
+    // Image sizes are fixed at compile time, so the number of patches (or grids) per side is fixed
+    // per compiled resolution. With several resolutions, each image is one contiguous span of image
+    // tokens whose length identifies its resolution.
     const auto& vm_cfg = vlm_cfg.vm_cfg.value();
     size_t num_grids_h = vm_cfg.num_spatial_patches[0] / vm_cfg.spatial_merge_size;
     size_t num_grids_w = vm_cfg.num_spatial_patches[1] / vm_cfg.spatial_merge_size;
-    const auto& mm_tokens_per_image = vlm_cfg.mm_cfg.value().mm_tokens_per_image;
+    size_t mm_tokens_per_image = vlm_cfg.mm_cfg.value().mm_tokens_per_image;
     assert(num_grids_h * num_grids_w == mm_tokens_per_image);
     size_t max_num_grids_hw = std::max(num_grids_h, num_grids_w);
 
@@ -262,6 +263,20 @@ RopeTable calc_mrope_with_image(
             token_idx += num_text_tokens;
         }
 
+        if (vlm_cfg.has_multiple_resolutions()) {
+            const auto span_begin = input_token_ids.begin() + token_idx;
+            const auto span_end = std::find_if(
+                span_begin, input_token_ids.end(),
+                [image_token_id](uint32_t id) { return id != image_token_id; }
+            );
+            mm_tokens_per_image = std::distance(span_begin, span_end);
+            const auto patches = vm_cfg.num_patches(
+                vlm_cfg.resolution_for_image_tokens(mm_tokens_per_image)
+            );
+            num_grids_h = patches[0] / vm_cfg.spatial_merge_size;
+            num_grids_w = patches[1] / vm_cfg.spatial_merge_size;
+            max_num_grids_hw = std::max(num_grids_h, num_grids_w);
+        }
         if (token_idx + mm_tokens_per_image > input_token_ids.size())
             throw std::runtime_error(
                 "Not enough of input tokens for image " + std::to_string(image_idx)

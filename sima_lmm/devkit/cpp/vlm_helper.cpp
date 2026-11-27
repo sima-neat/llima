@@ -29,6 +29,28 @@ uint32_t find_and_replace_all(
 }
 
 
+uint32_t expand_image_placeholders(
+    std::string& text, const std::string& placeholder, const std::vector<uint32_t>& token_counts
+) {
+    uint32_t num_found = 0;
+    size_t pos = 0;
+    while ((pos = text.find(placeholder, pos)) != std::string::npos) {
+        if (num_found < token_counts.size()) {
+            std::string replace;
+            replace.reserve(placeholder.size() * token_counts[num_found]);
+            for (uint32_t i = 0; i < token_counts[num_found]; ++i)
+                replace += placeholder;
+            text.replace(pos, placeholder.size(), replace);
+            pos += replace.size();
+        } else {
+            pos += placeholder.size();
+        }
+        ++num_found;
+    }
+    return num_found;
+}
+
+
 namespace {
 // The legacy VlmHelper constructor gets the devkit folder itself, while the
 // provider API names files from the model root ("devkit/tokenizer.json").
@@ -145,7 +167,25 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
     // Construct the actual prompt with full image tokens. Manually process the prompt because there
     // is no known automatic way.
     std::vector<std::vector<Eigen::bfloat16>> image_tensors;
-    if (_vlm_cfg.support_image()) {
+    std::vector<size_t> image_resolution_indices;
+    if (_vlm_cfg.support_image() && _vlm_cfg.has_multiple_resolutions()) {
+        // Each image keeps its compiled resolution, so its token count is only known after it is
+        // preprocessed. Multiple resolutions are only compiled for Cosmos3-Edge.
+        if (_vlm_cfg.model_type != "vlm-cosmos3_edge") {
+            throw std::runtime_error(fmt::format(
+                "Multiple vision resolutions are not supported for {}", _vlm_cfg.model_type
+            ));
+        }
+        image_tensors = _preprocess_images(chat, image_resolution_indices);
+        std::vector<uint32_t> token_counts;
+        for (const auto resolution_idx: image_resolution_indices)
+            token_counts.push_back(_vlm_cfg.mm_tokens_per_image(resolution_idx));
+        const auto num_placeholders = expand_image_placeholders(
+            formatted_prompt, "<|image_pad|>", token_counts
+        );
+        if (num_placeholders != image_tensors.size())
+            throw std::invalid_argument("Chat template image placeholders do not match image inputs");
+    } else if (_vlm_cfg.support_image()) {
         uint32_t num_images;
         if (_vlm_cfg.model_type == "vlm-llava") {
             std::string search = "<image>";
@@ -202,40 +242,8 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
         }
 
         // Preprocess images.
-        if (chat.get_images().empty()) {
-            // Images are embedded in the messages.
-            for (const auto& message: chat.get_messages()) {
-                const auto& content = message.at("content");
-                // OpenAI-compatible history may mix plain-string text messages with array content.
-                if (!content.is_array()) {
-                    continue;
-                }
-                for (const auto& item: content) {
-                    if (item.at("type") != "image")
-                        continue;
-                    std::string_view image_str = item.at("image").get_ref<const std::string&>();
-                    if (image_str.starts_with("data:")) {
-                        const auto comma = image_str.find(',');
-                        const auto header = image_str.substr(0, comma);
-                        if (comma == std::string_view::npos
-                            || (header != "data:image/jpeg;base64"
-                                && header != "data:image/png;base64"))
-                            throw std::invalid_argument("Expected a base64 PNG or JPEG image");
-                        auto image_bytes = base64_decode(image_str.substr(comma + 1));
-                        image_tensors.emplace_back(_image_processor_ptr->preprocess(image_bytes));
-                    } else {
-                        // Assume regular file.
-                        assert(std::filesystem::is_regular_file(image_str));
-                        image_tensors.emplace_back(_image_processor_ptr->preprocess(image_str));
-                    }
-                }
-            }
-        } else {
-            assert(chat.get_images().size() == num_images);
-            for (const auto& image_file_name: chat.get_images()) {
-                image_tensors.emplace_back(_image_processor_ptr->preprocess(image_file_name));
-            }
-        }
+        assert(chat.get_images().empty() || chat.get_images().size() == num_images);
+        image_tensors = _preprocess_images(chat, image_resolution_indices);
         if (image_tensors.size() != num_images)
             throw std::invalid_argument("Chat template image placeholders do not match image inputs");
     }
@@ -286,8 +294,55 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
         std::move(formatted_prompt),
         std::move(input_token_ids),
         stable_prefix_token_count,
-        std::move(image_tensors)
+        std::move(image_tensors),
+        std::move(image_resolution_indices)
     };
+}
+
+
+std::vector<std::vector<Eigen::bfloat16>> VlmHelper::_preprocess_images(
+    const Chat& chat, std::vector<size_t>& resolution_indices
+) {
+    std::vector<std::vector<Eigen::bfloat16>> image_tensors;
+    resolution_indices.clear();
+    auto add_image = [&](auto&& image) {
+        size_t resolution_idx = 0;
+        image_tensors.emplace_back(_image_processor_ptr->preprocess(image, resolution_idx));
+        resolution_indices.push_back(resolution_idx);
+    };
+    if (chat.get_images().empty()) {
+        // Images are embedded in the messages.
+        for (const auto& message: chat.get_messages()) {
+            const auto& content = message.at("content");
+            // OpenAI-compatible history may mix plain-string text messages with array content.
+            if (!content.is_array()) {
+                continue;
+            }
+            for (const auto& item: content) {
+                if (item.at("type") != "image")
+                    continue;
+                std::string_view image_str = item.at("image").get_ref<const std::string&>();
+                if (image_str.starts_with("data:")) {
+                    const auto comma = image_str.find(',');
+                    const auto header = image_str.substr(0, comma);
+                    if (comma == std::string_view::npos
+                        || (header != "data:image/jpeg;base64"
+                            && header != "data:image/png;base64"))
+                        throw std::invalid_argument("Expected a base64 PNG or JPEG image");
+                    add_image(base64_decode(image_str.substr(comma + 1)));
+                } else {
+                    // Assume regular file.
+                    assert(std::filesystem::is_regular_file(image_str));
+                    add_image(std::filesystem::path(image_str));
+                }
+            }
+        }
+    } else {
+        for (const auto& image_file_name: chat.get_images()) {
+            add_image(image_file_name);
+        }
+    }
+    return image_tensors;
 }
 
 
@@ -414,8 +469,11 @@ void VlmHelper::_init_image_token_id(const nlohmann::json& tokenizer_config_json
     std::string image_token;
     if (tokenizer_config_json.contains("image_token")) {
         image_token = tokenizer_config_json["image_token"];
-    } else if (_vlm_cfg.model_type.find("qwen") != std::string::npos) {
-        // Qwen sets default image token as <|image_pad|>.
+    } else if (
+        _vlm_cfg.model_type.find("qwen") != std::string::npos
+        || _vlm_cfg.model_type == "vlm-cosmos3_edge"
+    ) {
+        // Qwen (and Cosmos3-Edge, which uses its processor) default to <|image_pad|>.
         image_token = "<|image_pad|>";
     } else {
         throw std::runtime_error("Failed to find image token");
