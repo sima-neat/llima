@@ -22,7 +22,11 @@ class LayerID:
         part_idx: Index of the layer.
         expert_idx: Index of the expert within the layer, for the MoE
             'group_expert'/'single_expert' parts.  -1 for all non-expert parts.
+        resolution_idx: Index into VlmConfig.image_sizes for 'vision' parts: 0 is the primary
+            input resolution, larger values are additional compiled resolutions.  0 for all
+            other parts.
     """
     part: str
     part_idx: int
     expert_idx: int = -1
+    resolution_idx: int = 0

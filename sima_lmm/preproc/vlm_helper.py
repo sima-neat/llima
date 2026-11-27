@@ -20,6 +20,27 @@ from transformers.utils import GENERATION_CONFIG_NAME
 from sima_lmm.config.vlm_config import VlmConfig, VisionArchType, VlmArchType
 from sima_lmm.logging import sima_log_warning, sima_log_info
 
+def _split_packed_patches(
+    patches: np.ndarray, num_images: int, image_grid_thw: list | None
+) -> np.ndarray | list[np.ndarray]:
+    """Split a processor's packed (sum of patches, patch_dim) tensor into images.
+
+    Returns a (num_images, seq_len, patch_dim) array when every image has the same patch count,
+    otherwise a list of (seq_len_i, patch_dim) arrays in image order.
+    """
+    if image_grid_thw is None:
+        seq_len = patches.shape[0] // num_images
+        return patches.reshape(num_images, seq_len, patches.shape[1])
+    counts = [int(prod(grid)) for grid in image_grid_thw]
+    if len(counts) != num_images or sum(counts) != patches.shape[0]:
+        raise RuntimeError(
+            f"Processor patches {patches.shape} do not match image grids {image_grid_thw}"
+        )
+    if len(set(counts)) == 1:
+        return patches.reshape(num_images, counts[0], patches.shape[1])
+    return np.split(patches, np.cumsum(counts)[:-1])
+
+
 class VlmHelper:
     """VLM helper class with processors."""
 
@@ -28,6 +49,8 @@ class VlmHelper:
     system_prompt: str | None = None
     stop_tokens: list[int]
     input_res: list[int] | int | None = None
+    # Compiled [height, width] resolutions; images already at one of them are not resized.
+    input_resolutions: list[list[int]] | None = None
 
     def __init__(
         self,
@@ -80,6 +103,8 @@ class VlmHelper:
                         VisionArchType.QWEN3_5_VISION_ENCODER,
                     ):
                         self.input_res = vlm_cfg.vm_cfg.image_size # lfm2,qwen vl needs to be statically resized before hf preprocessor.
+                        if vlm_cfg.vm_cfg.extra_image_sizes:
+                            self.input_resolutions = vlm_cfg.image_sizes
                 else:
                     self.hf_processor = None
                     self.hf_tokenizer = AutoTokenizer.from_pretrained(hf_path, **kwargs)
@@ -159,6 +184,13 @@ class VlmHelper:
                 resized_images = []
                 for img in images:
                     img_np = np.array(img)
+                    if (
+                        self.input_resolutions is not None
+                        and list(img_np.shape[:2]) in self.input_resolutions
+                    ):
+                        # Already at a compiled resolution (e.g. a Cosmos3-Edge side camera).
+                        resized_images.append(PIL.Image.fromarray(img_np))
+                        continue
                     interpolation = cv2.INTER_CUBIC
                     if self.model_type == VlmArchType.VLM_SMOLVLM:
                         height, width = img_np.shape[:2]
@@ -183,6 +215,10 @@ class VlmHelper:
             processor_kwargs = {}
             if self.model_type == VlmArchType.VLM_SMOLVLM:
                 processor_kwargs = {"do_image_splitting": False, "do_resize": False}
+            elif self.model_type == VlmArchType.VLM_COSMOS3_EDGE:
+                # Images are already at a compiled resolution; the processor's pixel budget would
+                # otherwise resize them again (it upscales anything below min_pixels).
+                processor_kwargs = {"do_resize": False}
             processed_dict = self.hf_processor(
                 text=formatted_prompt, images=images, add_special_tokens=add_special_tokens,
                 **processor_kwargs,
@@ -221,10 +257,9 @@ class VlmHelper:
                         processed_images = processed_images.transpose((0, 2, 3, 1))
                     elif processed_images.ndim == 2: 
                             # Qwen VL case with shape seq_len,patch_feature_size
-                            num_images=len(images)
-                            seq_len = processed_images.shape[0] // num_images
-                            patch_dim = processed_images.shape[1]
-                            processed_images = processed_images.reshape(num_images, seq_len, patch_dim)
+                            processed_images = _split_packed_patches(
+                                processed_images, len(images), image_grid_thw
+                            )
                 else:
                     # Assuming torch.Tensor.
                     if processed_images.ndim == 4:
@@ -233,10 +268,9 @@ class VlmHelper:
                         processed_images = processed_images.numpy()
                     elif processed_images.ndim == 2:
                         # Qwen VL case with shape seq_len,patch_feature_size
-                        num_images=len(images)
-                        seq_len = processed_images.shape[0] // num_images
-                        patch_dim = processed_images.shape[1]
-                        processed_images = processed_images.numpy().reshape(num_images, seq_len, patch_dim)
+                        processed_images = _split_packed_patches(
+                            processed_images.numpy(), len(images), image_grid_thw
+                        )
 
             return formatted_prompt, processed_dict["input_ids"][0], processed_images, image_grid_thw
 
@@ -262,9 +296,7 @@ class VlmHelper:
         Returns:
             A tensor with combined text and vision embeddings.
         """
-        assert vision_proj_list[0].shape[-1] == embed_weight.shape[-1]
-
-        num_image_token_ids_per_image = prod(vision_proj_list[0].shape[:-1])
+        assert all(proj.shape[-1] == embed_weight.shape[-1] for proj in vision_proj_list)
 
         hidden_size = embed_weight.shape[-1]
         total_tokens = len(text_token_ids)
@@ -280,7 +312,8 @@ class VlmHelper:
             token_id = text_token_ids[idx]
             if image_token_id is not None and token_id == image_token_id:
                 image_spans.append((idx, image_count))
-                idx += num_image_token_ids_per_image
+                # Images may have different resolutions and therefore token counts.
+                idx += prod(vision_proj_list[image_count].shape[:-1])
                 image_count += 1
             else:
                 text_positions.append(idx)

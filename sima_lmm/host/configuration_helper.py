@@ -74,7 +74,10 @@ def _encode_layer_id(l: LayerID) -> dict[str, Any]:
     """
     is_group, part = _ENCODE_LAYER_PART[l.part]
     index = l.part_idx
-    return {"is_group": is_group, "part": part, "index": index, "expert_idx": l.expert_idx}
+    return {
+        "is_group": is_group, "part": part, "index": index, "expert_idx": l.expert_idx,
+        "resolution_idx": l.resolution_idx,
+    }
 
 
 def _decode_layer_configuration(c: dict) -> LayerConfiguration | None:

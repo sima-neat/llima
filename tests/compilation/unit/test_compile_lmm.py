@@ -1,3 +1,4 @@
+import inspect
 import sys
 
 import pytest
@@ -117,11 +118,12 @@ def test_dflash_cli_forwards_block_size(monkeypatch, tmp_path):
             "8",
         ],
     )
+    parameters = list(inspect.signature(compile_lmm.gen_files).parameters)
     monkeypatch.setattr(compile_lmm, "gen_files", lambda *args: calls.append(args))
 
     compile_lmm.main()
 
-    assert calls[0][-1] == 8
+    assert calls[0][parameters.index("speculative_block_size")] == 8
 
 
 @pytest.mark.parametrize("option", ["--system_prompt_file", "--chat_template_file"])

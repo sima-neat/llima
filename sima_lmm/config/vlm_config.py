@@ -1,3 +1,4 @@
+import copy
 import json
 import math
 import re
@@ -253,6 +254,9 @@ class VisionModelConfig(BaseConfig):
         fullatt_block_indexes: Qwen2.5-VL: Layer indices using full attention instead of windowed.
         deepstack_visual_indexes: Qwen3-VL: Layer indices for intermediate deepstack merger outputs.
         rope_theta: Vision RoPE theta.
+        extra_image_sizes: Additional [height, width] input resolutions compiled next to
+            image_size (Cosmos3-Edge). Each gets its own vision models; images keep their
+            resolution when it matches one of the compiled sizes.
     """
     model_type: str = ""
     arch: VisionArchType = VisionArchType.CLIP
@@ -272,6 +276,7 @@ class VisionModelConfig(BaseConfig):
     fullatt_block_indexes: list[int] = field(default_factory=list)
     deepstack_visual_indexes: list[int] = field(default_factory=list)
     rope_theta: float = 10000.0
+    extra_image_sizes: list[list[int]] = field(default_factory=list)
 
     def set_config(self, arch: VisionArchType, model_cfg: dict, vision_cfg: dict):
         if "num_attention_heads" not in vision_cfg and "num_heads" in vision_cfg:
@@ -1171,7 +1176,8 @@ class VlmConfig(BaseConfig):
     @staticmethod
     def from_hf_config(
         model_format: ModelFormat, model_path: Path, model_cfg: dict,
-        image_resolution: list[int] | None = None
+        image_resolution: list[int] | None = None,
+        extra_image_resolutions: list[list[int]] | None = None,
     ) -> "VlmConfig":
         """
         Generate SiMa's configuration for VLM
@@ -1184,6 +1190,8 @@ class VlmConfig(BaseConfig):
             model_path: The path of the source model.
             model_cfg: The config dict of the source model.
             image_resolution: The resolution of the input image.
+            extra_image_resolutions: Additional [height, width] resolutions to compile vision
+                models for (Cosmos3-Edge only); requires image_resolution.
 
         Returns:
             VlmConfig for the model.
@@ -1312,7 +1320,11 @@ class VlmConfig(BaseConfig):
             ):
                 if not vlm_cfg.vm_cfg.temporal_patch_size:
                     vlm_cfg.vm_cfg.temporal_patch_size = 1
+            if extra_image_resolutions:
+                vlm_cfg._set_extra_image_sizes(image_resolution, extra_image_resolutions)
         else:
+            if extra_image_resolutions:
+                raise RuntimeError("Additional input resolutions require a vision-language model")
             # Keep GGUF Gemma4 naming consistent with the existing VLM_GEMMA4 language path.
             if lm_arch == LlmArchType.GEMMA and gen == "4":
                 vlm_cfg.model_type = VlmArchType.VLM_GEMMA4
@@ -1327,6 +1339,67 @@ class VlmConfig(BaseConfig):
             vlm_cfg.vm_cfg = None
 
         return vlm_cfg
+
+    def _set_extra_image_sizes(
+        self, image_resolution: list[int] | None, extra_image_resolutions: list[list[int]]
+    ):
+        """Validate and record additional compiled input resolutions."""
+        if self.model_type != VlmArchType.VLM_COSMOS3_EDGE:
+            raise RuntimeError(
+                f"Additional input resolutions are not supported for {self.model_type}"
+            )
+        if image_resolution is None:
+            raise RuntimeError("Additional input resolutions require --input_height and --input_width")
+        sizes = [list(image_resolution)]
+        divisor = self.vm_cfg.patch_size * self.mm_cfg.downsample_factor
+        for resolution in extra_image_resolutions:
+            height, width = (int(v) for v in resolution)
+            if height * width > 262144:
+                raise RuntimeError(
+                    f"Input image resolution ({height}x{width}) exceeds the maximum allowed 262,144 "
+                    "pixels for single-block processing in Siglip2."
+                )
+            if height % divisor or width % divisor:
+                raise RuntimeError(
+                    f"Input image dimensions ({height}x{width}) must be divisible by {divisor} "
+                    "(patch_size * spatial_merge_size)."
+                )
+            if [height, width] in sizes:
+                raise RuntimeError(f"Input resolution {height}x{width} is given more than once")
+            sizes.append([height, width])
+        self.vm_cfg.extra_image_sizes = sizes[1:]
+
+    @property
+    def image_sizes(self) -> list[list[int]]:
+        """Compiled [height, width] input resolutions; index 0 is the primary image_size."""
+        if self.vm_cfg is None:
+            return []
+        size = self.vm_cfg.image_size
+        primary = list(size) if isinstance(size, list) else [size, size]
+        return [primary, *(list(s) for s in self.vm_cfg.extra_image_sizes)]
+
+    def for_resolution(self, resolution_idx: int) -> "VlmConfig":
+        """Return the configuration whose primary input resolution is image_sizes[resolution_idx]."""
+        if resolution_idx == 0:
+            return self
+        if not 0 < resolution_idx < len(self.image_sizes):
+            raise ValueError(
+                f"Resolution index {resolution_idx} is outside the compiled resolutions {self.image_sizes}"
+            )
+        height, width = self.image_sizes[resolution_idx]
+        cfg = copy.deepcopy(self)
+        cfg.vm_cfg.image_size = [height, width]
+        cfg.vm_cfg.extra_image_sizes = []
+        scale = self.vm_cfg.patch_size * self.mm_cfg.downsample_factor
+        cfg.mm_cfg.mm_tokens_per_image = (height // scale) * (width // scale)
+        return cfg
+
+    def resolution_index(self, height: int, width: int) -> int | None:
+        """Index of a compiled input resolution, or None if it is not compiled."""
+        try:
+            return self.image_sizes.index([height, width])
+        except ValueError:
+            return None
 
     @property
     def is_multimodal(self) -> bool:
@@ -1348,7 +1421,11 @@ class VlmConfig(BaseConfig):
             self.model_type == VlmArchType.VLM_LLAVA
         )
 
-    def get_vision_model_names(self, model_name: str) -> list[str]:
+    def get_vision_model_names(self, model_name: str, resolution_idx: int = 0) -> list[str]:
+        """Per-layer vision model names; additional resolutions carry an HxW infix."""
+        if resolution_idx:
+            height, width = self.image_sizes[resolution_idx]
+            model_name = f"{model_name}_{height}x{width}"
         return [
             f"{model_name}_layer{layer_idx}"
             for layer_idx in range(self.num_vision_layers)
@@ -1547,7 +1624,8 @@ class VlmConfig(BaseConfig):
             layers.extend(LayerID("single_cache", n) for n in single_cache_model_indices(pipeline_cfg))
         if self.vm_cfg is not None and self.is_supported_multimodal:
             layers.extend(
-                LayerID("vision", n)
+                LayerID("vision", n, resolution_idx=r)
+                for r in range(len(self.image_sizes))
                 for n in range(self.num_vision_layers)
             )
         if is_speculative_draft and not is_gemma4_mtp_draft:

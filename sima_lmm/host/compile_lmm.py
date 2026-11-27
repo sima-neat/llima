@@ -45,6 +45,17 @@ def _print_precisions(precision: dict[LayerID, FileGenPrecision], for_quantize: 
     print(message, flush=True)
 
 
+def _parse_resolution(text: str) -> list[int]:
+    """Parse an HxW image resolution such as 224x416."""
+    try:
+        height, width = (int(v) for v in text.lower().split("x"))
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected HxW, e.g. 224x416; got {text!r}") from None
+    if height <= 0 or width <= 0:
+        raise argparse.ArgumentTypeError(f"resolution must be positive; got {text!r}")
+    return [height, width]
+
+
 def gen_files(
     num_processes: int, resume: bool, model_path: Path, lora_path: Path | None,
     output_path: Path, file_gen_mode: FileGenMode, configuration_path: Path | None,
@@ -53,6 +64,7 @@ def gen_files(
     quantize_embeddings: bool, quantize_kv_cache: bool, return_logits: bool,
     log_level: int, image_resolution: list[int] | None, draft_model_path: Path | None,
     draft_output_path: Path | None, speculative_block_size: int | None = None,
+    extra_image_resolutions: list[list[int]] | None = None,
 ):
     enable_verbose_error_messages()
     models = list()
@@ -69,7 +81,8 @@ def gen_files(
         return_logits=return_logits,
         quantize_embeddings=quantize_embeddings,
         quantize_kv_cache=quantize_kv_cache,
-        image_resolution=image_resolution
+        image_resolution=image_resolution,
+        extra_image_resolutions=extra_image_resolutions,
     )
     models.append(base_model)
 
@@ -286,6 +299,12 @@ def main():
         help="The width of the input image (for Siglip2 based models)"
     )
     group.add_argument(
+        "--extra_input_resolution", type=_parse_resolution, action="append", metavar="HxW",
+        help="An additional input image resolution to compile vision models for, e.g. 224x416 "
+        "(Cosmos3-Edge). Repeat for more. Images already at a compiled resolution keep it; "
+        "others are resized to --input_height x --input_width."
+    )
+    group.add_argument(
         "--draft_model_path", type=Path,
         help="Path of the speculative draft/assistant model for the base (target) model."
     )
@@ -409,6 +428,8 @@ def main():
         image_resolution = [args.input_height, args.input_width]
     elif args.input_height is not None or args.input_width is not None:
         _abort("Both --input_height and --input_width must be provided.")
+    if args.extra_input_resolution and image_resolution is None:
+        _abort("--extra_input_resolution requires --input_height and --input_width.")
 
     lora_path_for_base_model = None
     if args.lora_names is not None and args.lora_paths is not None:
@@ -430,6 +451,7 @@ def main():
             args.quantize_kv_cache, return_logits, log_level, image_resolution,
             args.draft_model_path, draft_output_path,
             args.speculative_block_size,
+            args.extra_input_resolution,
         )
     except (FileNotFoundError, NotADirectoryError, PermissionError) as exc:
         _abort(str(exc))

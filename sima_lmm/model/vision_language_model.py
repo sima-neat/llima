@@ -62,6 +62,7 @@ class VisionLanguageModel(BaseModel):
         quantize_embeddings: bool = False,
         quantize_kv_cache: bool = False,
         image_resolution: list[int] | None = None,
+        extra_image_resolutions: list[list[int]] | None = None,
         target_model: "VisionLanguageModel | None" = None,
         speculative_block_size: int | None = None,
     ) -> "VisionLanguageModel":
@@ -76,6 +77,7 @@ class VisionLanguageModel(BaseModel):
             return_logits: Return logits at the last layer output instead of argmax token IDs.
             quantize_embeddings: True if embedding table is quantized.
             quantize_kv_cache: True if KV cache is quantized.
+            extra_image_resolutions: Additional [height, width] vision resolutions (Cosmos3-Edge).
             target_model: Target VisionLanguageModel when constructing a draft model.
                 Reuses its tokenizer when the draft has none. None for non-draft models.
             speculative_block_size: DFlash verification width (4, 8 or 16); defaults to 8.
@@ -95,7 +97,8 @@ class VisionLanguageModel(BaseModel):
             speculative_method = _detect_speculative_method(model_config)
 
         vlm_cfg = VlmConfig.from_hf_config(
-            model_format, hf_cache_path, model_config, image_resolution=image_resolution
+            model_format, hf_cache_path, model_config, image_resolution=image_resolution,
+            extra_image_resolutions=extra_image_resolutions,
         )
         # Set the token size and offsets for group processing.
         vlm_cfg.config_pipeline(
@@ -336,29 +339,37 @@ class VisionLanguageModel(BaseModel):
                 input_embedding_scales = embeddings_scale[text_token_idxs[0]][None, None]
         else:
             assert self.cfg.vm_cfg is not None
-            assert len(ifms) == 2
-            text_token_idxs, image_tensor = ifms
+            assert len(ifms) >= 2
+            text_token_idxs, *image_tensors = ifms
             num_queries = text_token_idxs.shape[0]
             assert num_queries == 1, f"Only one query is supported. Got {num_queries}."
+            if len(image_tensors) > 1 and not self.cfg.vm_cfg.extra_image_sizes:
+                raise NotImplementedError(
+                    "Host evaluation of several images is only implemented for multi-resolution models."
+                )
 
             if not self.cfg.is_supported_multimodal:
                 raise NotImplementedError(
                     f"Evaluating {self.cfg.model_type} with image is not supported."
                 )
 
-            vision_model = VisionModel(
-                self.cfg, self.vision_model_name, sima_path=self.sima_path
-            )
-            vision_outputs = vision_model.run_model(eval_mode, [image_tensor])
-            vision_proj = vision_outputs[0]
+            vision_projs, vision_scales = [], []
+            for image_tensor in image_tensors:
+                vision_model = VisionModel(
+                    self.cfg, self.vision_model_name, sima_path=self.sima_path,
+                    resolution_idx=self._image_resolution_index(image_tensor),
+                )
+                vision_outputs = vision_model.run_model(eval_mode, [image_tensor])
+                vision_projs.append(vision_outputs[0])
+                if embeddings_scale is not None:
+                    vision_scales.append(vision_outputs[1])
             input_embeds = self.vlm_helper.multimodal_concat(
-                text_token_idxs[0], [vision_proj], embeddings_tensor
+                text_token_idxs[0], vision_projs, embeddings_tensor
             )
             input_embeds = np.expand_dims(input_embeds, axis=(0, 1))
             if embeddings_scale is not None:
-                vision_scale = vision_outputs[1]
                 input_embedding_scales = self.vlm_helper.multimodal_concat(
-                    text_token_idxs[0], [vision_scale], embeddings_scale
+                    text_token_idxs[0], vision_scales, embeddings_scale
                 )
                 input_embedding_scales = np.expand_dims(
                     input_embedding_scales, axis=(0, 1)
@@ -373,6 +384,23 @@ class VisionLanguageModel(BaseModel):
             embeddings_tensor=embeddings_tensor,
             embedding_scales=embeddings_scale,
         )
+
+    def _image_resolution_index(self, image_tensor: np.ndarray) -> int:
+        """Select the compiled resolution of a preprocessed (pre-patchified) image tensor."""
+        if not self.cfg.vm_cfg.extra_image_sizes:
+            return 0
+        patch_size = self.cfg.vm_cfg.patch_size
+        num_patches = image_tensor.shape[-2]
+        matches = [
+            idx for idx, (height, width) in enumerate(self.cfg.image_sizes)
+            if (height // patch_size) * (width // patch_size) == num_patches
+        ]
+        if len(matches) != 1:
+            raise ValueError(
+                f"Cannot map an image with {num_patches} patches to one of the compiled "
+                f"resolutions {self.cfg.image_sizes}"
+            )
+        return matches[0]
 
     def get_language_embeddings_tensor(self) -> tuple[np.ndarray | None, np.ndarray | None]:
         return self.language_model.get_input_embeddings_tensor()

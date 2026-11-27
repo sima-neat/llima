@@ -1,6 +1,6 @@
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -87,9 +87,15 @@ def _resize_siglip2_position_embeddings(
 
 @dataclass
 class VisionModel(BaseModel):
-    """Vision model implementation."""
+    """Vision model implementation.
+
+    Attributes:
+        resolution_idx: Compiled input resolution (index into VlmConfig.image_sizes) that
+            run_model evaluates.  File generation follows each layer ID's resolution_idx.
+    """
 
     enable_filter_sharing = False
+    resolution_idx: int = field(default=0, kw_only=True)
 
     def run_model(self, eval_mode: EvalMode, ifms: list[np.ndarray]) -> list[np.ndarray]:
         layer_ifms = ifms
@@ -144,7 +150,7 @@ class VisionModel(BaseModel):
         for layer_id, curr_precision in precision.items():
             match layer_id.part:
                 case "vision":
-                    part_model = self._get_part_model(layer_id.part_idx)
+                    part_model = self._get_part_model(layer_id.part_idx, layer_id.resolution_idx)
                 case _:
                     # Not a part of this model
                     continue
@@ -156,18 +162,20 @@ class VisionModel(BaseModel):
         # Finished creating model_list.  Compile these models.
         self.gen_files_from_model_list(model_list, gen_mode, num_processes, log_level, resume)
 
-    def _get_part_model(self, layer_idx: int) -> BaseModel:
+    def _get_part_model(self, layer_idx: int, resolution_idx: int | None = None) -> BaseModel:
         if not 0 <= layer_idx < self.cfg.num_vision_layers:
             raise ValueError(
                 f"Vision layer index {layer_idx} is outside the valid range "
                 f"[0, {self.cfg.num_vision_layers})"
             )
+        if resolution_idx is None:
+            resolution_idx = self.resolution_idx
         include_embeddings = layer_idx == 0
         include_mm_proj = layer_idx == self.cfg.num_vision_layers - 1
-        model_name = f"{self.model_name}_layer{layer_idx}"
+        model_name = self.cfg.get_vision_model_names(self.model_name, resolution_idx)[layer_idx]
 
         kwargs = {
-            "cfg": self.cfg,
+            "cfg": self.cfg.for_resolution(resolution_idx),
             "model_name": model_name,
             "sima_path": self.sima_path,
             "hf_model": self.hf_model,

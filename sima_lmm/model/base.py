@@ -437,6 +437,12 @@ class BaseModel(ABC):
                 cfg_dict["vision_model_name"] = self.cfg.get_vision_model_names(
                     self.vision_model_name
                 )
+                if self.cfg.vm_cfg.extra_image_sizes:
+                    # One list per entry of vm_cfg.extra_image_sizes, in the same order.
+                    cfg_dict["extra_vision_model_names"] = [
+                        self.cfg.get_vision_model_names(self.vision_model_name, r)
+                        for r in range(1, len(self.cfg.image_sizes))
+                    ]
             if isinstance(self.hf_model, GgufModel):
                 cfg_dict["gguf_file_name"] = self.hf_model.file_path.name
             with open(self.sima_devkit_path / "vlm_config.json", "w") as f:
@@ -505,14 +511,15 @@ class BaseModel(ABC):
             if not (resume and precision_file_name.is_file()):
                 precision_list = list()
                 for layer_id, layer_p in precision.items():
-                    precision_list.append(
-                        {
-                            "part": layer_id.part,
-                            "idx": layer_id.part_idx,
-                            "expert_idx": layer_id.expert_idx,
-                            "precision": layer_p,
-                        }
-                    )
+                    entry = {
+                        "part": layer_id.part,
+                        "idx": layer_id.part_idx,
+                        "expert_idx": layer_id.expert_idx,
+                        "precision": layer_p,
+                    }
+                    if layer_id.resolution_idx:
+                        entry["resolution_idx"] = layer_id.resolution_idx
+                    precision_list.append(entry)
                 with open(precision_file_name, "w") as f:
                     json.dump(precision_list, f, indent=4)
 
