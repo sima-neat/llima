@@ -594,6 +594,10 @@ class ModelGraph(SimaBuilder):
                 last = self.create_mul_node(data, sig)
             case "quick_gelu":
                 last = self.create_quick_gelu_node(data)
+            case "relu2":
+                # Squared ReLU (Nemotron, Cosmos3-Edge): relu(x) * relu(x).
+                relu = self.create_relu_node(data)
+                last = self.create_mul_node(relu, relu)
             case _:
                 raise ValueError(f"Unsupported activation: {name}")
         return last

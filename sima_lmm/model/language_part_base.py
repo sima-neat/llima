@@ -14,12 +14,16 @@ class LanguagePartBaseModel(BaseModel):
     ) -> Node:
         """Build the MLP using the model's projection, expert and LoRA configuration.
 
-        Handles both LFM2-style weights (w1/w2/w3) and standard weights (gate_proj/up_proj/down_proj).
+        Handles LFM2-style weights (w1/w2/w3), standard gated weights (gate_proj/up_proj/down_proj)
+        and dense two-projection weights (fc1/fc2, e.g. Cosmos3-Edge's fc1 -> relu^2 -> fc2).
         """
         assert len(input_nodes) == (2 if with_residual_add else 1)
-        projections = ("w1", "w3", "w2") if self.check_hf_param(f"{base_name}.w2.weight") else (
-            "gate_proj", "up_proj", "down_proj"
-        )
+        if self.check_hf_param(f"{base_name}.w2.weight"):
+            projections = ("w1", "w3", "w2")
+        elif self.check_hf_param(f"{base_name}.fc1.weight") and self.check_hf_param(f"{base_name}.fc2.weight"):
+            projections = ("fc1", "fc2")
+        else:
+            projections = ("gate_proj", "up_proj", "down_proj")
         expert_idx = getattr(self, "expert_idx", -1)
         ranks = {}
         if self.cfg.lm_cfg.lora_cfg is not None:

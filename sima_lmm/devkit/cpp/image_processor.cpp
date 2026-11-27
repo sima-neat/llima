@@ -189,6 +189,8 @@ std::vector<Eigen::bfloat16> ImageProcessor::_cast_and_patchify(cv::Mat image) {
         return _cast_and_patchify_lfm2_gemma4(std::move(image));
     } else if (_vlm_cfg.model_type.starts_with("vlm-qwen")) {
         return _cast_and_patchify_qwen(std::move(image));
+    } else if (_vlm_cfg.model_type == "vlm-cosmos3_edge") {
+        return _cast_and_patchify_cosmos3_edge(std::move(image));
     } else {
         std::vector<Eigen::bfloat16> cast_tensor(image.total() * image.channels());
         Eigen::Map<ArrayXf> image_tensor_map(
@@ -278,6 +280,41 @@ std::vector<Eigen::bfloat16> ImageProcessor::_cast_and_patchify_qwen(cv::Mat ima
     patched_tensor_map.device(get_eigen_device()) = (
         image_tensor_map.cast<Eigen::bfloat16>()
             .reshape(reshape_dims).shuffle(transpose_axes).eval().broadcast(broadcast_dims)
+    );
+    return patched_tensor;
+}
+
+
+std::vector<Eigen::bfloat16> ImageProcessor::_cast_and_patchify_cosmos3_edge(cv::Mat image) {
+    // Cosmos3-Edge (Transformers Cosmos3EdgeImageProcessor.patchify): patches are emitted block by
+    // block, each spatial_merge_size x spatial_merge_size block contiguous, and every patch is
+    // flattened as (patch_h, patch_w, channel) with a temporal patch size of one.
+    const auto& vm_cfg = _vlm_cfg.vm_cfg.value();
+    const Eigen::Index channel = 3;
+    const Eigen::Index spatial_patch_size = vm_cfg.spatial_patch_size;
+    const Eigen::Index spatial_merge_size = vm_cfg.spatial_merge_size;
+    const Eigen::Index num_grids_h = vm_cfg.num_spatial_patches[0] / spatial_merge_size;
+    const Eigen::Index num_grids_w = vm_cfg.num_spatial_patches[1] / spatial_merge_size;
+
+    std::vector<Eigen::bfloat16> patched_tensor(image.total() * image.channels());
+    Eigen::TensorMap<Tensor3Df> image_tensor_map(
+        reinterpret_cast<float*>(image.data), _target_height, _target_width, channel
+    );
+    Eigen::TensorMap<Tensor9Dbf> patched_tensor_map(
+        patched_tensor.data(), 1, num_grids_h, num_grids_w, spatial_merge_size, spatial_merge_size,
+        spatial_patch_size, spatial_patch_size, channel, 1
+    );
+
+    // (H, W, C) -> (1, 1, grid_h, merge_h, patch_h, grid_w, merge_w, patch_w, C)
+    Eigen::array<Eigen::Index, 9> reshape_dims = {
+        1, 1, num_grids_h, spatial_merge_size, spatial_patch_size, num_grids_w,
+        spatial_merge_size, spatial_patch_size, channel
+    };
+    // -> (1, grid_h, grid_w, merge_h, merge_w, patch_h, patch_w, C, 1)
+    Eigen::array<Eigen::Index, 9> transpose_axes = {0, 2, 5, 3, 6, 4, 7, 8, 1};
+
+    patched_tensor_map.device(get_eigen_device()) = (
+        image_tensor_map.cast<Eigen::bfloat16>().reshape(reshape_dims).shuffle(transpose_axes)
     );
     return patched_tensor;
 }

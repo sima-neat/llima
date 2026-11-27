@@ -17,6 +17,13 @@ _VISION_MODEL_TYPE_ALIASES = {
     "qwen3_vl_vision": "qwen3_vl",
     "qwen3_5_vision": "qwen3_5",
     "smolvlm_vision": "siglip",
+    "cosmos3_edge_vision": "siglip2",
+}
+# Language model types whose graph semantics an existing LlmArchType already expresses.
+# Cosmos3-Edge's text model is Llama attention with a dense fc1 -> relu^2 -> fc2 MLP; the MLP is
+# selected from its tensor names and hidden_act, not from the architecture.
+_TEXT_MODEL_TYPE_ALIASES = {
+    "cosmos3_edge_text": "llama",
 }
 
 
@@ -109,6 +116,7 @@ class VlmArchType(str, ExtensibleEnum):
     LLM_PHI3 = "llm-phi3"
     LLM_QWEN2 = "llm-qwen2"
     LLM_QWEN3 = "llm-qwen3"
+    VLM_COSMOS3_EDGE = "vlm-cosmos3_edge"
     VLM_CUSTOM = "vlm-custom"
     VLM_GEMMA3 = "vlm-gemma3"
     VLM_GEMMA4 = "vlm-gemma4"
@@ -215,11 +223,12 @@ class BaseConfig(object):
     def set_config(self, cfg):
         if isinstance(cfg, dict):
             for key, value in cfg.items():
+                attr = getattr(type(self), key, None)
+                if isinstance(attr, property) and attr.fset is None:
+                    # Skip read-only properties (lfm2 has num_patches in config.json but it is something else).
+                    # Check before hasattr(), which would evaluate the property on partially set fields.
+                    continue
                 if hasattr(self, key) and not isinstance(value, dict):
-                    attr = getattr(type(self), key, None)
-                    if isinstance(attr, property) and attr.fset is None:
-                        # Skip read-only properties (lfm2 has num_patches in config.json but it is something else)
-                        continue
                     setattr(self, key, value)
 
 
@@ -868,6 +877,12 @@ class LanguageModelConfig(BaseConfig):
         rope_scaling_cfg = getattr(self.rope_cfg, "rope_scaling", None)
         if rope_scaling_cfg and getattr(rope_scaling_cfg, "mrope_section", None):
             rope_scaling_cfg.rope_type = "mrope"
+            if self.model_type == "cosmos3_edge_text":
+                # Transformers' Cosmos3-Edge always interleaves T/H/W frequencies (as Qwen3-VL).
+                rope_scaling_cfg.mrope_interleaved = True
+        if self.model_type == "cosmos3_edge_text":
+            # Dense fc1 -> relu^2 -> fc2 MLP instead of gate/up/down.
+            self.mlp_cfg.num_layers = 2
 
         if any(t == "linear_attention" for t in layer_types):
             self.linear_attn_cfg = LinearAttentionConfig(
@@ -1217,12 +1232,16 @@ class VlmConfig(BaseConfig):
 
         if is_vlm:
             vlm_cfg.model_type = VlmArchType(f"vlm-{model_type}")
-            if image_resolution is None and vlm_cfg.vm_cfg.arch in (
+            if image_resolution is None and (
+                vlm_cfg.vm_cfg.arch in (
                     VisionArchType.QWEN2_VISION_ENCODER,
                     VisionArchType.QWEN3_VISION_ENCODER,
                     VisionArchType.GEMMA4_VISION_ENCODER,
                     VisionArchType.QWEN3_5_VISION_ENCODER,
-                ):
+                )
+                # Cosmos3-Edge has no reference image size; its processor resizes per pixel budget.
+                or vlm_cfg.model_type == VlmArchType.VLM_COSMOS3_EDGE
+            ):
                 raise RuntimeError(
                     f"{vlm_cfg.vm_cfg.arch} models require --input_height and --input_width arguments"
                 )
@@ -1250,6 +1269,9 @@ class VlmConfig(BaseConfig):
                     vlm_cfg.vm_cfg.image_size = image_resolution
                 else:
                     sima_log_warning("Ignoring --input_height and --input_width as the model is not Siglip2, Qwen-VL, or Gemma4 based.")
+            if vlm_cfg.model_type == VlmArchType.VLM_COSMOS3_EDGE:
+                # The projector merges spatial_merge_size x spatial_merge_size patches per token.
+                vlm_cfg.mm_cfg.downsample_factor = vlm_cfg.vm_cfg.spatial_merge_size
             if vlm_cfg.vm_cfg.arch == VisionArchType.SIGLIP2:
                 if isinstance(vlm_cfg.vm_cfg.image_size, list):
                     h, w = vlm_cfg.vm_cfg.image_size
@@ -1285,7 +1307,9 @@ class VlmConfig(BaseConfig):
                 vlm_cfg.mm_cfg.mm_tokens_per_image = (
                     vlm_cfg.vm_cfg.num_patches // vlm_cfg.mm_cfg.downsample_factor
                 ) ** 2
-            if vlm_cfg.model_type in (VlmArchType.VLM_LFM2_VL, VlmArchType.VLM_GEMMA4):
+            if vlm_cfg.model_type in (
+                VlmArchType.VLM_LFM2_VL, VlmArchType.VLM_GEMMA4, VlmArchType.VLM_COSMOS3_EDGE
+            ):
                 if not vlm_cfg.vm_cfg.temporal_patch_size:
                     vlm_cfg.vm_cfg.temporal_patch_size = 1
         else:
@@ -1595,10 +1619,13 @@ def get_model_arch_gen(
         Tuple of vision architecture, LLM architecture and version.
     """
     lm_arch = None
+    text_type = _TEXT_MODEL_TYPE_ALIASES.get(text_type, text_type)
     t_reg = re.fullmatch(
         r"(?P<arch>[a-zA-Z]+(?:_[a-zA-Z]+)*?)(?P<gen>\d+(?:_\d+)*)?(?:_vl|_vision)?(?:_text)?",
         text_type,
     )
+    if t_reg is None:
+        raise NotImplementedError(f"Unsupported LLM architecture: {text_type}")
     for arch in LlmArchType.values():
         if arch == t_reg.group("arch"):
             lm_arch = LlmArchType(arch)

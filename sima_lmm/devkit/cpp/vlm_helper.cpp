@@ -170,7 +170,10 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
             }
             replace += "<|image_end|>";
             num_images = find_and_replace_all(formatted_prompt, search, replace);
-        } else if (_vlm_cfg.model_type.starts_with("vlm-qwen")) {
+        } else if (
+            _vlm_cfg.model_type.starts_with("vlm-qwen")
+            || _vlm_cfg.model_type == "vlm-cosmos3_edge"
+        ) {
             std::string search = "<|image_pad|>";
             std::string replace = "";
             for (uint32_t i = 0; i < _vlm_cfg.mm_cfg.value().mm_tokens_per_image; ++i) {

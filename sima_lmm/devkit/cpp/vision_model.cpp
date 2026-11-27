@@ -97,6 +97,7 @@ void VisionModel::_define_buffers() {
         _cfg.model_type.starts_with("vlm-lfm2")
         || _cfg.model_type.starts_with("vlm-qwen")
         || _cfg.model_type.starts_with("vlm-gemma4")
+        || _cfg.model_type == "vlm-cosmos3_edge"
     ) {
         // In Huggingface, the patchify step is implemented in the image preprocessor instead of the
         // model.

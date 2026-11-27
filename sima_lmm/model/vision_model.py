@@ -19,6 +19,23 @@ from sima_lmm.model.model_graph import (
 from sima_lmm.config.vlm_config import VisionArchType, VlmArchType
 
 
+# Models whose processor emits flattened (patch_h, patch_w, channel) patches instead of images.
+_PATCHIFIED_INPUT_MODEL_TYPES = (VlmArchType.VLM_LFM2_VL, VlmArchType.VLM_COSMOS3_EDGE)
+
+
+def _block_major_tokens(tokens: np.ndarray, height: int, width: int, merge: int) -> np.ndarray:
+    """Reorder raster (height x width) tokens so each merge x merge block is contiguous.
+
+    Cosmos3-Edge's processor emits patches block by block (Qwen-VL style), and its learned position
+    grid is resized in raster order and then permuted the same way.
+    """
+    if height % merge or width % merge:
+        raise ValueError(f"Patch grid {height}x{width} is not divisible by merge size {merge}")
+    channels = tokens.shape[-1]
+    blocks = tokens.reshape(height // merge, merge, width // merge, merge, channels)
+    return blocks.transpose(0, 2, 1, 3, 4).reshape(height * width, channels)
+
+
 def _resize_siglip2_position_embeddings(
     position_embeddings: np.ndarray,
     target_height: int,
@@ -191,7 +208,7 @@ class StandardVisionLayerModel(BaseModel):
         quantizable: bool
     ):
         if self.include_embeddings:
-            if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
+            if self.cfg.model_type in _PATCHIFIED_INPUT_MODEL_TYPES:
                 patch_dim = 3 * (self.cfg.vm_cfg.patch_size ** 2)
                 input_shape = (1, 1, self.cfg.vm_cfg.seq_len, patch_dim)
             else:
@@ -221,6 +238,8 @@ class StandardVisionLayerModel(BaseModel):
                 )
             if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
                 projector_base_name = "model.multi_modal_projector"
+            elif self.cfg.model_type == VlmArchType.VLM_COSMOS3_EDGE:
+                projector_base_name = "model.projector"
             elif self.cfg.model_type == VlmArchType.VLM_SMOLVLM:
                 projector_base_name = "model.connector.modality_projection"
             else:
@@ -273,8 +292,8 @@ class StandardVisionLayerModel(BaseModel):
     def _build_patch_embeddings(self, graph: ModelGraph, base_name: str, input_node: Node) -> Node:
         node_name = f"{base_name}.patch_embedding"
 
-        if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
-            # LFM2: input is already pre-patchified (1, 1, seq_len, patch_dim) — FC projection only.
+        if self.cfg.model_type in _PATCHIFIED_INPUT_MODEL_TYPES:
+            # LFM2 / Cosmos3-Edge: input is already pre-patchified (1, 1, seq_len, patch_dim) — FC projection only.
             embeddings = graph.linear(node_name, input_node)
         else:
             if isinstance(self.cfg.vm_cfg.image_size, list):
@@ -307,7 +326,7 @@ class StandardVisionLayerModel(BaseModel):
 
         # Position embedding — LFM2 may need bilinear resize if resolution differs from pretraining.
         position_embedding_weight = self.get_hf_param(f"{base_name}.position_embedding.weight")
-        if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
+        if self.cfg.model_type in _PATCHIFIED_INPUT_MODEL_TYPES:
             if isinstance(self.cfg.vm_cfg.num_patches, list):
                 target_h, target_w = self.cfg.vm_cfg.num_patches
             else:
@@ -317,6 +336,10 @@ class StandardVisionLayerModel(BaseModel):
                 target_h,
                 target_w,
             )
+            if self.cfg.model_type == VlmArchType.VLM_COSMOS3_EDGE:
+                position_embedding_weight = _block_major_tokens(
+                    position_embedding_weight, target_h, target_w, self.cfg.vm_cfg.spatial_merge_size
+                )
 
         # Reshape "wc->nhwc"; graph.constant selects the activation dtype.
         pos_weight = position_embedding_weight.reshape(
@@ -401,6 +424,21 @@ class StandardVisionLayerModel(BaseModel):
                 fc1 = graph.linear(f"{base_name}.linear_1", projector_input)
                 act = graph.activation(fc1, self.cfg.mm_cfg.hidden_act)
                 last = graph.linear(f"{base_name}.linear_2", act)
+            case VlmArchType.VLM_COSMOS3_EDGE:
+                # Patches arrive block-major (the processor's 2x2 merge groups are consecutive), so
+                # LayerNorm per patch, then fc1 as a stride-4 convolution over each group.
+                epsilon = float(np.float32(self.cfg.vm_cfg.layer_norm_eps))
+                norm = graph.layer_norm(f"{base_name}.norm", input_node, axis=-1, epsilon=epsilon)
+                factor = self.cfg.vm_cfg.spatial_merge_size ** 2
+                fc1 = graph.conv(
+                    f"{base_name}.linear_fc1",
+                    norm,
+                    stride=(1, factor),
+                    weight_process_func=self._merge_group_kernel,
+                    src_bias_name=f"{base_name}.linear_fc1.bias",
+                )
+                act = graph.activation(fc1, self.cfg.mm_cfg.hidden_act)
+                last = graph.linear(f"{base_name}.linear_fc2", act)
             case VlmArchType.VLM_LLAVA:
                 fc1 = graph.linear(f"{base_name}.linear_1", input_node)
                 act = graph.activation(fc1, self.cfg.mm_cfg.hidden_act)
@@ -435,6 +473,19 @@ class StandardVisionLayerModel(BaseModel):
                     f"Multi-modal projection for {self.cfg.model_type} is not supported."
                 )
         return last
+
+    def _merge_group_kernel(self, weight: np.ndarray) -> np.ndarray:
+        """Turn a (C_out, group * C_in) merger Linear into a (C_out, C_in, 1, group) kernel."""
+        out_channels = weight.shape[0]
+        in_channels = self.cfg.vm_cfg.hidden_size
+        factor = self.cfg.vm_cfg.spatial_merge_size ** 2
+        if weight.shape[1] != factor * in_channels:
+            raise ValueError(
+                f"Merger weight {weight.shape} does not merge {factor} x {in_channels} channels"
+            )
+        return weight.reshape(out_channels, factor, in_channels).transpose(0, 2, 1).reshape(
+            out_channels, in_channels, 1, factor
+        )
 
     def get_mla_input_tessellate_params(self) -> dict[int, TensorTessellateParameters]:
         """

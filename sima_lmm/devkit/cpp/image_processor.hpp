@@ -46,6 +46,7 @@ class ImageProcessor {
         std::vector<Eigen::bfloat16> _cast_and_patchify(cv::Mat image);
         std::vector<Eigen::bfloat16> _cast_and_patchify_lfm2_gemma4(cv::Mat image);
         std::vector<Eigen::bfloat16> _cast_and_patchify_qwen(cv::Mat image);
+        std::vector<Eigen::bfloat16> _cast_and_patchify_cosmos3_edge(cv::Mat image);
 
         const VlmConfig& _vlm_cfg;
         size_t _target_height;
