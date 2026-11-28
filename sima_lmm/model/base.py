@@ -235,6 +235,10 @@ class BaseModel(ABC):
         return f"{self.model_name}_language"
 
     @property
+    def action_model_name(self) -> str:
+        return f"{self.model_name}_action"
+
+    @property
     def sima_model_sdk_path(self) -> Path:
         """Path to the generated quantized Model SDK files."""
         return self.sima_path / "sdk"
@@ -433,6 +437,8 @@ class BaseModel(ABC):
         if write_cfg:
             cfg_dict = asdict(self.cfg)
             cfg_dict["language_model_name"] = self.language_model_name
+            if self.cfg.action_cfg is not None:
+                cfg_dict["action_model_name"] = self.action_model_name
             if self.cfg.vm_cfg is not None:
                 cfg_dict["vision_model_name"] = self.cfg.get_vision_model_names(
                     self.vision_model_name

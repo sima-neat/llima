@@ -419,6 +419,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model(
 ) {
     // Update the state.
     _is_running = true;
+    _last_stop_token_id.reset();
 
     auto original_max_num_tokens = set_max_num_tokens(override_max_num_tokens);
     auto original_stop_token_ids = set_stop_token_ids(override_stop_token_ids);
@@ -445,6 +446,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model(
             output_token_ids = std::vector<uint32_t>();
         } else if (_stop_token_ids.contains(token_id)) {
             _notify_stop();
+            _last_stop_token_id = token_id;
             output_token_ids = std::vector<uint32_t>{token_id};
         } else {
             // Decode.
@@ -664,6 +666,7 @@ void LanguageModel::run_model_decode(
             _notify_new_token(next_token_id, duration);
             if (_stop_token_ids.contains(token_id)) {
                 _notify_stop();
+                _last_stop_token_id = token_id;
                 return;
             }
         }
@@ -1663,6 +1666,9 @@ void LanguageModel::_initialize() {
     // Define and load the models in parallel.
     _define_models();
     MLAModelWithBuffer::load_all_models(_elf_dir / _cfg.language_model_name, _files.get());
+    if (has_action_expert()) {
+        MLAModelWithBuffer::load_all_models(_elf_dir / _cfg.action_model_name, _files.get());
+    }
 
     // Resolve the MoE host round-trip handles once (buffers allocated above).
     if (_cfg.lm_cfg.is_moe()) {
@@ -2079,6 +2085,9 @@ void LanguageModel::_move_state_tail_for_decode(uint16_t valid_tokens) {
 void LanguageModel::_finalize() {
     _logger->info("Language model finalize starting ...");
     MLAModelWithBuffer::free_all_models(_elf_dir / _cfg.language_model_name);
+    if (has_action_expert()) {
+        MLAModelWithBuffer::free_all_models(_elf_dir / _cfg.action_model_name);
+    }
     BaseModel::_finalize();
     _embedding_offload.reset();
     _logger->info("Language model finalize completed");
@@ -2586,6 +2595,10 @@ void LanguageModel::_define_buffers() {
                 }
             }
         }
+    }
+
+    if (has_action_expert()) {
+        _define_action_buffers();
     }
 
     _global_freq_real = &get_buffer("global_freq_real");

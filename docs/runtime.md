@@ -92,6 +92,17 @@ Once `llima run` starts in CLI mode, use these commands at the prompt:
 | `help` | Print available commands. |
 
 
+## Action Experts
+
+Models compiled with an action expert (see Model Compilation) expose it in the
+C++ runtime. After `VisionLanguageModel::run_model` generates a chain of thought
+that stops at the expert's anchor token, `run_action_expert(noise)` caches the
+anchor and integrates the action flow. `noise` is the row-major
+(`num_waypoints`, `action_dim`) state at t=0; the call returns the actions at
+t=1 in the same layout. It throws if the last generation did not stop at the
+anchor. Decoding actions into a trajectory is left to the application;
+`vlm_config.json` carries the constants under `action_cfg.action_space`.
+
 ## Build an Application with Neat
 
 After validating your model with `llima run`, see

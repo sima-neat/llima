@@ -136,6 +136,13 @@ class LanguageModel : public BaseModel<VlmConfig> {
             return _cached_first_generated_token;
         }
 
+        // Action expert (Alpamayo2-Edge). After a generation that stopped at the expert's anchor
+        // token, caches the anchor and integrates the action flow from noise, a row-major
+        // (num_waypoints, action_dim) tensor. The action tokens attend to the cached prefix.
+        // Returns the actions in the same layout.
+        bool has_action_expert() const { return _cfg.action_cfg.has_value(); }
+        std::vector<float> run_action_expert(std::span<const float> noise);
+
         // Captured hidden states from layers 2, N/2, N-3 during prefill (spec decoding).
         // Populated by run_model_once when queue is disabled and spec mode is active.
         const std::vector<std::vector<Eigen::bfloat16>>& get_eagle3_intermediate_hidden_states() const {
@@ -601,6 +608,19 @@ class LanguageModel : public BaseModel<VlmConfig> {
         LanguageModelMap _dflash_context_model_map;
         LanguageModelMap _dflash_state_resolver_model_map;
         uint16_t _dflash_resolved_prefix = 0;
+
+        // Action expert models: input projection, per-layer pre and post, and attention per
+        // compiled context length.
+        void _define_action_buffers();
+        void _define_action_models();
+        void _upload_action_mask(uint16_t prefix_length, uint16_t context);
+        void _queue_action_step(uint16_t prefix_length, MLAModelWithBuffer& cache_model);
+        std::optional<MLAModelWithBuffer> _action_in_model;
+        std::map<uint8_t, MLAModelWithBuffer> _action_pre_model_map;
+        std::map<uint8_t, MLAModelWithBuffer> _action_post_model_map;
+        std::map<uint16_t, MLAModelWithBuffer> _action_cache_model_map;
+        // Stop token of the last generation, if it stopped at one.
+        std::optional<uint32_t> _last_stop_token_id;
 
         std::vector<AttentionBindingBuffers> _attention_binding_buffers;
         MLABuffer* _global_freq_real = nullptr;

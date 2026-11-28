@@ -19,6 +19,11 @@ from sima_lmm.config.vlm_config import (
     VlmConfig,
 )
 from sima_lmm.host.configuration_helper import _encode_layer_id
+from sima_lmm.model.action_expert_model import (
+    ActionCacheModel,
+    ActionInProjModel,
+    action_fourier_features,
+)
 from sima_lmm.model.language_part_base import LanguagePartBaseModel
 from sima_lmm.model.model_graph import ModelGraph
 from sima_lmm.model.vision_model import StandardVisionLayerModel, VisionModel, _block_major_tokens
@@ -68,9 +73,30 @@ COSMOS3_EDGE_CONFIG = {
 }
 
 
-def _config(image_resolution=(320, 576), extra=None) -> VlmConfig:
+# "action_expert" entry of an Alpamayo2-Edge conversion (scripts outside LLiMa write it).
+ACTION_EXPERT_CONFIG = {
+    "hidden_size": 512,
+    "intermediate_size": 3840,
+    "num_hidden_layers": 28,
+    "mlp_act": "relu2",
+    "num_waypoints": 64,
+    "action_dim": 2,
+    "fourier_freqs": [1.0, 1.671875, 2.78125, 4.65625, 7.75, 12.9375, 21.5, 36.0, 60.0, 100.0],
+    "num_in_proj_layers": 2,
+    "in_proj_hidden_size": 512,
+    "num_inference_steps": 10,
+    "anchor_token_id": 135084,
+    "action_space": {"type": "unicycle_accel_curvature_course", "dt": 0.1},
+    "param_base_name": "expert",
+}
+
+
+def _config(image_resolution=(320, 576), extra=None, action_expert=None) -> VlmConfig:
+    model_cfg = copy.deepcopy(COSMOS3_EDGE_CONFIG)
+    if action_expert is not None:
+        model_cfg["action_expert"] = copy.deepcopy(action_expert)
     return VlmConfig.from_hf_config(
-        ModelFormat.FORMAT_HF, Path("Cosmos3-Edge"), copy.deepcopy(COSMOS3_EDGE_CONFIG),
+        ModelFormat.FORMAT_HF, Path("Cosmos3-Edge"), model_cfg,
         image_resolution=list(image_resolution) if image_resolution else None,
         extra_image_resolutions=extra,
     )
@@ -252,3 +278,103 @@ def test_extra_input_resolution_argument_parsing():
     for text in ("224", "0x416", "axb"):
         with pytest.raises(argparse.ArgumentTypeError):
             _parse_resolution(text)
+
+
+def test_action_expert_configuration():
+    assert _config().action_cfg is None
+    cfg = _config(action_expert=ACTION_EXPERT_CONFIG)
+    cfg.config_pipeline(None, None, 4096, 128, 1)
+    action_cfg = cfg.action_cfg
+    assert action_cfg.num_input_features == 60
+    assert action_cfg.get_cache_context_length(3289, 4096) == 3584
+    assert action_cfg.get_cache_context_length(192, 4096) == 256
+    with pytest.raises(ValueError, match="exceed"):
+        action_cfg.get_cache_context_length(4033, 4096)
+
+    action_ids = [l for l in cfg.get_layer_ids() if l.part.startswith("action")]
+    assert action_ids.count(LayerID("action_in", 0)) == 1
+    assert sum(l.part == "action_pre" for l in action_ids) == 28
+    assert sum(l.part == "action_post" for l in action_ids) == 28
+    assert [l.part_idx for l in action_ids if l.part == "action_cache"] == list(range(256, 4097, 256))
+    assert _encode_layer_id(LayerID("action_cache", 512))["part"] == "ACTION_CACHE"
+
+    expert = cfg.for_action_expert()
+    assert (expert.lm_cfg.hidden_size, expert.lm_cfg.mlp_cfg.intermediate_size) == (512, 3840)
+    assert not expert.pipeline_cfg.quantize_embeddings
+    assert cfg.lm_cfg.hidden_size == 2048  # the language model's configuration is unchanged
+
+    reloaded = VlmConfig.load(json.loads(json.dumps(asdict(cfg))))
+    assert reloaded.action_cfg == action_cfg
+
+
+def test_action_expert_needs_the_language_model_depth():
+    with pytest.raises(ValueError, match="28"):
+        _config(action_expert=dict(ACTION_EXPERT_CONFIG, num_hidden_layers=24))
+
+
+def test_action_fourier_features_match_reference():
+    freqs = [1.0, 2.5, 7.0]
+    actions = np.array([[0.3, -1.2], [2.1, 0.05]], np.float32)
+    out = action_fourier_features(actions, 0.4, freqs)
+    assert out.shape == (2, 3 * 2 * len(freqs))
+    for row in range(2):
+        for idx, value in enumerate([*actions[row], 0.4]):
+            arg = 2 * np.pi * value * np.array(freqs)
+            expected = np.concatenate([np.sin(arg), np.cos(arg)]) * math.sqrt(2)
+            np.testing.assert_allclose(out[row, idx * 6:(idx + 1) * 6], expected, atol=1e-5)
+
+
+def test_action_in_proj_matches_reference():
+    rng = np.random.default_rng(11)
+    features, hidden, out_dim, tokens = 18, 16, 12, 5
+    base = "expert.action_in_proj"
+    params = {
+        f"{base}.encoder.trunk.0.weight": rng.normal(0, 0.3, (hidden, features)),
+        f"{base}.encoder.trunk.0.bias": rng.normal(0, 0.1, hidden),
+        f"{base}.encoder.trunk.2.weight": rng.normal(1, 0.1, hidden),
+        f"{base}.encoder.trunk.3.weight": rng.normal(0, 0.3, (hidden, hidden)),
+        f"{base}.encoder.trunk.3.bias": rng.normal(0, 0.1, hidden),
+        f"{base}.encoder.trunk.5.weight": rng.normal(1, 0.1, hidden),
+        f"{base}.encoder.trunk.6.weight": rng.normal(0, 0.3, (out_dim, hidden)),
+        f"{base}.encoder.trunk.6.bias": rng.normal(0, 0.1, out_dim),
+        f"{base}.norm.weight": rng.normal(1, 0.1, out_dim),
+        f"{base}.norm.bias": rng.normal(0, 0.1, out_dim),
+    }
+    params = {k: v.astype(np.float32) for k, v in params.items()}
+    cfg = SimpleNamespace(action_cfg=SimpleNamespace(
+        param_base_name="expert", num_waypoints=tokens, num_input_features=features, num_in_proj_layers=2,
+    ))
+    model = ActionInProjModel(cfg, "action_in")
+    model.get_hf_param, model.check_hf_param = params.__getitem__, params.__contains__
+    graph = ModelGraph(model, {"x": (1, 1, tokens, features)}, True)
+    output = model._build_in_proj(graph, graph.inputs["x"])
+    x = rng.normal(0, 1, (1, 1, tokens, features)).astype(np.float32)
+    got = _run(graph, output, x)
+
+    def linear(h, i):
+        return h @ params[f"{base}.encoder.trunk.{i}.weight"].T + params[f"{base}.encoder.trunk.{i}.bias"]
+
+    def rms_norm(h, i):
+        return h / np.sqrt((h ** 2).mean(-1, keepdims=True) + 1e-5) * params[f"{base}.encoder.trunk.{i}.weight"]
+
+    def silu(h):
+        return h / (1 + np.exp(-h))
+    h = linear(rms_norm(silu(linear(rms_norm(silu(linear(x, 0)), 2), 3)), 5), 6)
+    h = (h - h.mean(-1, keepdims=True)) / np.sqrt(h.var(-1, keepdims=True) + 1e-5)
+    expected = h * params[f"{base}.norm.weight"] + params[f"{base}.norm.bias"]
+    np.testing.assert_allclose(got, expected, rtol=1e-4, atol=1e-4)
+
+
+def test_action_cache_model_takes_a_runtime_mask():
+    cfg = _config(action_expert=ACTION_EXPERT_CONFIG)
+    cfg.config_pipeline(None, None, 4096, 128, 1)
+    cfg.pipeline_cfg.set_quantize_kv_cache(True)
+    model = ActionCacheModel(
+        cfg.for_action_expert(), "action_cache", num_tokens=64, token_idx=3584 - 64, logit_softcapping=None
+    )
+    assert model.context_length == 3584
+    assert model._uses_group_future_token_mask
+    # Inputs: query, keys, key scales, mask, values, value scales.
+    params = model.get_mla_input_tessellate_params()
+    assert sorted(params) == [1, 2, 3, 4, 5]
+    assert params[1].dram_shape == (1, 8, 4096, 128)

@@ -392,6 +392,60 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 )
 
 
+// Trajectory decoding constants of an action expert. The runtime returns actions; decoding them
+// into a trajectory is left to the application.
+struct ActionSpaceConfig {
+    std::string type;
+    double accel_mean = 0.0;
+    double accel_std = 1.0;
+    double curvature_mean = 0.0;
+    double curvature_std = 1.0;
+    double dt = 0.1;
+    double slip_gradient = 0.0;
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+    ActionSpaceConfig, type, accel_mean, accel_std, curvature_mean, curvature_std, dt, slip_gradient
+)
+
+
+// Flow-matching action expert that attends to the language model's KV cache (Alpamayo2-Edge).
+struct ActionExpertConfig {
+    uint32_t hidden_size;
+    uint8_t num_hidden_layers;
+    uint16_t num_waypoints;
+    uint16_t action_dim;
+    std::vector<float> fourier_freqs;
+    uint16_t num_inference_steps;
+    uint32_t anchor_token_id;
+    uint16_t cache_bucket_size;
+    ActionSpaceConfig action_space;
+
+    // Width of the input projection's input: Fourier features of the actions, then of the timestep.
+    uint32_t num_input_features() const {
+        return (action_dim + 1u) * 2u * static_cast<uint32_t>(fourier_freqs.size());
+    }
+
+    // Context of the action cache model: the prefix and the action tokens, rounded up to a bucket.
+    uint16_t cache_context_length(uint16_t prefix_length, uint16_t max_num_tokens) const {
+        const uint32_t context = (
+            (prefix_length + num_waypoints + cache_bucket_size - 1u) / cache_bucket_size
+        ) * cache_bucket_size;
+        if (context > max_num_tokens) {
+            throw std::runtime_error(
+                "A " + std::to_string(prefix_length) + "-token prefix and "
+                + std::to_string(num_waypoints) + " action tokens exceed the "
+                + std::to_string(max_num_tokens) + "-token context"
+            );
+        }
+        return static_cast<uint16_t>(context);
+    }
+};
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+    ActionExpertConfig, hidden_size, num_hidden_layers, num_waypoints, action_dim, fourier_freqs,
+    num_inference_steps, anchor_token_id, cache_bucket_size, action_space
+)
+
+
 struct VisionModelNames : std::vector<std::string> {
     using std::vector<std::string>::vector;
 };
@@ -431,6 +485,8 @@ struct VlmConfig {
     std::vector<VisionModelNames> extra_vision_model_names = {};
     std::string language_model_name;
     std::string gguf_file_name = "";
+    std::optional<ActionExpertConfig> action_cfg;
+    std::string action_model_name;
 
     bool is_multimodal() const { return vm_cfg.has_value(); }
     bool has_multiple_resolutions() const {
@@ -479,7 +535,7 @@ struct VlmConfig {
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     VlmConfig, model_name, model_type, vm_cfg, mm_cfg, lm_cfg, pipeline_cfg, vision_model_name,
-    extra_vision_model_names, language_model_name, gguf_file_name
+    extra_vision_model_names, language_model_name, gguf_file_name, action_cfg, action_model_name
 )
 
 }

@@ -39,6 +39,10 @@ _ENCODE_LAYER_PART: dict[str, tuple[bool, str]] = {
     "single_expert": (False, "EXPERT"),
     "group_weightedsum": (True, "WEIGHTEDSUM"),
     "single_weightedsum": (False, "WEIGHTEDSUM"),
+    "action_in": (True, "ACTION_IN"),
+    "action_pre": (True, "ACTION_PRE"),
+    "action_cache": (True, "ACTION_CACHE"),
+    "action_post": (True, "ACTION_POST"),
 }
 
 

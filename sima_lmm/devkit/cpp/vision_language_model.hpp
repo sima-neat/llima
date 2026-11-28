@@ -67,6 +67,12 @@ class VisionLanguageModel : public BaseModel<VlmConfig> {
         );
         void stop_model();
 
+        // Action expert (Alpamayo2-Edge): after run_model generated a chain of thought that stopped
+        // at the expert's anchor token, integrates the action flow from noise. See
+        // LanguageModel::run_action_expert.
+        bool has_action_expert() const { return _cfg.action_cfg.has_value(); }
+        std::vector<float> run_action_expert(std::span<const float> noise);
+
         // Configure a non-owning draft VLM for speculative decoding. When set,
         // run_model dispatches through the spec path automatically.
         void set_draft_vlm(VisionLanguageModel* draft_vlm) { _draft_vlm_ptr = draft_vlm; }

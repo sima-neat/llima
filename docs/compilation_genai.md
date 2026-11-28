@@ -147,6 +147,25 @@ llima-compile <target-model-path> --draft_model_path <dflash-draft-path> \
     --speculative_block_size 16
 ```
 
+## Action Experts
+
+A Cosmos3-Edge checkpoint can carry a flow-matching action expert, the
+trajectory head of NVIDIA Alpamayo2-Edge. Describe it in an `"action_expert"`
+entry of `config.json` (the fields of `ActionExpertConfig` in
+`sima_lmm/config/vlm_config.py`), with its tensors under `expert.`, and
+`llima-compile` adds its units:
+
+| Unit | Count | Function |
+|----|----|----|
+| `<model>_action_n<W>_in` | 1 | Input projection of the noisy actions' and timestep's Fourier features |
+| `<model>_action_n<W>_pre_layer<i>` | one per layer | Layer up to the attention. Writes the action tokens' K and V into the language model's cache, after the prefix |
+| `<model>_action_n<W>_cache_ctx<C>` | one per context length | Non-causal attention of the action tokens to the prefix and to each other, with a runtime mask |
+| `<model>_action_n<W>_post_layer<i>` | one per layer | Layer after the attention. The last one ends with the final norm and the velocity projection |
+
+`W` is the number of waypoints. The expert must have the language model's
+layer count and attention geometry. The context lengths are multiples of
+`cache_bucket_size` (256) up to `--max_num_tokens`.
+
 ## System Prompts
 
 Use `--system_prompt` or `--system_prompt_file` to store a system prompt in the
@@ -190,11 +209,13 @@ receives:
 - `layer`: Dictionary with:
   - `"part"`: Logical component such as `"PRE"`, `"CACHE"`, `"POST"`,
     `"VISION"`, `"DRAFT_FC"`, or `"PER_LAYER"`. Mixture-of-Experts models add
-    `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`.
+    `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`. Models with an action expert
+    add `"ACTION_IN"`, `"ACTION_PRE"`, `"ACTION_CACHE"`, and `"ACTION_POST"`.
   - `"is_group"`: `True` for a multi-token/group variant and `False` otherwise
   - `"index"`: Index of that compiler unit. For `"PRE"` and `"POST"` this
     normally corresponds to a transformer layer. For `"CACHE"` it identifies
-    a cache or token-position variant rather than a transformer layer.
+    a cache or token-position variant rather than a transformer layer. For
+    `"ACTION_CACHE"` it is the context length of the variant.
   - `"expert_idx"`: Index of the expert within the layer, for `"EXPERT"`
     records. `-1` for every other part, including all dense models.
   - `"resolution_idx"`: Input resolution of a `"VISION"` record: `0` for

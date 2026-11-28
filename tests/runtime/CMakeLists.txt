@@ -47,6 +47,12 @@ add_executable(
 )
 target_link_libraries(sima_lmm_multi_resolution_test PRIVATE sima_lmm_runtime)
 target_compile_options(sima_lmm_multi_resolution_test PRIVATE -UNDEBUG)
+add_executable(
+    sima_lmm_action_expert_test
+    action_expert_test.cpp
+)
+target_link_libraries(sima_lmm_action_expert_test PRIVATE sima_lmm_runtime)
+target_compile_options(sima_lmm_action_expert_test PRIVATE -UNDEBUG)
 target_link_libraries(sima_lmm_gemma4_mtp_cache_test PRIVATE sima_lmm_runtime)
 target_link_libraries(
     sima_lmm_mla_rt_lifecycle_test
@@ -97,6 +103,7 @@ set_target_properties(
     sima_lmm_gemma4_mtp_helpers_test
     sima_lmm_gemma4_mtp_cache_test
     sima_lmm_multi_resolution_test
+    sima_lmm_action_expert_test
     PROPERTIES
         INSTALL_RPATH
             "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}"
@@ -137,6 +144,11 @@ add_test(
     NAME runtime.multi_resolution
     COMMAND
         "$<TARGET_FILE:sima_lmm_multi_resolution_test>"
+)
+add_test(
+    NAME runtime.action_expert
+    COMMAND
+        "$<TARGET_FILE:sima_lmm_action_expert_test>"
 )
 set_tests_properties(
     runtime.mla_rt_lifecycle
@@ -190,6 +202,12 @@ set_tests_properties(
         LABELS "devkit;runtime;unit;vlm"
         TIMEOUT 30
 )
+set_tests_properties(
+    runtime.action_expert
+    PROPERTIES
+        LABELS "devkit;runtime;unit;vlm"
+        TIMEOUT 30
+)
 
 install(
     TARGETS
@@ -204,6 +222,7 @@ install(
         sima_lmm_gemma4_mtp_helpers_test
         sima_lmm_gemma4_mtp_cache_test
         sima_lmm_multi_resolution_test
+        sima_lmm_action_expert_test
     RUNTIME DESTINATION lib/sima-lmm/tests
     COMPONENT extras
 )

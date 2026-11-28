@@ -10,6 +10,7 @@ from sima_lmm.config.vlm_config import (
 )
 from sima_lmm.gguf.gguf_conversion import GgufModel
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
+from sima_lmm.model.action_expert_model import ActionExpertModel
 from sima_lmm.model.base import BaseModel, EvalMode, FileGenMode, GenConfiguration
 from sima_lmm.model.language_model import LanguageModel
 from sima_lmm.model.vision_model import VisionModel
@@ -282,7 +283,19 @@ class VisionLanguageModel(BaseModel):
             gen_mode, gen_config=gen_config, log_level=log_level,
             num_processes=num_processes, resume=resume
         )
+        if self.cfg.action_cfg is not None:
+            self.action_expert.gen_files(
+                gen_mode, gen_config=gen_config, log_level=log_level,
+                num_processes=num_processes, resume=resume
+            )
         sima_log_info("%s files generation completed.", gen_mode)
+
+    @property
+    def action_expert(self) -> ActionExpertModel:
+        """The action expert, for models whose configuration has one."""
+        return ActionExpertModel(
+            self.cfg, self.action_model_name, sima_path=self.sima_path, hf_model=self.hf_model
+        )
 
     def evaluate(self, eval_mode: EvalMode, chat: Chat) -> str | np.ndarray:
         """Evaluates the model with the input query and the image in the specified mode.

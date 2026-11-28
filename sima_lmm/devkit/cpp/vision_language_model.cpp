@@ -73,6 +73,12 @@ std::optional<std::string> VisionLanguageModel::run_model(
 }
 
 
+std::vector<float> VisionLanguageModel::run_action_expert(std::span<const float> noise) {
+    std::lock_guard<std::mutex> lock(_run_mutex);
+    return _language_model_ptr->run_action_expert(noise);
+}
+
+
 std::optional<std::vector<uint32_t>> VisionLanguageModel::_run_chat_model(
     const Chat& chat, std::optional<uint16_t> max_new_tokens,
     std::optional<uint16_t> strict_max_context, PreprocessedChat* prepared,

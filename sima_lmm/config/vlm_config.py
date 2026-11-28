@@ -1127,6 +1127,73 @@ class PipelineConfig(BaseConfig):
 
 
 @dataclass
+class ActionExpertConfig(BaseConfig):
+    """Configuration of a flow-matching action expert (Alpamayo2-Edge).
+
+    The expert is a narrower copy of the language model's transformer: it has the same number of
+    layers, attention geometry, RoPE and RMSNorm epsilon. After the chain of thought ends with
+    anchor_token_id, num_waypoints action tokens attend, without a causal mask, to the language
+    model's KV cache of the same layer and to each other. num_inference_steps Euler steps integrate
+    the predicted velocity from Gaussian noise at t=0 to the actions at t=1.
+
+    The source config.json describes the expert in an "action_expert" entry with these fields.
+
+    Attributes:
+        hidden_size: Hidden size of the expert transformer.
+        intermediate_size: MLP size of the expert transformer.
+        num_hidden_layers: Number of expert layers; must equal the language model's.
+        mlp_act: MLP activation of the expert transformer.
+        num_waypoints: Number of action tokens, one per future waypoint.
+        action_dim: Number of action values per waypoint.
+        fourier_freqs: Frequencies f of the input features sin(2 pi f v) and cos(2 pi f v) of every
+            action value v and of the timestep, as the checkpoint holds them.
+        num_in_proj_layers: Number of RMSNorm + Linear blocks after the first Linear of the input
+            projection.
+        in_proj_hidden_size: Hidden size of the input projection.
+        num_inference_steps: Number of Euler steps.
+        anchor_token_id: Token that ends the chain of thought. The expert attends to the cache up to
+            and including it.
+        cache_bucket_size: Context-length granularity of the compiled action cache models.
+        action_space: Constants that decode actions into a trajectory (normalization, time step,
+            sideslip gradient). Only the runtime's trajectory decoder reads them.
+        param_base_name: Prefix of the expert's tensors in the source checkpoint.
+    """
+    hidden_size: int = 0
+    intermediate_size: int = 0
+    num_hidden_layers: int = 0
+    mlp_act: str = "relu2"
+    num_waypoints: int = 0
+    action_dim: int = 0
+    fourier_freqs: list[float] = field(default_factory=list)
+    num_in_proj_layers: int = 2
+    in_proj_hidden_size: int = 0
+    num_inference_steps: int = 10
+    anchor_token_id: int = -1
+    cache_bucket_size: int = 256
+    action_space: dict = field(default_factory=dict)
+    param_base_name: str = "expert"
+
+    @property
+    def num_input_features(self) -> int:
+        """Width of the input projection's input: Fourier features of the actions, then of the timestep."""
+        return (self.action_dim + 1) * 2 * len(self.fourier_freqs)
+
+    def cache_context_lengths(self, max_num_tokens: int) -> list[int]:
+        """Context lengths of the compiled action cache models, in steps of cache_bucket_size."""
+        return list(range(self.cache_bucket_size, max_num_tokens + 1, self.cache_bucket_size))
+
+    def get_cache_context_length(self, prefix_length: int, max_num_tokens: int) -> int:
+        """Context of the action cache model for a prefix: the prefix and the action tokens, rounded up."""
+        context = round_up_to(prefix_length + self.num_waypoints, self.cache_bucket_size)
+        if context > max_num_tokens:
+            raise ValueError(
+                f"A {prefix_length}-token prefix and {self.num_waypoints} action tokens exceed the "
+                f"{max_num_tokens}-token context"
+            )
+        return context
+
+
+@dataclass
 class VlmConfig(BaseConfig):
     """Configuration of Vision Language Model.
 
@@ -1137,6 +1204,7 @@ class VlmConfig(BaseConfig):
         mm_cfg (MMConnectionConfig | None): The settings of multi-modal connection.
         lm_cfg (LanguageModelConfig): The settings of language model.
         pipeline_cfg (PipelineConfig): The settings of application pipeline.
+        action_cfg (ActionExpertConfig | None): The settings of the action expert, if any.
     """
     model_name: str = ""
     model_type: VlmArchType | None = None
@@ -1144,6 +1212,7 @@ class VlmConfig(BaseConfig):
     mm_cfg: MMConnectionConfig | None = None
     lm_cfg: LanguageModelConfig = field(default_factory=LanguageModelConfig)
     pipeline_cfg: PipelineConfig = field(default_factory=PipelineConfig)
+    action_cfg: ActionExpertConfig | None = None
 
     @staticmethod
     def load(vlm_cfg: dict) -> "VlmConfig":
@@ -1156,6 +1225,8 @@ class VlmConfig(BaseConfig):
         vlm_cfg["pipeline_cfg"].pop("enable_filter_sharing", None)
         vlm_cfg["pipeline_cfg"] = PipelineConfig(**vlm_cfg["pipeline_cfg"])
         vlm_cfg["model_type"] = VlmArchType(vlm_cfg["model_type"])
+        if vlm_cfg.get("action_cfg") is not None:
+            vlm_cfg["action_cfg"] = ActionExpertConfig(**vlm_cfg["action_cfg"])
         vc = VlmConfig(**vlm_cfg)
         return vc
 
@@ -1322,6 +1393,8 @@ class VlmConfig(BaseConfig):
                     vlm_cfg.vm_cfg.temporal_patch_size = 1
             if extra_image_resolutions:
                 vlm_cfg._set_extra_image_sizes(image_resolution, extra_image_resolutions)
+            if model_cfg.get("action_expert") is not None:
+                vlm_cfg._set_action_expert(model_cfg["action_expert"])
         else:
             if extra_image_resolutions:
                 raise RuntimeError("Additional input resolutions require a vision-language model")
@@ -1368,6 +1441,34 @@ class VlmConfig(BaseConfig):
                 raise RuntimeError(f"Input resolution {height}x{width} is given more than once")
             sizes.append([height, width])
         self.vm_cfg.extra_image_sizes = sizes[1:]
+
+    def _set_action_expert(self, action_cfg: dict):
+        """Validate and record the action expert described in the source config."""
+        if self.model_type != VlmArchType.VLM_COSMOS3_EDGE:
+            raise RuntimeError(f"Action experts are not supported for {self.model_type}")
+        self.action_cfg = ActionExpertConfig(**action_cfg)
+        if self.action_cfg.num_hidden_layers != self.lm_cfg.num_hidden_layers:
+            raise ValueError(
+                f"The action expert has {self.action_cfg.num_hidden_layers} layers; it must have "
+                f"the language model's {self.lm_cfg.num_hidden_layers}"
+            )
+        if any(t != "full_attention" for t in self.lm_cfg.layer_types):
+            raise ValueError("Action experts require a language model with full attention only")
+
+    def for_action_expert(self) -> "VlmConfig":
+        """Return the configuration of the action expert's transformer.
+
+        It is the language model's configuration with the expert's widths, and with BF16 inputs to
+        the first layer, which consumes action tokens instead of embedding rows.
+        """
+        if self.action_cfg is None:
+            raise ValueError("The model has no action expert")
+        cfg = copy.deepcopy(self)
+        cfg.lm_cfg.hidden_size = self.action_cfg.hidden_size
+        cfg.lm_cfg.mlp_cfg.intermediate_size = self.action_cfg.intermediate_size
+        cfg.lm_cfg.mlp_cfg.act = self.action_cfg.mlp_act
+        cfg.pipeline_cfg.quantize_embeddings = False
+        return cfg
 
     @property
     def image_sizes(self) -> list[list[int]]:
@@ -1627,6 +1728,15 @@ class VlmConfig(BaseConfig):
                 LayerID("vision", n, resolution_idx=r)
                 for r in range(len(self.image_sizes))
                 for n in range(self.num_vision_layers)
+            )
+        if self.action_cfg is not None:
+            layers.append(LayerID("action_in", 0))
+            for n in range(lm_cfg.num_hidden_layers):
+                layers.append(LayerID("action_pre", n))
+                layers.append(LayerID("action_post", n))
+            layers.extend(
+                LayerID("action_cache", n)
+                for n in self.action_cfg.cache_context_lengths(pipeline_cfg.max_num_tokens)
             )
         if is_speculative_draft and not is_gemma4_mtp_draft:
             layers.append(LayerID("group_draft_fc", 0))

@@ -98,3 +98,14 @@ set_tests_properties(
         LABELS "devkit;runtime;unit;vlm"
         TIMEOUT 30
 )
+
+add_test(
+    runtime.action_expert
+    "./sima_lmm_action_expert_test"
+)
+set_tests_properties(
+    runtime.action_expert
+    PROPERTIES
+        LABELS "devkit;runtime;unit;vlm"
+        TIMEOUT 30
+)

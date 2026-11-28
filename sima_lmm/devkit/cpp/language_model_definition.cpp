@@ -785,6 +785,9 @@ void LanguageModel::_define_models() {
     if (_cfg.lm_cfg.is_dflash()) {
         _define_dflash_models();
     }
+    if (has_action_expert()) {
+        _define_action_models();
+    }
 }
 
 

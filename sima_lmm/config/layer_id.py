@@ -18,8 +18,9 @@ class LayerID:
             'single_per_layer', 'group_dflash_context', 'single_dflash_context',
             and for Mixture-of-Experts models 'group_router',
             'single_router', 'group_expert', 'single_expert',
-            'group_weightedsum', 'single_weightedsum'.
-        part_idx: Index of the layer.
+            'group_weightedsum', 'single_weightedsum'.  Models with an action expert add
+            'action_in', 'action_pre', 'action_post' and 'action_cache'.
+        part_idx: Index of the layer.  For 'action_cache' parts, the context length.
         expert_idx: Index of the expert within the layer, for the MoE
             'group_expert'/'single_expert' parts.  -1 for all non-expert parts.
         resolution_idx: Index into VlmConfig.image_sizes for 'vision' parts: 0 is the primary
