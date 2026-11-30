@@ -29,6 +29,15 @@ class ScopeDecisionTests(unittest.TestCase):
             ),
             ("shared", ["deps/manifest.json"], (True, True)),
             ("test neutral", ["README.md", "docs/runtime.md"], (False, False)),
+            (
+                "contributor skill discovery",
+                [
+                    ".agents/skills/llima-review-pr",
+                    ".claude/skills/llima-review-pr",
+                    "agents/skills/llima-review-pr/SKILL.md",
+                ],
+                (False, False),
+            ),
             ("empty", [], (False, False)),
         )
 

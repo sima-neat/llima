@@ -4,18 +4,9 @@ LLiMa 包含一個主機端 GenAI 編譯器和一個用於 Modalix 的 C++ 執�
 
 ## 程式設計代理人的技能
 
-將兩個 LLiMa 開發者技能作為標準開發者設定的一部分進行安裝。
-它們不會被預設的 Neat SDK 腳本索引安裝，這是故意的：
+請在 LLiMa 的本機儲存庫中使用貢獻者技能。`AGENTS.md` 說明各項工作對應到 `agents/skills/` 中的哪個技能。Codex 透過 `.agents/skills/` 中的連結找到技能，Claude Code 則使用 `.claude/skills/`。
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
-
-一般貢獻者技能涵蓋整個程式碼庫的編譯器、執行階段、封裝、測試、檔案和技能變更。模型支援技能新增了對 LLM 和 VLM 架構、檢查點、張量佈局、權杖化器和提示合約的相容性和實作流程。請確保同時安裝這兩者，以便在貢獻跨越這些界線時，提供適當的指導。
-
+使用 `llima-contribute` 查找儲存庫的指引，並使用 `llima-add-model-support` 處理架構或檢查點支援。`sima-llima-compile-run` 腳本涵蓋已支援檢查點的編譯及執行。
 
 ## 儲存庫地圖
 
@@ -31,7 +22,7 @@ sima-cli playbooks install \
 | 測試 | `tests/` | 編譯器和 Modalix 執行階段測試 |
 | 包裝 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian、wheel 格式，以及成品組裝。 |
 | 持續整合/快取 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 建立、測試和快取模型。 |
-| 檔案/技能 | `README.md`, `docs/`, `skills/` | 使用者、貢獻者和《Playbooks》指南 |
+| 檔案/技能 | `README.md`, `docs/`, `agents/skills/`, `skills/` | 使用者、貢獻者和《Playbooks》指南 |
 
 僅編譯時所需的相依性不應納入 `sima_lmm/devkit/` 或 Modalix 執行階段套件。
 
@@ -283,20 +274,17 @@ Neat Core 會使用已安裝的 LLiMa 的 C++ API 和執行階段套件。當上
 - [ LLiMa CLI ](runtime.md)
 - [MoLE](mole.md)
 
-將根目錄的 `CONTRIBUTING.md` 檔案保留為快速入門指南，將此檔案作為詳細的策略檔案，並將 `AGENTS.md` 檔案作為可執行的代理規則。技能必須包含有效的 `SKILL.md`、`playbook.yml` 和代理中繼資料；保持其主要工作流程簡潔，並將條件細節移至直接引用中。
+根目錄的 `CONTRIBUTING.md` 提供快速入門，本文件說明詳細規範，`AGENTS.md` 則提供代理程式指引。每個技能都需要有效的 `SKILL.md` 中繼資料。可安裝的腳本另包含 `playbook.yml` 和代理程式中繼資料。
 
-在 Neat SDK 中，驗證來自儲存庫根目錄的所有技能負載，且不得更改已安裝的代理狀態：
+請在乾淨的本機儲存庫中確認技能探索連結。若要驗證腳本安裝，請在一次性的 Neat SDK 環境中從儲存庫根目錄執行下列命令。
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install ./skills/sima-llima-compile-run
 ```
 
-安裝摘要必須報告 `detected: 3`、`valid: 3` 和 `discarded: 0`。
-每個 `playbook.yml` 中的 `sima-cli` 版本必須滿足 `min_cli_version`。
+每次安裝應回報 `detected: 1`、`valid: 1` 和 `discarded: 0`。`sima-cli` 的版本應符合每個 `playbook.yml` 的 `min_cli_version`。
 
 回報缺陷時，請使用[錯誤回報範本](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)；
 提出改善建議時，請使用[功能請求範本](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md)。

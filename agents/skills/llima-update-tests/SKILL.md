@@ -1,0 +1,28 @@
+---
+name: llima-update-tests
+description: Add or change LLiMa tests, model fixtures, packaged test contents, or CI selection. Use llima-fix-bug for a defect and its regression together.
+---
+
+# Update LLiMa tests
+
+1. **Trace selection.** Identify the behavior and test ID. Check
+   [branch scope](../../../tools/ci/resolve_test_scope.py), the pytest markers in
+   [pytest.ini](../../../pytest.ini), and the selectors in
+   [Model Compiler Tests](../../../.github/workflows/model-compiler-tests.yml)
+   or [Vulcan CI](../../../.github/workflows/vulcan-ci.yml). For packaged
+   runtime coverage, check the CMake registration and extras installation
+   in [tests/runtime/CMakeLists.txt](../../../tests/runtime/CMakeLists.txt).
+2. **Prepare the fixture in the job.** Reuse approved, pinned model inputs.
+   Compiler jobs use [prepare_model_inputs.py](../../../tools/ci/prepare_model_inputs.py).
+   DevKit CI uses **Prepare GenAI models** and consumes installed packages and
+   the extras archive. Keep model preparation outside individual tests.
+   Preserve the assertions, artifact provenance, and dispatcher serialization.
+3. **Run the matching lane.** Follow the [test guide](../../../tests/README.md)
+   for hermetic, model-backed compiler, and packaged Modalix commands. Reuse
+   existing checks for model variants. Check pins and package versions.
+4. **Verify execution.** For compiler jobs, use the JUnit output and
+   [pytest report audit](../../../tools/ci/audit_pytest_report.py). For runtime,
+   check the packaged CTest or pytest results for the named case on Modalix.
+   Treat missing cases and unintended skips as incomplete validation. For a
+   removed case, verify selection changed and remaining tests pass. Report
+   the job, test ID, package, model revision, and any outstanding checks.

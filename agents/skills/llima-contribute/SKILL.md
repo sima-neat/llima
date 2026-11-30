@@ -1,6 +1,6 @@
 ---
-name: sima-contribute-to-llima
-description: Modify or review the LLiMa repository. For new LLM/VLM checkpoint compatibility or architecture support, use sima-add-llima-model-support.
+name: llima-contribute
+description: Find ownership, contribution rules, and validation entry points for LLiMa compiler, runtime, packaging, and CI work.
 ---
 
 # Contribute to LLiMa
@@ -38,8 +38,9 @@ Prefer existing test coverage; add or extend tests only for uncovered behavior
 or meaningful regression risk, not tests that merely mirror the implementation.
 Select validation for the changed surface: hermetic tests for pure logic,
 affected model-backed cases for graphs, package builds for packaging, and
-packaged Modalix checks for hardware-dependent runtime behavior. Skills need
-structural checks and the isolated install command in `docs/contributing.md`.
+packaged Modalix checks for hardware-dependent runtime behavior. Validate
+skill discovery and follow the install checks in `docs/contributing.md` for
+installable playbooks.
 Do not download models or run hardware/package suites for unrelated changes.
 Unintended skips and unavailable checks are not passes.
 

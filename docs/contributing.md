@@ -9,23 +9,13 @@ agent-specific rules; this guide is the detailed contributor policy.
 
 ## Coding-Agent Skills
 
-Install both LLiMa contributor skills as part of standard contributor setup.
-They are intentionally not installed by the default Neat SDK playbook index:
+Use the contributor skills from an LLiMa checkout. `AGENTS.md` maps tasks to
+`agents/skills/`. Codex discovers the links in `.agents/skills/` and Claude Code
+uses `.claude/skills/`.
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
-
-The general contributor skill covers repository-wide compiler, runtime,
-packaging, test, documentation, and skill changes. The model-support skill adds
-the compatibility and implementation workflow for LLM and VLM architectures,
-checkpoints, tensor layouts, tokenizers, and prompt contracts. Keep both
-installed so the appropriate guidance is available when a contribution crosses
-those boundaries.
-
+Use `llima-contribute` to locate repository guidance and `llima-add-model-support`
+for architecture or checkpoint work. The `sima-llima-compile-run` playbook covers
+compiling and running a supported checkpoint.
 
 ## Repository Map
 
@@ -41,7 +31,7 @@ those boundaries.
 | Tests | `tests/` | Compiler and Modalix runtime tests |
 | Packaging | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian, wheel, and artifact assembly |
 | CI/caches | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | Builds, tests, and model caches |
-| Docs/skills | `README.md`, `docs/`, `skills/` | User, contributor, and Playbooks guidance |
+| Docs/skills | `README.md`, `docs/`, `agents/skills/`, `skills/` | User, contributor, and Playbooks guidance |
 
 Compiler-only dependencies must not enter `sima_lmm/devkit/` or the Modalix
 runtime packages.
@@ -431,22 +421,20 @@ Update the closest user guide:
 - [MoLE](mole.md)
 
 Keep root `CONTRIBUTING.md` as the quick start, this file as detailed policy,
-and `AGENTS.md` as enforceable agent rules. Skills must contain valid
-`SKILL.md`, `playbook.yml`, and agent metadata; keep their main workflow short
-and move conditional details into direct references.
+and `AGENTS.md` as agent guidance. Each skill needs valid `SKILL.md` metadata.
+Installable playbooks also carry `playbook.yml` and agent metadata.
 
-Validate all skill payloads from the repository root in the Neat SDK without
-changing installed agent state:
+Check the discovery links from a clean checkout. To validate playbook
+installation, use a disposable Neat SDK environment and run these commands
+from the repository root.
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install ./skills/sima-llima-compile-run
 ```
 
-The install summary must report `detected: 3`, `valid: 3`, and `discarded: 0`.
+Each install should report `detected: 1`, `valid: 1`, and `discarded: 0`.
 The `sima-cli` version must satisfy `min_cli_version` in each `playbook.yml`.
 
 For issues, use the [bug report template](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)

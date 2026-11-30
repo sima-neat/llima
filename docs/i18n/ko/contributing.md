@@ -4,18 +4,9 @@ LLiMa에는 호스트 측 GenAI 컴파일러와 Modalix용 C++ 런타임이 포�
 
 ## 코딩 에이전트 기술
 
-표준 기여자 설정의 일부로 두 가지 기여자 기술인 LLiMa를 모두 설치합니다.
-이 기술들은 기본 Neat SDK 플레이북 인덱스에 의도적으로 설치되지 않습니다.
+LLiMa 체크아웃에서 기여자 스킬을 사용합니다. `AGENTS.md`는 각 작업에 맞는 `agents/skills/`의 스킬을 안내합니다. Codex는 `.agents/skills/`의 링크를 사용하고 Claude Code는 `.claude/skills/`의 링크를 사용합니다.
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
-
-일반 기여 기술은 저장소 전체의 컴파일러, 런타임, 패키징, 테스트, 문서, 그리고 기술 변경 사항을 포괄합니다. 모델 지원 기술은 LLM 및 VLM 아키텍처, 체크포인트, 텐서 레이아웃, 토크나이저 및 프롬프트 계약에 대한 호환성과 구현 워크플로를 추가합니다. 두 가지 모두 설치하여 기여 내용이 해당 범위를 넘나들 때 적절한 지침을 제공할 수 있도록 합니다.
-
+저장소 지침을 찾을 때는 `llima-contribute`를, 아키텍처나 체크포인트를 다룰 때는 `llima-add-model-support`를 사용합니다. 지원되는 체크포인트를 컴파일하고 실행할 때는 `sima-llima-compile-run` 플레이북을 사용합니다.
 
 ## 저장소 지도
 
@@ -31,7 +22,7 @@ sima-cli playbooks install \
 | 테스트 | `tests/` | 컴파일러 및 Modalix 런타임 테스트 |
 | 포장 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | 데비안, 휠, 그리고 아티팩트 패키징 |
 | 지속적 통합/캐시 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 빌드, 테스트, 모델 캐시 생성 |
-| 문서/기술 | `README.md`, `docs/`, `skills/` | 사용자, 기여자, 그리고 플레이북 안내 |
+| 문서/기술 | `README.md`, `docs/`, `agents/skills/`, `skills/` | 사용자, 기여자, 그리고 플레이북 안내 |
 
 컴파일러 전용 종속성은 `sima_lmm/devkit/` 또는 Modalix 런타임 패키지에 포함되어서는 안 됩니다.
 
@@ -283,20 +274,17 @@ Neat Core는 LLiMa의 설치된 C++ API 및 런타임 패키지를 사용합니�
 - [ LLiMa CLI ](runtime.md)
 - [MoLE](mole.md)
 
-루트 디렉터리에 있는 `CONTRIBUTING.md` 파일을 빠른 시작 가이드로, 이 파일을 상세 정책으로, 그리고 `AGENTS.md` 파일을 적용 가능한 에이전트 규칙으로 유지합니다. 스킬에는 유효한 `SKILL.md`, `playbook.yml` 및 에이전트 메타데이터가 포함되어야 합니다. 주요 워크플로를 간결하게 유지하고 조건부 세부 사항은 직접 참조로 이동합니다.
+루트의 `CONTRIBUTING.md`는 빠른 시작 안내서이며, 이 파일은 상세 정책, `AGENTS.md`는 에이전트 지침입니다. 각 스킬에는 유효한 `SKILL.md` 메타데이터가 필요합니다. 설치할 수 있는 플레이북에는 `playbook.yml`과 에이전트 메타데이터도 포함됩니다.
 
-Neat SDK에서 저장소 루트의 모든 스킬 페이로드를 검증하되, 설치된 에이전트의 상태를 변경하지 마십시오.
+깨끗한 체크아웃에서 스킬 검색 링크를 확인합니다. 플레이북 설치를 검증하려면 일회용 Neat SDK 환경에서 저장소 루트의 다음 명령을 실행합니다.
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install ./skills/sima-llima-compile-run
 ```
 
-설치 요약에는 `detected: 3`, `valid: 3` 및 `discarded: 0`가 반드시 포함되어야 합니다.
-각 `playbook.yml`에서 `sima-cli` 버전은 `min_cli_version`을 충족해야 합니다.
+각 설치 결과는 `detected: 1`, `valid: 1`, `discarded: 0`이어야 합니다. `sima-cli` 버전은 각 `playbook.yml`의 `min_cli_version`을 충족해야 합니다.
 
 결함을 보고할 때는 [버그 보고 템플릿](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)을,
 개선을 제안할 때는 [기능 요청 템플릿](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md)을 사용하세요.

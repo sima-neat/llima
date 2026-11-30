@@ -4,18 +4,9 @@ LLiMa には、ホスト側の GenAI コンパイラと、Modalix 用の C++ ラ
 
 ## コーディングエージェントのスキル
 
-標準のコントリビューター設定の一部として、両方のLLiMaコントリビュータースキルをインストールしてください。
-これらは、デフォルトのNeat SDKプレイブックインデックスによって意図的にインストールされません。
+LLiMa のチェックアウトでコントリビュータースキルを使います。`AGENTS.md` は各作業に対応する `agents/skills/` のスキルを示します。Codex は `.agents/skills/` のリンクを、Claude Code は `.claude/skills/` のリンクを使います。
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
-
-一般的なコントリビューターのスキルは、リポジトリ全体にわたるコンパイラ、ランタイム、パッケージング、テスト、ドキュメント、およびスキルの変更を対象とします。モデルサポートスキルは、LLMおよびVLMアーキテクチャ、チェックポイント、テンソルレイアウト、トークナイザー、およびプロンプトコントラクトの互換性と実装ワークフローを追加します。両方をインストールした状態にして、コントリビューションがこれらの境界を越える場合に適切なガイダンスが利用できるようにします。
-
+リポジトリのガイダンスを探すときは `llima-contribute` を、アーキテクチャやチェックポイントを扱うときは `llima-add-model-support` を使います。対応済みのチェックポイントのコンパイルと実行には `sima-llima-compile-run` プレイブックを使います。
 
 ## リポジトリマップ
 
@@ -31,7 +22,7 @@ sima-cli playbooks install \
 | テスト | `tests/` | コンパイラとModalixのランタイムテスト |
 | パッケージ | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian、wheel、およびアーティファクトの組み立て |
 | CI/キャッシュ | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | ビルド、テスト、およびモデルキャッシュの作成 |
-| ドキュメント/スキル | `README.md`, `docs/`, `skills/` | ユーザー、コントリビューター、およびプレイブックに関するガイダンス |
+| ドキュメント/スキル | `README.md`, `docs/`, `agents/skills/`, `skills/` | ユーザー、コントリビューター、およびプレイブックに関するガイダンス |
 
 コンパイラのみに依存するパッケージは、`sima_lmm/devkit/` または Modalix のランタイムパッケージに含めてはなりません。
 
@@ -283,20 +274,17 @@ Neat Core は、インストールされた LLiMa の C++ API およびランタ
 - [ LLiMa CLI ](runtime.md)
 - [MoLE](mole.md)
 
-ルートの`CONTRIBUTING.md`をクイックスタートとして、このファイルを詳細なポリシーとして、そして`AGENTS.md`を強制可能なエージェントルールとして保持してください。スキルには、有効な`SKILL.md`、`playbook.yml`、およびエージェントのメタデータが含まれている必要があります。主要なワークフローは簡潔に保ち、条件付きの詳細を直接参照に移動してください。
+ルートの `CONTRIBUTING.md` はクイックスタート、このファイルは詳細なポリシー、`AGENTS.md` はエージェント向けのガイダンスです。各スキルには有効な `SKILL.md` のメタデータが必要です。インストール可能なプレイブックには `playbook.yml` とエージェントのメタデータも含まれます。
 
-リポジトリのルートから、Neat SDKを使用して、すべてのスキルのペイロードを検証し、インストールされたエージェントの状態を変更せずに実行してください。
+クリーンなチェックアウトで検出用リンクを確認します。プレイブックのインストールを検証するには、一時的な Neat SDK 環境でリポジトリのルートから次のコマンドを実行します。
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install ./skills/sima-llima-compile-run
 ```
 
-インストール概要には、`detected: 3`、`valid: 3`、および`discarded: 0`の結果を必ず含めてください。
-各`playbook.yml`において、`sima-cli`のバージョンは、`min_cli_version`を満たしている必要があります。
+各インストールで `detected: 1`、`valid: 1`、`discarded: 0` が表示されることを確認します。`sima-cli` のバージョンは、各 `playbook.yml` の `min_cli_version` を満たす必要があります。
 
 問題を報告する場合は[バグ報告テンプレート](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)、
 改善を提案する場合は[機能リクエストテンプレート](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md)を使用してください。

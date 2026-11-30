@@ -13,17 +13,9 @@ Requirements:
 - Python 3.12 and Model Compiler for compiler work
 - Modalix for hardware-dependent runtime validation
 
-Install both LLiMa contributor skills. These skills are intentionally not part
-of the default Neat SDK playbook installation:
-
-```bash
-sima-cli playbooks install gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
-
-The first provides repository-wide contribution guidance. The second provides
-additional compatibility and implementation guidance when work reaches LLM or
-VLM model support.
+[AGENTS.md](AGENTS.md) maps contributor tasks to the skills under
+`agents/skills/`. Codex discovers them through `.agents/skills/`, and Claude
+Code uses `.claude/skills/`. Each directory has one link per LLiMa skill.
 
 In the Neat SDK, build runtime packages and tests with:
 
@@ -127,7 +119,10 @@ model compilation.
   artifacts out of Git. Use immutable model revisions and approved caches.
 - Follow local style and keep changes focused. Reuse existing test coverage;
   add or extend tests for uncovered behavior or meaningful regression risk.
-  Update user documentation when user-visible behavior changes.
+  Update user docs when readers need new instructions. Put implementation
+  rationale and longer explanations in the PR.
+- Keep code comments short and explain constraints. Add guards and fallbacks
+  for failures reachable through supported inputs or runtime states.
 - Fail with actionable context instead of silently changing model, revision,
   precision, format, or execution path.
 - Keep shared state safe and teardown bounded.
@@ -153,3 +148,7 @@ Use `.github/PULL_REQUEST_TEMPLATE.md`, link completed issues with
 - checks that could not run, with residual risk.
 
 Keep commits focused and use imperative subjects.
+
+Before requesting review, run [llima-review-pr](agents/skills/llima-review-pr/SKILL.md)
+in a fresh session or subagent against the full PR diff. Address applicable
+findings and give a one-line review outcome in the PR.

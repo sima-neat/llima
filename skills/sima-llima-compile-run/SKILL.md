@@ -6,11 +6,12 @@ description: Quantize supported LLM/VLM fine-tunes, compile with LLiMa, or deplo
 # Compile and Test LLiMa Models
 
 Use the requested model, source format, revision, and precision. If checkpoint
-compatibility is uncertain, use `sima-add-llima-model-support` for that assessment.
-Fixes to an existing compiler/runtime path and Whisper maintenance use
-`sima-contribute-to-llima`. Ordinary ONNX models use the standard Model Compiler
-workflow. Application composition is outside model-level compilation and
-validation.
+compatibility is uncertain, use `llima-add-model-support` from a matching
+LLiMa checkout.
+For work in an LLiMa checkout, use `llima-fix-bug` for regressions and
+`llima-contribute` for repository guidance, including Whisper maintenance.
+Ordinary ONNX models use the standard Model Compiler workflow. Application
+composition is outside model-level compilation and validation.
 
 ## Load Only the Needed Guidance
 

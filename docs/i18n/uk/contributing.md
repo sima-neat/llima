@@ -7,21 +7,9 @@ LLiMa містить компілятор GenAI для сторони хоста
 
 ## Навички програміста-агента.
 
-Встановіть обидва набори навичок для учасників, LLiMa, як частину стандартного налаштування для учасників.
-Вони навмисно не встановлюються за допомогою стандартного індексу сценаріїв Neat SDK:
+Використовуйте навички для розробників у локальній копії LLiMa. Файл `AGENTS.md` зіставляє завдання з навичками в `agents/skills/`. Codex знаходить посилання в `.agents/skills/`, а Claude Code використовує `.claude/skills/`.
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
-
-Загальні навички учасника охоплюють компілятор, середовище виконання,
-пакування, тестування, документацію та зміни, що стосуються всього репозиторію. Навички підтримки моделі додають
-сумісність і робочий процес реалізації для архітектур LLM і VLM,
-контрольних точок, розміщення тензорів, токенізаторів і шаблонів підказок. Переконайтеся, що обидва встановлено, щоб відповідні інструкції були доступні, коли внесок виходить за межі цих параметрів.
-
+Щоб знайти правила роботи з репозиторієм, використовуйте `llima-contribute`. Для роботи з архітектурами чи контрольними точками використовуйте `llima-add-model-support`. Сценарій `sima-llima-compile-run` призначений для компіляції та запуску підтримуваних контрольних точок.
 
 ## Схема репозиторію.
 
@@ -37,7 +25,7 @@ sima-cli playbooks install \
 | Тести | `tests/` | Тести компілятора та середовища виконання Modalix. |
 | Упаковка | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian, формат wheel та збірка артефактів. |
 | Кеші CI | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | Здійснює збірку, тестування та зберігає кеш моделі. |
-| Документація/навички | `README.md`, `docs/`, `skills/` | Користувач, автор, інструкції щодо використання Playbooks. |
+| Документація/навички | `README.md`, `docs/`, `agents/skills/`, `skills/` | Користувач, автор, інструкції щодо використання Playbooks. |
 
 Залежності, які потрібні лише для компіляції, не повинні включатися до `sima_lmm/devkit/` або до пакетів Modalix, що використовуються в середовищі виконання.
 
@@ -291,20 +279,17 @@ Neat Core використовує встановлені LLiMa API та пак�
 - [ LLiMa CLI ](runtime.md)
 - [MoLE](mole.md)
 
-Залиште файл `CONTRIBUTING.md` як інструкцію для швидкого старту, цей файл – як детальну політику, а `AGENTS.md` – як набір правил для агентів, що підлягають виконанню. У наборі навичок обов’язково повинні бути вказані дійсні `SKILL.md`, `playbook.yml` та метадані агентів; зробіть їх основний робочий процес коротким і перенесіть умовні деталі в прямі посилання.
+Кореневий файл `CONTRIBUTING.md` містить інструкції для швидкого старту, цей файл описує детальні правила, а `AGENTS.md` містить настанови для агентів. Кожна навичка потребує дійсних метаданих у `SKILL.md`. Сценарії, які можна встановити, також містять `playbook.yml` і метадані агента.
 
-Перевіряйте всі корисні дані навичок з кореневої директорії репозиторію в Neat SDK, не змінюючи встановлений стан агентів:
+Перевірте посилання для виявлення навичок у чистій локальній копії. Щоб перевірити встановлення сценаріїв, виконайте ці команди з кореня репозиторію в одноразовому середовищі Neat SDK.
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install ./skills/sima-llima-compile-run
 ```
 
-Звіт про встановлення має містити інформацію про те, що було `detected: 3`, що було `valid: 3` і що було `discarded: 0`.
-Версія `sima-cli` має відповідати вимогам `min_cli_version` у кожному файлі `playbook.yml`.
+Кожне встановлення має повідомити `detected: 1`, `valid: 1` і `discarded: 0`. Версія `sima-cli` має відповідати `min_cli_version` у кожному файлі `playbook.yml`.
 
 Для повідомлень про дефекти використовуйте [шаблон звіту про помилку](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md),
 а для пропозицій покращень — [шаблон запиту функції](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md).
