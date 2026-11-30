@@ -5,10 +5,20 @@ title: "[Feature] "
 labels: feature
 ---
 
-## What do you need to do?
+## Use case
 
-Describe the workflow and what LLiMa should let you do. For model support, include a public checkpoint link and the target workflow, such as compiling a VLM or running a checkpoint on Modalix.
+Describe the workflow you want to enable and who needs it.
 
-## What happens today?
+## Current limitation
 
-Describe the current limitation and any workaround.
+Explain where the workflow stops today and what workarounds you’ve tried.
+
+## Expected result
+
+Describe what should work once the feature lands. For example, “Compile this
+VLM and run image-and-text inference on Modalix.”
+
+## Model and target (if applicable)
+
+Link the public checkpoint and revision. Include the model format, target
+hardware, and any accuracy or performance constraint that affects the request.

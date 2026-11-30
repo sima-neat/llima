@@ -5,14 +5,21 @@ title: "[Bug] "
 labels: bug
 ---
 
-## What happened
+## Reproduction and result
 
-Give the smallest failing command or API call, the expected result, and what happened. Say whether it fails during compilation, deployment, or inference.
+Say whether the failure occurs during compilation, deployment, or inference.
+Give the smallest failing command or API call, any setup needed to reproduce
+it, and what you expected and observed.
 
-## Environment
+## Version and target
 
-Include the LLiMa version and where the command runs. For compilation, give the public checkpoint and revision, format, and Model Compiler or SDK version. For deployment or runtime, give the compiled artifact, board or host, and platform version where relevant.
+Include the LLiMa package version or commit and where the command runs. Add
+the relevant Model Compiler or SDK version for compilation, or the board or
+host and platform version for deployment or runtime.
 
-## Evidence (optional)
+## Model and evidence
 
-Share the relevant redacted log or traceback. Keep credentials, private URLs, customer data, and proprietary models out of the report.
+For a model-related failure, link the public checkpoint and revision, and give
+its format or the compiled artifact you used. Include a short redacted log or
+traceback if available. Keep credentials, private URLs, customer data, and
+proprietary models out of the report.
