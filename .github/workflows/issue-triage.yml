@@ -30,8 +30,7 @@ jobs:
   notify-priority:
     needs: triage
     if: >-
-      ${{ github.run_attempt == 1 &&
-          vars.SLACK_ISSUE_TRIAGE_CHANNEL_ID != '' &&
+      ${{ vars.SLACK_ISSUE_TRIAGE_CHANNEL_ID != '' &&
           (needs.triage.outputs.priority_action == 'high_assigned' ||
            needs.triage.outputs.priority_action == 'urgent_recommended') }}
     runs-on: ubuntu-latest
