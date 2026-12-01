@@ -14,16 +14,28 @@ void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-void exercise(const std::filesystem::path& path) {
+void exercise(const std::filesystem::path& path, const char* draft_path) {
     VisionLanguageModel model(path, ModelOptions{2});
+    if (draft_path) {
+        VisionLanguageModel draft(draft_path, ModelOptions{2});
+        model.set_draft_vlm(&draft);
+    }
     require(model.kv_cache_count() == 0, "construction retained a warmup context");
     require(model.kv_cache_bytes_per_slot() > 0, "missing per-slot memory accounting");
     auto chat = model.create_chat();
-    chat.set_system_prompt("You are concise.");
+    std::string system_prompt = "You are concise.";
+    for (int i = 0; i < 80; ++i) system_prompt += " Use precise words.";
+    chat.set_system_prompt(system_prompt);
     chat.add_query("What is the capital of Germany?");
     auto other = model.create_chat();
-    other.set_system_prompt("Answer briefly.");
+    other.set_system_prompt("Answer briefly. " + system_prompt);
     other.add_query("What is the capital of France?");
+    GenerationOptions oversized{.max_new_tokens = UINT16_MAX, .reject_oversized_prompt = true,
+                                 .cache_id = "rejected"};
+    bool rejected = false;
+    try { model.generate(chat, oversized); }
+    catch (const std::length_error&) { rejected = true; }
+    require(rejected && model.kv_cache_count() == 0, "Invalid first use claimed a slot");
     auto run = [&](const Chat& prompt, std::optional<std::string> id, bool created,
                    bool warm) {
         GenerationOptions options;
@@ -45,7 +57,7 @@ void exercise(const std::filesystem::path& path) {
         require(callback_created == created, "cache creation callback disagrees with result");
         require(callback_cached == result.performance.cached_prompt_tokens,
                 "cached-token callback disagrees with result");
-        return result.text;
+        return result.token_ids;
     };
     const auto a = run(chat, "a", true, false);
     const auto b = run(other, "b", true, false);
@@ -97,6 +109,13 @@ void exercise(const std::filesystem::path& path) {
     require(busy_rejected, "cache control from a callback did not reject the busy model");
     require(run(other, "b", false, true) == b, "active cancellation of A invalidated B");
     require(run(chat, "a", false, false) == a, "cancelled A was not safely rebuilt");
+    require(model.remove_kv_cache("a"), "failed to remove A before first-use cancellation");
+    active_cancel.cache_id = "cancelled-first-use";
+    require(model.generate(story, active_cancel).finish == ChatResult::Finish::Cancelled,
+            "first-use cancellation failed");
+    require(model.kv_cache_count() == 1, "cancelled first use claimed a slot");
+    require(run(other, "b", false, true) == b, "first-use cancellation invalidated B");
+    require(run(chat, "a", true, false) == a, "cancelled first use left the slot unusable");
     bool invalid = false;
     try { run(chat, "", false, false); }
     catch (const std::invalid_argument&) { invalid = true; }
@@ -105,12 +124,13 @@ void exercise(const std::filesystem::path& path) {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     try {
-        const auto path = test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL",
-            test::kDefaultTextModelName, "text", "devkit/vlm_config.json");
+        const auto path = argc > 1 ? std::filesystem::path(argv[1]) :
+            test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL",
+                test::kDefaultTextModelName, "text", "devkit/vlm_config.json");
         connect({}, "/tmp/sima_lmm_cache_sessions_test.log", spdlog::level::info);
-        try { exercise(path); }
+        try { exercise(path, argc > 2 ? argv[2] : nullptr); }
         catch (...) { disconnect(); throw; }
         disconnect();
         std::cout << "KV_CACHE_SESSIONS result=PASS\n";

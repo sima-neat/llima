@@ -46,7 +46,8 @@ LanguageModel::LanguageModel(
     _devkit_dir(_resources->package->devkit_dir),
     _files(_resources->package->files),
     _logger(_resources->package->logger),
-    _cache(std::make_unique<SequenceCache>()),
+    _cache_slots(max_kv_cache_slots),
+    _cache(nullptr),
     _cache_ids(max_kv_cache_slots),
     _workspace(std::make_unique<LanguageWorkspace>()),
     _run(std::make_unique<RequestControl>(std::move(stop_token_ids),
@@ -83,13 +84,9 @@ LanguageModel::LanguageModel(
     );
     _need_argmax = _cfg.lm_cfg.lm_head_num_splits > 1 || _cfg.pipeline_cfg.return_logits;
 
+    _cache_slots.front() = std::make_unique<SequenceCache>();
+    _cache = _cache_slots.front().get();
     _init_cache_layout();
-    for (size_t i = 0; i < max_kv_cache_slots; ++i) {
-        auto cache = std::make_unique<SequenceCache>();
-        cache->checkpoint_boundaries = _cache->checkpoint_boundaries;
-        cache->cached_states = _cache->cached_states;
-        _cache_slots.emplace_back(std::move(cache));
-    }
 
     // EAGLE3: build the constant tree_mask_init (eye(topk)) once. Only the
     // draft uses it (consumed in topk_generate's depth loop seed and concat).
@@ -122,18 +119,6 @@ void LanguageModel::_initialize() {
     const auto slot_bytes = kv_cache_bytes_per_slot();
     if (slot_bytes && _cache_ids.capacity() > std::numeric_limits<size_t>::max() / slot_bytes)
         throw std::overflow_error("KV cache pool allocation size overflows size_t");
-    for (auto& [name, buffer] : _cache->buffers) {
-        buffer.allocate();
-        buffer.clear();
-    }
-    // Slot zero starts in the stable active wrapper; its parked descriptor is empty.
-    // Every other physical context is allocated up front with the same layout.
-    for (size_t i = 1; i < _cache_slots.size(); ++i)
-        for (auto& [name, buffer] : _cache_slots[i]->buffers) {
-            buffer.allocate();
-            buffer.clear();
-        }
-
     // Define and load the models in parallel.
     _define_models();
     MLAModelWithBuffer::load_all_models(_elf_dir / _cfg.language_model_name, _files.get());
@@ -204,10 +189,11 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model(
         return std::nullopt;
     }
     RequestScope request(*this, nullptr, {}, options.stop, options.stop_token_ids, options.cache_id);
+    request.select_cache();
     create_input_buffers(input_token_ids);
     auto output = _generate_tokens(request, input_token_ids, options.max_total_tokens,
         options.timer_ttft, options.performance, options.stable_prefix_token_count);
-    request.finish();
+    request.finish(options.performance);
     return request.cancelled() ? std::nullopt : output;
 }
 
@@ -215,31 +201,23 @@ std::optional<std::vector<uint32_t>> LanguageModel::_generate_tokens(
     RequestScope& request, std::span<const uint32_t> ids, std::optional<uint16_t> limit,
     std::optional<ChronoTimer> timer, GenerationPerformanceResult* performance, uint16_t stable_prefix
 ) {
-    _run->require_active_request();
     if (request.cancelled()) {
         if (performance) *performance = {};
         return std::nullopt;
     }
-    auto& max_tokens = _run->limits().max_num_tokens;
+    auto& state = _run->require_active_request();
+    auto& max_tokens = state.limits.max_num_tokens;
     if (limit) max_tokens = std::min(*limit, _cfg.pipeline_cfg.max_num_tokens);
+    state.report_cache_metrics = true;
     auto* draft = request.draft();
-    const auto& state = _run->require_active_request();
-    _run->text_streamer.push(DecodeCallbackType::CACHE_CREATED, 0, state.cache_created ? 1.0 : 0.0);
-    auto output = [&] {
-        if (!draft) return _run_model_ordinary(ids, timer, stable_prefix, performance);
-        const auto& spec = *_cfg.lm_cfg.speculative_decoding_cfg;
-        if (spec.is_gemma4_mtp())
-            return _run_model_gemma4_mtp(*draft, ids, max_tokens, timer, performance);
-        if (spec.is_dflash())
-            return _run_model_dflash_speculative_decoding(*draft, ids, max_tokens, timer,
-                                                          performance, stable_prefix);
-        return _run_model_eagle3_speculative_decoding(*draft, ids, max_tokens, timer, performance);
-    }();
-    if (performance) {
-        performance->cache_created = state.cache_created;
-        performance->cached_prompt_tokens = state.cached_prompt_tokens;
-    }
-    return output;
+    if (!draft) return _run_model_ordinary(ids, timer, stable_prefix, performance);
+    const auto& spec = *_cfg.lm_cfg.speculative_decoding_cfg;
+    if (spec.is_gemma4_mtp())
+        return _run_model_gemma4_mtp(*draft, ids, max_tokens, timer, performance);
+    if (spec.is_dflash())
+        return _run_model_dflash_speculative_decoding(*draft, ids, max_tokens, timer,
+                                                      performance, stable_prefix);
+    return _run_model_eagle3_speculative_decoding(*draft, ids, max_tokens, timer, performance);
 }
 
 std::optional<std::vector<uint32_t>> LanguageModel::_run_model_ordinary(
@@ -297,10 +275,11 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model_speculative_decodi
         return std::nullopt;
     }
     RequestScope request(*this, &draft_lm, {}, options.stop, options.stop_token_ids, options.cache_id);
+    request.select_cache();
     create_input_buffers(input_token_ids);
     auto output = _generate_tokens(request, input_token_ids, options.max_total_tokens,
         options.timer_ttft, options.performance, options.stable_prefix_token_count);
-    request.finish();
+    request.finish(options.performance);
     return request.cancelled() ? std::nullopt : output;
 }
 
@@ -327,6 +306,11 @@ void validate_dflash_pair(const VlmConfig& target_cfg, const VlmConfig& draft_cf
 }
 } // namespace
 
+bool LanguageModel::_is_paired_with(const LanguageModel& draft) const {
+    return _workspace->speculative_pair &&
+        _workspace->speculative_pair == draft._workspace->speculative_pair;
+}
+
 void LanguageModel::attach_draft(LanguageModel& draft_lm) {
     std::lock_guard lock(RuntimeContext::instance().execution_mutex);
     if (_run->active || draft_lm._run->active)
@@ -339,7 +323,7 @@ void LanguageModel::attach_draft(LanguageModel& draft_lm) {
     const auto& draft = *draft_lm._cfg.lm_cfg.speculative_decoding_cfg;
     if (target.is_draft || !draft.is_draft)
         throw std::invalid_argument("Speculative decoding requires a target paired with a draft");
-    if (_workspace->speculative_pair && _workspace->speculative_pair == draft_lm._workspace->speculative_pair)
+    if (_is_paired_with(draft_lm))
         return;
     if (target.method != draft.method)
         throw std::invalid_argument("Target and draft speculative methods do not match");
@@ -390,6 +374,7 @@ uint32_t LanguageModel::_prefill(
     num_cached_tokens = _prepare_state_checkpoints_for_prefill(num_cached_tokens);
 
     if (num_input_tokens == num_cached_tokens) {
+        _report_prefill_reuse(num_cached_tokens);
         // All input tokens are already cached.
         if (num_cached_tokens < _cache->cached_token_ids.size())
             next_token_id = _cache->cached_token_ids[num_cached_tokens];
@@ -412,6 +397,7 @@ uint32_t LanguageModel::_prefill(
             break;
         }
 
+        _report_prefill_reuse(token_idx);
         while (token_idx < num_input_tokens) {
             if (it != offsets.end()) {
                 assert(token_idx >= *it && token_idx < *it + num_tokens);
@@ -447,6 +433,7 @@ uint32_t LanguageModel::_prefill(
             _move_state_tail_for_decode(last_group_valid_tokens);
         }
     } else {
+        _report_prefill_reuse(num_cached_tokens);
         for (token_idx = num_cached_tokens; token_idx < num_input_tokens; ++token_idx) {
             if (_uses_per_layer_inputs()) {
                 _compute_and_upload_per_layer_inputs_prefill(1, token_idx, num_input_tokens);

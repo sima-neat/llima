@@ -45,8 +45,9 @@ struct LanguageAssets {
 // Retains KV data, recurrent checkpoints and prompt-reuse information
 // between requests on one language model.
 struct SequenceCache {
+    void allocate();
     void invalidate_reuse();
-    void exchange(SequenceCache& other);
+    bool allocated = false;
     std::map<std::string, MLABuffer> buffers;
     std::vector<uint32_t> cached_token_ids;
     uint32_t cached_first_generated_token = 0;
@@ -196,6 +197,7 @@ struct LanguageWorkspace {
     LanguageModelMap dflash_state_resolver_model_map;
     uint16_t dflash_resolved_prefix = 0;
     std::vector<CacheLayerBuffers> attention_binding_buffers;
+    std::map<std::string, std::vector<MLABuffer**>> cache_bindings;
     MLABuffer* global_freq_real = nullptr;
     MLABuffer* global_freq_imag = nullptr;
     MLABuffer* local_freq_real = nullptr;
@@ -242,7 +244,7 @@ struct RequestState {
     Interrupt target_interrupt;
     std::optional<Interrupt> draft_interrupt;
     bool length_limit_reached = false;
-    bool cache_created = false;
+    bool report_cache_metrics = false;
     uint32_t cached_prompt_tokens = 0;
     const LanguageModel* metrics_model = nullptr;
 

@@ -1151,6 +1151,7 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
     if (prefix_cached == num_input_tokens
         && _cache->cached_eagle3_prompt_len == num_input_tokens
         && !_cache->cached_draft_tokens.empty()) {
+        _report_prefill_reuse(num_input_tokens);
         result.token              = _cache->cached_first_generated_token;
         result.draft_tokens       = _cache->cached_draft_tokens;
         result.retrieve_indices   = _cache->cached_retrieve_indices;
@@ -1182,6 +1183,7 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
         cap.assign(static_cast<size_t>(num_input_tokens) * hidden_size, Eigen::bfloat16{0.0f});
     }
 
+    uint16_t skipped = 0;
     for (size_t i = 0; i < offsets.size(); ++i) {
         const uint16_t offset = offsets[i];
         if (offset >= num_input_tokens) break;
@@ -1189,6 +1191,7 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
         // from the last RUN chunk (draft mirrors this in topk_generate).
         if (static_cast<size_t>(offset) + num_tokens
             <= static_cast<size_t>(prefix_cached)) {
+            skipped = offset + num_tokens;
             continue;
         }
         const uint16_t valid_rows = std::min<uint16_t>(num_tokens, num_input_tokens - offset);
@@ -1210,6 +1213,7 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
         }
     }
 
+    _report_prefill_reuse(skipped);
     _logger->info("root token: {}", result.token);
     result.root_ready_time = std::chrono::steady_clock::now();
     result.time_to_first_token = timer_ttft.stop();

@@ -22,7 +22,9 @@ void LanguageModel::_define_model(
     const std::vector<MLABufferSlice>& ifms,
     const std::vector<MLABufferSlice>& ofms
 ) {
-    models.emplace(key, MLAModelWithBuffer(model_path, ifms, ofms));
+    const auto [model, inserted] = models.emplace(key, MLAModelWithBuffer(model_path, ifms, ofms));
+    if (inserted)
+        model->second._record_cache_bindings(_workspace->cache_bindings);
 }
 
 
@@ -721,7 +723,7 @@ void LanguageModel::_define_dflash_models() {
             if (_cfg.lm_cfg.layer_types[layer_idx] != LayerType::LinearAttention) {
                 continue;
             }
-            _workspace->dflash_state_resolver_model_map.emplace(
+            auto [model, inserted] = _workspace->dflash_state_resolver_model_map.emplace(
                 LanguageModelMapKey{single_num_tokens, layer_idx, 0},
                 MLAModelWithBuffer(
                     elf_path,
@@ -754,6 +756,8 @@ void LanguageModel::_define_dflash_models() {
                     }
                 )
             );
+            if (inserted)
+                model->second._record_cache_bindings(_workspace->cache_bindings);
         }
         return;
     }
@@ -802,7 +806,7 @@ void LanguageModel::_define_dflash_models() {
                 });
             }
             const LanguageModelMapKey key_id{num_tokens, layer_idx, 0};
-            _workspace->dflash_context_model_map.emplace(
+            auto [model, inserted] = _workspace->dflash_context_model_map.emplace(
                 key_id,
                 MLAModelWithBuffer(
                     _files->reserve(fmt::format(
@@ -823,6 +827,8 @@ void LanguageModel::_define_dflash_models() {
                     outputs
                 )
             );
+            if (inserted)
+                model->second._record_cache_bindings(_workspace->cache_bindings);
         }
     }
 }

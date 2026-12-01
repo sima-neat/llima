@@ -118,7 +118,7 @@ model.remove_kv_cache("assistant");
 
 Send the complete prompt/history every time. IDs select reusable prefix state;
 they do not store application messages. The unnamed legacy context also consumes
-a slot. Device cache storage is allocated at construction; weights and execution
+a slot. Device cache storage is allocated on first use; weights and execution
 workspace are shared. `kv_cache_bytes_per_slot()` reports device bytes per slot
 and `kv_cache_count()` counts assigned IDs, including the legacy context.
 `remove_kv_cache()` releases a named association, and `clear_kv_caches()` releases

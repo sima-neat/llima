@@ -7,47 +7,76 @@
 
 namespace simaai::llima {
 
-void SequenceCache::exchange(SequenceCache& other) {
-    // Buffer objects remain at stable addresses in the compiled bindings.
-    // Their allocation identity travels with storage, refreshing MLA imports.
-    if (buffers.size() != other.buffers.size())
-        throw std::logic_error("KV-cache slot layouts differ");
-    for (const auto& [name, buffer] : buffers)
-        if (buffer.get_allocation_size() != other.buffers.at(name).get_allocation_size())
-            throw std::logic_error("KV-cache slot allocation sizes differ");
-    for (auto& [name, buffer] : buffers)
-        buffer.swap_storage(other.buffers.at(name));
-    cached_token_ids.swap(other.cached_token_ids);
-    std::swap(cached_first_generated_token, other.cached_first_generated_token);
-    cached_draft_tokens.swap(other.cached_draft_tokens);
-    cached_retrieve_indices.swap(other.cached_retrieve_indices);
-    std::swap(cached_tree_mask, other.cached_tree_mask);
-    cached_tree_position_ids.swap(other.cached_tree_position_ids);
-    std::swap(cached_eagle3_prompt_len, other.cached_eagle3_prompt_len);
-    std::swap(cached_eagle3_stable_kv, other.cached_eagle3_stable_kv);
-    std::swap(kv_cache_len, other.kv_cache_len);
-    checkpoint_boundaries.swap(other.checkpoint_boundaries);
-    cached_states.swap(other.cached_states);
-    state_checkpoint_positions.swap(other.state_checkpoint_positions);
-    image_identity.swap(other.image_identity);
+void SequenceCache::allocate() {
+    if (allocated) return;
+    try {
+        for (auto& [name, buffer] : buffers) {
+            buffer.allocate();
+            buffer.clear();
+        }
+    } catch (...) {
+        for (auto& [name, buffer] : buffers) buffer.free();
+        throw;
+    }
+    allocated = true;
 }
 
-bool LanguageModel::_select_cache(const std::optional<std::string>& id) {
+CacheSlots::Selection LanguageModel::_prepare_cache(const std::optional<std::string>& id) {
     const auto selection = _cache_ids.acquire(id);
-    if (_active_cache_slot != selection.index) {
-        _cache->exchange(*_cache_slots.at(_active_cache_slot));
-        _cache->exchange(*_cache_slots.at(selection.index));
-        _active_cache_slot = selection.index;
-        _workspace->clear_cached_scratch();
+    try {
+        _prepare_cache_slot(selection.index);
+    } catch (...) {
+        if (selection.created) _cache_ids.remove(id);
+        throw;
     }
-    return selection.created;
+    return selection;
+}
+
+void LanguageModel::_prepare_cache_slot(size_t index) {
+    auto& slot = _cache_slots.at(index);
+    if (slot) {
+        slot->allocate();
+        return;
+    }
+    const auto& layout = *_cache_slots.front();
+    auto cache = std::make_unique<SequenceCache>();
+    cache->checkpoint_boundaries = layout.checkpoint_boundaries;
+    for (const auto& state : layout.cached_states)
+        cache->cached_states.emplace_back(state.layout);
+    for (const auto& [name, buffer] : layout.buffers)
+        cache->buffers.try_emplace(name, name, buffer.get_shape(), buffer.get_dtype(), true);
+    cache->allocate();
+    slot = std::move(cache);
+}
+
+void LanguageModel::_bind_cache(size_t index) {
+    auto* selected = _cache_slots.at(index).get();
+    if (_cache == selected) return;
+    for (const auto& [name, bindings] : _workspace->cache_bindings) {
+        auto* buffer = &selected->buffers.at(name);
+        for (auto** binding : bindings) *binding = buffer;
+    }
+    // The MTP assistant's cache inputs borrow buffers from its current target.
+    for (auto& layer : _workspace->mtp_target_kv) {
+        for (auto** binding : {&layer.key, &layer.value, &layer.key_scale, &layer.value_scale}) {
+            if (*binding) *binding = &selected->buffers.at((*binding)->get_name());
+        }
+    }
+    _cache = selected;
+    _workspace->clear_cached_scratch();
+}
+
+void LanguageModel::_report_prefill_reuse(uint16_t tokens) {
+    auto& request = _run->require_active_request();
+    if (request.metrics_model == this)
+        request.cached_prompt_tokens = tokens;
 }
 
 size_t LanguageModel::kv_cache_count() const { return _cache_ids.count(); }
 
 size_t LanguageModel::kv_cache_bytes_per_slot() const {
     size_t bytes = 0;
-    for (const auto& [name, buffer] : _cache->buffers) {
+    for (const auto& [name, buffer] : _cache_slots.front()->buffers) {
         const auto size = buffer.get_allocation_size();
         if (size > std::numeric_limits<size_t>::max() - bytes)
             throw std::overflow_error("KV cache slot allocation size overflows size_t");
@@ -56,26 +85,35 @@ size_t LanguageModel::kv_cache_bytes_per_slot() const {
     return bytes;
 }
 
-bool LanguageModel::remove_kv_cache(const std::string& id) {
+std::optional<size_t> LanguageModel::_release_cache(const std::optional<std::string>& id) {
     const auto index = _cache_ids.remove(id);
-    if (!index) return false;
-    auto& cache = *index == _active_cache_slot ? *_cache : *_cache_slots.at(*index);
-    cache.invalidate_reuse();
-    cache.image_identity.clear();
-    if (*index == _active_cache_slot) _workspace->clear_cached_scratch();
-    return true;
+    if (index) _reset_cache_slot(*index);
+    return index;
+}
+
+void LanguageModel::_reset_cache_slot(size_t index) {
+    auto* cache = _cache_slots.at(index).get();
+    if (!cache) return;
+    cache->invalidate_reuse();
+    cache->image_identity.clear();
+    if (cache == _cache) _workspace->clear_cached_scratch();
+}
+
+bool LanguageModel::remove_kv_cache(const std::string& id) {
+    return _release_cache(id).has_value();
 }
 
 void LanguageModel::invalidate_all_prompt_reuse() {
-    invalidate_prompt_reuse();
+    _workspace->clear_cached_scratch();
     _workspace->speculative_pair.reset();
-    for (auto& cache : _cache_slots) cache->invalidate_reuse();
+    for (auto& cache : _cache_slots)
+        if (cache) cache->invalidate_reuse();
 }
 
 void LanguageModel::clear_kv_caches() {
     invalidate_all_prompt_reuse();
-    _cache->image_identity.clear();
-    for (auto& cache : _cache_slots) cache->image_identity.clear();
+    for (auto& cache : _cache_slots)
+        if (cache) cache->image_identity.clear();
     _cache_ids.clear();
 }
 

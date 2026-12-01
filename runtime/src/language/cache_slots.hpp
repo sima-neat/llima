@@ -34,7 +34,7 @@ public:
         used_[index] = true;
         return {index, true};
     }
-    std::optional<size_t> remove(const std::string& id) {
+    std::optional<size_t> remove(const std::optional<std::string>& id) {
         validate(id);
         const auto found = assigned_.find(id);
         if (found == assigned_.end()) return std::nullopt;

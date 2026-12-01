@@ -32,10 +32,9 @@ void LanguageModel::_define_resource_buffer(const std::string& name,
 
 void LanguageModel::_define_cache_buffer(const std::string& name,
                                            const std::vector<size_t>& shape,
-                                           const std::string& dtype, bool align_last_dim) {
-    _cache->buffers.try_emplace(name, name, shape, dtype, align_last_dim);
-    for (auto& cache : _cache_slots)
-        cache->buffers.try_emplace(name, name, shape, dtype, align_last_dim);
+                                           const std::string& dtype) {
+    _cache->buffers.try_emplace(name, name, shape, dtype, true);
+    _workspace->cache_bindings.try_emplace(name);
 }
 
 MLABuffer& LanguageModel::get_buffer(const std::string& name) {
@@ -577,6 +576,12 @@ void LanguageModel::_init_attention_bindings() {
         layers.push_back(CacheLayerBuffers::for_layer(_cfg, layer, [&](const std::string& name) {
             return &get_buffer(name);
         }));
+    }
+    for (auto& layer : layers) {
+        for (auto** buffer : {&layer.key, &layer.value, &layer.key_scale, &layer.value_scale}) {
+            if (*buffer)
+                _workspace->cache_bindings.at((*buffer)->get_name()).push_back(buffer);
+        }
     }
 }
 

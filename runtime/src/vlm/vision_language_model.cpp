@@ -233,7 +233,7 @@ ChatResult VisionLanguageModel::generate(const Chat& chat, const GenerationOptio
                                     config().pipeline_cfg.max_num_tokens);
     auto ids = models.target()._generate_tokens(request, input.input_token_ids, limit,
         timer_ttft, &result.performance, input.stable_prefix_token_count);
-    request.finish();
+    request.finish(&result.performance);
 
     if (request.cancelled()) {
         result.finish = ChatResult::Finish::Cancelled;
@@ -271,7 +271,7 @@ std::optional<std::vector<uint32_t>> VisionLanguageModel::benchmark_chat(
                                     config().pipeline_cfg.max_num_tokens);
     auto ids = models.target()._generate_tokens(request, input.input_token_ids, limit,
         timer_ttft, benchmark.performance, input.stable_prefix_token_count);
-    request.finish();
+    request.finish(benchmark.performance);
     return request.cancelled() ? std::nullopt : std::move(ids);
 }
 
@@ -341,9 +341,6 @@ PreprocessedChat VisionLanguageModel::prepare_chat_inputs(
         if (!options.max_new_tokens || *options.max_new_tokens == 0 || input_tokens == 0 ||
             input_tokens + *options.max_new_tokens > benchmark->max_context)
             throw std::invalid_argument("Image/text prompt plus output budget exceeds context; no truncation applied");
-        // Each benchmark sample measures cold prefill for the selected target/draft pair.
-        _state->language_model_ptr->invalidate_prompt_reuse();
-        if (auto* draft = request.draft()) draft->invalidate_prompt_reuse();
         benchmark->input_tokens = input_tokens;
         benchmark->formatted_prompt = std::move(preprocessed_data.formatted_prompt);
         _state->resources->logger->info("Benchmark prompt: {} input tokens, {} images", input_tokens,
@@ -359,6 +356,13 @@ PreprocessedChat VisionLanguageModel::prepare_chat_inputs(
             image._data->resources.lock() != _vision_model->_resources)
             throw std::invalid_argument("Encoded image belongs to a different model package");
         image_identity += image._data->identity;
+    }
+    if (request.cancelled()) return preprocessed_data;
+    request.select_cache();
+    if (benchmark) {
+        // Each benchmark sample measures cold prefill for the selected target/draft pair.
+        _state->language_model_ptr->invalidate_prompt_reuse();
+        if (auto* draft = request.draft()) draft->invalidate_prompt_reuse();
     }
     _state->language_model_ptr->set_image_identity(image_identity);
     if (auto* draft = request.draft()) draft->set_image_identity(std::move(image_identity));
@@ -407,6 +411,7 @@ std::vector<uint32_t> VisionLanguageModel::run_model(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) return {};
     auto& language = models.target();
+    request.select_cache();
     language.set_image_identity({});
     if (auto* draft = models.draft()) draft->set_image_identity({});
     language.create_input_buffers(input_token_ids);
@@ -428,6 +433,7 @@ std::vector<Eigen::bfloat16> VisionLanguageModel::run_model_for_logits(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) throw std::runtime_error("Scoring request was interrupted");
     auto& language = models.target();
+    request.select_cache();
     language.set_image_identity({});
     if (auto* draft = models.draft()) draft->set_image_identity({});
     language.invalidate_prompt_reuse();
@@ -454,6 +460,7 @@ LogLikelihoodResult VisionLanguageModel::run_model_for_loglikelihood(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) throw std::runtime_error("Scoring request was interrupted");
     auto& language = models.target();
+    request.select_cache();
     language.set_image_identity({});
     if (auto* draft = models.draft()) draft->set_image_identity({});
     language.invalidate_prompt_reuse();
@@ -474,6 +481,7 @@ GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) throw std::runtime_error("Performance request was interrupted");
     auto& language = models.target();
+    request.select_cache();
     language.set_image_identity({});
     language.invalidate_prompt_reuse();
     if (auto* draft = models.draft()) {
@@ -485,12 +493,12 @@ GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(
     const auto limit = context_limit(input_token_ids.size(), options.max_new_tokens,
                                     config().pipeline_cfg.max_num_tokens);
     auto output = language._generate_tokens(request, input_token_ids, limit, ChronoTimer(true), &result, 0);
-    request.finish();
-    if (request.cancelled() || !output)
-        throw std::runtime_error("Performance request was interrupted or has insufficient token capacity");
     // Profiling requests leave no reusable sequence state behind.
     language.invalidate_prompt_reuse();
     if (auto* draft = models.draft()) draft->invalidate_prompt_reuse();
+    request.finish(&result);
+    if (request.cancelled() || !output)
+        throw std::runtime_error("Performance request was interrupted or has insufficient token capacity");
     return result;
 }
 
@@ -534,17 +542,21 @@ bool VisionLanguageModel::remove_kv_cache(const std::string& id) {
     auto lock = idle_lock(_state->run_mutex);
     std::unique_lock<std::mutex> draft_lock;
     if (_state->draft) draft_lock = idle_lock(_state->draft->run_mutex);
-    const bool removed = _state->language_model_ptr->remove_kv_cache(id);
-    if (_state->draft) _state->draft->language_model_ptr->remove_kv_cache(id);
-    return removed;
+    auto& target = *_state->language_model_ptr;
+    const auto removed = target._release_cache(id);
+    if (removed && _state->draft && target._is_paired_with(*_state->draft->language_model_ptr))
+        _state->draft->language_model_ptr->_reset_cache_slot(*removed);
+    return removed.has_value();
 }
 
 void VisionLanguageModel::clear_kv_caches() {
     auto lock = idle_lock(_state->run_mutex);
     std::unique_lock<std::mutex> draft_lock;
     if (_state->draft) draft_lock = idle_lock(_state->draft->run_mutex);
-    _state->language_model_ptr->clear_kv_caches();
-    if (_state->draft) _state->draft->language_model_ptr->clear_kv_caches();
+    auto& target = *_state->language_model_ptr;
+    if (_state->draft && target._is_paired_with(*_state->draft->language_model_ptr))
+        _state->draft->language_model_ptr->clear_kv_caches();
+    target.clear_kv_caches();
 }
 
 }

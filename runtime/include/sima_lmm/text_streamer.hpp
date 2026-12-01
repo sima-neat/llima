@@ -32,9 +32,7 @@ enum class DecodeCallbackType : uint32_t {
     TTFT = 1,
     TPS = 2,
     CACHE_FULL = 3,
-    STOP = 4,
-    CACHED_PROMPT_TOKENS = 5,
-    CACHE_CREATED = 6
+    STOP = 4
 };
 
 

@@ -226,7 +226,13 @@ class LanguageModel {
             std::span<const uint32_t> continuation_ids, bool use_group_prefill);
         void invalidate_prompt_reuse();
         void invalidate_all_prompt_reuse();
-        bool _select_cache(const std::optional<std::string>& id);
+        CacheSlots::Selection _prepare_cache(const std::optional<std::string>& id);
+        void _prepare_cache_slot(size_t index);
+        void _bind_cache(size_t index);
+        std::optional<size_t> _release_cache(const std::optional<std::string>& id);
+        void _reset_cache_slot(size_t index);
+        bool _is_paired_with(const LanguageModel& draft) const;
+        void _report_prefill_reuse(uint16_t tokens);
         void _validate_eagle3_target() const;
         void _bind_adapter(const std::shared_ptr<LoRAAdapter>& adapter);
         void set_image_identity(std::string identity);
@@ -237,12 +243,10 @@ class LanguageModel {
         const std::filesystem::path& _devkit_dir;
         const std::shared_ptr<FileProvider>& _files;
         std::shared_ptr<spdlog::logger> _logger;
-        std::unique_ptr<SequenceCache> _cache;
-        // Programs retain pointers to _cache's buffer objects. Inactive slots
-        // exchange allocation handles with those stable objects, never KV bytes.
+        // Slots own their buffers. _cache selects which slot the workspace uses.
         std::vector<std::unique_ptr<SequenceCache>> _cache_slots;
+        SequenceCache* _cache;
         CacheSlots _cache_ids;
-        size_t _active_cache_slot = 0;
         std::unique_ptr<LanguageWorkspace> _workspace;
         std::unique_ptr<RequestControl> _run;
 
@@ -251,7 +255,7 @@ class LanguageModel {
         void _define_resource_buffer(const std::string& name, const std::vector<size_t>& shape,
                                      const std::string& dtype = "bfloat16", bool align_last_dim = true);
         void _define_cache_buffer(const std::string& name, const std::vector<size_t>& shape,
-                                    const std::string& dtype = "bfloat16", bool align_last_dim = true);
+                                    const std::string& dtype = "bfloat16");
         MLABuffer& get_buffer(const std::string& name);
         bool has_buffer(const std::string& name) const;
         void _init_attention_bindings();

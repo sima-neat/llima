@@ -16,8 +16,10 @@ class RequestScope {
     RequestScope(const RequestScope&) = delete;
     RequestScope& operator=(const RequestScope&) = delete;
 
+    // Called after input validation, before touching cache state.
+    void select_cache();
     // Wait for callbacks before recording the final cancellation state.
-    void finish();
+    void finish(GenerationPerformanceResult* performance = nullptr);
     bool cancelled() const { return _completed ? _cancelled_at_finish : _request.cancelled(); }
     bool length_limit_reached() const { return _request.length_limit_reached; }
     LanguageModel* draft() const { return _draft; }
@@ -26,6 +28,12 @@ class RequestScope {
     LanguageModel& _target;
     LanguageModel* _draft;
     RequestState _request;
+    std::optional<std::string> _cache_id;
+    TextStreamer::RequestOptions _stream;
+    std::optional<InfoCallback> _info;
+    bool _selected = false;
+    bool _new_target_cache = false;
+    bool _retain_cache = false;
     bool _completed = false;
     bool _cancelled_at_finish = false;
 };

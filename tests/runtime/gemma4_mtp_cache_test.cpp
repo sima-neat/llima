@@ -156,8 +156,8 @@ int main(int argc, char** argv) {
                 require(cold.tokens == warm.tokens, "Repeated prompt changed its next token");
                 require(*cold.metrics.cached_tokens == 0,
                     "Initial prompt should use a cold cache");
-                require(*warm.metrics.cached_tokens == length,
-                    "Repeated prompt should match its committed prefix");
+                require(*warm.metrics.cached_tokens == (length - 1) / group * group,
+                    "Repeated prompt must report skipped prefill rows");
                 require(warm.prefill_positions == std::vector<size_t>{(length - 1) / group * group},
                     "Full match must run only the final prefill group");
             }
@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
             const auto continuation_cold = cold_reference(continuation);
             require(continuation_warm.tokens == continuation_cold.tokens,
                 "Continuation differs between warm and cold prefill");
-            require(*continuation_warm.metrics.cached_tokens == committed,
+            require(*continuation_warm.metrics.cached_tokens == committed / group * group,
                 "Continuation reused uncommitted speculative KV");
 
             auto partial = prompt_a;
@@ -189,7 +189,7 @@ int main(int argc, char** argv) {
             const auto partial_cold = cold_reference(partial);
             require(partial_warm.tokens == partial_cold.tokens,
                 "Partial-prefix reuse changed generated tokens");
-            require(*partial_warm.metrics.cached_tokens == mismatch,
+            require(*partial_warm.metrics.cached_tokens == group,
                 "Partial-prefix match has the wrong length");
             require(partial_warm.prefill_positions == std::vector<size_t>{group, 2 * group},
                 "Partial-prefix reuse did not skip the first prefill group");
@@ -226,7 +226,7 @@ int main(int argc, char** argv) {
             const auto long_warm = run(long_prompt);
             require(long_warm.tokens == long_cold.tokens,
                 "Long-prefix reuse changed generated tokens");
-            require(*long_warm.metrics.cached_tokens == long_prompt.size()
+            require(*long_warm.metrics.cached_tokens == long_group
                     && long_warm.prefill_positions == std::vector<size_t>{long_group},
                 "Long-prefix reuse did not skip all earlier prefill groups");
         }
@@ -237,7 +237,7 @@ int main(int argc, char** argv) {
                 [&](uint32_t token) { return default_stop_tokens.contains(token); });
             const std::vector<uint32_t> default_reference(public_reference.begin(),
                 default_stop == public_reference.end() ? default_stop : default_stop + 1);
-            VisionLanguageModel target(target_dir), draft(argv[2]);
+            VisionLanguageModel target(target_dir, ModelOptions{2}), draft(argv[2], ModelOptions{2});
             target.set_draft_vlm(&draft);
             const GenerationOptions options{.max_new_tokens = 16};
             require(target.run_model(public_prompt, {.max_new_tokens = 16, .stop_token_ids = std::set<uint32_t>{}})

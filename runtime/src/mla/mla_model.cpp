@@ -742,6 +742,19 @@ void MLAModelWithBuffer::free_all_models(
     }
 }
 
+void MLAModelWithBuffer::_record_cache_bindings(
+    std::map<std::string, std::vector<MLABuffer**>>& bindings
+) {
+    for (auto* slices : {&_ifms, &_ofms}) {
+        for (auto& slice : *slices) {
+            if (!slice._buf_ptr) continue;
+            const auto binding = bindings.find(slice._buf_ptr->get_name());
+            if (binding != bindings.end())
+                binding->second.push_back(&slice._buf_ptr);
+        }
+    }
+}
+
 void MLAModelWithBuffer::rebind_buffers(
     const std::map<MLABuffer*, MLABuffer*>& replacements
 ) {

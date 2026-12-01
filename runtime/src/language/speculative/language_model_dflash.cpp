@@ -434,6 +434,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
         std::upper_bound(offsets.begin(), offsets.end(), cached_tokens);
     cached_tokens = next_offset == offsets.begin() ? 0 : *std::prev(next_offset);
   }
+  _report_prefill_reuse(cached_tokens);
   _cache->kv_cache_len = cached_tokens;
   draft_lm._cache->kv_cache_len = cached_tokens;
 

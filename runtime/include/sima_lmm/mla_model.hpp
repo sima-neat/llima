@@ -86,6 +86,8 @@ class MLAModelWithBuffer {
         }
 
     private:
+        void _record_cache_bindings(
+            std::map<std::string, std::vector<MLABuffer**>>& bindings);
         std::shared_ptr<const RuntimeRelocation> _prepare_reloc(
             const std::map<std::string, MLABuffer*>& buffers, bool complete_sections = false);
         void _refresh_reloc();
