@@ -17,12 +17,10 @@ description: Update LLiMa user guides, command examples, and contributor docs. V
    to the installed LLiMa packages. Check supported checkpoints, artifact
    paths, and expected output. Put implementation rationale in the PR.
 3. **Update translations and hashes.** Follow the [localization guide](../../../docs/i18n/README.md)
-   and [config](../../../sima-i18n.config.json) for the required pages. Use AI to assist translation
-   when useful. Verify meaning and preserve commands, API symbols, links,
-   and protected markup before updating the English source hashes in
-   [translation-sources.json](../../../docs/i18n/translation-sources.json).
-4. **Validate and hand back.** Install `sima-i18n` with
-   `sima-cli neat install i18n` if needed. Run
+   and [config](../../../sima-i18n.config.json) for the required pages. Use the
+   guide's single-page `--overwrite --write` command for an existing translation.
+   Verify meaning and preserve commands, API symbols, links, and protected markup.
+4. **Validate and hand back.** Run
    `sima-i18n check --config sima-i18n.config.json --require-complete` for
    localized changes. Check changed links and run relevant commands in their
    documented environment. Ask the contributor to read and verify the

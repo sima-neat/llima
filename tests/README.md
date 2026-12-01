@@ -537,9 +537,10 @@ _work/runtime-test-venv/bin/python -m pip install --no-cache-dir \
 When adding runtime coverage:
 
 1. Use a real DevKit, installed packages, and the dispatcher path.
-2. Add C++ targets and extras installation rules in
-   `tests/runtime/CMakeLists.txt`, or package a pytest under
-   `tests/runtime/`.
+2. Register C++ cases and install their binaries in the extras using
+   [CMakeLists.txt](runtime/CMakeLists.txt). Add cases meant for the DevKit job to
+   the [packaged CTest manifest](runtime/CTestTestfile.cmake) with the `devkit`
+   label. Add Python test files to the extras install list in the same CMake file.
 3. Keep model names and environment variables aligned with Core.
 4. Add a bounded timeout and dispatcher serialization.
 5. Assert observable behavior and teardown, not only process startup.

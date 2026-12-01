@@ -1,11 +1,8 @@
 # Contributing to LLiMa
 
 LLiMa contains a host-side GenAI compiler and a C++ runtime for Modalix. The
-runtime is operated through packaged CLI/HTTP/ZMQ entry points; Python is CLI
-orchestration, not a separate public runtime API. Keep compiler and runtime
-environments and dependencies separate. In a repository checkout,
-`CONTRIBUTING.md` provides the quick start and `AGENTS.md` defines
-agent-specific rules; this guide is the detailed contributor policy.
+runtime exposes packaged CLI, HTTP, and ZMQ entry points. Python orchestrates
+the CLI. Keep compiler and runtime environments and dependencies separate.
 
 ## Coding-Agent Skills
 
@@ -16,6 +13,10 @@ uses `.claude/skills/`.
 Use `llima-contribute` to locate repository guidance and `llima-add-model-support`
 for architecture or checkpoint work. The `sima-llima-compile-run` playbook covers
 compiling and running a supported checkpoint.
+
+If you installed `sima-contribute-to-llima` or `sima-add-llima-model-support`,
+run `sima-cli playbooks remove <id>` for each old ID before updating your
+playbooks.
 
 ## Repository Map
 
@@ -40,8 +41,7 @@ runtime packages.
 
 ### Runtime and packaging
 
-Use the Neat SDK as the supported build environment. Build all runtime packages
-and packaged tests with:
+Use the Palette SDK to build all runtime packages and packaged tests.
 
 ```bash
 ./build.sh --all --clean
@@ -277,8 +277,9 @@ solved-intermediate outputs expected by the runtime resolver.
 
 ## Testing
 
-Choose tests by failure surface. A build does not replace behavioral
-validation, and a skipped required case is not a pass.
+Use the [test guide](https://github.com/sima-neat/llima/blob/develop/tests/README.md)
+to choose coverage for the affected behavior. Reuse existing tests and add
+focused coverage where needed. Verify that required cases ran and passed.
 
 ### Hermetic tests
 
@@ -291,71 +292,35 @@ pytest -q <targeted-test-path>
 
 ### Model-backed compiler tests
 
-Compiler tests live under `tests/compilation/`. Select the affected group and
-marker described in `tests/README.md`. For example:
-
-```bash
-export LLIMA_HF_MODELS_PATH=/path/to/llima-model-inputs
-python -P -m pytest \
-  -c pytest.ini \
-  tests/compilation/configuration \
-  -m compiler_config \
-  --strict-markers \
-  -vv -ra
-```
-
-`--model-inputs-path` and `LLIMA_HF_MODELS_PATH` select the prepared Hugging
-Face/GGUF input root. CI uses manifests under `tools/hf-safetensors/`.
-Configure required inputs instead of accepting fixture skips.
-
-The test matrix, expected counts, and baseline policy live in
-`tests/README.md`; CI invocation lives in
-`.github/workflows/model-compiler-tests.yml`. Generate native SDK graphs and
-numerical comparison artifacts during the run rather than committing binary
-baselines.
+Select the affected group in the
+[compiler test commands](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-compiler-tests-locally)
+and prepare its required model inputs. Generate native SDK graphs and numerical
+comparison artifacts during the test run.
 
 ### Runtime validation
 
-Build candidate packages and runtime-test extras:
-
-```bash
-./build.sh --all --clean
-```
-
-This builds but does not run the tests. Install the matching candidate LLiMa
-packages on Modalix, extract the extras archive, and run packaged CTest and
-pytest following the DevKit runtime-testing instructions in `tests/README.md`.
-
-Run affected hardware tests when a change reaches model loading, inference,
-tokenization, multimodal preprocessing, speculative decoding, CLI/HTTP/ZMQ, or
-resource lifecycle. Add a representative smoke test when needed:
+Build the candidate runtime packages and test extras. Follow the
+[DevKit test commands](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-runtime-tests-on-a-devkit)
+on Modalix for changes to model loading, inference, tokenization, multimodal
+preprocessing, speculative decoding, CLI/HTTP/ZMQ, or resource lifecycle.
+Add a representative smoke test when needed.
 
 ```bash
 llima run <model_dir> --mode cli
 ```
 
-For VLM changes, include an image-grounded prompt. Manual smoke testing
-complements, but does not replace, affected packaged coverage.
+For VLM changes, include an image-grounded prompt.
 
-Neat Core consumes LLiMa's installed C++ API and runtime packages. When either
-of those surfaces—or behavior exposed through Core's GenAI API—changes, build
-Core against the candidate `sima-lmm-core` and `sima-lmm-dev` packages, not a
-published or cached LLiMa build. Run the affected Core GenAI C++ tests on
-Modalix. This downstream validation is not required for isolated compiler,
-documentation, or test-only changes.
+For changes to the installed C++ API, runtime packages, or behavior exposed
+through Neat Core's GenAI API, build Core against the candidate
+`sima-lmm-core` and `sima-lmm-dev` packages. Run the affected Core GenAI C++
+tests on Modalix.
 
 ### Packaging validation
 
-Build each changed profile:
-
-```bash
-./build.sh --all --clean
-./build_compiler_wheel.sh
-./build_mole_package.sh
-```
-
-Verify package names, file ownership, install manifests, dependencies,
-checksums, and metadata.
+Build each affected profile using the commands under Development Environments.
+Verify package names, file ownership, install manifests, dependencies, checksums,
+and metadata.
 
 ## Coding Standards
 
@@ -379,9 +344,9 @@ include appropriate API/ABI validation.
   mechanical reformatting.
 - Keep installed interfaces minimal and implementation details private.
 - Add Python type annotations where practical.
-- Explain non-obvious contracts, numerical assumptions, and hardware
-  constraints; do not narrate the code.
-- Reuse nearby helpers before adding abstractions.
+- Keep code comments short. Explain constraints such as ownership, numerical
+  assumptions, and hardware requirements. Put design rationale in the PR.
+- Reuse nearby helpers and tie guards and fallbacks to reachable failures.
 - Preserve deterministic model selection, graph structure, serialization, and
   artifact names. Record seeds and avoid filesystem/process ordering.
 - Reject unsupported or invalid input with context; preserve original causes
@@ -412,51 +377,27 @@ and use public model IDs, immutable revisions, and redacted logs in reports.
 
 ## Documentation, Skills, and Pull Requests
 
-Update the closest user guide:
+When readers need new instructions, update the relevant guide for
+[setup](setup.md), [compilation](compilation_genai.md),
+[deployment](deployment.md), [runtime](runtime.md), or [MoLE](mole.md).
+Follow the [localization guide](https://github.com/sima-neat/llima/blob/develop/docs/i18n/README.md)
+for translated pages.
 
-- [System Requirements](setup.md)
-- [Model Compilation](compilation_genai.md)
-- [Model Deployment](deployment.md)
-- [LLiMa CLI](runtime.md)
-- [MoLE](mole.md)
-
-Keep root `CONTRIBUTING.md` as the quick start, this file as detailed policy,
-and `AGENTS.md` as agent guidance. Each skill needs valid `SKILL.md` metadata.
-Installable playbooks also carry `playbook.yml` and agent metadata.
-
-Check the discovery links from a clean checkout. To validate playbook
-installation, use a disposable Neat SDK environment and run these commands
-from the repository root.
+Check skill metadata and discovery from a clean checkout. To validate playbook
+installation, run these commands from the repository root in a disposable
+Palette SDK. The third command replaces the SDK's preinstalled compile/run
+playbook.
 
 ```bash
 sima-cli playbooks install ./agents/skills/llima-contribute
 sima-cli playbooks install ./agents/skills/llima-add-model-support
-sima-cli playbooks install ./skills/sima-llima-compile-run
+sima-cli playbooks install --force ./skills/sima-llima-compile-run
 ```
 
 Each install should report `detected: 1`, `valid: 1`, and `discarded: 0`.
 The `sima-cli` version must satisfy `min_cli_version` in each `playbook.yml`.
 
-For issues, use the [bug report template](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)
-for defects and the [feature request template](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md)
-for proposed improvements. Complete the relevant sections and redact secrets
-from logs and reproduction details.
-
-For pull requests:
-
-- branch from and target current `develop`;
-- keep commits focused with imperative subjects;
-- use `.github/PULL_REQUEST_TEMPLATE.md`;
-- link completed issues with `Fixes #<issue>`;
-- report risk, compatibility/migration, docs impact, reproducible commands,
-  model/package versions, hardware evidence, skipped checks, and residual risk;
-  and
-- exclude credentials and private assets.
-
-A contribution is ready when affected tests pass without unintended skips,
-required package and Modalix checks complete or are explicitly unavailable,
-compatibility and docs are addressed, and the PR contains reproducible
-evidence.
+For issue and PR preparation, follow [CONTRIBUTING.md](https://github.com/sima-neat/llima/blob/develop/CONTRIBUTING.md).
 
 ## SDK package lock handling
 

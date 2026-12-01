@@ -9,9 +9,11 @@ description: Add or change LLiMa tests, model fixtures, packaged test contents, 
    [branch scope](../../../tools/ci/resolve_test_scope.py), the pytest markers in
    [pytest.ini](../../../pytest.ini), and the selectors in
    [Model Compiler Tests](../../../.github/workflows/model-compiler-tests.yml)
-   or [Vulcan CI](../../../.github/workflows/vulcan-ci.yml). For packaged
-   runtime coverage, check the CMake registration and extras installation
-   in [tests/runtime/CMakeLists.txt](../../../tests/runtime/CMakeLists.txt).
+   or [Vulcan CI](../../../.github/workflows/vulcan-ci.yml). For C++ DevKit
+   cases, check the build-tree registration and extras install in
+   [CMakeLists.txt](../../../tests/runtime/CMakeLists.txt). Register them with the
+   `devkit` label in the [packaged CTest manifest](../../../tests/runtime/CTestTestfile.cmake).
+   Add Python test files to the CMake extras install list.
 2. **Prepare the fixture in the job.** Reuse approved, pinned model inputs.
    Compiler jobs use [prepare_model_inputs.py](../../../tools/ci/prepare_model_inputs.py).
    DevKit CI uses **Prepare GenAI models** and consumes installed packages and
