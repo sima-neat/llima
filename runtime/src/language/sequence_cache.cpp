@@ -85,9 +85,9 @@ void LanguageModel::_bind_cache(size_t index) {
     _workspace->reset_speculative_scratch();
 }
 
-size_t LanguageModel::kv_cache_count() const { return _cache_ids ? _cache_ids->count() : 0; }
+size_t LanguageModel::cache_count() const { return _cache_ids ? _cache_ids->count() : 0; }
 
-size_t LanguageModel::kv_cache_bytes_per_slot() const { return _cache_layout->bytes_per_slot; }
+size_t LanguageModel::cache_bytes_per_slot() const { return _cache_layout->bytes_per_slot; }
 
 bool LanguageModel::_remove_cache(const std::optional<std::string>& id, LanguageModel* draft) {
     if (!_cache_ids) return false;
@@ -121,9 +121,9 @@ void LanguageModel::invalidate_all_prompt_reuse() {
     _invalidate_cache_slots(false);
 }
 
-void LanguageModel::clear_kv_caches(LanguageModel* draft) {
+void LanguageModel::clear_caches(LanguageModel* draft) {
     if (draft && _is_paired_with(*draft))
-        draft->clear_kv_caches();
+        draft->clear_caches();
     _invalidate_cache_slots(true);
     if (_cache_ids) _cache_ids->clear();
 }

@@ -23,6 +23,7 @@ PUBLIC_COMPONENTS = {
     "tool_call_parser.hpp": "text",
     "reasoning_parser.hpp": "text",
     "setup.hpp": "common",
+    "export.hpp": "common",
     "utils.hpp": "common",
     "eigen_types.hpp": "common",
     "nlohmann_optional.hpp": "common",

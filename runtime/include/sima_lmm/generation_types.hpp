@@ -10,8 +10,14 @@
 
 namespace simaai::llima {
 
+// A token generation, scoring, or timing request was cancelled.
+class RequestCancelledError : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
 // A new cache identity cannot be assigned until an existing identity is removed.
-class KVCacheCapacityError : public std::runtime_error {
+class CacheCapacityError : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
 };
@@ -47,9 +53,11 @@ struct GenerationPerformanceResult {
     bool cache_created = false;
 };
 
+enum class FinishReason { Stop, Length, Cancelled };
+
 // Completed generation output: token IDs, decoded text, finish reason and performance.
 struct ChatResult {
-    enum class Finish { Stop, Length, Cancelled };
+    using Finish = FinishReason;
     std::vector<uint32_t> token_ids;
     std::string text;
     Finish finish = Finish::Stop;

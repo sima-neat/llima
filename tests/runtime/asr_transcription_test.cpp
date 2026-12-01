@@ -73,9 +73,12 @@ int main() {
             std::stop_source stop;
             stop.request_stop();
             const simaai::llima::TranscriptionOptions pre_cancelled{.stop = stop.get_token()};
-            if (!first->transcribe(audio / "missing.wav", pre_cancelled).text.empty() ||
-                !first->transcribe_from_pcm({}, 0, pre_cancelled).text.empty())
-                throw std::runtime_error("Cancelled ASR request processed its audio");
+            const auto file_cancelled = first->transcribe(audio / "missing.wav", pre_cancelled);
+            const auto pcm_cancelled = first->transcribe_from_pcm({}, 0, pre_cancelled);
+            if (file_cancelled.finish != simaai::llima::FinishReason::Cancelled ||
+                pcm_cancelled.finish != simaai::llima::FinishReason::Cancelled ||
+                !file_cancelled.text.empty() || !pcm_cancelled.text.empty())
+                throw std::runtime_error("Cancelled ASR request processed its audio or reported completion");
             try {
                 first->run_model(audio, "invalid_language");
                 throw std::logic_error("Invalid ASR language was accepted");
@@ -112,6 +115,12 @@ int main() {
             catch (const std::runtime_error&) { callback_failed = true; }
             if (!callback_failed || first->run_model(audio, "auto").text != result.text)
                 throw std::runtime_error("ASR callback failure/recovery failed");
+            options.callbacks.info = {};
+            options.callbacks.text = [&](const std::string&, bool done, bool) {
+                if (done) first->stop_model();
+            };
+            if (first->transcribe(audio, options).finish != simaai::llima::FinishReason::Cancelled)
+                throw std::runtime_error("ASR terminal callback cancellation was lost");
             first->set_text_callback([](const std::string&, bool, bool) {});
             std::vector<float> silence(16000);
             const auto pcm = first->run_model_from_pcm(silence, 16000, "en");

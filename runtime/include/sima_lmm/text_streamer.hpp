@@ -77,7 +77,6 @@ class TextStreamer {
         ) {
             push({type, token_id, duration, from_draft});
         }
-        void pop_forever(std::stop_token thread_stop_token);
         
         std::pair<InfoCallback, TextCallback> callbacks() {
             std::lock_guard<std::mutex> lock(_mutex);
@@ -111,6 +110,7 @@ class TextStreamer {
         void wait_streaming();
 
     private:
+        void pop_forever(std::stop_token thread_stop_token);
         // Resolved callbacks and output settings used as defaults or for the active request.
         struct Settings {
             InfoCallback info;

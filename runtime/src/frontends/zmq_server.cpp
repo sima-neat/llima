@@ -24,8 +24,8 @@ std::string sha256(const std::string& text) {
     return result;
 }
 
-GenerationOptions token_generation_options(const ZMQRequestMetadata& metadata, size_t prompt_size) {
-    GenerationOptions options;
+TimingOptions token_generation_options(const ZMQRequestMetadata& metadata, size_t prompt_size) {
+    TimingOptions options;
     // MoLE sends the total context budget, including the prompt.
     if (const auto total = metadata.max_num_tokens)
         options.max_new_tokens = *total - std::min<size_t>(*total, prompt_size);
@@ -147,8 +147,9 @@ std::string ZMQServer::_generate_multimodal(
     };
     VisionLanguageModel::ChatBenchmark benchmark{metadata.max_num_tokens.value()};
     const auto result = model.generate_chat(chat, options, &benchmark);
-    if (result.finish == ChatResult::Finish::Cancelled || timings.empty())
-        throw std::runtime_error("Image generation was interrupted");
+    if (result.finish == ChatResult::Finish::Cancelled)
+        throw RequestCancelledError("Image generation was interrupted");
+    if (timings.empty()) throw std::runtime_error("Image generation produced no samples");
     if (timings.size() > *metadata.max_new_tokens)
         throw std::runtime_error("Image generation exceeded its output budget");
     response.input_tokens = benchmark.input_tokens;
@@ -317,9 +318,11 @@ void ZMQServer::run() {
                     // Service the request and populate the response messages.
                     if (request_metadata.type == "generate") {
                         // Given a list of input token ids, return the list of generated token ids.
-                        auto result = _vision_language_model_ptr->run_model(
-                            input_token_ids, token_generation_options(request_metadata, input_token_ids.size())
-                        );
+                        auto limits = token_generation_options(request_metadata, input_token_ids.size());
+                        auto result = _vision_language_model_ptr->run_model(input_token_ids, {
+                            .max_new_tokens = limits.max_new_tokens,
+                            .stop_token_ids = std::move(limits.stop_token_ids)
+                        });
                         response_metadata.tensor_dtype = "uint32";
                         response_metadata.tensor_shape = {1, result.size()};
                         response_messages[1] = {result.data(), result.size() * sizeof(uint32_t)};
@@ -344,8 +347,8 @@ void ZMQServer::run() {
                                 input_token_ids.size() - continuation_token_ids.size()
                             );
                             auto result = _vision_language_model_ptr->run_model_for_loglikelihood(
-                                input_token_ids, continuation_start, continuation_token_ids, {},
-                                request_metadata.use_group_prefill
+                                input_token_ids, continuation_start, continuation_token_ids,
+                                {.use_group_prefill = request_metadata.use_group_prefill}
                             );
                             std::array<double, 2> response_data{
                                 result.logprob, result.is_greedy? 1.0 : 0.0
@@ -393,7 +396,8 @@ void ZMQServer::run() {
                 response_metadata.tensor_dtype = "";
                 response_metadata.tensor_shape = {};
                 response_metadata.error = e.what();
-                response_metadata.error_type = dynamic_cast<const std::invalid_argument*>(&e)
+                response_metadata.error_type = dynamic_cast<const RequestCancelledError*>(&e)
+                    ? "interrupted" : dynamic_cast<const std::invalid_argument*>(&e)
                     ? "unsupported" : "runtime";
                 response_messages[1] = zmq::message_t();
                 _logger->error("Request failed: {}", e.what());

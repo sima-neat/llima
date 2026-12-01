@@ -101,32 +101,39 @@ application.
 
 ## Reuse independent prompt contexts
 
-C++ applications can load a bounded pool with `ModelOptions.max_kv_cache_slots`
+C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
 (default one) and select a context with `GenerationOptions.cache_id`:
 
 ```cpp
 #include <sima_lmm/vision_language_model.hpp>
 
-simaai::llima::VisionLanguageModel model(model_dir, simaai::llima::ModelOptions{4});
+simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
 auto chat = model.create_chat();
 chat.add_query("Hello");
 simaai::llima::GenerationOptions options;
 options.cache_id = "assistant";
 auto result = model.generate(chat, options);
-model.remove_kv_cache("assistant");
+model.remove_cache("assistant");
 ```
 
 Send the complete prompt/history every time. IDs select reusable prefix state;
-they do not store application messages. The unnamed legacy context also consumes
+they do not store application messages. The unnamed context also consumes
 a slot. Device cache storage is allocated on first use; weights and execution
-workspace are shared. `kv_cache_bytes_per_slot()` reports device bytes per slot
-and `kv_cache_count()` counts assigned IDs, including the legacy context.
-`remove_kv_cache()` releases a named association, and `clear_kv_caches()` releases
+workspace are shared. `cache_bytes_per_slot()` reports device bytes per slot
+and `cache_count()` counts assigned IDs, including the unnamed context.
+`remove_cache()` releases a named association, and `clear_caches()` releases
 all associations while retaining physical allocations. New IDs at capacity raise
-`KVCacheCapacityError`; there is no automatic eviction. Lifecycle calls require
+`CacheCapacityError`; there is no automatic eviction. Lifecycle calls require
 an idle model and reject calls made during generation. Cancellation invalidates
 the selected context; changing LoRA invalidates all contexts. Only the speculative
 target needs a slot limit. A draft allocates its corresponding slots on demand
 and retains them for reuse, including when it is shared by targets with different
 limits. The draft's allocated slots add to the target's cache memory. Rebuild consumers against matching
 LLiMa headers and library; the added options and metrics change value-type layouts.
+
+Chat and raw-token generation accept a cache ID. Scoring and timing use the
+unnamed context, discard its reusable state, and need a slot available to it.
+Chat and Whisper report cancellation as `FinishReason::Cancelled`. Raw-token
+generation, scoring, and timing throw `RequestCancelledError`. Chat output and
+performance summaries are opt-in. Pass fresh and encoded images in placeholder
+order through `GenerationOptions.images`.

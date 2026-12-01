@@ -35,7 +35,6 @@
 #endif
 
 // Make the symbol to be visible by other users of the .so file.
-#define EXPORT __attribute__((visibility("default")))
 
 
 namespace simaai {

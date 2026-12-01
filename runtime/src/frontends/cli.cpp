@@ -35,7 +35,8 @@ CLI::CLI(
     std::optional<std::string> system_prompt,
     std::optional<std::string> chat_template
 ) : _vision_language_model_ptr(
-        std::make_unique<VisionLanguageModel>(vlm_model_path, system_prompt, chat_template)
+        std::make_unique<VisionLanguageModel>(vlm_model_path, ModelOptions{
+            .system_prompt = system_prompt, .chat_template = chat_template})
     )
 {
     if (_singleton_ptr)
@@ -44,11 +45,13 @@ CLI::CLI(
 
     if (whisper_model_path.has_value()) {
         _whisper_model_ptr = std::make_unique<WhisperModel>(whisper_model_path.value());
+        _whisper_model_ptr->set_performance_summary_enabled(true);
     }
 
     if (draft_model_path.has_value()) {
         _vision_language_draft_model_ptr = std::make_unique<VisionLanguageModel>(
-            draft_model_path.value(), system_prompt, chat_template
+            draft_model_path.value(), ModelOptions{.system_prompt = std::move(system_prompt),
+                                                   .chat_template = std::move(chat_template)}
         );
         // Hand the draft to the target so VLM::run_model dispatches to
         // speculative decoding automatically.
@@ -198,6 +201,10 @@ void CLI::run() {
                 if (stream_end) std::cout << std::endl;
             };
             auto result = _whisper_model_ptr->transcribe(audio_file_name, options);
+            if (result.finish == FinishReason::Cancelled) {
+                std::cout << "Transcription interrupted." << std::endl;
+                continue;
+            }
             chat.add_query(result.text);
         } else {
             std::cout << "Query: " << command << std::endl;
@@ -221,6 +228,7 @@ void CLI::run() {
         };
 
         GenerationOptions options;
+        options.performance_summary = true;
         options.callbacks.text = [&](const std::string& text, bool stream_end, bool from_draft) {
             for (auto& event : reasoning_parser.add(text, stream_end, from_draft)) {
                 if (event.reasoning) {

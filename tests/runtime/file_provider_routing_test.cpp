@@ -135,7 +135,7 @@ int main() {
             // Constructing the model runs every load-time read site (config,
             // tokenizer, ELF definitions, embeddings, scales) plus a warmup.
             simaai::llima::VisionLanguageModel model(
-                model_dir, std::nullopt, std::nullopt, spy
+                model_dir, {.file_provider = spy}
             );
         }
 

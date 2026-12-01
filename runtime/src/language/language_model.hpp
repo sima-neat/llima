@@ -87,7 +87,7 @@ class LanguageModel {
             std::optional<uint32_t> pad_token_id,
             TextStreamer& text_streamer,
             std::shared_ptr<FileProvider> file_provider = nullptr,
-            size_t max_kv_cache_slots = 1
+            size_t max_cache_slots = 1
         );
         ~LanguageModel();
 
@@ -105,9 +105,9 @@ class LanguageModel {
         void attach_draft(LanguageModel& draft);
         size_t shared_resource_bytes() const;
         size_t workspace_memory_bytes() const;
-        size_t kv_cache_count() const;
-        size_t kv_cache_bytes_per_slot() const;
-        void clear_kv_caches(LanguageModel* draft = nullptr);
+        size_t cache_count() const;
+        size_t cache_bytes_per_slot() const;
+        void clear_caches(LanguageModel* draft = nullptr);
 
         void stop_model();
 

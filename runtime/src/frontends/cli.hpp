@@ -14,12 +14,14 @@
 #include "whisper_model.hpp"
 
 
+#include "export.hpp"
+
 namespace simaai {
 namespace llima {
 
 // Interactive frontend that owns its loaded models and conversation.
 // Translates terminal commands into generation, transcription and adapter operations.
-class EXPORT CLI {
+class SIMA_LLIMA_EXPORT CLI {
     public:
         CLI(
             std::filesystem::path vlm_model_path,

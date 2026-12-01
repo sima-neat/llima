@@ -7,6 +7,7 @@
 
 #include "runtime_test_utils.hpp"
 #include "setup.hpp"
+#include "tokenizer.hpp"
 #include "vision_language_model.hpp"
 
 namespace {
@@ -72,7 +73,7 @@ int main(int argc, char** argv) {
                     std::cout << "Embedding DRAM saved: " << resident_bytes - loaded_bytes << " bytes\n";
                 }
                 if (argc <= 2) {
-                    const GenerationOptions eight_tokens{.max_new_tokens = 8, .stop_token_ids = std::set<uint32_t>{}};
+                    const TokenGenerationOptions eight_tokens{.max_new_tokens = 8, .stop_token_ids = std::set<uint32_t>{}};
                     for (const size_t count : {8, 127, 128, 129, 257}) {
                         std::vector<uint32_t> ids(count);
                         for (size_t i = 0; i < count; ++i) ids[i] = seed[i % seed.size()];
@@ -90,10 +91,15 @@ int main(int argc, char** argv) {
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
                         model.stop_model();
                     });
-                    const auto interrupted = model.run_model(long_prompt,
-                        {.max_new_tokens = 1024, .stop_token_ids = std::set<uint32_t>{}});
+                    bool interrupted = false;
+                    try {
+                        model.run_model(long_prompt,
+                            {.max_new_tokens = 1024, .stop_token_ids = std::set<uint32_t>{}});
+                    } catch (const RequestCancelledError&) {
+                        interrupted = true;
+                    }
                     cancel.join();
-                    if (!interrupted.empty()) throw std::runtime_error("Generation did not honor cancellation");
+                    if (!interrupted) throw std::runtime_error("Generation did not honor cancellation");
                     const auto recovered = model.run_model(seed, eight_tokens);
                     if (recovered.empty()) throw std::runtime_error("Generation failed after cancellation");
                     compare("after_cancel", recovered);
@@ -116,7 +122,7 @@ int main(int argc, char** argv) {
                         for (bool grouped : {false, true}) {
                             const auto score = model.run_model_for_loglikelihood(
                                 std::span<const uint32_t>(seed).first(3), 1,
-                                std::span<const uint32_t>(seed).subspan(1, 2), {}, grouped);
+                                std::span<const uint32_t>(seed).subspan(1, 2), {.use_group_prefill = grouped});
                             compare(grouped ? "grouped_logprob" : "serial_logprob", score.logprob);
                         }
                     }

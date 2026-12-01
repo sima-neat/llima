@@ -27,8 +27,8 @@ int main() {
             require(slots.acquire("jarvic:router").index == a.index &&
                     !slots.acquire("jarvic:planning").assigned_new_id, "Role identity changed on reuse");
         }
-        rejects<KVCacheCapacityError>([&] { slots.acquire("jarvic:overflow"); });
-        rejects<KVCacheCapacityError>([&] { slots.acquire(std::nullopt); });
+        rejects<CacheCapacityError>([&] { slots.acquire("jarvic:overflow"); });
+        rejects<CacheCapacityError>([&] { slots.acquire(std::nullopt); });
         require(slots.count() == 2 && slots.acquire("jarvic:router").index == a.index,
                 "Capacity failure evicted an existing context");
         require(slots.remove("jarvic:router") == a.index && !slots.remove("missing"),
@@ -41,7 +41,7 @@ int main() {
         require(slots.count() == 0, "Clear retained associations");
         const auto named_legacy = slots.acquire("legacy");
         require(named_legacy.assigned_new_id && slots.acquire(std::nullopt).index != named_legacy.index,
-                "A named ID collided with the unnamed legacy context");
+                "A named ID collided with the unnamed context");
         std::cout << "CACHE_SLOTS result=PASS\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

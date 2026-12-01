@@ -85,18 +85,21 @@ CLIモードで`llima run`が起動したら、プロンプトで次のコマン
 
 ## 独立したプロンプトコンテキストの再利用
 
-C++ アプリケーションは `ModelOptions.max_kv_cache_slots`（既定値は 1）で上限付きプールを読み込み、`GenerationOptions.cache_id` でコンテキストを選択できます。
+C++ アプリケーションは `ModelOptions.max_cache_slots`（既定値は 1）で上限付きプールを読み込み、`GenerationOptions.cache_id` でコンテキストを選択できます。
 
 ```cpp
 #include <sima_lmm/vision_language_model.hpp>
 
-simaai::llima::VisionLanguageModel model(model_dir, simaai::llima::ModelOptions{4});
+simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
 auto chat = model.create_chat();
 chat.add_query("Hello");
 simaai::llima::GenerationOptions options;
 options.cache_id = "assistant";
 auto result = model.generate(chat, options);
-model.remove_kv_cache("assistant");
+model.remove_cache("assistant");
 ```
 
-毎回、完全なプロンプトまたは履歴を送信してください。ID は再利用するプレフィックス状態を選択し、アプリケーションのメッセージは保存しません。ID を省略した従来のコンテキストも 1 スロットを使用します。デバイスのキャッシュ領域はスロットの初回使用時に確保され、重みと実行ワークスペースは共有されます。`kv_cache_bytes_per_slot()` はスロットごとのデバイスバイト数、`kv_cache_count()` は従来のコンテキストを含む割り当て数を返します。`remove_kv_cache()` は指定した関連付けを、`clear_kv_caches()` はすべての関連付けを解除しますが、物理領域は保持します。上限で新しい ID を要求すると `KVCacheCapacityError` が発生し、自動削除はありません。ライフサイクル操作はモデルがアイドル状態のときだけ使用でき、生成中の呼び出しは拒否されます。キャンセルは選択した状態を、LoRA の変更はすべての状態を無効化します。投機的デコードではターゲットにだけスロット上限を設定します。ドラフトは対応するスロットを必要に応じて割り当て、上限が異なるターゲット間で共有される場合も再利用のために保持します。ドラフトに割り当てたスロットは、ターゲットのキャッシュメモリ使用量に加算されます。オプションとメトリクスの追加により値型のレイアウトが変わるため、対応する LLiMa ヘッダーとライブラリで利用側を再ビルドしてください。
+毎回、完全なプロンプトまたは履歴を送信してください。ID は再利用するプレフィックス状態を選択し、アプリケーションのメッセージは保存しません。ID を省略した従来のコンテキストも 1 スロットを使用します。デバイスのキャッシュ領域はスロットの初回使用時に確保され、重みと実行ワークスペースは共有されます。`cache_bytes_per_slot()` はスロットごとのデバイスバイト数、`cache_count()` は従来のコンテキストを含む割り当て数を返します。`remove_cache()` は指定した関連付けを、`clear_caches()` はすべての関連付けを解除しますが、物理領域は保持します。上限で新しい ID を要求すると `CacheCapacityError` が発生し、自動削除はありません。ライフサイクル操作はモデルがアイドル状態のときだけ使用でき、生成中の呼び出しは拒否されます。キャンセルは選択した状態を、LoRA の変更はすべての状態を無効化します。投機的デコードではターゲットにだけスロット上限を設定します。ドラフトは対応するスロットを必要に応じて割り当て、上限が異なるターゲット間で共有される場合も再利用のために保持します。ドラフトに割り当てたスロットは、ターゲットのキャッシュメモリ使用量に加算されます。オプションとメトリクスの追加により値型のレイアウトが変わるため、対応する LLiMa ヘッダーとライブラリで利用側を再ビルドしてください。
+
+チャットとトークン ID からの生成ではキャッシュ ID を指定できます。スコアリングと計測は名前なしコンテキストを使い、再利用可能な状態を破棄します。このコンテキストに割り当て可能なスロットが必要です。
+チャットと Whisper はキャンセルを `FinishReason::Cancelled` で返します。トークン ID からの生成、スコアリング、計測は `RequestCancelledError` を送出します。チャット出力と性能サマリーは明示的に有効にします。新しい画像とエンコード済み画像は、プレースホルダーの順に `GenerationOptions.images` で渡します。

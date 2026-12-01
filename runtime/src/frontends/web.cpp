@@ -15,6 +15,13 @@
 namespace simaai {
 namespace llima {
 
+namespace {
+nlohmann::json cancellation_error() {
+    return {{"error", {{"message", "Request was interrupted"}, {"type", "request_cancelled"}}}};
+}
+} // namespace
+
+
 static std::string get_iso_timestamp() {
     auto now = std::chrono::system_clock::now();
     return fmt::format("{:%FT%T%z}", now);
@@ -28,7 +35,8 @@ WEB::WEB(
     std::optional<std::string> chat_template,
     bool enable_thinking
 ) : _vision_language_model_ptr(
-        std::make_unique<VisionLanguageModel>(vlm_model_path, system_prompt, chat_template)
+        std::make_unique<VisionLanguageModel>(vlm_model_path, ModelOptions{
+            .system_prompt = system_prompt, .chat_template = chat_template})
     ),
     _enable_thinking(enable_thinking)
 {
@@ -42,7 +50,8 @@ WEB::WEB(
 
     if (draft_model_path.has_value()) {
         _vision_language_draft_model_ptr = std::make_unique<VisionLanguageModel>(
-            draft_model_path.value(), system_prompt, chat_template
+            draft_model_path.value(), ModelOptions{.system_prompt = std::move(system_prompt),
+                                                   .chat_template = std::move(chat_template)}
         );
         _vision_language_model_ptr->set_draft_vlm(_vision_language_draft_model_ptr.get());
     }
@@ -540,6 +549,11 @@ void WEB::_handle_audio_transcriptions(
         }
 
         auto result = _whisper_model_ptr->run_model(_AUDIO_FILE_NAME, language, task);
+        if (result.finish == FinishReason::Cancelled) {
+            res.status = 409;
+            res.set_content(cancellation_error().dump(), "application/json");
+            return;
+        }
         nlohmann::json response = {
             {"text", result.text},
             {"language", result.language},
@@ -601,7 +615,8 @@ void WEB::_execute_streaming_audio_transcription(
                 options.callbacks.text = text_callback;
                 auto result = _whisper_model_ptr->transcribe(_AUDIO_FILE_NAME, options);
                 std::string chunk = _format_audio_sse_chunk(
-                    "", task, true, finish_reason.value_or("stop"), ttft_value, tps_value,
+                    "", task, true, result.finish == FinishReason::Cancelled
+                        ? "interrupted" : finish_reason.value_or("stop"), ttft_value, tps_value,
                     result.language, result.task, result.no_speech_prob, result.avg_logprob
                 ) + "data: [DONE]\n\n";
                 sink.write(chunk.data(), chunk.size());
@@ -950,8 +965,14 @@ void WEB::_execute_streaming_chat(
             };
 
             auto send_completion = [&](ChatResult::Finish finish) {
-                if (has_tools) handle_tool_parser_events(tool_parser.add("", true));
-                const std::string finish_reason =
+                const bool interrupted = finish == ChatResult::Finish::Cancelled;
+                if (interrupted && is_openai) {
+                    const auto error = "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n";
+                    sink.write(error.data(), error.size());
+                    return;
+                }
+                if (!interrupted && has_tools) handle_tool_parser_events(tool_parser.add("", true));
+                const std::string finish_reason = interrupted ? "interrupted" :
                     saw_tool_calls ? "tool_calls" : (finish == ChatResult::Finish::Length ? "length" : "stop");
                 if (is_openai) {
                     send_openai_initial();
@@ -1088,8 +1109,13 @@ void WEB::_execute_normal_chat(
     options.callbacks.info = info_callback;
     options.callbacks.text = text_callback;
     options.stop = stop;
-    if (_run_chat(chat, options).finish == ChatResult::Finish::Length)
-        finish_reason = "length";
+    const auto finish = _run_chat(chat, options).finish;
+    if (finish == ChatResult::Finish::Cancelled) {
+        res.status = 409;
+        res.set_content(cancellation_error().dump(), "application/json");
+        return;
+    }
+    if (finish == ChatResult::Finish::Length) finish_reason = "length";
 
     nlohmann::json tool_calls = nullptr;
     if (chat.has_tools()) {

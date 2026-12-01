@@ -19,6 +19,8 @@
 #include <httplib.h>
 
 
+#include "export.hpp"
+
 namespace simaai {
 namespace llima {
 
@@ -29,7 +31,7 @@ enum class ChatProtocol {
 };
 
 // HTTP frontend that owns models and adapts OpenAI/Ollama requests and streaming responses.
-class EXPORT WEB {
+class SIMA_LLIMA_EXPORT WEB {
     public:
         WEB(
             std::filesystem::path vlm_model_path,

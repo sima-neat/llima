@@ -95,6 +95,7 @@ class WhisperModel {
             std::string task;
             float no_speech_prob;
             std::optional<float> avg_logprob;
+            FinishReason finish = FinishReason::Stop;
         };
 
         WhisperModel(std::filesystem::path model_path);

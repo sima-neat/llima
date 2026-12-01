@@ -52,7 +52,7 @@ int main() {
             cv::Mat rgb;
             cv::cvtColor(cv::imread(image.string()), rgb, cv::COLOR_BGR2RGB);
             cv::Mat red(rgb.size(), CV_8UC3, cv::Scalar(255, 0, 0));
-            std::vector<cv::Mat> images{red};
+            std::vector<simaai::llima::ImageInput> images{red};
             simaai::llima::GenerationOptions options{.max_new_tokens = 48, .images = images};
             const auto reference_red = model.generate(chat, options).token_ids;
             images[0] = rgb;
@@ -62,9 +62,8 @@ int main() {
             }
             const auto from_memory = model.generate(chat, options).token_ids;
             if (from_memory != result.token_ids) throw std::runtime_error("In-memory image differs from file input");
-            auto encoded = model.encode_images(images);
-            options.images = {};
-            options.encoded_images = encoded;
+            const auto encoded = model.encode_images(std::span(&rgb, 1));
+            images[0] = encoded.front();
             if (model.generate(chat, options).token_ids != result.token_ids)
                 throw std::runtime_error("Reusable encoded image differs from fresh encoding");
 
@@ -79,20 +78,21 @@ int main() {
                 throw std::runtime_error("Encoding images changed the language workspace");
             simaai::llima::GenerationOptions pair_options;
             pair_options.max_new_tokens = 8;
-            pair_options.encoded_images = pair;
+            std::vector<simaai::llima::ImageInput> ordered{pair[0], pair[1]};
+            pair_options.images = ordered;
             const auto pair_reference = model.generate(pair_chat, pair_options).token_ids;
-            pair_options.images = images;
-            pair_options.encoded_images = std::span(pair).last(1);
+            ordered[0] = rgb;
             if (pair_reference.empty() || model.generate(pair_chat, pair_options).token_ids != pair_reference)
-                throw std::runtime_error("Mixed fresh and encoded image rows differ from the encoded reference");
+                throw std::runtime_error("Fresh-before-cached images differ from the encoded reference");
+            ordered[0] = pair[0];
+            ordered[1] = red;
+            if (model.generate(pair_chat, pair_options).token_ids != pair_reference)
+                throw std::runtime_error("Cached-before-fresh images differ from the encoded reference");
 
             images[0] = red;
-            options.encoded_images = {};
-            options.images = images;
             if (reference_red.empty() || model.generate(chat, options).token_ids != reference_red)
                 throw std::runtime_error("Same placeholder tokens reused another image's cache");
-            options.images = {};
-            options.encoded_images = encoded;
+            images[0] = encoded.front();
             if (model.generate(chat, options).token_ids != result.token_ids)
                 throw std::runtime_error("Alternating images corrupted encoded-image reuse");
 

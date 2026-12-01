@@ -223,9 +223,9 @@ int main(int argc, char** argv) {
                 [&](uint32_t token) { return default_stop_tokens.contains(token); });
             const std::vector<uint32_t> default_reference(public_reference.begin(),
                 default_stop == public_reference.end() ? default_stop : default_stop + 1);
-            VisionLanguageModel target(target_dir, ModelOptions{2}), draft(argv[2]);
+            VisionLanguageModel target(target_dir, {.max_cache_slots = 2}), draft(argv[2]);
             target.set_draft_vlm(&draft);
-            const GenerationOptions options{.max_new_tokens = 16};
+            const TokenGenerationOptions options{.max_new_tokens = 16};
             require(target.run_model(public_prompt, {.max_new_tokens = 16, .stop_token_ids = std::set<uint32_t>{}})
                     == public_reference,
                 "Public token-ID generation differs from direct MTP generation");
@@ -243,7 +243,7 @@ int main(int argc, char** argv) {
                 "Public MTP generation ignored the stop-token override");
             require(target.run_model(public_prompt, options) == default_reference,
                 "Public MTP generation did not restore its default stop tokens");
-            const auto performance = target.run_model_for_ttnt(public_prompt, options);
+            const auto performance = target.run_model_for_ttnt(public_prompt, {.max_new_tokens = options.max_new_tokens});
             require(performance.generated_tokens == default_reference.size()
                     && performance.accepted_draft_tokens.has_value(),
                 "Public timing request did not dispatch through MTP");

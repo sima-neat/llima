@@ -250,6 +250,7 @@ def test_stop_interrupts_active_http_inference(tmp_path):
     first_content = threading.Event()
     stream_finished = threading.Event()
     stream_errors = []
+    terminal_events = []
 
     def consume_long_stream():
         connection = http.client.HTTPConnection(HOST, PORT, timeout=180)
@@ -270,8 +271,12 @@ def test_stop_interrupts_active_http_inference(tmp_path):
                     continue
                 payload = line.removeprefix(b"data: ").strip()
                 if payload == b"[DONE]":
+                    terminal_events.append("[DONE]")
                     break
                 chunk = json.loads(payload)
+                if "error" in chunk:
+                    terminal_events.append(chunk["error"]["type"])
+                    continue
                 if chunk["choices"][0]["delta"].get("content"):
                     first_content.set()
         except BaseException as exc:
@@ -293,6 +298,7 @@ def test_stop_interrupts_active_http_inference(tmp_path):
         consumer.join(timeout=1)
         assert not consumer.is_alive()
         assert not stream_errors
+        assert terminal_events == ["request_cancelled", "[DONE]"]
 
         status, _, body = _post("/v1/chat/completions", _chat_body(stream=False))
         assert status == 200, body.decode()

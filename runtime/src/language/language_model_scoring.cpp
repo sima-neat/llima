@@ -156,7 +156,7 @@ LogLikelihoodResult LanguageModel::_score(
         }
         _prefill(prefill_input_tokens, num_cached_tokens, std::nullopt, nullptr);
         if (_request_control->cancelled()) {
-            throw std::runtime_error("Loglikelihood group prefill was interrupted");
+            throw RequestCancelledError("Loglikelihood group prefill was interrupted");
         }
         const auto first_token_score = score_current_logits(continuation_token_ids[0]);
         total_logprob += first_token_score.logprob;
@@ -166,7 +166,7 @@ LogLikelihoodResult LanguageModel::_score(
 
     for (size_t token_idx = token_idx_begin; token_idx < input_token_ids.size(); ++token_idx) {
         if (_request_control->cancelled())
-            throw std::runtime_error("Loglikelihood request was interrupted");
+            throw RequestCancelledError("Loglikelihood request was interrupted");
         if (token_idx >= continuation_start && token_idx < continuation_end) {
             const auto token_score = _run_model_once_for_loglikelihood(
                 static_cast<uint16_t>(token_idx),

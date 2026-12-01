@@ -15,13 +15,13 @@ void require(bool ok, const char* message) {
 }
 
 void exercise(const std::filesystem::path& path, const char* draft_path) {
-    VisionLanguageModel model(path, ModelOptions{2});
+    VisionLanguageModel model(path, {.max_cache_slots = 2});
     if (draft_path) {
         VisionLanguageModel draft(draft_path);
         model.set_draft_vlm(&draft);
     }
-    require(model.kv_cache_count() == 0, "construction retained a warmup context");
-    require(model.kv_cache_bytes_per_slot() > 0, "missing per-slot memory accounting");
+    require(model.cache_count() == 0, "construction retained a warmup context");
+    require(model.cache_bytes_per_slot() > 0, "missing per-slot memory accounting");
     auto chat = model.create_chat();
     std::string system_prompt = "You are concise.";
     for (int i = 0; i < 80; ++i) system_prompt += " Use precise words.";
@@ -35,7 +35,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     bool rejected = false;
     try { model.generate(chat, oversized); }
     catch (const std::length_error&) { rejected = true; }
-    require(rejected && model.kv_cache_count() == 0, "Invalid first use claimed a slot");
+    require(rejected && model.cache_count() == 0, "Invalid first use claimed a slot");
     auto run = [&](const Chat& prompt, std::optional<std::string> id, bool created,
                    bool warm) {
         GenerationOptions options;
@@ -59,16 +59,29 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     for (const auto id : {std::optional<std::string>{"c"}, std::optional<std::string>{}}) {
         bool capacity = false;
         try { run(chat, id, true, false); }
-        catch (const KVCacheCapacityError&) { capacity = true; }
+        catch (const CacheCapacityError&) { capacity = true; }
         require(capacity, "new context bypassed capacity limit");
     }
-    require(model.kv_cache_count() == 2, "capacity failure changed assignments");
-    require(!model.remove_kv_cache("missing"), "missing cache was removed");
-    require(model.remove_kv_cache("a"), "failed to remove A");
-    require(run(chat, std::nullopt, true, false) == a, "legacy context changed output");
+    const auto require_full = [&](auto operation) {
+        try {
+            operation();
+        } catch (const CacheCapacityError&) {
+            return;
+        }
+        throw std::runtime_error("An unnamed scoring or timing request bypassed cache capacity");
+    };
+    require_full([&] { model.run_model_for_logits(a.first); });
+    require_full([&] { model.run_model_for_loglikelihood(a.first, 0, a.first); });
+    require_full([&] { model.run_model_for_ttnt(a.first, {.max_new_tokens = 1}); });
+    require(run(chat, "a", false, true) == a, "Rejected scoring changed A");
+    require(run(other, "b", false, true) == b, "Rejected timing changed B");
+    require(model.cache_count() == 2, "capacity failure changed assignments");
+    require(!model.remove_cache("missing"), "missing cache was removed");
+    require(model.remove_cache("a"), "failed to remove A");
+    require(run(chat, std::nullopt, true, false) == a, "unnamed context changed output");
     require(run(other, "b", false, true) == b, "removing A invalidated B");
-    model.clear_kv_caches();
-    require(model.kv_cache_count() == 0, "clear did not release assignments");
+    model.clear_caches();
+    require(model.cache_count() == 0, "clear did not release assignments");
     require(run(chat, "a", true, false) == a, "recreated A changed output");
     require(run(other, "b", true, false) == b, "recreated B changed output");
 
@@ -89,7 +102,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     bool busy_rejected = false;
     active_cancel.callbacks.info = [&](const std::string& key, double) {
         if (key != "ttft") return;
-        try { model.clear_kv_caches(); }
+        try { model.clear_caches(); }
         catch (const std::logic_error&) { busy_rejected = true; }
         model.stop_model();
     };
@@ -100,11 +113,11 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     require(busy_rejected, "cache control from a callback did not reject the busy model");
     require(run(other, "b", false, true) == b, "active cancellation of A invalidated B");
     require(run(chat, "a", false, false) == a, "cancelled A was not safely rebuilt");
-    require(model.remove_kv_cache("a"), "failed to remove A before first-use cancellation");
+    require(model.remove_cache("a"), "failed to remove A before first-use cancellation");
     active_cancel.cache_id = "cancelled-first-use";
     require(model.generate(story, active_cancel).finish == ChatResult::Finish::Cancelled,
             "first-use cancellation failed");
-    require(model.kv_cache_count() == 1, "cancelled first use claimed a slot");
+    require(model.cache_count() == 1, "cancelled first use claimed a slot");
     require(run(other, "b", false, true) == b, "first-use cancellation invalidated B");
     std::stop_source stop_at_end;
     GenerationOptions terminal_cancel{.max_new_tokens = 24, .stop = stop_at_end.get_token(),
@@ -114,13 +127,13 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     };
     require(model.generate(chat, terminal_cancel).finish == ChatResult::Finish::Cancelled,
             "terminal callback cancelled too late to affect the result");
-    require(model.kv_cache_count() == 1, "cancellation from the terminal callback retained a new slot");
+    require(model.cache_count() == 1, "cancellation from the terminal callback retained a new slot");
     require(run(chat, "a", true, false) == a, "cancelled first use left the slot unusable");
     bool invalid = false;
     try { run(chat, "", false, false); }
     catch (const std::invalid_argument&) { invalid = true; }
     require(invalid, "empty cache ID accepted");
-    model.clear_kv_caches();
+    model.clear_caches();
 }
 } // namespace
 
@@ -129,14 +142,14 @@ int main(int argc, char** argv) {
         const auto path = argc > 1 ? std::filesystem::path(argv[1]) :
             test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL",
                 test::kDefaultTextModelName, "text", "devkit/vlm_config.json");
-        connect({}, "/tmp/sima_lmm_cache_sessions_test.log", spdlog::level::info);
+        connect({}, "/tmp/sima_lmm_cache_contexts_test.log", spdlog::level::info);
         try { exercise(path, argc > 2 ? argv[2] : nullptr); }
         catch (...) { disconnect(); throw; }
         disconnect();
-        std::cout << "KV_CACHE_SESSIONS result=PASS\n";
+        std::cout << "CACHE_CONTEXTS result=PASS\n";
         return 0;
     } catch (const std::exception& error) {
-        std::cerr << "KV_CACHE_SESSIONS result=FAIL error=" << error.what() << '\n';
+        std::cerr << "CACHE_CONTEXTS result=FAIL error=" << error.what() << '\n';
         return 1;
     }
 }

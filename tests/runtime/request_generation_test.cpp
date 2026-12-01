@@ -27,6 +27,16 @@ template<class F> void rejected(F&& action, const char* message) {
     throw std::runtime_error(message);
 }
 
+template<class Operation>
+void require_cancelled(Operation&& operation, const char* message) {
+    try {
+        operation();
+    } catch (const RequestCancelledError&) {
+        return;
+    }
+    throw std::runtime_error(message);
+}
+
 void check_direct_pair(const std::filesystem::path& target_root, const std::filesystem::path& draft_root) {
     const auto cfg = json::parse(std::ifstream(target_root / "devkit/vlm_config.json")).get<VlmConfig>();
     auto trace = GenerationTrace::install();
@@ -122,9 +132,8 @@ int main(int argc, char** argv) {
         connected = true;
         auto trace = GenerationTrace::install(cfg.lm_cfg.is_dflash() ? spdlog::level::debug : spdlog::level::info);
         std::signal(SIGINT, interrupt);
-        const ModelOptions model_options{cfg.lm_cfg.is_dflash() ? 2u : 1u};
-        auto first = std::make_unique<VisionLanguageModel>(
-            root, std::string(""), std::nullopt, nullptr, model_options);
+        auto first = std::make_unique<VisionLanguageModel>(root, ModelOptions{
+            .system_prompt = std::string{}, .max_cache_slots = cfg.lm_cfg.is_dflash() ? 2u : 1u});
         active_model = first.get();
         std::unique_ptr<VisionLanguageModel> draft;
         std::weak_ptr<FileProvider> draft_files;
@@ -133,7 +142,7 @@ int main(int argc, char** argv) {
             auto files = std::make_shared<DiskFileProvider>(draft_root);
             draft_files = files;
             draft = std::make_unique<VisionLanguageModel>(
-                draft_root, std::nullopt, std::nullopt, std::move(files));
+                draft_root, ModelOptions{.file_provider = std::move(files)});
             first->set_draft_vlm(draft.get());
         }
         VlmHelper helper(cfg, root / "devkit", std::string(""), std::nullopt);
@@ -202,7 +211,7 @@ int main(int argc, char** argv) {
         std::cout << json{{"case", "cancel_exception_recovery"}, {"runtime_ok", true}}.dump() << '\n';
 
         if (draft && cfg.lm_cfg.is_dflash()) {
-            first->clear_kv_caches();
+            first->clear_caches();
             const GenerationOptions surviving_options{
                 .max_new_tokens = 64, .stop_token_ids = std::set<uint32_t>{},
                 .performance_summary = false, .cache_id = "verify-survivor"};
@@ -227,13 +236,13 @@ int main(int argc, char** argv) {
             require(interrupted.finish == ChatResult::Finish::Cancelled && streamed_first_token &&
                         !streamed_verified_token && !signalled_full,
                     "DFlash published verification output or completed after cancellation");
-            require(first->kv_cache_count() == 1, "Cancelled DFlash request retained a new slot");
+            require(first->cache_count() == 1, "Cancelled DFlash request retained a new slot");
             const auto resumed = first->generate(primes, surviving_options);
             require(resumed.performance.cached_prompt_tokens > 0 &&
                         resumed.token_ids == reference.token_ids &&
                         resumed.performance.accepted_draft_tokens == reference.performance.accepted_draft_tokens,
                     "DFlash verification cancellation changed the other slot");
-            require(first->remove_kv_cache("verify-survivor"), "DFlash survivor slot was lost");
+            require(first->remove_cache("verify-survivor"), "DFlash survivor slot was lost");
             require(generate(a) == gold_a, "DFlash block cancellation left stale state");
         }
 
@@ -278,12 +287,12 @@ int main(int argc, char** argv) {
         require(completions == 1, "Streaming completion was delivered more than once");
 
         std::stop_source raw_stop;
-        GenerationOptions raw_options{.max_new_tokens = 16, .stop = raw_stop.get_token()};
+        TokenGenerationOptions raw_options{.max_new_tokens = 16, .stop = raw_stop.get_token()};
         raw_options.callbacks.info = [&](const std::string& key, double) {
             if (key == "END" || key == "FULL") raw_stop.request_stop();
         };
-        require(first->run_model(a, raw_options).empty() && raw_stop.stop_requested(),
-                "The raw-token callback could not cancel its request");
+        require_cancelled([&] { first->run_model(a, raw_options); },
+                          "The raw-token callback could not cancel its request");
 
         std::stop_source retired;
         options.stop = retired.get_token();
@@ -314,11 +323,14 @@ int main(int argc, char** argv) {
         require(skipped.finish == ChatResult::Finish::Cancelled && skipped.token_ids.empty()
                     && skipped.text.empty() && skipped.performance.generated_tokens == 0,
                 "An already-cancelled request generated output");
-        require(first->run_model(a, options).empty(), "Pre-cancelled token generation returned tokens");
-        rejected([&] { first->run_model_for_ttnt(a, options); }, "Pre-cancelled timing request succeeded");
-        rejected([&] { first->run_model_for_logits(a, options); }, "Pre-cancelled logits request succeeded");
-        rejected([&] { first->run_model_for_loglikelihood(a, 0, a, options); },
-                 "Pre-cancelled log-likelihood request succeeded");
+        require_cancelled([&] { first->run_model(a, {.stop = options.stop}); },
+                          "Pre-cancelled token generation succeeded");
+        require_cancelled([&] { first->run_model_for_ttnt(a, {.stop = options.stop}); },
+                          "Pre-cancelled timing request succeeded");
+        require_cancelled([&] { first->run_model_for_logits(a, options.stop); },
+                          "Pre-cancelled logits request succeeded");
+        require_cancelled([&] { first->run_model_for_loglikelihood(a, 0, a, {.stop = options.stop}); },
+                          "Pre-cancelled log-likelihood request succeeded");
         options.stop = current.get_token();
         options.callbacks.info = [&](const std::string& key, double) {
             if (key == "END" || key == "FULL") current.request_stop();
@@ -337,7 +349,7 @@ int main(int argc, char** argv) {
         require(generate(a) == gold_a, "Performance request left stale prompt state");
         if (!draft) {
             const std::set<uint32_t> no_stops;
-            GenerationOptions limits{.max_new_tokens = 4, .stop_token_ids = no_stops};
+            TokenGenerationOptions limits{.max_new_tokens = 4, .stop_token_ids = no_stops};
             const auto four_tokens = first->run_model(a, limits);
             require(four_tokens.size() == 4, "Ordinary generation ignored the token budget");
             for (uint16_t budget : {0, 1, 4, 40}) {
@@ -347,7 +359,8 @@ int main(int argc, char** argv) {
                         "Ordinary timing must report exactly one sample per emitted token");
             }
             limits.stop_token_ids = std::set{four_tokens.front()};
-            const auto stopped = first->run_model_for_ttnt(a, limits);
+            const auto stopped = first->run_model_for_ttnt(a,
+                {.max_new_tokens = limits.max_new_tokens, .stop_token_ids = limits.stop_token_ids});
             require(stopped.generated_tokens == 1 && stopped.token_durations.size() == 1,
                     "An immediate stop token must have exactly one timing sample");
             const auto late_raw_stop = std::find_if(gold_a.begin() + 1, gold_a.end(),
@@ -375,7 +388,9 @@ int main(int argc, char** argv) {
         }
         if (cfg.pipeline_cfg.return_logits && !draft) {
             const auto suffix = std::span<const uint32_t>(b).last(2);
+            first->clear_caches();
             first->run_model_for_loglikelihood(b, b.size() - 2, suffix);
+            require(first->cache_count() == 0, "Grouped scoring retained the unnamed context");
             require(generate(a) == gold_a, "Scoring left stale generation history");
         }
         std::cout << json{{"case", "metrics_scoring_recovery"}, {"runtime_ok", true}}.dump() << '\n';
@@ -385,7 +400,7 @@ int main(int argc, char** argv) {
         require(first->create_chat().get_messages().empty(), "Chat mutated shared system-prompt defaults");
 
         // Another wrapper leases the same programs/resources. Releasing the first must not unload it.
-        auto survivor = std::make_unique<VisionLanguageModel>(root, std::string(""));
+        auto survivor = std::make_unique<VisionLanguageModel>(root, ModelOptions{.system_prompt = std::string{}});
         if (draft) {
             survivor->set_draft_vlm(draft.get());
         }
@@ -409,7 +424,7 @@ int main(int argc, char** argv) {
                 .max_new_tokens = 64, .stop_token_ids = std::set<uint32_t>{},
                 .callbacks = {.text = [](const std::string&, bool, bool) {}},
                 .performance_summary = false, .preserve_structural_tokens = false};
-            first->clear_kv_caches();
+            first->clear_caches();
             const auto cold = first->generate(primes, acceptance_options);
             require(cold.token_ids.size() == 64 && cold.performance.cached_prompt_tokens == 0 &&
                         cold.performance.accepted_draft_tokens.value_or(0) > 0,

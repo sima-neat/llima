@@ -39,7 +39,7 @@ LanguageModel::LanguageModel(
     std::optional<uint32_t> pad_token_id,
     TextStreamer& text_streamer,
     std::shared_ptr<FileProvider> file_provider,
-    size_t max_kv_cache_slots
+    size_t max_cache_slots
 ) : _assets(LanguageAssets::acquire(model_path, std::move(file_provider))),
     _cfg(_assets->cfg),
     _elf_dir(_assets->package->elf_dir),
@@ -50,7 +50,7 @@ LanguageModel::LanguageModel(
     _cache_slots(1),
     _active_cache(nullptr),
     _cache_ids(_cfg.lm_cfg.is_speculative_draft() ? std::nullopt
-                                               : std::optional<CacheSlots>(std::in_place, max_kv_cache_slots)),
+                                               : std::optional<CacheSlots>(std::in_place, max_cache_slots)),
     _workspace(std::make_unique<LanguageWorkspace>()),
     _request_control(std::make_unique<RequestControl>(std::move(stop_token_ids),
         _cfg.pipeline_cfg.max_num_tokens, text_streamer)),
@@ -118,7 +118,7 @@ void LanguageModel::_initialize() {
         for (auto& [name, buffer] : *buffers) buffer.try_allocate();
     }
 
-    const auto slot_bytes = kv_cache_bytes_per_slot();
+    const auto slot_bytes = cache_bytes_per_slot();
     if (_cache_ids && slot_bytes && _cache_ids->capacity() > std::numeric_limits<size_t>::max() / slot_bytes)
         throw std::overflow_error("KV cache pool allocation size overflows size_t");
     // Define and load the models in parallel.

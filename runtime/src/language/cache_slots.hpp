@@ -11,7 +11,7 @@
 
 namespace simaai::llima {
 
-// Assigns bounded physical slots to named contexts and the unnamed legacy context.
+// Assigns bounded physical slots to named contexts and the unnamed context.
 // The serialized model owner keeps storage and execution separate from this policy.
 class CacheSlots {
 public:
@@ -25,8 +25,8 @@ public:
     void check_available(const std::optional<std::string>& id) const {
         validate(id);
         if (!assigned_.contains(id) && assigned_.size() == used_.size())
-            throw KVCacheCapacityError("All " + std::to_string(used_.size()) +
-                                       " KV-cache slots are assigned; remove a cache before using a new cache_id");
+            throw CacheCapacityError("All " + std::to_string(used_.size()) +
+                                       " cache slots are assigned; remove a context before using another");
     }
     Selection acquire(const std::optional<std::string>& id) {
         check_available(id);
@@ -56,7 +56,7 @@ public:
 
 private:
     static size_t checked_capacity(size_t capacity) {
-        if (!capacity) throw std::invalid_argument("max_kv_cache_slots must be positive");
+        if (!capacity) throw std::invalid_argument("max_cache_slots must be positive");
         return capacity;
     }
     static void validate(const std::optional<std::string>& id) {

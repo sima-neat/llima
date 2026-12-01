@@ -17,6 +17,8 @@
 #include "utils.hpp"
 #include "vision_language_model.hpp"
 
+#include "export.hpp"
+
 namespace simaai {
 namespace llima {
 
@@ -64,7 +66,7 @@ struct ZMQResponseMetadata {
 
 
 // Owns the ZMQ socket and loaded models for token, scoring and benchmark requests.
-class EXPORT ZMQServer {
+class SIMA_LLIMA_EXPORT ZMQServer {
     public:
         ZMQServer(
             const std::filesystem::path& model_path,

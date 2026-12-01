@@ -363,6 +363,7 @@ WhisperModel::WhisperModel(std::filesystem::path model_path, std::shared_ptr<Fil
         [](const std::string&, double) {},
         [](const std::string&, bool, bool) {}
     );
+    _workspace->text_streamer->set_performance_summary_enabled(false);
     _initialize();
 
     // Run one dummy query to cache the system prompt and warm up other libraries.
@@ -388,7 +389,7 @@ class WhisperRequest {
 public:
     WhisperRequest(WhisperWorkspace& workspace, const TranscriptionOptions& options)
         : _workspace(workspace), _workspace_lock(workspace.mutex),
-          _exceptions(std::uncaught_exceptions()) {
+          _stop(options.stop), _exceptions(std::uncaught_exceptions()) {
         _workspace.is_running.store(true, std::memory_order_relaxed);
         try {
             _workspace.text_streamer->begin(options.callbacks);
@@ -401,8 +402,11 @@ public:
         // The worker and final transcript share the tokenizer's mutable decode buffer.
         _workspace.text_streamer->finish();
         auto text = result.tokens.empty() ? std::string{} : _workspace.tokenizer_ptr->decode(result.tokens, true);
+        const bool cancelled = _stop.stop_requested() ||
+            !_workspace.is_running.load(std::memory_order_relaxed);
         return {std::move(text), std::move(result.language), std::move(result.task),
-                result.no_speech_prob, result.avg_logprob};
+                result.no_speech_prob, result.avg_logprob,
+                cancelled ? FinishReason::Cancelled : FinishReason::Stop};
     }
     ~WhisperRequest() {
         if (std::uncaught_exceptions() > _exceptions) {
@@ -414,6 +418,7 @@ public:
 private:
     WhisperWorkspace& _workspace;
     std::unique_lock<std::mutex> _workspace_lock;
+    std::stop_token _stop;
     int _exceptions;
 };
 }
@@ -435,7 +440,7 @@ WhisperModel::TranscriptionResult WhisperModel::transcribe(
     const std::filesystem::path& audio_file, const TranscriptionOptions& options
 ) {
     if (options.stop.stop_requested())
-        return {{}, options.language, options.task, 0.0f, std::nullopt};
+        return {{}, options.language, options.task, 0.0f, std::nullopt, FinishReason::Cancelled};
     WhisperRequest request(*_workspace, options);
     if (options.stop.stop_requested())
         return request.complete({{}, options.language, options.task, 0.0f, std::nullopt});
@@ -448,7 +453,7 @@ WhisperModel::TranscriptionResult WhisperModel::transcribe_from_pcm(
     std::span<const float> pcm, uint32_t sample_rate, const TranscriptionOptions& options
 ) {
     if (options.stop.stop_requested())
-        return {{}, options.language, options.task, 0.0f, std::nullopt};
+        return {{}, options.language, options.task, 0.0f, std::nullopt, FinishReason::Cancelled};
     WhisperRequest request(*_workspace, options);
     if (options.stop.stop_requested())
         return request.complete({{}, options.language, options.task, 0.0f, std::nullopt});
