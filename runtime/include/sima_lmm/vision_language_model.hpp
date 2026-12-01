@@ -26,7 +26,6 @@ namespace llima {
 
 struct LanguageRuntime;
 class RequestScope;
-struct PreprocessedChat;
 struct VlmConfig;
 class VisionModel;
 
@@ -115,6 +114,7 @@ class VisionLanguageModel {
                                                        const TimingOptions& options = {});
 
         std::vector<EncodedImage> encode_images(std::span<const cv::Mat> images);
+        // These size and cache queries are available during generation.
         size_t shared_resource_bytes() const;
         size_t workspace_memory_bytes() const;
         size_t cache_count() const;
@@ -151,9 +151,12 @@ class VisionLanguageModel {
         const VlmConfig& config() const;
         ChatResult generate_chat(
             const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark);
-        PreprocessedChat prepare_chat_inputs(
-            RequestScope& request, const Chat& chat, const GenerationOptions& options,
-            ChatBenchmark* benchmark = nullptr);
+        struct PreparedChatInputs;
+        PreparedChatInputs prepare_chat_inputs(
+            const RequestScope& request, const Chat& chat, const GenerationOptions& options,
+            ChatBenchmark* benchmark);
+        void stage_chat_inputs(const RequestScope& request, const PreparedChatInputs& input,
+                               std::span<const ImageInput> images);
 };
 
 }

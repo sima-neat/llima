@@ -18,8 +18,10 @@ class RequestScope {
 
     // Select the cache and start execution after validating inputs.
     void start();
+    void start_token_request();
     // Wait for callbacks before recording the final cancellation state.
     void finish(GenerationPerformanceResult* performance = nullptr);
+    void throw_if_cancelled() const;
     bool cancelled() const { return _completed ? _cancelled_at_finish : _request.cancelled(); }
     bool length_limit_reached() const { return _request.length_limit_reached; }
     LanguageModel* draft() const { return _draft; }

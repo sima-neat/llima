@@ -123,8 +123,8 @@ workspace are shared. `cache_bytes_per_slot()` reports device bytes per slot
 and `cache_count()` counts assigned IDs, including the unnamed context.
 `remove_cache()` releases a named association, and `clear_caches()` releases
 all associations while retaining physical allocations. New IDs at capacity raise
-`CacheCapacityError`; there is no automatic eviction. Lifecycle calls require
-an idle model and reject calls made during generation. Cancellation invalidates
+`CacheCapacityError`; there is no automatic eviction. `cache_count()` is available
+during generation. Removing or clearing caches requires an idle model. Cancellation invalidates
 the selected context; changing LoRA invalidates all contexts. Only the speculative
 target needs a slot limit. A draft allocates its corresponding slots on demand
 and retains them for reuse, including when it is shared by targets with different

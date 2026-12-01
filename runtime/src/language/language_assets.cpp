@@ -36,17 +36,11 @@ LanguageAssets::acquire(const std::filesystem::path &path,
 }
 
 size_t LanguageModel::shared_resource_bytes() const {
-  size_t bytes = 0;
-  for (const auto &[name, buffer] : _assets->buffers)
-    bytes += buffer.get_allocation_size();
-  return bytes;
+  return _assets->buffer_bytes;
 }
 
 size_t LanguageModel::workspace_memory_bytes() const {
-  size_t bytes = 0;
-  for (const auto &[name, buffer] : _workspace->buffers)
-    bytes += buffer.get_allocation_size();
-  return bytes;
+  return _workspace->buffer_bytes.load(std::memory_order_relaxed);
 }
 
 void LanguageAssets::prepare_embeddings() {
@@ -256,6 +250,8 @@ void LanguageAssets::load() {
     load_per_layer_embeddings();
   }
 
+  for (const auto &[name, buffer] : buffers)
+    buffer_bytes += buffer.get_allocation_size();
   ready = true;
 }
 

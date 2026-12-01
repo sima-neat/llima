@@ -3,6 +3,7 @@
 #include "generation_types.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -36,6 +37,7 @@ public:
         const auto index = static_cast<size_t>(free - used_.begin());
         assigned_.emplace(id, index);
         used_[index] = true;
+        count_.store(assigned_.size(), std::memory_order_relaxed);
         return {index, true};
     }
     std::optional<size_t> remove(const std::optional<std::string>& id) {
@@ -45,13 +47,15 @@ public:
         const auto index = found->second;
         assigned_.erase(found);
         used_[index] = false;
+        count_.store(assigned_.size(), std::memory_order_relaxed);
         return index;
     }
     void clear() {
         assigned_.clear();
         std::fill(used_.begin(), used_.end(), false);
+        count_.store(0, std::memory_order_relaxed);
     }
-    size_t count() const { return assigned_.size(); }
+    size_t count() const { return count_.load(std::memory_order_relaxed); }
     size_t capacity() const { return used_.size(); }
 
 private:
@@ -64,6 +68,7 @@ private:
     }
     std::vector<bool> used_;
     std::map<std::optional<std::string>, size_t> assigned_;
+    std::atomic_size_t count_{0};
 };
 
 } // namespace simaai::llima

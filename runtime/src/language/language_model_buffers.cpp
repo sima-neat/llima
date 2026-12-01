@@ -18,6 +18,13 @@ constexpr size_t PER_LAYER_EMBEDDING_MAX_SHARD_SIZE = 1024ULL * 1024 * 1024;
 
 
 
+void LanguageWorkspace::publish_buffer_bytes() {
+    size_t bytes = 0;
+    for (const auto& [name, buffer] : buffers)
+        bytes += buffer.get_allocation_size();
+    buffer_bytes.store(bytes, std::memory_order_relaxed);
+}
+
 void LanguageModel::define_buffer(const std::string& name, const std::vector<size_t>& shape,
                                   const std::string& dtype, bool align_last_dim) {
     _workspace->buffers.erase(name);

@@ -5,6 +5,7 @@
 #include "language/language_model.hpp"
 #include "language/embedding_offload.hpp"
 #include "package/model_resources.hpp"
+#include <atomic>
 #include <stdexcept>
 
 namespace simaai::llima {
@@ -30,6 +31,7 @@ struct LanguageAssets {
     void load();
     void load_per_layer_embeddings();
     bool ready = false;
+    size_t buffer_bytes = 0;
     std::map<std::string, std::weak_ptr<LoRAAdapter>> adapters;
     std::map<std::string, MLABuffer> buffers;
     std::shared_ptr<EmbeddingOffload> embedding_offload;
@@ -189,6 +191,10 @@ struct LanguageModel::DFlashScratch {
 // Owns reusable working buffers, program bindings and temporary data for one language model.
 // SequenceCache stores the sequence history kept between requests.
 struct LanguageWorkspace {
+    void publish_buffer_bytes();
+    // Size of the last successfully prepared workspace.
+    std::atomic_size_t buffer_bytes{0};
+
     void reset_speculative_scratch() {
         dflash_resolved_prefix = 0;
         gemma4_mtp_prefill_hidden_state.reset();

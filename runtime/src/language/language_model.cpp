@@ -103,6 +103,7 @@ LanguageModel::LanguageModel(
     }
 
     _initialize();
+    _workspace->publish_buffer_bytes();
 }
 
 

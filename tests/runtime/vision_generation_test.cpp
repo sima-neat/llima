@@ -73,6 +73,17 @@ int main() {
             pair_chat.add_query("Describe these images in a short phrase.");
             const std::vector<cv::Mat> originals{rgb, red};
             const auto workspace_bytes = model.workspace_memory_bytes();
+            auto invalid_options = options;
+            invalid_options.cache_id = "mismatched-images";
+            bool rejected_count = false;
+            try {
+                model.generate(pair_chat, invalid_options);
+            } catch (const std::invalid_argument&) {
+                rejected_count = true;
+            }
+            if (!rejected_count || model.workspace_memory_bytes() != workspace_bytes ||
+                model.cache_count() != 1)
+                throw std::runtime_error("Mismatched image count changed request state");
             const auto pair = model.encode_images(originals);
             if (pair.size() != originals.size() || model.workspace_memory_bytes() != workspace_bytes)
                 throw std::runtime_error("Encoding images changed the language workspace");

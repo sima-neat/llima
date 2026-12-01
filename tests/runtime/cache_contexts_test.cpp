@@ -100,8 +100,11 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     active_cancel.max_new_tokens = 512;
     active_cancel.cache_id = "a";
     bool busy_rejected = false;
+    size_t workspace_bytes = 0;
     active_cancel.callbacks.info = [&](const std::string& key, double) {
         if (key != "ttft") return;
+        require(model.cache_count() == 2, "cache count is unavailable during generation");
+        workspace_bytes = model.workspace_memory_bytes();
         try { model.clear_caches(); }
         catch (const std::logic_error&) { busy_rejected = true; }
         model.stop_model();
@@ -111,6 +114,8 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     require(model.generate(story, active_cancel).finish == ChatResult::Finish::Cancelled,
             "active cancellation failed");
     require(busy_rejected, "cache control from a callback did not reject the busy model");
+    require(workspace_bytes > 0 && workspace_bytes == model.workspace_memory_bytes(),
+            "workspace memory snapshot changed after cancellation");
     require(run(other, "b", false, true) == b, "active cancellation of A invalidated B");
     require(run(chat, "a", false, false) == a, "cancelled A was not safely rebuilt");
     require(model.remove_cache("a"), "failed to remove A before first-use cancellation");

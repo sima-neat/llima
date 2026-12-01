@@ -29,6 +29,17 @@ void RequestScope::start() {
     _selection = selection;
 }
 
+void RequestScope::start_token_request() {
+    throw_if_cancelled();
+    start();
+    _target.set_image_identity({});
+    if (_draft) _draft->set_image_identity({});
+}
+
+void RequestScope::throw_if_cancelled() const {
+    if (cancelled()) throw RequestCancelledError("Request was interrupted");
+}
+
 void RequestScope::finish(GenerationPerformanceResult* performance) {
     if (_completed) return;
     if (!_selection) {

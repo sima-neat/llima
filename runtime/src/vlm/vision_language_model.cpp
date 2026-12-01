@@ -25,24 +25,26 @@ struct EncodedImageData {
     std::vector<std::vector<std::byte>> outputs;
 };
 
+// CPU-prepared prompt and the image identity associated with its cached state.
+struct VisionLanguageModel::PreparedChatInputs {
+    PreprocessedChat prompt;
+    std::string image_identity;
+};
+
 // Shared language model, prompt helper, streamer and request lock.
 // Targets retain an attached draft's runtime after the draft wrapper is destroyed.
 struct LanguageRuntime {
-    friend class VisionLanguageModel;
     LanguageRuntime(std::filesystem::path path, std::shared_ptr<FileProvider> provider,
                     std::optional<std::string> system, std::optional<std::string> chat_template)
         : resources(ModelResources<VlmConfig>::acquire(path, std::move(provider))),
-          _cfg(resources->cfg), _files(resources->files),
-          vlm_helper(_cfg, *_files, std::move(system), std::move(chat_template)),
+          vlm_helper(resources->cfg, *resources->files, std::move(system), std::move(chat_template)),
           text_streamer(vlm_helper.get_tokenizer(), std::nullopt, [](const std::string&, bool, bool) {}) {}
     PreservedTokens structural_tokens(const Chat& chat);
     std::shared_ptr<ModelResources<VlmConfig>> resources;
-    const VlmConfig& _cfg;
-    const std::shared_ptr<FileProvider>& _files;
     VlmHelper vlm_helper;
     TextStreamer text_streamer;
     ToolCallFormat tool_call_format = ToolCallFormat::GenericJson;
-    std::unique_ptr<LanguageModel> language_model_ptr;
+    std::unique_ptr<LanguageModel> model;
     std::mutex run_mutex;
     std::shared_ptr<LanguageRuntime> draft;
 };
@@ -53,8 +55,8 @@ namespace {
 class ModelLock {
   public:
     explicit ModelLock(std::shared_ptr<LanguageRuntime> target);
-    LanguageModel& target() const { return *_target->language_model_ptr; }
-    LanguageModel* draft() const { return _draft ? _draft->language_model_ptr.get() : nullptr; }
+    LanguageModel& target() const { return *_target->model; }
+    LanguageModel* draft() const { return _draft ? _draft->model.get() : nullptr; }
 
   private:
     std::shared_ptr<LanguageRuntime> _target;
@@ -78,10 +80,6 @@ ModelLock::ModelLock(std::shared_ptr<LanguageRuntime> target)
         _draft_lock.unlock();
         _target_lock.unlock();
     }
-}
-
-void throw_if_cancelled(bool cancelled) {
-    if (cancelled) throw RequestCancelledError("Request was interrupted");
 }
 
 std::optional<uint16_t> context_limit(size_t prompt_size, std::optional<uint16_t> max_new_tokens,
@@ -108,8 +106,8 @@ std::string image_digest(const std::vector<Eigen::bfloat16>& tensor) {
 }
 
 
-bool VisionLanguageModel::support_image() const { return _language->_cfg.support_image(); }
-std::string_view VisionLanguageModel::model_type() const { return _language->_cfg.model_type; }
+bool VisionLanguageModel::support_image() const { return _language->resources->cfg.support_image(); }
+std::string_view VisionLanguageModel::model_type() const { return _language->resources->cfg.model_type; }
 
 Chat VisionLanguageModel::create_chat() {
     return Chat(_language->vlm_helper);
@@ -119,12 +117,12 @@ ToolCallFormat VisionLanguageModel::tool_call_format() const { return _language-
 
 void VisionLanguageModel::set_reloc(const std::string& name) {
     auto lock = idle_lock(_language->run_mutex);
-    _language->language_model_ptr->set_reloc(name);
+    _language->model->set_reloc(name);
 }
 
 void VisionLanguageModel::unset_reloc() {
     auto lock = idle_lock(_language->run_mutex);
-    _language->language_model_ptr->unset_reloc();
+    _language->model->unset_reloc();
 }
 
 VisionLanguageModel::~VisionLanguageModel() = default;
@@ -137,41 +135,39 @@ VisionLanguageModel::VisionLanguageModel(std::filesystem::path model_path, Model
         options.system_prompt, options.chat_template);
 }())
 {
-    _language->tool_call_format = tool_call_format_for_model(_language->_cfg.model_type);
-    if (_language->_cfg.support_image()) {
+    _language->tool_call_format = tool_call_format_for_model(_language->resources->cfg.model_type);
+    if (_language->resources->cfg.support_image()) {
         // VisionModel loads its stage1 ELFs and vlm_config.json through the
         // same FileProvider as the language path, so over PCIe they are pulled
         // (fetch -> load -> evict), one ELF on disk at a time.
-        _vision_model = std::make_unique<VisionModel>(model_path, _language->_files);
+        _vision_model = std::make_unique<VisionModel>(model_path, _language->resources->files);
     }
-    _language->language_model_ptr = std::make_unique<LanguageModel>(
+    _language->model = std::make_unique<LanguageModel>(
         model_path,
         _language->vlm_helper.get_stop_token_ids(),
         _language->vlm_helper.get_image_token_id(),
         _language->vlm_helper.get_pad_token_id(),
         _language->text_streamer,
-        _language->_files, options.max_cache_slots
+        _language->resources->files, options.max_cache_slots
     );
 
     // Dummy-query warmup. Skipped in spec mode: drafts have no standalone
     // run_model path.
-    if (!_language->_cfg.lm_cfg.is_spec_decode()) {
+    if (!_language->resources->cfg.lm_cfg.is_spec_decode()) {
         Chat chat = create_chat();
-        if (_language->_cfg.support_image() && sample_image_file_name.has_value()) {
+        if (_language->resources->cfg.support_image() && sample_image_file_name.has_value()) {
             chat.add_image(sample_image_file_name.value());
             chat.add_query("Describe what's in the image");
         } else {
             chat.add_query("Hi");
         }
-        _language->text_streamer.disable();
         generate(chat, {.max_new_tokens = 2});
-        _language->text_streamer.enable();
     }
 
     // Pre-warm OMP thread pool to avoid libgomp first-call cost.
     warmup_omp();
     // Constructor warmup is not an application cache association.
-    _language->language_model_ptr->clear_caches();
+    _language->model->clear_caches();
 }
 
 
@@ -216,10 +212,25 @@ ChatResult VisionLanguageModel::generate_chat(
 
     ChronoTimer timer_ttft(true);
     auto input = prepare_chat_inputs(request, chat, options, benchmark);
-    const auto limit = context_limit(input.input_token_ids.size(), options.max_new_tokens,
+    if (request.cancelled()) {
+        result.finish = ChatResult::Finish::Cancelled;
+        return result;
+    }
+
+    request.start();
+    if (benchmark) {
+        // Each benchmark sample measures cold prefill for the selected pair.
+        models.target().invalidate_prompt_reuse();
+        if (auto* draft = models.draft()) draft->invalidate_prompt_reuse();
+    }
+    models.target().set_image_identity(input.image_identity);
+    if (auto* draft = models.draft()) draft->set_image_identity(std::move(input.image_identity));
+    stage_chat_inputs(request, input, options.images);
+
+    const auto limit = context_limit(input.prompt.input_token_ids.size(), options.max_new_tokens,
                                     config().pipeline_cfg.max_num_tokens);
-    auto ids = models.target()._generate_tokens(request, input.input_token_ids, limit,
-        timer_ttft, &result.performance, input.stable_prefix_token_count);
+    auto ids = models.target()._generate_tokens(request, input.prompt.input_token_ids, limit,
+        timer_ttft, &result.performance, input.prompt.stable_prefix_token_count);
     request.finish(&result.performance);
 
     if (request.cancelled()) {
@@ -244,7 +255,7 @@ ChatResult VisionLanguageModel::generate_chat(
 }
 
 const VlmConfig& VisionLanguageModel::config() const {
-    return _language->_cfg;
+    return _language->resources->cfg;
 }
 
 PreservedTokens LanguageRuntime::structural_tokens(const Chat& chat) {
@@ -253,10 +264,11 @@ PreservedTokens LanguageRuntime::structural_tokens(const Chat& chat) {
     if (chat.has_tools()) {
         preserved_tokens = resolve_tool_call_special_tokens(tool_call_format, *tokenizer);
     }
-    const auto reasoning_format = reasoning_format_for_model(_cfg.model_type);
+    const auto& model_type = resources->cfg.model_type;
+    const auto reasoning_format = reasoning_format_for_model(model_type);
     if (chat.get_enable_thinking() && reasoning_format == ReasoningFormat::None) {
         throw std::invalid_argument(
-            "Thinking is not supported for model type '" + _cfg.model_type + "'"
+            "Thinking is not supported for model type '" + model_type + "'"
         );
     }
     // gpt_oss always emits harmony channel tokens; preserve them even with
@@ -277,21 +289,20 @@ PreservedTokens LanguageRuntime::structural_tokens(const Chat& chat) {
     return preserved_tokens;
 }
 
-PreprocessedChat VisionLanguageModel::prepare_chat_inputs(
-    RequestScope& request, const Chat& chat, const GenerationOptions& options,
+VisionLanguageModel::PreparedChatInputs VisionLanguageModel::prepare_chat_inputs(
+    const RequestScope& request, const Chat& chat, const GenerationOptions& options,
     ChatBenchmark* benchmark
 ) {
     if (request.cancelled()) return {};
-
-    // Preprocess the chat.
     ChronoTimer timer_preprocess(true);
     if (!benchmark)
         _language->resources->logger->info("Chat:\n{}", chat.get_messages().dump(4));
     const bool supplied_images = !options.images.empty();
-    auto preprocessed_data = _language->vlm_helper.preprocess(chat, !supplied_images);
-    const auto prompt_size = preprocessed_data.input_token_ids.size();
+    PreparedChatInputs input{_language->vlm_helper.preprocess(chat, !supplied_images), {}};
+    auto& prompt = input.prompt;
+    const auto prompt_size = prompt.input_token_ids.size();
     if (options.reject_oversized_prompt) {
-        const auto context_size = _language->_cfg.pipeline_cfg.max_num_tokens;
+        const auto context_size = _language->resources->cfg.pipeline_cfg.max_num_tokens;
         if (prompt_size >= context_size) {
             throw std::length_error(fmt::format(
                 "Prompt uses {} tokens; model context is {}. Start a new conversation or shorten the input.",
@@ -301,70 +312,66 @@ PreprocessedChat VisionLanguageModel::prepare_chat_inputs(
             throw std::length_error("Requested token budget exceeds the LLiMa token limit");
     }
     if (supplied_images) {
-        if (options.images.size() != preprocessed_data.image_count)
+        if (options.images.size() != prompt.image_count)
             throw std::invalid_argument("Supplied image count must match the chat image placeholders");
         if (!_vision_model) throw std::invalid_argument("Model does not support images");
-        preprocessed_data.image_tensors.resize(options.images.size());
+        prompt.image_tensors.resize(options.images.size());
     }
     if (benchmark) {
-        if (benchmark->max_context > _language->_cfg.pipeline_cfg.max_num_tokens)
+        if (benchmark->max_context > _language->resources->cfg.pipeline_cfg.max_num_tokens)
             throw std::invalid_argument("Requested context exceeds the compiled model context");
-        const size_t input_tokens = preprocessed_data.input_token_ids.size();
+        const size_t input_tokens = prompt.input_token_ids.size();
         if (!options.max_new_tokens || *options.max_new_tokens == 0 || input_tokens == 0 ||
             input_tokens + *options.max_new_tokens > benchmark->max_context)
             throw std::invalid_argument("Image/text prompt plus output budget exceeds context; no truncation applied");
         benchmark->input_tokens = input_tokens;
-        benchmark->formatted_prompt = std::move(preprocessed_data.formatted_prompt);
+        benchmark->formatted_prompt = std::move(prompt.formatted_prompt);
         _language->resources->logger->info("Benchmark prompt: {} input tokens, {} images", input_tokens,
-                                       preprocessed_data.image_count);
+                                       prompt.image_count);
     } else {
-        _language->resources->logger->info("Formatted prompt: {}", preprocessed_data.formatted_prompt);
+        _language->resources->logger->info("Formatted prompt: {}", prompt.formatted_prompt);
     }
     // Placeholder IDs alone do not identify the pixels encoded into the cache.
-    std::string image_identity;
-    for (size_t i = 0; i < preprocessed_data.image_tensors.size(); ++i) {
-        if (request.cancelled()) return preprocessed_data;
-        auto& tensor = preprocessed_data.image_tensors[i];
+    for (size_t i = 0; i < prompt.image_tensors.size(); ++i) {
+        if (request.cancelled()) return input;
+        auto& tensor = prompt.image_tensors[i];
         if (!supplied_images) {
-            image_identity += image_digest(tensor);
+            input.image_identity += image_digest(tensor);
         } else if (const auto* pixels = std::get_if<cv::Mat>(&options.images[i])) {
             tensor = _language->vlm_helper.preprocess_image(*pixels);
-            image_identity += image_digest(tensor);
+            input.image_identity += image_digest(tensor);
         } else {
             const auto& image = std::get<EncodedImage>(options.images[i]);
             if (!image._data || image._data->resources.lock() != _vision_model->_resources)
                 throw std::invalid_argument("Encoded image belongs to a different model package");
-            image_identity += image._data->identity;
+            input.image_identity += image._data->identity;
         }
     }
-    if (request.cancelled()) return preprocessed_data;
-    request.start();
-    if (benchmark) {
-        // Each benchmark sample measures cold prefill for the selected target/draft pair.
-        _language->language_model_ptr->invalidate_prompt_reuse();
-        if (auto* draft = request.draft()) draft->invalidate_prompt_reuse();
-    }
-    _language->language_model_ptr->set_image_identity(image_identity);
-    if (auto* draft = request.draft()) draft->set_image_identity(std::move(image_identity));
     _language->resources->logger->info("Preprocess time: {:.2f}s", timer_preprocess.stop());
+    return input;
+}
 
-    if (request.cancelled()) return preprocessed_data;
+void VisionLanguageModel::stage_chat_inputs(
+    const RequestScope& request, const PreparedChatInputs& input, std::span<const ImageInput> images
+) {
+    if (request.cancelled()) return;
+    const auto& prompt = input.prompt;
 
     // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
     // vision models.
-    auto vision_ofm_maps = _language->language_model_ptr->create_input_buffers(
-        preprocessed_data.input_token_ids
+    auto vision_ofm_maps = _language->model->create_input_buffers(
+        prompt.input_token_ids
     );
 
     // Encode the image tensors to embeddings. The image embeddings are directly written to the
     // input embeddings for the language models.
     ChronoTimer timer_image_encode(true);
-    for (size_t i = 0; i < preprocessed_data.image_tensors.size(); ++i) {
-        if (request.cancelled()) return preprocessed_data;
+    for (size_t i = 0; i < prompt.image_tensors.size(); ++i) {
+        if (request.cancelled()) return;
         auto& destinations = vision_ofm_maps.at(i);
-        const auto* encoded = supplied_images ? std::get_if<EncodedImage>(&options.images[i]) : nullptr;
+        const auto* encoded = images.empty() ? nullptr : std::get_if<EncodedImage>(&images[i]);
         if (!encoded) {
-            _vision_model->run_model(preprocessed_data.image_tensors[i], &destinations);
+            _vision_model->run_model(prompt.image_tensors[i], &destinations);
             continue;
         }
         const auto& outputs = encoded->_data->outputs;
@@ -378,8 +385,6 @@ PreprocessedChat VisionLanguageModel::prepare_chat_inputs(
         }
     }
     _language->resources->logger->info("Image encode time: {:.2f}s", timer_image_encode.stop());
-
-    return preprocessed_data;
 }
 
 
@@ -388,21 +393,17 @@ std::vector<uint32_t> VisionLanguageModel::run_model(
     const TokenGenerationOptions& options
 ) {
     ModelLock models(_language);
-    throw_if_cancelled(options.stop.stop_requested());
     const bool streaming = options.callbacks.info.has_value() || options.callbacks.text.has_value();
     RequestScope request(models.target(), models.draft(), {options.callbacks, {}, false, streaming},
                          options.stop, options.stop_token_ids, options.cache_id);
-    throw_if_cancelled(request.cancelled());
+    request.start_token_request();
     auto& language = models.target();
-    request.start();
-    language.set_image_identity({});
-    if (auto* draft = models.draft()) draft->set_image_identity({});
     language.create_input_buffers(input_token_ids);
     const auto limit = context_limit(input_token_ids.size(), options.max_new_tokens,
                                     config().pipeline_cfg.max_num_tokens);
     auto output = language._generate_tokens(request, input_token_ids, limit, {}, nullptr, 0);
     request.finish();
-    throw_if_cancelled(request.cancelled());
+    request.throw_if_cancelled();
     return output.value_or(std::vector<uint32_t>());
 }
 
@@ -411,21 +412,17 @@ std::vector<Eigen::bfloat16> VisionLanguageModel::run_model_for_logits(
     std::span<const uint32_t> input_token_ids, std::stop_token stop
 ) {
     ModelLock models(_language);
-    throw_if_cancelled(stop.stop_requested());
     RequestScope request(models.target(), models.draft(), {.streaming = false}, stop);
-    throw_if_cancelled(request.cancelled());
+    request.start_token_request();
     auto& language = models.target();
-    request.start();
-    language.set_image_identity({});
-    if (auto* draft = models.draft()) draft->set_image_identity({});
     language.invalidate_prompt_reuse();
     std::vector<Eigen::bfloat16> logits;
     for (size_t i = 0; i < input_token_ids.size(); ++i) {
-        throw_if_cancelled(request.cancelled());
+        request.throw_if_cancelled();
         language.run_model_once(1, i, 0, input_token_ids[i], &logits);
     }
     request.finish();
-    throw_if_cancelled(request.cancelled());
+    request.throw_if_cancelled();
     return logits;
 }
 
@@ -437,18 +434,14 @@ LogLikelihoodResult VisionLanguageModel::run_model_for_loglikelihood(
     const LogLikelihoodOptions& options
 ) {
     ModelLock models(_language);
-    throw_if_cancelled(options.stop.stop_requested());
     RequestScope request(models.target(), models.draft(), {.streaming = false}, options.stop);
-    throw_if_cancelled(request.cancelled());
+    request.start_token_request();
     auto& language = models.target();
-    request.start();
-    language.set_image_identity({});
-    if (auto* draft = models.draft()) draft->set_image_identity({});
     language.invalidate_prompt_reuse();
     auto result = language._score(input_token_ids, continuation_start, continuation_token_ids, options.use_group_prefill);
     language.invalidate_prompt_reuse();
     request.finish();
-    throw_if_cancelled(request.cancelled());
+    request.throw_if_cancelled();
     return result;
 }
 
@@ -458,18 +451,12 @@ GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(
     const TimingOptions& options
 ) {
     ModelLock models(_language);
-    throw_if_cancelled(options.stop.stop_requested());
     RequestScope request(models.target(), models.draft(), {.streaming = false},
                          options.stop, options.stop_token_ids);
-    throw_if_cancelled(request.cancelled());
+    request.start_token_request();
     auto& language = models.target();
-    request.start();
-    language.set_image_identity({});
     language.invalidate_prompt_reuse();
-    if (auto* draft = models.draft()) {
-        draft->set_image_identity({});
-        draft->invalidate_prompt_reuse();
-    }
+    if (auto* draft = models.draft()) draft->invalidate_prompt_reuse();
     language.create_input_buffers(input_token_ids);
     GenerationPerformanceResult result;
     const auto limit = context_limit(input_token_ids.size(), options.max_new_tokens,
@@ -479,14 +466,14 @@ GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(
     language.invalidate_prompt_reuse();
     if (auto* draft = models.draft()) draft->invalidate_prompt_reuse();
     request.finish(&result);
-    throw_if_cancelled(request.cancelled());
+    request.throw_if_cancelled();
     if (!output) throw std::runtime_error("Performance request has insufficient token capacity");
     return result;
 }
 
 
 void VisionLanguageModel::stop_model() {
-    _language->language_model_ptr->stop_model();
+    _language->model->stop_model();
 }
 
 void VisionLanguageModel::set_draft_vlm(VisionLanguageModel* draft) {
@@ -497,43 +484,42 @@ void VisionLanguageModel::set_draft_vlm(VisionLanguageModel* draft) {
     if (_language->draft == next) return;
     if (next) {
         auto next_lock = idle_lock(next->run_mutex);
-        _language->language_model_ptr->attach_draft(*next->language_model_ptr);
+        _language->model->attach_draft(*next->model);
     } else {
-        _language->language_model_ptr->invalidate_all_prompt_reuse();
+        _language->model->invalidate_all_prompt_reuse();
     }
     _language->draft = next;
 }
 
 size_t VisionLanguageModel::shared_resource_bytes() const {
-    return _language->language_model_ptr->shared_resource_bytes();
+    return _language->model->shared_resource_bytes();
 }
 size_t VisionLanguageModel::workspace_memory_bytes() const {
-    return _language->language_model_ptr->workspace_memory_bytes();
+    return _language->model->workspace_memory_bytes();
 }
 
 size_t VisionLanguageModel::cache_count() const {
-    auto lock = idle_lock(_language->run_mutex);
-    return _language->language_model_ptr->cache_count();
+    return _language->model->cache_count();
 }
 
 size_t VisionLanguageModel::cache_bytes_per_slot() const {
-    return _language->language_model_ptr->cache_bytes_per_slot();
+    return _language->model->cache_bytes_per_slot();
 }
 
 bool VisionLanguageModel::remove_cache(const std::string& id) {
     auto lock = idle_lock(_language->run_mutex);
     std::unique_lock<std::mutex> draft_lock;
     if (_language->draft) draft_lock = idle_lock(_language->draft->run_mutex);
-    auto* draft = _language->draft ? _language->draft->language_model_ptr.get() : nullptr;
-    return _language->language_model_ptr->_remove_cache(id, draft);
+    auto* draft = _language->draft ? _language->draft->model.get() : nullptr;
+    return _language->model->_remove_cache(id, draft);
 }
 
 void VisionLanguageModel::clear_caches() {
     auto lock = idle_lock(_language->run_mutex);
     std::unique_lock<std::mutex> draft_lock;
     if (_language->draft) draft_lock = idle_lock(_language->draft->run_mutex);
-    auto* draft = _language->draft ? _language->draft->language_model_ptr.get() : nullptr;
-    _language->language_model_ptr->clear_caches(draft);
+    auto* draft = _language->draft ? _language->draft->model.get() : nullptr;
+    _language->model->clear_caches(draft);
 }
 
 }

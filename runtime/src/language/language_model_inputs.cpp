@@ -111,6 +111,7 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
             token_idx += _cfg.mm_cfg.value().mm_tokens_per_image;
         } while (token_idx < input_token_ids.size());
     }
+    _workspace->publish_buffer_bytes();
     return vision_ofm_maps;
 }
 
