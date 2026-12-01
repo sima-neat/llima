@@ -289,8 +289,9 @@ install(FILES request_generation_test.cpp DESTINATION share/sima-lmm/tests/runti
 
 add_executable(sima_lmm_lora_adapter_test lora_adapter_test.cpp)
 target_include_directories(sima_lmm_lora_adapter_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src" "${cnpy_SOURCE_DIR}")
-target_link_libraries(sima_lmm_lora_adapter_test PRIVATE sima_lmm_runtime cnpy-static "${SIMA_LMM_MLART_LIBRARY}")
-set_target_properties(sima_lmm_lora_adapter_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+target_link_libraries(sima_lmm_lora_adapter_test PRIVATE sima_lmm_runtime cnpy-static SimaRunner::mla)
+set_target_properties(sima_lmm_lora_adapter_test PROPERTIES
+    INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
 add_test(NAME runtime.lora_adapter COMMAND sima_lmm_lora_adapter_test)
 set_tests_properties(runtime.lora_adapter PROPERTIES LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 600)
 install(TARGETS sima_lmm_lora_adapter_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
@@ -299,9 +300,9 @@ install(TARGETS sima_lmm_lora_adapter_test RUNTIME DESTINATION lib/sima-lmm/test
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/runtime_program_lifetime_test.cpp")
     add_executable(sima_lmm_runtime_program_lifetime_test runtime_program_lifetime_test.cpp)
     target_include_directories(sima_lmm_runtime_program_lifetime_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
-    target_link_libraries(sima_lmm_runtime_program_lifetime_test PRIVATE sima_lmm_runtime)
+    target_link_libraries(sima_lmm_runtime_program_lifetime_test PRIVATE sima_lmm_runtime SimaRunner::mla)
     set_target_properties(sima_lmm_runtime_program_lifetime_test PROPERTIES
-        INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+        INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
     add_test(NAME runtime.program_lifetime COMMAND sima_lmm_runtime_program_lifetime_test)
     set_tests_properties(runtime.program_lifetime PROPERTIES LABELS "devkit;runtime" RESOURCE_LOCK mla TIMEOUT 120)
     install(TARGETS sima_lmm_runtime_program_lifetime_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)

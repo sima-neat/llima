@@ -52,10 +52,10 @@ int main() {
             retiring.join();
             throw;
         }
-        const auto replacement = context.models.at(index);
+        const auto* replacement = context.models.at(index).get();
         lock.unlock();
         retiring.join();
-        if (!replacement || context.models.at(index) != replacement)
+        if (!replacement || context.models.at(index).get() != replacement)
             throw std::runtime_error("Retiring lease unloaded the replacement program");
         survivor.reset();
         if (context.models.at(index)) throw std::runtime_error("Last lease did not unload its program");

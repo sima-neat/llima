@@ -52,7 +52,11 @@ class PlatformPackageBoundaryTest(unittest.TestCase):
 
         self.assertNotIn("find_package(NeatInternals", cmake)
         self.assertNotIn("NeatInternals::", cmake)
-        self.assertIn("simaai-mlart-modalix, ", cmake)
+        self.assertIn("find_package(SimaRunner CONFIG REQUIRED COMPONENTS mla)", cmake)
+        self.assertIn("SimaRunner::mla", cmake)
+        self.assertIn("simaai-runner, ", cmake)
+        self.assertNotIn("MLArt", cmake)
+        self.assertNotIn("simaai-mlart-modalix", cmake)
         self.assertIn("simaai-heap (>= 3.0~), ", cmake)
         self.assertNotIn("NEAT_INTERNALS", build)
         self.assertNotIn("neat-runtime", installer)

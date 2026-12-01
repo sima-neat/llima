@@ -294,14 +294,7 @@ foreach(_sima_lmm_license_index RANGE ${_sima_lmm_extra_license_last})
     )
 endforeach()
 
-find_library(
-    SIMA_LMM_MLART_LIBRARY
-    NAMES MLArt
-    PATHS
-        "${SYSROOT}/usr/lib/aarch64-linux-gnu"
-        "${SYSROOT}/usr/lib"
-    REQUIRED
-)
+find_package(SimaRunner CONFIG REQUIRED COMPONENTS mla)
 find_library(
     SIMA_LMM_HEAP_LIBRARY
     NAMES simaai_heap
@@ -322,9 +315,9 @@ set_target_properties(
     CXX_VISIBILITY_PRESET default
     VISIBILITY_INLINES_HIDDEN OFF
 )
-message(STATUS "Using MLA-RT library: ${SIMA_LMM_MLART_LIBRARY}")
+message(STATUS "Using Runner ${SimaRunner_VERSION}: ${SimaRunner_DIR}")
 message(STATUS "Using SiMa DMA heap library: ${SIMA_LMM_HEAP_LIBRARY}")
-set_target_properties(${TARGET_RUNTIME} PROPERTIES INSTALL_RPATH "\$ORIGIN")
+set_target_properties(${TARGET_RUNTIME} PROPERTIES INSTALL_RPATH "\$ORIGIN;\$ORIGIN/neat/runtime")
 target_compile_features(${TARGET_RUNTIME} PUBLIC cxx_std_20)
 target_compile_definitions(
     ${TARGET_RUNTIME}
@@ -372,7 +365,7 @@ target_link_libraries(
         PkgConfig::FFTW3
         cnpy-static
         ${SIMA_LMM_HEAP_LIBRARY}
-        ${SIMA_LMM_MLART_LIBRARY}
+        SimaRunner::mla
         opencv_imgproc
         opencv_imgcodecs
         ${AVCODEC_LIBRARIES}
@@ -548,7 +541,7 @@ set(CPACK_DEBIAN_DEV_PACKAGE_NAME "sima-lmm-dev")
 set(CPACK_DEBIAN_CLI_PACKAGE_NAME "sima-lmm-cli")
 
 string(CONCAT CPACK_DEBIAN_CORE_PACKAGE_DEPENDS
-    "simaai-mlart-modalix, "
+    "simaai-runner, "
     "simaai-heap (>= 3.0~), "
     "libcpp-httplib0.18, libfftw3-double3, "
     "libopencv-core410, libopencv-imgproc410, libopencv-imgcodecs410, "

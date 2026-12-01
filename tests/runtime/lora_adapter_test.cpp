@@ -71,11 +71,17 @@ fs::path pre_elf(const fs::path& directory, unsigned width = 1) {
     return first;
 }
 
-MlaModelIFMOFMLengths port_lengths(const fs::path& elf) {
+struct PortLengths {
+    std::vector<int> ifm_len_array, ofm_len_array, reloc_len_array;
+};
+
+PortLengths port_lengths(const fs::path& elf) {
     MLAModelWithBuffer probe(elf, {}, {});
     probe.load();
     auto& context = RuntimeContext::instance();
-    return mla_get_ifm_ofm_len_vector(context.models.at(context.reserve(elf)->index));
+    const auto& model = *context.models.at(context.reserve(elf)->index);
+    const auto copy = [](auto lengths) { return std::vector<int>(lengths.begin(), lengths.end()); };
+    return {copy(model.ifmLengths()), copy(model.ofmLengths()), copy(model.relocLengths())};
 }
 
 void malformed(const fs::path& path, const std::string& stem, size_t count) {
@@ -161,7 +167,7 @@ std::vector<uint8_t> snapshot(const Buffers& buffers) {
     return bytes;
 }
 
-void verify_mixed_queue(const fs::path& elf, const MlaModelIFMOFMLengths& sizes,
+void verify_mixed_queue(const fs::path& elf, const PortLengths& sizes,
                         const fs::path& idle_model = {}) {
     require(!sizes.reloc_len_array.empty(), "Expected relocatable N1 pre ELF");
     auto inputs = allocate(sizes.ifm_len_array, "input", -1);
@@ -194,7 +200,7 @@ void verify_mixed_queue(const fs::path& elf, const MlaModelIFMOFMLengths& sizes,
     idle.reset();
     require(program->queued_runs == 2, "Destroying an idle model consumed another model's queued work");
     std::jthread([&] { MLAModelWithBuffer::free_all_models(elf); }).join();
-    require(context.models.at(program->index), "Bulk unload freed another thread's queued program");
+    require(context.models.at(program->index) != nullptr, "Bulk unload freed another thread's queued program");
     a.reset_reloc();
     b.reset_reloc();
     rel_a.clear();
