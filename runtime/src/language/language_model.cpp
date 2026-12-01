@@ -564,29 +564,49 @@ uint32_t LanguageModel::run_model_once(
 
     _upload_group_future_token_masks(num_tokens, token_idx);
 
-    MLABuffer* normal_input_buf;
-    MLABuffer* normal_scale_buf = nullptr;
-    uint32_t normal_input_row;
-    uint32_t normal_input_num_tokens;
-    if (use_input_tokens) {
-        normal_input_buf = &get_buffer("input_embeds");
-        if (_cfg.pipeline_cfg.quantize_embeddings)
-            normal_scale_buf = &get_buffer("input_embedding_scales");
-        if (_assets->embedding_offload) _prepare_offloaded_prompt(num_tokens, token_idx);
-        normal_input_row = _assets->embedding_offload && _workspace->offload_chunk_staging ? 0 : token_idx;
-        normal_input_num_tokens = num_tokens;
-    } else {
-        normal_input_buf = &get_buffer(_assets->embedding_offload ? "offload_decode_embeds" : "embeddings");
-        if (_cfg.pipeline_cfg.quantize_embeddings)
-            normal_scale_buf = &get_buffer(_assets->embedding_offload ? "offload_decode_scales" : "embedding_scales");
-        normal_input_row = _assets->embedding_offload ? 0 : token_id;
-        normal_input_num_tokens = 1;
-        if (_assets->embedding_offload) _gather_embedding_rows({&token_id, 1}, *normal_input_buf, normal_scale_buf);
-    }
+    const auto input = _select_step_input(num_tokens, token_idx, use_input_tokens, token_id);
+    _queue_step_layers(num_tokens, token_idx, next_token_idx, num_input_tokens, token_id, input);
+    _finish_step(num_tokens, token_idx, next_token_idx, use_input_tokens);
 
+    if (logits_ptr) {
+        assert(num_tokens == 1 && _cfg.pipeline_cfg.return_logits);
+        _append_step_logits(*logits_ptr);
+        return 0;
+    }
+    if (num_input_tokens > next_token_idx) return 0;
+    return _read_step_token(num_tokens, next_token_idx - token_idx - 1);
+}
+
+LanguageModel::StepInput LanguageModel::_select_step_input(
+    uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id
+) {
+    StepInput input{};
+    if (use_input_tokens) {
+        input.values = &get_buffer("input_embeds");
+        if (_cfg.pipeline_cfg.quantize_embeddings)
+            input.scales = &get_buffer("input_embedding_scales");
+        if (_assets->embedding_offload) _prepare_offloaded_prompt(num_tokens, token_idx);
+        input.row = _assets->embedding_offload && _workspace->offload_chunk_staging ? 0 : token_idx;
+        input.rows = num_tokens;
+    } else {
+        input.values = &get_buffer(_assets->embedding_offload ? "offload_decode_embeds" : "embeddings");
+        if (_cfg.pipeline_cfg.quantize_embeddings)
+            input.scales = &get_buffer(_assets->embedding_offload ? "offload_decode_scales" : "embedding_scales");
+        input.row = _assets->embedding_offload ? 0 : token_id;
+        input.rows = 1;
+        if (_assets->embedding_offload) _gather_embedding_rows({&token_id, 1}, *input.values, input.scales);
+    }
+    return input;
+}
+
+void LanguageModel::_queue_step_layers(
+    uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx,
+    uint16_t num_input_tokens, uint32_t token_id, const StepInput& input
+) {
+    const bool use_input_tokens = token_idx < num_input_tokens;
     if (_uses_per_layer_inputs()) {
-        auto inputs = LayerExecutor::per_layer_inputs(*this, normal_input_buf,
-            normal_scale_buf, normal_input_row, normal_input_num_tokens,
+        auto inputs = LayerExecutor::per_layer_inputs(*this, input.values,
+            input.scales, input.row, input.rows,
             use_input_tokens ? std::nullopt : std::optional<uint32_t>(token_id));
         _workspace->per_layer_model_map.at({num_tokens, 0}).add_to_queue(&inputs);
     }
@@ -598,11 +618,9 @@ uint32_t LanguageModel::run_model_once(
         get_buffer("linear_valid_mask").upload(valid_mask.data());
     }
 
-    const bool direct_dflash_capture = (
-        _cfg.lm_cfg.is_dflash()
-        && !_cfg.lm_cfg.speculative_decoding_cfg.value().is_draft
-        && num_tokens == _cfg.pipeline_cfg.input_token_group_size
-    );
+    const bool direct_dflash_capture = _captures_dflash_prefill(num_tokens);
+    const auto& spec = _cfg.lm_cfg.speculative_decoding_cfg;
+    const bool capture_eagle3 = spec && !spec->is_draft && spec->is_eagle3();
     MLABuffer* dflash_layer_input = nullptr;
     const auto final_output = num_input_tokens > next_token_idx
         ? LayerExecutor::LayerOutput::CacheOnly : LayerExecutor::LayerOutput::LogitsRow;
@@ -611,8 +629,8 @@ uint32_t LanguageModel::run_model_once(
         const bool last_layer = layer_idx + 1 == _cfg.lm_cfg.num_hidden_layers;
         LayerExecutor::Overrides inputs;
         if (layer_idx == 0) {
-            inputs.emplace(0, MLABufferSlice{normal_input_buf, {normal_input_row, 0},
-                                             {normal_input_num_tokens, _cfg.lm_cfg.hidden_size}});
+            inputs.emplace(0, MLABufferSlice{input.values, {input.row, 0},
+                                             {input.rows, _cfg.lm_cfg.hidden_size}});
         } else if (dflash_layer_input) {
             inputs.emplace(0, MLABufferSlice{dflash_layer_input, {0, 0},
                                              {num_tokens, _cfg.lm_cfg.hidden_size}});
@@ -625,40 +643,19 @@ uint32_t LanguageModel::run_model_once(
             outputs.emplace(0, MLABufferSlice{dflash_capture_buffer, {0, 0},
                                               {num_tokens, _cfg.lm_cfg.hidden_size}});
         }
-        LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer_idx, normal_scale_buf,
-            normal_input_row, {.input = &inputs, .post_input = &inputs, .output = &outputs},
+        LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer_idx, input.scales,
+            input.row, {.input = &inputs, .post_input = &inputs, .output = &outputs},
             last_layer ? final_output : LayerExecutor::LayerOutput::AllRows, last_row);
         dflash_layer_input = dflash_capture_buffer;
 
-        if (
-            _cfg.lm_cfg.is_spec_decode()
-            && !_cfg.lm_cfg.speculative_decoding_cfg.value().is_draft
-            && _cfg.lm_cfg.speculative_decoding_cfg->is_eagle3()
-            && layer_idx < _cfg.lm_cfg.num_hidden_layers - 1
-        ) {
-            const uint8_t num_layers = _cfg.lm_cfg.num_hidden_layers;
-            const std::vector<uint8_t> capture_layers{
-                2,
-                static_cast<uint8_t>(num_layers / 2),
-                static_cast<uint8_t>(num_layers - 3),
-            };
-            const auto it = std::find(
-                capture_layers.begin(), capture_layers.end(), layer_idx
-            );
-            if (it != capture_layers.end()) {
-                MLAModelWithBuffer::run_queue();
-                const size_t capture_idx = std::distance(capture_layers.begin(), it);
-                if (_workspace->eagle3_intermediate_hidden_states.size() < capture_layers.size()) {
-                    _workspace->eagle3_intermediate_hidden_states.resize(capture_layers.size());
-                }
-                auto& buffer = get_buffer(fmt::format("n{}_buffer1", num_tokens));
-                auto& capture = _workspace->eagle3_intermediate_hidden_states[capture_idx];
-                capture.resize(static_cast<size_t>(num_tokens) * _cfg.lm_cfg.hidden_size);
-                buffer.download(capture.data());
-            }
-        }
+        if (capture_eagle3 && !last_layer)
+            _capture_eagle3_layer(num_tokens, layer_idx);
     }
+}
 
+void LanguageModel::_finish_step(
+    uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx, bool use_input_tokens
+) {
     // Run all the queued models.
     MLAModelWithBuffer::run_queue();
     for (uint8_t layer_idx = 0; layer_idx < _cfg.lm_cfg.num_hidden_layers; ++layer_idx) {
@@ -679,113 +676,9 @@ uint32_t LanguageModel::run_model_once(
         // A partial prefill group can land exactly on a checkpoint boundary.
         _save_state_checkpoint(
             next_token_idx, num_tokens, next_token_idx - token_idx,
-            token_idx < num_input_tokens
+            use_input_tokens
         );
     }
-
-    if (logits_ptr) {
-        assert(num_tokens == 1 && _cfg.pipeline_cfg.return_logits);
-        MLABuffer* buf_ptr = &get_buffer("n1_buffer4");
-        buf_ptr->invalidate_cache(
-            0, static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) *
-                sizeof(Eigen::bfloat16)
-        );
-
-        // Append the logits.
-        auto* ptr = reinterpret_cast<Eigen::bfloat16*>(buf_ptr->get_virtual_addr());
-        logits_ptr->insert(logits_ptr->end(), ptr, ptr + _cfg.lm_cfg.token_cfg.vocab_size);
-
-        // Return dummy token id.
-        return 0;
-    }
-
-    // Find the next token id.
-    uint32_t next_token_id;
-    if (num_input_tokens <= next_token_idx) {
-        if (_cfg.lm_cfg.is_spec_decode()) {
-            const auto window = LayerExecutor::logits_window(_cfg.lm_cfg, num_tokens, last_row);
-            const uint32_t row = last_row - window.first;
-            const uint16_t logits_num_tokens = window.width;
-            const uint32_t vocab_size = _cfg.lm_cfg.get_lm_head_output_size();
-
-            if (_cfg.lm_cfg.lm_head_num_splits == 1) {
-                MLABuffer* buf_ptr = &get_buffer(
-                    fmt::format("n{}_buffer4", logits_num_tokens)
-                );
-                const size_t row_bytes =
-                    static_cast<size_t>(vocab_size) * sizeof(Eigen::bfloat16);
-                const size_t row_offset = static_cast<size_t>(row) * row_bytes;
-                buf_ptr->invalidate_cache(row_offset, row_bytes);
-                auto* ptr = reinterpret_cast<Eigen::bfloat16*>(
-                    static_cast<uint8_t*>(buf_ptr->get_virtual_addr()) + row_offset
-                );
-                uint32_t best_idx = 0;
-                Eigen::bfloat16 best_val = ptr[0];
-                for (uint32_t i = 1; i < vocab_size; ++i) {
-                    if (ptr[i] > best_val) {
-                        best_val = ptr[i];
-                        best_idx = i;
-                    }
-                }
-                next_token_id = best_idx;
-            } else {
-                // Splits: argmax across all split buffers at this row.
-                const auto& split_dim = _cfg.lm_cfg.lm_head_split_dim;
-                uint32_t best_idx = 0;
-                Eigen::bfloat16 best_val = std::numeric_limits<Eigen::bfloat16>::lowest();
-                uint32_t i = 0;
-                for (uint32_t split_begin = 0; split_begin < vocab_size; split_begin += split_dim, ++i) {
-                    uint32_t split_size = std::min(vocab_size, split_begin + split_dim) - split_begin;
-                    MLABuffer* buf_ptr = &get_buffer(
-                        fmt::format("n{}_lm_split{}", logits_num_tokens, i)
-                    );
-                    const size_t row_bytes =
-                        static_cast<size_t>(split_size) * sizeof(Eigen::bfloat16);
-                    const size_t row_offset = static_cast<size_t>(row) * row_bytes;
-                    buf_ptr->invalidate_cache(row_offset, row_bytes);
-                    auto* ptr = reinterpret_cast<Eigen::bfloat16*>(
-                        static_cast<uint8_t*>(buf_ptr->get_virtual_addr()) + row_offset
-                    );
-                    for (uint32_t j = 0; j < split_size; ++j) {
-                        if (ptr[j] > best_val) {
-                            best_val = ptr[j];
-                            best_idx = split_begin + j;
-                        }
-                    }
-                }
-                next_token_id = best_idx;
-            }
-            if (_cfg.lm_cfg.is_gemma4_mtp_target()) {
-                auto hidden_rows = _read_gemma4_mtp_target_hidden_rows(
-                    logits_num_tokens, static_cast<uint16_t>(row + 1)
-                );
-                const size_t hidden_size = _cfg.lm_cfg.hidden_size;
-                const auto row_begin = hidden_rows.begin()
-                    + static_cast<std::ptrdiff_t>(row * hidden_size);
-                _workspace->gemma4_mtp_prefill_hidden_state.emplace(
-                    row_begin,
-                    row_begin + static_cast<std::ptrdiff_t>(hidden_size)
-                );
-            }
-        } else {
-            // Non-spec: read from single n1_buffer4
-            MLABuffer* buf_ptr = &get_buffer("n1_buffer4");
-            const size_t result_bytes = _need_argmax
-                ? static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) *
-                      sizeof(Eigen::bfloat16)
-                : sizeof(uint32_t);
-            buf_ptr->invalidate_cache(0, result_bytes);
-            if (_need_argmax) {
-                next_token_id = _calc_next_token_id(buf_ptr);
-            } else {
-                auto* ptr = reinterpret_cast<uint32_t*>(buf_ptr->get_virtual_addr());
-                next_token_id = ptr[0];
-            }
-        }
-    } else {
-        next_token_id = 0;
-    }
-    return next_token_id;
 }
 
 

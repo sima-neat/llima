@@ -198,6 +198,13 @@ std::vector<Eigen::bfloat16> LanguageModel::_read_gemma4_mtp_target_hidden_rows(
     return hidden_states;
 }
 
+void LanguageModel::_capture_mtp_prefill_hidden_row(uint16_t width, uint16_t row) {
+    auto hidden_rows = _read_gemma4_mtp_target_hidden_rows(width, row + 1);
+    const auto hidden_size = _cfg.lm_cfg.hidden_size;
+    const auto begin = hidden_rows.begin() + static_cast<size_t>(row) * hidden_size;
+    _workspace->gemma4_mtp_prefill_hidden_state.emplace(begin, begin + hidden_size);
+}
+
 void LanguageModel::_upload_gemma4_mtp_freq_rows(
     uint16_t num_tokens, uint16_t position_id, uint16_t valid_tokens
 ) {

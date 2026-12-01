@@ -132,6 +132,24 @@ class LanguageModel {
             uint32_t token_id,
             std::vector<Eigen::bfloat16>* logits_ptr = nullptr
         );
+        // Layer-zero embedding and scale rows for one prefill or decode step.
+        struct StepInput {
+            MLABuffer* values;
+            MLABuffer* scales;
+            uint32_t row;
+            uint32_t rows;
+        };
+        StepInput _select_step_input(uint16_t num_tokens, uint16_t token_idx,
+                                     bool use_input_tokens, uint32_t token_id);
+        void _queue_step_layers(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx,
+                                uint16_t num_input_tokens, uint32_t token_id, const StepInput& input);
+        void _finish_step(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx,
+                          bool use_input_tokens);
+        uint32_t _read_step_token(uint16_t num_tokens, uint16_t last_row);
+        void _append_step_logits(std::vector<Eigen::bfloat16>& logits);
+        bool _captures_dflash_prefill(uint16_t num_tokens) const;
+        void _capture_eagle3_layer(uint16_t num_tokens, uint8_t layer_idx);
+        void _capture_mtp_prefill_hidden_row(uint16_t width, uint16_t row);
         const std::set<uint32_t>& get_stop_token_ids() const;
         void set_kv_cache_len(uint16_t len);
 

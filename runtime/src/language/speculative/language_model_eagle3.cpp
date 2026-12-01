@@ -30,6 +30,7 @@
 //**************************************************************************
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <numeric>
 #include <set>
@@ -44,6 +45,26 @@
 namespace simaai {
 namespace llima {
 
+
+namespace {
+std::array<uint8_t, 3> eagle_capture_layers(uint8_t layers) {
+    return {2, static_cast<uint8_t>(layers / 2), static_cast<uint8_t>(layers - 3)};
+}
+}
+
+void LanguageModel::_capture_eagle3_layer(uint16_t num_tokens, uint8_t layer_idx) {
+    const auto layers = eagle_capture_layers(_cfg.lm_cfg.num_hidden_layers);
+    const auto layer = std::find(layers.begin(), layers.end(), layer_idx);
+    if (layer == layers.end()) return;
+
+    MLAModelWithBuffer::run_queue();
+    auto& captures = _workspace->eagle3_intermediate_hidden_states;
+    if (captures.size() < layers.size())
+        captures.resize(layers.size());
+    auto& capture = captures[std::distance(layers.begin(), layer)];
+    capture.resize(static_cast<size_t>(num_tokens) * _cfg.lm_cfg.hidden_size);
+    get_buffer(fmt::format("n{}_buffer1", num_tokens)).download(capture.data());
+}
 
 // Draft model forward pass. `this` is the draft LanguageModel. Two input
 // shapes: stacked target captures (prefill, triggers FC fusion) or already-
@@ -372,11 +393,7 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
 
     // Per-layer loop; capture hidden states at layers {2, N/2, N-3}.
     const uint16_t token_idx = static_cast<uint16_t>(past_key_values_length);
-    const std::vector<uint8_t> capture_layers = {
-        2,
-        static_cast<uint8_t>(num_layers / 2),
-        static_cast<uint8_t>(num_layers - 3),
-    };
+    const auto capture_layers = eagle_capture_layers(num_layers);
     TargetVerifyResult result;
     result.hidden_states.resize(capture_layers.size());
 

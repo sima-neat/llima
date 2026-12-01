@@ -27,6 +27,11 @@ bool is_attention(LayerType layer_type) {
 
 
 
+bool LanguageModel::_captures_dflash_prefill(uint16_t num_tokens) const {
+    return _cfg.lm_cfg.is_dflash() && !_cfg.lm_cfg.speculative_decoding_cfg->is_draft
+        && num_tokens == _cfg.pipeline_cfg.input_token_group_size;
+}
+
 MLABuffer* LanguageModel::_get_dflash_hidden_buffer(uint16_t num_tokens, uint8_t layer_idx) {
   const auto& layers = _cfg.lm_cfg.speculative_decoding_cfg->target_layer_ids;
   const auto layer = std::find(layers.begin(), layers.end(), layer_idx);

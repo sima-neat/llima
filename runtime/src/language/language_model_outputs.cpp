@@ -1,4 +1,5 @@
 #include "language/language_model_state.hpp"
+#include "language/layer_executor.hpp"
 #include "utils.hpp"
 
 #include <algorithm>
@@ -8,6 +9,47 @@
 #include <fmt/format.h>
 
 namespace simaai::llima {
+
+void LanguageModel::_append_step_logits(std::vector<Eigen::bfloat16>& logits) {
+    auto& buffer = get_buffer("n1_buffer4");
+    const auto vocab_size = _cfg.lm_cfg.token_cfg.vocab_size;
+    buffer.invalidate_cache(0, static_cast<size_t>(vocab_size) * sizeof(Eigen::bfloat16));
+    const auto* values = static_cast<const Eigen::bfloat16*>(buffer.get_virtual_addr());
+    logits.insert(logits.end(), values, values + vocab_size);
+}
+
+uint32_t LanguageModel::_read_step_token(uint16_t num_tokens, uint16_t last_row) {
+    if (!_cfg.lm_cfg.is_spec_decode()) {
+        auto& buffer = get_buffer("n1_buffer4");
+        const size_t result_bytes = _need_argmax
+            ? static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) * sizeof(Eigen::bfloat16)
+            : sizeof(uint32_t);
+        buffer.invalidate_cache(0, result_bytes);
+        return _need_argmax ? _calc_next_token_id(&buffer)
+                            : *static_cast<const uint32_t*>(buffer.get_virtual_addr());
+    }
+
+    const auto window = LayerExecutor::logits_window(_cfg.lm_cfg, num_tokens, last_row);
+    const uint16_t row = last_row - window.first;
+    uint32_t token;
+    if (_cfg.lm_cfg.lm_head_num_splits == 1 && !_cfg.pipeline_cfg.return_logits) {
+        auto& buffer = get_buffer(fmt::format("n{}_buffer4", window.width));
+        const auto row_bytes = buffer.get_buf_len(std::vector<uint32_t>{1, 1});
+        const auto offset = static_cast<size_t>(row) * row_bytes;
+        buffer.invalidate_cache(offset, row_bytes);
+        token = *reinterpret_cast<const uint32_t*>(
+            static_cast<const uint8_t*>(buffer.get_virtual_addr()) + offset);
+    } else {
+        std::vector<LMHeadLogitView> views;
+        _prepare_lm_head_logit_views(window.width, window.width, views);
+        for (const auto& view : views)
+            view.buffer->invalidate_cache(static_cast<size_t>(row) * view.row_bytes, view.row_bytes);
+        token = _argmax_lm_head_row(views, row);
+    }
+    if (_cfg.lm_cfg.is_gemma4_mtp_target())
+        _capture_mtp_prefill_hidden_row(window.width, row);
+    return token;
+}
 
 void LanguageModel::_prepare_lm_head_logit_views(uint16_t num_tokens, uint16_t output_rows,
                                                  std::vector<LMHeadLogitView>& views) {
