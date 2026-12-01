@@ -32,8 +32,17 @@ void RequestScope::start() {
 void RequestScope::start_token_request() {
     throw_if_cancelled();
     start();
-    _target.set_image_identity({});
-    if (_draft) _draft->set_image_identity({});
+    set_image_identity({});
+}
+
+void RequestScope::set_image_identity(std::string identity) {
+    if (_draft) _draft->set_image_identity(identity);
+    _target.set_image_identity(std::move(identity));
+}
+
+void RequestScope::invalidate_prompt_reuse() {
+    _target.invalidate_prompt_reuse();
+    if (_draft) _draft->invalidate_prompt_reuse();
 }
 
 void RequestScope::throw_if_cancelled() const {
@@ -71,12 +80,9 @@ void RequestScope::close(bool retain_cache, bool invalidate_cache) {
     if (!retain_cache && _selection->assigned_new_id) {
         _target._remove_cache(_cache_id, _draft);
     } else if (invalidate_cache) {
-        _target.invalidate_prompt_reuse();
-        if (_draft) _draft->invalidate_prompt_reuse();
+        invalidate_prompt_reuse();
     }
-    _target._workspace->checkpoints.enabled = false;
-    _target._workspace->checkpoints.rolling_slot = 0;
-    _target._workspace->checkpoints.writable_slots = 0;
+    _target._workspace->checkpoints = {};
     _target._request_control->active = nullptr;
     if (_draft) _draft->_request_control->active = nullptr;
     _selection.reset();

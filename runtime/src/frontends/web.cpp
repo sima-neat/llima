@@ -1082,7 +1082,6 @@ void WEB::_execute_normal_chat(
 ) {
     std::string reasoning_response;
     std::string full_response;
-    std::string finish_reason = "stop";
     const auto reasoning_format = reasoning_format_for_model(
         _vision_language_model_ptr->model_type()
     );
@@ -1110,15 +1109,20 @@ void WEB::_execute_normal_chat(
     options.callbacks.text = text_callback;
     options.stop = stop;
     const auto finish = _run_chat(chat, options).finish;
-    if (finish == ChatResult::Finish::Cancelled) {
+    const bool interrupted = finish == ChatResult::Finish::Cancelled;
+    if (interrupted && protocol == ChatProtocol::OpenAI) {
         res.status = 409;
         res.set_content(cancellation_error().dump(), "application/json");
         return;
     }
-    if (finish == ChatResult::Finish::Length) finish_reason = "length";
 
+    std::string finish_reason = finish == ChatResult::Finish::Length ? "length" : "stop";
     nlohmann::json tool_calls = nullptr;
-    if (chat.has_tools()) {
+    if (interrupted) {
+        finish_reason = "interrupted";
+        full_response.clear();
+        reasoning_response.clear();
+    } else if (chat.has_tools()) {
         tool_calls = try_parse_tool_calls(
             _vision_language_model_ptr->tool_call_format(), full_response,
             tool_names_from_definitions(chat.get_tools()));

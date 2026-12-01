@@ -528,7 +528,7 @@ class LanguageModel {
         std::optional<uint32_t> _image_token_id;
         std::optional<uint32_t> _pad_token_id;
         bool _use_group_token_models;
-        bool _need_argmax;
+        bool _lm_head_returns_logits;
 
         // Preresolved handles + staging for the MoE host round-trip, one per MoE variant.
         struct MoeHostCache;

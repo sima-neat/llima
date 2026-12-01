@@ -21,12 +21,12 @@ void LanguageModel::_append_step_logits(std::vector<Eigen::bfloat16>& logits) {
 uint32_t LanguageModel::_read_step_token(uint16_t num_tokens, uint16_t last_row) {
     if (!_cfg.lm_cfg.is_spec_decode()) {
         auto& buffer = get_buffer("n1_buffer4");
-        const size_t result_bytes = _need_argmax
+        const size_t result_bytes = _lm_head_returns_logits
             ? static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) * sizeof(Eigen::bfloat16)
             : sizeof(uint32_t);
         buffer.invalidate_cache(0, result_bytes);
-        return _need_argmax ? _calc_next_token_id(&buffer)
-                            : *static_cast<const uint32_t*>(buffer.get_virtual_addr());
+        return _lm_head_returns_logits ? _calc_next_token_id(&buffer)
+                                       : *static_cast<const uint32_t*>(buffer.get_virtual_addr());
     }
 
     const auto window = LayerExecutor::logits_window(_cfg.lm_cfg, num_tokens, last_row);
@@ -38,7 +38,7 @@ uint32_t LanguageModel::_read_step_token(uint16_t num_tokens, uint16_t last_row)
 }
 
 uint32_t LanguageModel::_read_token_row(uint16_t width, uint16_t row) {
-    if (_cfg.lm_cfg.lm_head_num_splits == 1 && !_cfg.pipeline_cfg.return_logits) {
+    if (!_lm_head_returns_logits) {
         auto& buffer = get_buffer(fmt::format("n{}_buffer4", width));
         const auto row_bytes = buffer.get_buf_len(std::vector<uint32_t>{1, 1});
         const auto offset = static_cast<size_t>(row) * row_bytes;
@@ -108,8 +108,7 @@ LanguageModel::_argmax_lm_head_rows(uint16_t num_tokens, uint16_t valid_tokens,
             fmt::format("Requested {} lm_head rows from n{} output", valid_tokens, num_tokens));
     }
 
-    const uint16_t num_splits = _cfg.lm_cfg.lm_head_num_splits;
-    if (num_splits == 1 && !_cfg.pipeline_cfg.return_logits) {
+    if (!_lm_head_returns_logits) {
         std::vector<uint32_t> token_ids;
         token_ids.reserve(valid_tokens);
         for (uint16_t row = 0; row < valid_tokens; ++row) {

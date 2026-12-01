@@ -83,7 +83,10 @@ LanguageModel::LanguageModel(
         // intentionally does not emit grouped assistant pre/cache/post models.
         && !_cfg.lm_cfg.is_gemma4_mtp_draft()
     );
-    _need_argmax = _cfg.lm_cfg.lm_head_num_splits > 1 || _cfg.pipeline_cfg.return_logits;
+    // The compiler emits logits for all drafts and MTP targets, regardless of return_logits.
+    _lm_head_returns_logits = _cfg.lm_cfg.lm_head_num_splits != 1
+        || _cfg.pipeline_cfg.return_logits || _cfg.lm_cfg.is_speculative_draft()
+        || _cfg.lm_cfg.is_gemma4_mtp_target();
 
     _initialize();
     _workspace->publish_buffer_bytes();

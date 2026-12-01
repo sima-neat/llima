@@ -139,3 +139,7 @@ Chat and Whisper report cancellation as `FinishReason::Cancelled`. Raw-token
 generation, scoring, and timing throw `RequestCancelledError`. Chat output and
 performance summaries are opt-in. Pass fresh and encoded images in placeholder
 order through `GenerationOptions.images`.
+
+A stop requested from the final callback still cancels the request. Cancelled
+chat results have empty text and token IDs. Text already sent to callbacks
+stays delivered. Whisper can return the transcript produced so far.

@@ -220,11 +220,9 @@ ChatResult VisionLanguageModel::generate_chat(
     request.start();
     if (benchmark) {
         // Each benchmark sample measures cold prefill for the selected pair.
-        models.target().invalidate_prompt_reuse();
-        if (auto* draft = models.draft()) draft->invalidate_prompt_reuse();
+        request.invalidate_prompt_reuse();
     }
-    models.target().set_image_identity(input.image_identity);
-    if (auto* draft = models.draft()) draft->set_image_identity(std::move(input.image_identity));
+    request.set_image_identity(std::move(input.image_identity));
     stage_chat_inputs(request, input, options.images);
 
     const auto limit = context_limit(input.prompt.input_token_ids.size(), options.max_new_tokens,
@@ -415,7 +413,7 @@ std::vector<Eigen::bfloat16> VisionLanguageModel::run_model_for_logits(
     RequestScope request(models.target(), models.draft(), {.streaming = false}, stop);
     request.start_token_request();
     auto& language = models.target();
-    language.invalidate_prompt_reuse();
+    request.invalidate_prompt_reuse();
     std::vector<Eigen::bfloat16> logits;
     for (size_t i = 0; i < input_token_ids.size(); ++i) {
         request.throw_if_cancelled();
@@ -437,9 +435,9 @@ LogLikelihoodResult VisionLanguageModel::run_model_for_loglikelihood(
     RequestScope request(models.target(), models.draft(), {.streaming = false}, options.stop);
     request.start_token_request();
     auto& language = models.target();
-    language.invalidate_prompt_reuse();
+    request.invalidate_prompt_reuse();
     auto result = language._score(input_token_ids, continuation_start, continuation_token_ids, options.use_group_prefill);
-    language.invalidate_prompt_reuse();
+    request.invalidate_prompt_reuse();
     request.finish();
     request.throw_if_cancelled();
     return result;
@@ -455,16 +453,14 @@ GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(
                          options.stop, options.stop_token_ids);
     request.start_token_request();
     auto& language = models.target();
-    language.invalidate_prompt_reuse();
-    if (auto* draft = models.draft()) draft->invalidate_prompt_reuse();
+    request.invalidate_prompt_reuse();
     language.create_input_buffers(input_token_ids);
     GenerationPerformanceResult result;
     const auto limit = context_limit(input_token_ids.size(), options.max_new_tokens,
                                     config().pipeline_cfg.max_num_tokens);
     auto output = language._generate_tokens(request, input_token_ids, limit, ChronoTimer(true), &result, 0);
     // Profiling requests leave no reusable sequence state behind.
-    language.invalidate_prompt_reuse();
-    if (auto* draft = models.draft()) draft->invalidate_prompt_reuse();
+    request.invalidate_prompt_reuse();
     request.finish(&result);
     request.throw_if_cancelled();
     if (!output) throw std::runtime_error("Performance request has insufficient token capacity");

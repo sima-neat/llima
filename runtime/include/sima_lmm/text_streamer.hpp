@@ -57,6 +57,7 @@ class TextStreamer {
             bool streaming = true;
         };
 
+        // Defaults to writing text to stdout and printing a performance summary.
         TextStreamer(
             Tokenizer* tokenizer_ptr,
             std::optional<InfoCallback> info_callback = std::nullopt,
@@ -149,15 +150,15 @@ class TextStreamer {
         std::vector<double> _time_to_next_token_vec;
 
         std::queue<DecodeCallbackData> _queue;
-        bool _completion_queued = true; // An end event can be queued while callbacks still run.
+        bool _completion_queued = true; // finish() queues an end event only when this is false.
         std::exception_ptr _callback_error;
         std::mutex _mutex;
         std::condition_variable_any _cv;
 
         Settings _defaults;
         Settings _request;
-        // A muted request owns its settings without a worker. Explicit requests
-        // remain owned until finish(), even after the worker sets _is_streaming to false.
+        // begin_request() selects Explicit or Muted. finish() returns the mode to Idle.
+        // The worker clears _is_streaming after the end callback, independently of the mode.
         RequestMode _mode = RequestMode::Idle;
         std::atomic<bool> _is_streaming = false;
         std::jthread _pop_thread;

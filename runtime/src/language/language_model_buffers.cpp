@@ -546,7 +546,7 @@ void LanguageModel::_define_workspace_buffers() {
 void LanguageModel::_define_output_buffers(std::span<const uint16_t> widths) {
     const bool is_draft = _cfg.lm_cfg.is_speculative_draft();
     if (!_cfg.lm_cfg.is_spec_decode()){
-        if (_cfg.lm_cfg.lm_head_num_splits == 1 && !_cfg.pipeline_cfg.return_logits)
+        if (!_lm_head_returns_logits)
             define_buffer("n1_buffer4", {1}, "int32");
         else
             define_buffer("n1_buffer4", {_cfg.lm_cfg.token_cfg.vocab_size});
@@ -562,11 +562,7 @@ void LanguageModel::_define_output_buffers(std::span<const uint16_t> widths) {
             ) {
                 continue;
             }
-            if (
-                _cfg.lm_cfg.lm_head_num_splits == 1
-                && !_cfg.pipeline_cfg.return_logits
-                && !(is_draft && _cfg.lm_cfg.is_dflash())
-            ) {
+            if (!_lm_head_returns_logits) {
                 define_buffer(
                     fmt::format("n{}_buffer4", num_tokens), {num_tokens, 1}, "int32"
                 );
