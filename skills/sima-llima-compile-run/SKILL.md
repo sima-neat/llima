@@ -24,8 +24,9 @@ checkpoint. For application code around a deployed model, use
 | Select compiler units or configure original FP/BF16 precision | [Configuration files](references/configuration-files.md) |
 | Check compiled artifacts, deploy, or smoke-test on Modalix | Relevant section of [validation](references/validation.md) |
 
-References are bundled with the skill. Repository documentation paths refer to
-a matching LLiMa checkout; use installed CLI help for the active release's flags.
+Follow the [public LLiMa guides](https://developer.sima.ai/software/genai-llima/)
+for workflows. Use the installed LLiMa command's `--help` for flags in the
+requested stage. Report any discrepancy between the guide and the installed tools.
 
 ## Input and Execution Contracts
 
