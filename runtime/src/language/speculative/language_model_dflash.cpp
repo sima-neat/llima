@@ -549,9 +549,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
           ++performance_result->accepted_draft_tokens.value();
       }
     }
-    if (cancelled())
-      break;
-    // Update the reusable prefix after emission completes.
+    // Record the committed rows for prefix reuse.
     for (auto* model : {this, &draft_lm}) {
       model->_active_cache->cached_token_ids.insert(model->_active_cache->cached_token_ids.end(), verify_input.begin(),
                                       verify_input.begin() + committed_rows);

@@ -683,8 +683,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
     } else {
         _notify_stop();
     }
-    return _request_control->cancelled() ? std::nullopt
-                                                        : std::optional(std::move(output_token_ids));
+    return output_token_ids;
 }
 
 } // namespace llima
