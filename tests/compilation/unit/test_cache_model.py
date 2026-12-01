@@ -5,6 +5,7 @@ import pytest
 
 from afe.ir.execute import create_node_executor, create_node_quant_executor
 from sima_lmm.config.vlm_config import LlmArchType, PipelineConfig
+from sima_lmm.model import language_cache_model
 from sima_lmm.model.language_cache_model import (
     LanguageCacheModel,
     _get_bmm2_reduction_ranges,
@@ -213,3 +214,99 @@ def test_gemma2_native_cache_softcapping(monkeypatch, quantizable):
         np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-6)
     else:
         np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("quantizable", [True, False])
+def test_single_token_gqa_attention_folds_query_heads(monkeypatch, quantizable):
+    # Decode attention stacks each KV head's query heads on the token axis; query head h still
+    # reads KV head h // 2, and the output keeps the [1, 1, 1, H * D] layout.
+    pipeline = PipelineConfig()
+    pipeline.set_max_num_tokens(1024)
+    pipeline.set_group_size(128)
+    pipeline.set_future_token_mask_size(64)
+    cfg = SimpleNamespace(
+        model_type="llama",
+        lm_cfg=SimpleNamespace(
+            attn_cfg=SimpleNamespace(
+                num_attention_heads=4, num_key_value_heads=2,
+                get_head_dim=lambda _: 16, get_q_size=lambda _: 64, get_kv_size=lambda _: 32,
+            ),
+            speculative_decoding_cfg=None, arch=LlmArchType.LLAMA, model_type="llama",
+        ),
+        pipeline_cfg=pipeline,
+    )
+    model = LanguageCacheModel(cfg, "decode_cache", num_tokens=1, token_idx=63, logit_softcapping=None)
+    saved = []
+    monkeypatch.setattr(ModelGraph, "save", lambda graph, outputs: saved.append(graph.finish(outputs)))
+    model.generate_graph({}, quantizable=quantizable)
+    dtype = activation_dtype(quantizable)
+    rng = np.random.default_rng(7)
+    query = rng.normal(0, 0.5, (1, 4, 1, 16)).astype(dtype)
+    keys = rng.normal(0, 0.5, (1, 2, 64, 16)).astype(dtype)
+    values = (np.arange(2 * 64 * 16).reshape(1, 2, 64, 16) % 13 - 6).astype(dtype)
+    mask = np.zeros((1, 1, 1, 64), dtype=dtype)
+    mask[..., 40:] = -1e30  # Tokens past the current one, within the 64-token mask bucket.
+    inputs = {"input": query, "cached_keys": keys, "attn_mask": mask, "cached_values": values}
+    q, k, v = (a.astype(np.float32) for a in (query, keys, values))
+    k, v = np.repeat(k, 2, axis=1), np.repeat(v, 2, axis=1)
+    scores = q @ k.swapaxes(-1, -2) + mask.astype(np.float32)
+    probabilities = np.exp(scores - scores.max(axis=-1, keepdims=True))
+    probabilities /= probabilities.sum(axis=-1, keepdims=True)
+    expected = (probabilities @ v).transpose(0, 2, 1, 3).reshape(1, 1, 1, 64)
+    execute = create_node_executor(False) if quantizable else create_node_quant_executor(False, False)
+    actual = saved[0].run(inputs, node_callable=execute)
+    actual = actual[0] if isinstance(actual, (tuple, list)) else actual
+    np.testing.assert_allclose(
+        actual.astype(np.float32), expected, rtol=2e-2 if not quantizable else 2e-5,
+        atol=5e-2 if not quantizable else 2e-5,
+    )
+
+
+@pytest.mark.parametrize("quantizable", [True, False])
+def test_large_group_attends_in_query_chunks(monkeypatch, quantizable):
+    # A 256-token group attends as two 128-query chunks over the cache each can see; the result is
+    # causal attention over the whole group.
+    monkeypatch.setattr(language_cache_model, "_QUERY_CHUNK_MIN_CONTEXT", 512)
+    pipeline = PipelineConfig()
+    pipeline.set_max_num_tokens(1024)
+    pipeline.set_group_size(256)
+    pipeline.set_future_token_mask_size(128)
+    cfg = SimpleNamespace(
+        model_type="llama",
+        lm_cfg=SimpleNamespace(
+            attn_cfg=SimpleNamespace(
+                num_attention_heads=2, num_key_value_heads=1,
+                get_head_dim=lambda _: 16, get_q_size=lambda _: 32, get_kv_size=lambda _: 16,
+            ),
+            speculative_decoding_cfg=None, arch=LlmArchType.LLAMA, model_type="llama",
+        ),
+        pipeline_cfg=pipeline,
+    )
+    model = LanguageCacheModel(cfg, "group_cache", num_tokens=256, token_idx=256, logit_softcapping=None)
+    assert model._splits_queries
+    assert not LanguageCacheModel(
+        cfg, "short_group_cache", num_tokens=256, token_idx=0, logit_softcapping=None
+    )._splits_queries
+    saved = []
+    monkeypatch.setattr(ModelGraph, "save", lambda graph, outputs: saved.append(graph.finish(outputs)))
+    model.generate_graph({}, quantizable=quantizable)
+    dtype = activation_dtype(quantizable)
+    rng = np.random.default_rng(3)
+    query = rng.normal(0, 0.3, (1, 2, 256, 16)).astype(dtype)
+    keys = rng.normal(0, 0.3, (1, 1, 512, 16)).astype(dtype)
+    values = (np.arange(512 * 16).reshape(1, 1, 512, 16) % 11 - 5).astype(dtype)
+    q, k, v = (a.astype(np.float32) for a in (query, keys, values))
+    scores = q @ k.swapaxes(-1, -2)
+    scores += np.where(np.arange(512)[None, :] > 256 + np.arange(256)[:, None], -1e30, 0)
+    probabilities = np.exp(scores - scores.max(axis=-1, keepdims=True))
+    probabilities /= probabilities.sum(axis=-1, keepdims=True)
+    expected = (probabilities @ v).transpose(0, 2, 1, 3).reshape(1, 1, 256, 32)
+    execute = create_node_executor(False) if quantizable else create_node_quant_executor(False, False)
+    actual = saved[0].run(
+        {"input": query, "cached_keys": keys, "cached_values": values}, node_callable=execute
+    )
+    actual = actual[0] if isinstance(actual, (tuple, list)) else actual
+    np.testing.assert_allclose(
+        actual.astype(np.float32), expected, rtol=2e-2 if not quantizable else 2e-5,
+        atol=5e-2 if not quantizable else 2e-5,
+    )
