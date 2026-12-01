@@ -22,6 +22,9 @@ using InfoCallback = std::function<void(const std::string&, double)>;
 using TextCallback = std::function<void(const std::string&, bool, bool)>;
 
 // Text and status callbacks selected for one generation or transcription request.
+// The request holds its model locks during callbacks. Avoid calls that acquire
+// those locks, such as generation on the same model or another target sharing
+// its draft. Callbacks can request cancellation. Exceptions fail the request.
 struct StreamCallbacks {
     std::optional<InfoCallback> info;
     std::optional<TextCallback> text;

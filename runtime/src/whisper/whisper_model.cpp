@@ -434,29 +434,41 @@ WhisperModel::TranscriptionResult WhisperModel::run_model_from_pcm(
 WhisperModel::TranscriptionResult WhisperModel::run_model(
     const std::filesystem::path& audio_file, const TranscriptionOptions& options
 ) {
+    if (options.stop.stop_requested())
+        return {{}, options.language, options.task, 0.0f, std::nullopt};
     WhisperRequest request(*_workspace, options);
+    if (options.stop.stop_requested())
+        return request.complete({{}, options.language, options.task, 0.0f, std::nullopt});
     _logger->info("Audio file: {}", audio_file);
     auto mel = _workspace->preprocessor.preprocess(audio_file);
-    return request.complete(_run_model(mel, options.language, options.task));
+    return request.complete(_run_model(mel, options.language, options.task, options.stop));
 }
 
 WhisperModel::TranscriptionResult WhisperModel::run_model_from_pcm(
     std::span<const float> pcm, uint32_t sample_rate, const TranscriptionOptions& options
 ) {
+    if (options.stop.stop_requested())
+        return {{}, options.language, options.task, 0.0f, std::nullopt};
     WhisperRequest request(*_workspace, options);
+    if (options.stop.stop_requested())
+        return request.complete({{}, options.language, options.task, 0.0f, std::nullopt});
     auto mel = _workspace->preprocessor.preprocess_pcm(pcm, sample_rate);
-    return request.complete(_run_model(mel, options.language, options.task));
+    return request.complete(_run_model(mel, options.language, options.task, options.stop));
 }
 
 
 WhisperDecodeResult WhisperModel::_run_model(
     const ArrayXXbf& mel,
     const std::string& language,
-    const std::string& task
+    const std::string& task,
+    std::stop_token stop
 ) {
+    const auto cancelled = [&] {
+        return stop.stop_requested() || !_workspace->is_running.load(std::memory_order_relaxed);
+    };
     // Keep CPU preprocessing and callback completion outside the MLA transaction.
     std::lock_guard execution_lock(RuntimeContext::instance().execution_mutex);
-    if (!_workspace->is_running.load(std::memory_order_relaxed))
+    if (cancelled())
         return {{}, language, task, 0.0f, std::nullopt};
 
     ChronoTimer timer_ttft(true);
@@ -465,10 +477,12 @@ WhisperDecodeResult WhisperModel::_run_model(
     // Upload audio_tensor and run the encoder model.
     get_buffer("encoder_ifm").upload(mel.data());
     _run_encoder();
-    if (!_workspace->is_running.load(std::memory_order_relaxed))
+    if (cancelled())
         return {{}, language, task, 0.0f, std::nullopt};
 
     auto language_detect_result = _run_language_detect();
+    if (cancelled())
+        return {{}, language, task, 0.0f, std::nullopt};
 
     // Update language token id.
     std::string resolved_language;
@@ -513,6 +527,9 @@ WhisperDecodeResult WhisperModel::_run_model(
         _workspace->decoder_init_model_map.at(layer_idx).add_to_queue();
     }
     MLAModelWithBuffer::run_queue();
+    if (cancelled())
+        return {{}, std::move(resolved_language), std::move(resolved_task),
+                language_detect_result.no_speech_prob, std::nullopt};
     new_token_buf.invalidate_cache();
     new_tokens.emplace_back(new_token_ptr[0]);
     if (_cfg.log_probe_enabled) {
@@ -531,7 +548,7 @@ WhisperDecodeResult WhisperModel::_run_model(
         new_tokens.back() != _workspace->stop_token_id && token_idx < _cfg.max_target_positions;
         ++token_idx
     ) {
-        if (!_workspace->is_running.load(std::memory_order_relaxed))
+        if (cancelled())
             break;
 
         for (uint8_t layer_idx = 0; layer_idx < _cfg.decoder_layers; ++layer_idx) {
@@ -555,6 +572,8 @@ WhisperDecodeResult WhisperModel::_run_model(
         }
 
         MLAModelWithBuffer::run_queue();
+        if (cancelled())
+            break;
         new_token_buf.invalidate_cache();
         new_tokens.emplace_back(new_token_ptr[0]);
         if (_cfg.log_probe_enabled) {

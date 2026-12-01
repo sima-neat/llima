@@ -9,6 +9,7 @@
 #include <optional>
 #include <tuple>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <variant>
 #include <vector>
@@ -75,11 +76,12 @@ using WhisperDecoderModelMap = std::map<WhisperDecoderModelMapKey, MLAModelWithB
 
 template<class Config> struct ModelResources;
 
-// Language, task and streaming callbacks selected for one transcription request.
+// Language, task, callbacks and cancellation for one transcription request.
 struct TranscriptionOptions {
     std::string language = "en";
     std::string task = "transcribe";
     StreamCallbacks callbacks;
+    std::stop_token stop; // Cooperative cancellation of this transcription.
 };
 
 // Runs audio encoding and autoregressive transcription or translation.
@@ -138,7 +140,8 @@ class WhisperModel {
         WhisperDecodeResult _run_model(
             const ArrayXXbf& mel,
             const std::string& language,
-            const std::string& task
+            const std::string& task,
+            std::stop_token stop
         );
 
         void _define_buffers();

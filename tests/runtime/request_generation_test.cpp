@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <csignal>
 #include <fstream>
@@ -320,6 +321,20 @@ int main(int argc, char** argv) {
             const auto stopped = first->run_model_for_ttnt(a, limits);
             require(stopped.generated_tokens == 1 && stopped.token_durations.size() == 1,
                     "An immediate stop token must have exactly one timing sample");
+            const auto late_stop = std::find_if(
+                reference.token_ids.begin() + 1, reference.token_ids.end(),
+                [&](uint32_t token) { return token != reference.token_ids.front(); });
+            require(late_stop != reference.token_ids.end(), "Need a distinct late stop token");
+            const auto stopped_chat = first->generate(option_chat,
+                {.max_new_tokens = 32, .stop_token_ids = std::set{*late_stop},
+                 .performance_summary = false, .preserve_structural_tokens = false});
+            require(stopped_chat.finish == ChatResult::Finish::Stop &&
+                        stopped_chat.token_ids ==
+                            std::vector<uint32_t>(reference.token_ids.begin(), late_stop) &&
+                        stopped_chat.performance.token_durations.size() ==
+                            stopped_chat.performance.generated_tokens &&
+                        stopped_chat.performance.generated_tokens == stopped_chat.token_ids.size(),
+                    "A later stop token left an extra timing sample");
         }
         if (cfg.pipeline_cfg.return_logits && !draft) {
             const auto suffix = std::span<const uint32_t>(b).last(2);

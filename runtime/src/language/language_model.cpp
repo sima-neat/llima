@@ -476,12 +476,12 @@ void LanguageModel::_decode(uint16_t num_input_tokens, uint32_t token_id,
 
         auto duration = timer_tps.stop(true);
         if (token_idx + 1 < _run->limits().max_num_tokens) {
-            if (durations) durations->push_back(duration);
             _notify_new_token(next_token_id, duration);
             if (_run->limits().stop_token_ids.contains(token_id)) {
                 _notify_stop();
                 return;
             }
+            if (durations) durations->push_back(duration);
         }
     }
 

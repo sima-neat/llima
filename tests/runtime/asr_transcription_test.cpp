@@ -6,6 +6,7 @@
 #include <memory>
 #include <vector>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 
 #include <spdlog/common.h>
@@ -63,6 +64,12 @@ int main() {
         {
             auto first = std::make_unique<simaai::llima::WhisperModel>(model_dir);
             result = first->run_model(audio, "auto");
+            std::stop_source stop;
+            stop.request_stop();
+            const simaai::llima::TranscriptionOptions pre_cancelled{.stop = stop.get_token()};
+            if (!first->run_model(audio / "missing.wav", pre_cancelled).text.empty() ||
+                !first->run_model_from_pcm({}, 0, pre_cancelled).text.empty())
+                throw std::runtime_error("Cancelled ASR request processed its audio");
             try {
                 first->run_model(audio, "invalid_language");
                 throw std::logic_error("Invalid ASR language was accepted");
