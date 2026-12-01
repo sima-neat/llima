@@ -90,6 +90,11 @@ with a generic mixed-precision policy. Add context length, group size, vision
 size, or LoRA only for a stated need; record choices because they affect
 accuracy, size, compilation time, TTFT, and TPS.
 
+Check the base checkpoint format before starting a LoRA build. Adapter
+compilation requires a Hugging Face base. For a GGUF base with an adapter,
+ask for the matching Hugging Face checkpoint before compiling. Use
+[`LORA_BRANCH` for pre-quantized Hugging Face bases](configuration-files.md#pre-quantized-inputs).
+
 For speculative decoding, pass the supported draft model with
 `--draft_model_path`. Compilation produces separate target and draft artifact
 trees under one output parent. Keep those trees separate and pass their parent
