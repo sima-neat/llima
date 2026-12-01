@@ -1,4 +1,4 @@
-id: sima-add-llima-model-support
+id: llima-add-model-support
 name: Assess or Add LLiMa Model Support
 version: 0.2.1
 agents: [codex, claude]

@@ -6,12 +6,14 @@ description: Quantize and compile LLMs and VLMs for SiMa Modalix with LLiMa, inc
 # Compile and Test LLiMa Models
 
 Use the requested model, source format, revision, and precision. If checkpoint
-compatibility is uncertain, use `sima-add-llima-model-support` for that assessment.
-Fixes to an existing compiler/runtime path and Whisper maintenance use
-`sima-contribute-to-llima`. ONNX or PyTorch models that are not LLMs or VLMs
-use `sima-model-quantize-compile`. LLiMa compiles a Hugging Face directory or
-a GGUF file, not an ONNX export of an LLM or VLM; ask for the source
-checkpoint. For application code around a deployed model, use
+compatibility is uncertain, use `llima-add-model-support` from a matching
+LLiMa checkout. In that checkout, use `llima-fix-bug` for regressions and
+`llima-contribute` for repository guidance, including Whisper maintenance.
+
+LLiMa compiles Hugging Face model directories and GGUF files. For an ONNX
+export of an LLM or VLM, ask for the source checkpoint. Use
+`sima-model-quantize-compile` for other ONNX or PyTorch models. For application
+code around a deployed model, use
 `neat-application-builder` when available.
 
 ## Load Only the Needed Guidance

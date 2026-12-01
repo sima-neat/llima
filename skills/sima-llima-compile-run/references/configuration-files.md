@@ -5,7 +5,8 @@
 For a pre-quantized Hugging Face checkpoint, verify that
 `config.json` declares `quantization_config.quant_method: compressed-tensors`
 before compiling. If a pre-quantized input lacks that format marker, report
-the format and use `sima-add-llima-model-support` to assess compatibility.
+the format and use `llima-add-model-support` from a matching LLiMa checkout
+to assess compatibility.
 
 LLiMa uses the direct `SOURCE_TO_QUANT` path for supported compressed-tensors
 and GGUF inputs. A full compile should report `Generated mode=SOURCE_TO_QUANT`.

@@ -1,21 +1,17 @@
 # LLiMa への貢献
 
-LLiMa には、ホスト側の GenAI コンパイラと、Modalix 用の C++ ランタイムが含まれています。このランタイムは、パッケージ化された CLI/HTTP/ZMQ エントリーポイントを通じて動作します。Python は CLI オーケストレーションであり、独立した公開ランタイム API ではありません。コンパイラとランタイムの環境および依存関係は分離してください。リポジトリのチェックアウトでは、`CONTRIBUTING.md` がクイックスタートを提供し、`AGENTS.md` がエージェント固有のルールを定義します。このガイドは、詳細なコントリビューターポリシーです。
+LLiMa はホスト側の GenAI コンパイラと Modalix 用の C++ ランタイムで構成されます。
+ランタイムパッケージは CLI、HTTP、ZMQ のエントリーポイントを提供し、Python が CLI の処理を制御します。
+コンパイラとランタイムの環境および依存関係は分離してください。
 
 ## コーディングエージェントのスキル
 
-標準のコントリビューター設定の一部として、両方のLLiMaコントリビュータースキルをインストールしてください。
-これらは、デフォルトのNeat SDKプレイブックインデックスによって意図的にインストールされません。
+LLiMa のチェックアウトでコントリビュータースキルを使います。`AGENTS.md` は各作業に対応する `agents/skills/` のスキルを示します。Codex は `.agents/skills/` のリンクを、Claude Code は `.claude/skills/` のリンクを使います。
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
+リポジトリのガイダンスを探すときは `llima-contribute` を、アーキテクチャやチェックポイントを扱うときは `llima-add-model-support` を使います。対応済みのチェックポイントのコンパイルと実行には `sima-llima-compile-run` プレイブックを使います。
 
-一般的なコントリビューターのスキルは、リポジトリ全体にわたるコンパイラ、ランタイム、パッケージング、テスト、ドキュメント、およびスキルの変更を対象とします。モデルサポートスキルは、LLMおよびVLMアーキテクチャ、チェックポイント、テンソルレイアウト、トークナイザー、およびプロンプトコントラクトの互換性と実装ワークフローを追加します。両方をインストールした状態にして、コントリビューションがこれらの境界を越える場合に適切なガイダンスが利用できるようにします。
-
+`sima-contribute-to-llima` または `sima-add-llima-model-support` を以前にインストールした場合は、
+プレイブックを更新する前に、インストール済みの旧 ID ごとに `sima-cli playbooks remove <id>` を実行します。
 
 ## リポジトリマップ
 
@@ -31,7 +27,7 @@ sima-cli playbooks install \
 | テスト | `tests/` | コンパイラとModalixのランタイムテスト |
 | パッケージ | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian、wheel、およびアーティファクトの組み立て |
 | CI/キャッシュ | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | ビルド、テスト、およびモデルキャッシュの作成 |
-| ドキュメント/スキル | `README.md`, `docs/`, `skills/` | ユーザー、コントリビューター、およびプレイブックに関するガイダンス |
+| ドキュメント/スキル | `README.md`, `docs/`, `agents/skills/`, `skills/` | ユーザー、コントリビューター、およびプレイブックに関するガイダンス |
 
 コンパイラのみに依存するパッケージは、`sima_lmm/devkit/` または Modalix のランタイムパッケージに含めてはなりません。
 
@@ -39,7 +35,7 @@ sima-cli playbooks install \
 
 ### ランタイムとパッケージング
 
-サポート対象のビルド環境として、Neat SDK を使用してください。すべてのランタイムパッケージとパッケージ化されたテストを、次のコマンドでビルドします。
+Palette SDK でランタイムパッケージと同梱テストをすべてビルドします。
 
 ```bash
 ./build.sh --all --clean
@@ -172,7 +168,9 @@ DFlash のコンテキスト融合、K/V 射影、状態リゾルバーのコン
 
 ## テスト
 
-エラーが発生した箇所に基づいてテストを選択します。ビルドは、動作検証の代わりにはなりません。また、スキップされた必須テストケースは、合格とはみなされません。
+[テストガイド](https://github.com/sima-neat/llima/blob/develop/tests/README.md)を参照し、変更した動作に合ったテストを選びます。
+既存のテストを再利用し、必要に応じて変更箇所に絞ったテストを追加します。
+必須のテストが実行され、合格したことを確認します。
 
 ### 気密試験
 
@@ -184,54 +182,32 @@ pytest -q <targeted-test-path>
 
 ### モデルを活用したコンパイラテスト
 
-コンパイラテストは、`tests/compilation/` にあります。影響を受けるグループと、`tests/README.md` に記載されているマーカーを選択してください。例：
-
-```bash
-export LLIMA_HF_MODELS_PATH=/path/to/llima-model-inputs
-python -P -m pytest \
-  -c pytest.ini \
-  tests/compilation/configuration \
-  -m compiler_config \
-  --strict-markers \
-  -vv -ra
-```
-
-`--model-inputs-path`と`LLIMA_HF_MODELS_PATH`は、準備されたHugging FaceのGGUF入力ルートを選択します。CIは、`tools/hf-safetensors/`の下にあるマニフェストを使用します。
-フィクスチャのスキップを受け入れる代わりに、必要な入力を設定します。
-
-テストマトリックス、期待される件数、およびベースラインポリシーは、`tests/README.md` に記載されています。CI の呼び出しは `.github/workflows/model-compiler-tests.yml` にあります。バイナリのベースラインをコミットする代わりに、実行中にネイティブ SDK グラフと数値比較アーティファクトを生成してください。
+[コンパイラテストのコマンド](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-compiler-tests-locally)から
+変更の影響を受けるグループを選び、必要なモデル入力を用意します。
+ネイティブ SDK グラフと数値比較用のアーティファクトは、テストの実行中に生成します。
 
 ### ランタイムでの検証
 
-候補となるパッケージと、ランタイムでのテストに使用する追加コンポーネントをビルドします。
-
-```bash
-./build.sh --all --clean
-```
-
-これはビルドのみを行い、テストは実行しません。Modalix に対応する候補の LLiMa パッケージをインストールし、追加のアーカイブを抽出して、`tests/README.md` に記載されている DevKit ランタイムテストの手順に従って、パッケージ化された CTest と pytest を実行します。
-
-モデルのロード、推論、トークン化、マルチモーダル前処理、推測デコーディング、CLI/HTTP/ZMQ、またはリソースのライフサイクルに変更があった場合に、関連するハードウェアテストを実行します。必要に応じて、代表的なスモークテストを追加してください。
+検証対象のランタイムパッケージとテスト用 extras アーカイブをビルドします。
+モデルの読み込み、推論、トークン化、マルチモーダルの前処理、投機的デコード、CLI/HTTP/ZMQ、
+またはリソースのライフサイクルに変更がある場合は、Modalix で
+[DevKit テストのコマンド](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-runtime-tests-on-a-devkit)を実行します。
+必要に応じて代表的なスモークテストを追加します。
 
 ```bash
 llima run <model_dir> --mode cli
 ```
 
-VLM の変更については、画像に基づいたプロンプトを含めてください。手動による簡易テストは、影響を受けるパッケージのテスト範囲を補完しますが、完全に置き換えるものではありません。
+VLM の変更では、画像の内容に基づいて回答するプロンプトを含めます。
 
-Neat Core は、インストールされた LLiMa の C++ API およびランタイムパッケージを使用します。これらのいずれか、または Core の GenAI API を介して公開される動作が変更された場合は、公開またはキャッシュされた LLiMa のビルドではなく、候補となる `sima-lmm-core` および `sima-lmm-dev` パッケージに対して Core をビルドしてください。影響を受ける Core の GenAI C++ テストを Modalix 上で実行してください。この下流の検証は、独立したコンパイラ、ドキュメント、またはテストのみの変更には必要ありません。
+インストールされる C++ API、ランタイムパッケージ、または Neat Core の GenAI API を通じて提供する動作を
+変更した場合は、検証対象の `sima-lmm-core` と `sima-lmm-dev` を使用して Core をビルドします。
+影響を受ける Core GenAI の C++ テストを Modalix で実行します。
 
 ### パッケージの妥当性確認
 
-変更された各プロファイルをビルドします。
-
-```bash
-./build.sh --all --clean
-./build_compiler_wheel.sh
-./build_mole_package.sh
-```
-
-パッケージ名、ファイルの所有者、インストールマニフェスト、依存関係、チェックサム、およびメタデータを検証します。
+開発環境のセクションにあるコマンドで、変更の影響を受けるプロファイルをビルドします。
+パッケージ名、ファイルの所有権、インストールマニフェスト、依存関係、チェックサム、メタデータを確認します。
 
 ## コーディング規約
 
@@ -248,9 +224,9 @@ Neat Core は、インストールされた LLiMa の C++ API およびランタ
   機械的な再フォーマット。
 - インストールされているインターフェースの数を最小限に抑え、実装の詳細を非公開にしてください。
 - 可能な限り、Python 型アノテーションを追加してください。
-- 一見してわかりにくい契約条項、数値的な前提条件、およびハードウェアについて説明してください。
-  制約：コードの内容を説明するような記述はしないでください。
-- 抽象化を追加する前に、まず近くにある既存のヘルパー関数を再利用する。
+- コードのコメントは短くし、所有権、数値計算上の前提、ハードウェア要件などの制約を説明します。
+  設計の根拠はプルリクエストに記載します。
+- 既存のヘルパーを再利用し、到達し得る失敗に対応するガードやフォールバックを設けます。
 - 決定的なモデル選択、グラフ構造、シリアライズ、および
   アーティファクト名。シード値を記録し、ファイルシステムやプロセスの順序による影響を避けてください。
 - サポートされていない、または無効な入力があった場合は、その理由を明示して拒否し、元の原因を保持する。
@@ -275,44 +251,24 @@ Neat Core は、インストールされた LLiMa の C++ API およびランタ
 
 ## ドキュメント、スキル、プルリクエスト
 
-最も関連性の高いユーザーガイドを更新してください。
+読者に新しい手順が必要な場合は、[セットアップ](setup.md)、[コンパイル](compilation_genai.md)、
+[デプロイ](deployment.md)、[ランタイム](runtime.md)、[MoLE](mole.md) のうち該当するガイドを更新します。
+翻訳ページは[ローカライズガイド](https://github.com/sima-neat/llima/blob/develop/docs/i18n/README.md)に従います。
 
-- [システム要件](setup.md)
-- [モデルのコンパイル](compilation_genai.md)
-- [モデルのデプロイ](deployment.md)
-- [ LLiMa CLI ](runtime.md)
-- [MoLE](mole.md)
-
-ルートの`CONTRIBUTING.md`をクイックスタートとして、このファイルを詳細なポリシーとして、そして`AGENTS.md`を強制可能なエージェントルールとして保持してください。スキルには、有効な`SKILL.md`、`playbook.yml`、およびエージェントのメタデータが含まれている必要があります。主要なワークフローは簡潔に保ち、条件付きの詳細を直接参照に移動してください。
-
-リポジトリのルートから、Neat SDKを使用して、すべてのスキルのペイロードを検証し、インストールされたエージェントの状態を変更せずに実行してください。
+クリーンなチェックアウトでスキルのメタデータと検出を確認します。
+プレイブックのインストールを検証するには、一時的な Palette SDK 環境のリポジトリルートで
+次のコマンドを実行します。3 つ目のコマンドは SDK にインストール済みのコンパイル・実行用プレイブックを置き換えます。
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install --force ./skills/sima-llima-compile-run
 ```
 
-インストール概要には、`detected: 3`、`valid: 3`、および`discarded: 0`の結果を必ず含めてください。
-各`playbook.yml`において、`sima-cli`のバージョンは、`min_cli_version`を満たしている必要があります。
+各インストールで `detected: 1`、`valid: 1`、`discarded: 0` が表示されることを確認します。
+`sima-cli` のバージョンは、各 `playbook.yml` の `min_cli_version` を満たす必要があります。
 
-問題を報告する場合は[バグ報告テンプレート](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)、
-改善を提案する場合は[機能リクエストテンプレート](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md)を使用してください。
-該当する項目を記入し、ログや再現手順から機密情報を削除してください。
-
-プルリクエストの場合：
-
-- 現在の`develop`から分岐させ、それをターゲットとする。
-- コミットの内容を簡潔にするために、命令形を使用しましょう。
-- `.github/PULL_REQUEST_TEMPLATE.md` を使用します。
-- 解決済みの課題と、`Fixes #<issue>` をリンクします。
-- リスク、互換性/移行、ドキュメントへの影響、再現可能なコマンドを報告する。
-  モデル/パッケージのバージョン、ハードウェアの証拠、スキップされたチェック、および残存リスク。
-- 認証情報と機密性の高い資産は除外してください。
-
-関連するテストが意図しないスキップなしで正常に完了し、必要なパッケージとModalixのチェックが完了しているか、または明示的に利用できない状態になっている場合、互換性とドキュメントが適切に処理され、プルリクエストに再現可能な証拠が含まれている場合に、貢献として受け入れられます。
+Issue とプルリクエストの準備は [CONTRIBUTING.md](https://github.com/sima-neat/llima/blob/develop/CONTRIBUTING.md) に従います。
 
 ## SDK パッケージのロック処理
 

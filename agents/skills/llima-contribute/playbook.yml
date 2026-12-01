@@ -1,8 +1,8 @@
-id: sima-contribute-to-llima
+id: llima-contribute
 name: Contribute to LLiMa
 version: 0.2.1
 agents: [codex, claude]
-description: Modify or review the LLiMa repository. For new LLM/VLM checkpoint compatibility or architecture support, use sima-add-llima-model-support.
+description: Find ownership, contribution rules, and validation entry points for LLiMa compiler, runtime, packaging, and CI work.
 compatibility:
   env_types: [host, sdk]
   env_subtypes: [linux, palette]
