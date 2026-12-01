@@ -115,3 +115,8 @@ add_test(runtime.cache_slots "./sima_lmm_cache_slots_test")
 set_tests_properties(runtime.cache_slots PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
 add_test(runtime.cache_contexts "./sima_lmm_cache_contexts_test")
 set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+foreach(scenario IN ITEMS vision_first llima_first vision_released llima_disconnected concurrent)
+    add_test(runtime.shared_mla_process.${scenario} "./sima_lmm_shared_mla_process_test" "${scenario}")
+    set_tests_properties(runtime.shared_mla_process.${scenario} PROPERTIES
+        LABELS "devkit;runtime;mla;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+endforeach()

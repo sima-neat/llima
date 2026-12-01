@@ -370,8 +370,13 @@ The shared environment contract is:
 - `SIMA_TEST_LLIMA_ASR_REPO`
 - `SIMA_TEST_LLIMA_REASONING_QWEN_MODEL`
 - `SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL`
+- `SIMA_TEST_VISION_MLA_ELF`
 
 Models are retained on the runner between CI runs.
+
+The same step downloads the `resnet_50` `w8a8` package from the model zoo with
+`sima-cli models download`, as Core's DevKit CI does, and sets
+`SIMA_TEST_VISION_MLA_ELF` to its compiled MLA program.
 
 The `runtime.cache_slots` unit test checks bounded named and legacy slot assignment
 without a model. `runtime.cache_contexts` uses the selected text model to
@@ -394,6 +399,7 @@ CTest executes serially with a dispatcher resource lock:
 | `runtime.reasoning_parser` | Qwen/Gemma reasoning boundary parsing and streaming provenance without model inference |
 | `runtime.embedding_offload` | Exact row gathers, duplicate IDs, padded destinations, truncated files, invalid modes, and NVMe backing-device detection with synthetic fixtures |
 | `runtime.embedding_offload_generation` | Resident/automatic-offload token equivalence, DRAM savings, n128 boundaries, cancellation/recovery, image prompts and logits when supported |
+| `runtime.shared_mla_process.<scenario>` | A vision program driven through Runner's public MLA API and LLiMa text generation in one process: either side opening the shared MLA context first, alternating and concurrent execution compared with each side's solo output, the applied priority following the first opener, and either side releasing its share while the other continues |
 | `runtime.gemma4_mtp_helpers` | Packed causal masks at compiled context widths, sliding-window offsets, ordered-embedding selection, shared-KV/query position alignment, and verification bonus-token handling without model inference |
 
 The embedding generation test requires raw embedding tables on accessible storage
@@ -486,6 +492,7 @@ An `if: always()` workflow step removes:
 - `_work/llima-install`
 - `_work/runtime-tests`
 - `_work/runtime-test-venv`
+- `_work/vision-mla`
 
 Runtime test dependency installation uses `pip --no-cache-dir`.
 

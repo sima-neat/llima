@@ -172,6 +172,18 @@ llima list
 llima rm <model>
 ```
 
+### Vision and GenAI models in one process
+
+An application can run a vision model through Runner and a GenAI model through
+LLiMa in the same process. MLA-RT allows one MLA context per process, so both
+models share it and run at one priority. That priority is the request of
+whichever opens the context first: the platform default when the vision model
+opens first, or 10 when LLiMa connects first. `MLA_CTX_PRIORITY` overrides it.
+LLiMa queues all MLA jobs of a generation step at once, so a vision frame
+submitted during a step waits behind that step's queued jobs. For vision with
+strict latency requirements, run vision and LLiMa in separate processes so that
+each keeps its own priority.
+
 ## Interactive CLI
 
 Inside `llima run --mode cli`:
