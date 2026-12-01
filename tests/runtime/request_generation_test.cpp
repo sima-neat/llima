@@ -47,28 +47,30 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
         chat.add_query(query);
         return helper.preprocess(chat).input_token_ids;
     };
-    const auto a = prepare("Name one planet.");
-    const auto b = prepare("Name one color.");
+    const auto a = prepare("List the first eight prime numbers, one per line.");
+    const auto b = prepare("Write a short paragraph about the moon.");
     const auto limit_for = [&](const auto& prompt) {
         return static_cast<uint16_t>(prompt.size() + cfg.lm_cfg.get_single_num_tokens() + 12);
     };
     auto generate = [&](const std::vector<uint32_t>& prompt) {
-        const auto limit = limit_for(prompt);
-        auto result = target.run_model_speculative_decoding(*draft, prompt, {.max_total_tokens = limit});
+        GenerationPerformanceResult performance;
+        auto result = target.run_model_speculative_decoding(*draft, prompt, {
+            .max_total_tokens = limit_for(prompt), .performance = &performance});
         require(result && !result->empty(), "Direct speculative generation did not return tokens");
-        return *result;
+        require(performance.accepted_draft_tokens.has_value(), "Direct generation did not run speculative decoding");
+        return std::pair{std::move(*result), *performance.accepted_draft_tokens};
     };
 
     const auto gold_a = generate(a);
     const auto gold_b = generate(b);
     require(generate(a) == gold_a && generate(b) == gold_b,
-            "Direct speculative calls disagreed with their fresh references");
+            "Direct speculative output or draft acceptance changed after prompt reuse");
     const std::vector<uint32_t> invalid{cfg.lm_cfg.token_cfg.vocab_size};
     rejected([&] { generate(invalid); }, "Direct speculative request accepted an invalid token");
     require(LanguageModelTestAccess::kv_cache_len(*draft) == 0 &&
                 LanguageModelTestAccess::kv_cache_len(target) == 0,
             "A failed direct request retained target or draft cache state");
-    require(generate(b) == gold_b, "Direct speculative recovery changed tokens");
+    require(generate(b) == gold_b, "Direct speculative error recovery changed output or draft acceptance");
     std::atomic<bool> cancelled_on_first_token = false;
     target_stream.set_info_callback([&](const std::string& key, double) {
         if (key == "ttft") {
@@ -84,7 +86,7 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
     require(!interrupted, "Direct speculative generation returned tokens after cancellation");
     require(LanguageModelTestAccess::kv_cache_len(*draft) == 0, "Cancellation retained the draft cache");
     require(LanguageModelTestAccess::kv_cache_len(target) == 0, "Cancellation retained the target cache");
-    require(generate(b) == gold_b, "Cancellation changed the next direct request");
+    require(generate(b) == gold_b, "Cancellation changed direct speculative output or draft acceptance");
     require(LanguageModelTestAccess::kv_cache_len(target) > 0, "Recovery did not populate the target cache");
     const auto previous_length = LanguageModelTestAccess::kv_cache_len(target);
     const auto previous_draft_length = LanguageModelTestAccess::kv_cache_len(*draft);
@@ -98,7 +100,7 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
     require(LanguageModelTestAccess::kv_cache_len(target) == 0,
             "Replacing a draft runner over the same package retained the old pair's cache");
     draft = std::move(replacement);
-    require(generate(a) == gold_a, "Replacing the draft runner changed greedy output");
+    require(generate(a) == gold_a, "Replacing the draft runner changed output or draft acceptance");
     std::cout << "Direct speculative pairing passed\n";
 }
 
@@ -139,15 +141,17 @@ int main(int argc, char** argv) {
         VlmHelper helper(cfg, root / "devkit", std::string(""), std::nullopt);
         std::string prefix;
         for (int i = 0; i < 24; ++i) prefix += "Reference note: keep each answer clear and accurate. ";
-        auto prepare = [&](const std::string& query) {
+        auto make_prompt = [&](const std::string& query) {
             Chat chat(helper);
             chat.clear_system_prompt();
             chat.set_enable_thinking(false);
             chat.add_query(prefix + query);
-            return helper.preprocess(chat).input_token_ids;
+            return chat;
         };
-        const auto a = prepare("List the first eight prime numbers, one per line.");
-        const auto b = prepare("Write a short paragraph about the moon.");
+        const auto primes = make_prompt("List the first eight prime numbers, one per line.");
+        const auto moon = make_prompt("Write a short paragraph about the moon.");
+        const auto a = helper.preprocess(primes).input_token_ids;
+        const auto b = helper.preprocess(moon).input_token_ids;
         auto generate = [&](const auto& input) {
             return first->run_model(input, {.max_new_tokens = 64});
         };
@@ -366,6 +370,31 @@ int main(int argc, char** argv) {
                     "Shared draft workspace changed the new target's output");
             require(generate(a) == gold_a,
                     "Another target corrupted this target's paired draft context");
+        }
+        if (draft && (cfg.lm_cfg.is_dflash() || cfg.lm_cfg.is_gemma4_mtp_target())) {
+            const GenerationOptions acceptance_options{
+                .max_new_tokens = 64, .stop_token_ids = std::set<uint32_t>{},
+                .callbacks = {.text = [](const std::string&, bool, bool) {}},
+                .performance_summary = false, .preserve_structural_tokens = false};
+            first->clear_kv_caches();
+            const auto cold = first->generate(primes, acceptance_options);
+            require(cold.token_ids.size() == 64 && cold.performance.cached_prompt_tokens == 0 &&
+                        cold.performance.accepted_draft_tokens.value_or(0) > 0,
+                    "The cold reference did not exercise draft acceptance");
+            std::cout << json{{"case", "draft_acceptance"},
+                              {"accepted", *cold.performance.accepted_draft_tokens},
+                              {"generated", cold.token_ids.size()}}.dump() << '\n';
+
+            const auto warm = first->generate(primes, acceptance_options);
+            require(warm.performance.cached_prompt_tokens > 0 && warm.token_ids == cold.token_ids &&
+                        warm.performance.accepted_draft_tokens == cold.performance.accepted_draft_tokens,
+                    "Reusing the prompt changed output or draft acceptance");
+            survivor->generate(moon, acceptance_options);
+            const auto after_handoff = first->generate(primes, acceptance_options);
+            require(after_handoff.performance.cached_prompt_tokens == 0 &&
+                        after_handoff.token_ids == cold.token_ids &&
+                        after_handoff.performance.accepted_draft_tokens == cold.performance.accepted_draft_tokens,
+                    "Handing off the draft changed output or draft acceptance");
         }
         active_model = nullptr;
         auto detached_chat = first->create_chat();
