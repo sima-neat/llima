@@ -489,21 +489,18 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
 // Wraps run_eagle3_target_verify with the position_ids shift and the
 // retrieve_indices logit gather. `this` is the target.
 LanguageModel::TreeDecodingResult LanguageModel::tree_decoding(
-    std::vector<uint32_t> tree_candidates,
-    std::vector<int32_t> tree_position_ids,
-    std::span<const uint32_t> input_ids,
-    const std::vector<std::vector<int32_t>>& retrieve_indices
+    const EagleProposalTree& tree, std::span<const uint32_t> input_ids
 ) {
 
     // Absolute position_ids = tree_position_ids + input_ids length.
     const int32_t shift = static_cast<int32_t>(input_ids.size());
-    std::vector<int32_t> position_ids(tree_position_ids.size());
-    for (size_t i = 0; i < tree_position_ids.size(); ++i) {
-        position_ids[i] = tree_position_ids[i] + shift;
+    std::vector<int32_t> position_ids(tree.tree_position_ids.size());
+    for (size_t i = 0; i < tree.tree_position_ids.size(); ++i) {
+        position_ids[i] = tree.tree_position_ids[i] + shift;
     }
 
     auto target_out = run_eagle3_target_verify(
-        std::move(tree_candidates),
+        tree.draft_tokens,
         std::move(position_ids)
     );
     if (_request_control->cancelled())
@@ -511,6 +508,7 @@ LanguageModel::TreeDecodingResult LanguageModel::tree_decoding(
 
     // Gather target predictions for each candidate path. -1 entries
     // (path-padding) map to the last tree row.
+    const auto& retrieve_indices = tree.retrieve_indices;
     const uint16_t K = _cfg.lm_cfg.get_single_num_tokens();
     const size_t n_paths   = retrieve_indices.size();
     const size_t max_depth = n_paths ? retrieve_indices[0].size() : 0;
@@ -550,14 +548,13 @@ LanguageModel::TreeDecodingResult LanguageModel::tree_decoding(
 
 // Per-iteration update after target verify + accept/reject. `this` is the
 // target; `draft_lm` is the draft (for the next topk_generate call).
-LanguageModel::UpdateInferenceInputsResult LanguageModel::update_inference_inputs(
+EagleProposalTree LanguageModel::update_inference_inputs(
     LanguageModel& draft_lm,
-    std::vector<uint32_t> input_ids,
+    std::vector<uint32_t>& input_ids,
     const std::vector<std::vector<int32_t>>& candidates,
     size_t best_candidate,
     int32_t accept_length,
     const std::vector<std::vector<int32_t>>& retrieve_indices,
-    int32_t new_token,
     const std::vector<Eigen::bfloat16>& hidden_state_new,
     uint32_t bonus_token
 ) {
@@ -604,7 +601,7 @@ LanguageModel::UpdateInferenceInputsResult LanguageModel::update_inference_input
 
     // Build next round's tree from the accepted hidden states. Caller must sync
     // target's _workspace->eagle3_stable_kv with draft's after this returns.
-    auto tg = draft_lm.topk_generate(
+    auto next_tree = draft_lm.topk_generate(
         *this,
         std::move(input_ids_with_bonus),
         std::move(accept_hidden_state_new),
@@ -612,22 +609,12 @@ LanguageModel::UpdateInferenceInputsResult LanguageModel::update_inference_input
         /*is_prefill=*/false
     );
 
-    new_token += accept_length + 1;
-
     // Cache for next-turn prefix matching. input_ids excludes the bonus, so
     // it matches target's _active_cache->kv_cache_len after compact_kv_after_accept.
     _active_cache->cached_token_ids.assign(input_ids.begin(), input_ids.end());
     draft_lm._active_cache->cached_token_ids.assign(input_ids.begin(), input_ids.end());
 
-    UpdateInferenceInputsResult result;
-    result.input_ids         = std::move(input_ids);
-    result.draft_tokens      = std::move(tg.draft_tokens);
-    result.retrieve_indices  = std::move(tg.retrieve_indices);
-    result.tree_mask         = std::move(tg.tree_mask);
-    result.tree_position_ids = std::move(tg.tree_position_ids);
-    result.new_token         = new_token;
-    result.bonus_token       = bonus_token;
-    return result;
+    return next_tree;
 }
 
 
@@ -635,14 +622,14 @@ LanguageModel::UpdateInferenceInputsResult LanguageModel::update_inference_input
 // seeded by target captures, then `depth - 1` topk + cumulative-score growth
 // iterations, then final tree-mask / position-ids / retrieve-indices assembly.
 // `this` is the draft.
-LanguageModel::TopkGenerateResult LanguageModel::topk_generate(
+EagleProposalTree LanguageModel::topk_generate(
     LanguageModel& target_lm,
     std::vector<uint32_t> input_ids,
     std::vector<Eigen::bfloat16> hidden_states,
     int num_cached_tokens,
     bool is_prefill
 ) {
-    TopkGenerateResult result;
+    EagleProposalTree result;
     if (target_lm._request_control->cancelled())
         return result;
 
@@ -1131,7 +1118,6 @@ LanguageModel::TopkGenerateResult LanguageModel::topk_generate(
 LanguageModel::InitTreeResult LanguageModel::initialize_tree(
     LanguageModel& draft_lm,
     std::vector<uint32_t> input_ids,
-    int num_cached_tokens,
     ChronoTimer timer_ttft
 ) {
     InitTreeResult result;
@@ -1150,18 +1136,14 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
     // tree state saved last turn.
     if (prefix_cached == num_input_tokens
         && _active_cache->cached_eagle3_prompt_len == num_input_tokens
-        && !_active_cache->cached_draft_tokens.empty()) {
+        && !_active_cache->cached_eagle3_tree.draft_tokens.empty()) {
         _report_prefill_reuse(num_input_tokens);
-        result.token              = _active_cache->cached_first_generated_token;
-        result.draft_tokens       = _active_cache->cached_draft_tokens;
-        result.retrieve_indices   = _active_cache->cached_retrieve_indices;
-        result.tree_mask          = _active_cache->cached_tree_mask;
-        result.tree_position_ids  = _active_cache->cached_tree_position_ids;
+        result.tree = _active_cache->cached_eagle3_tree;
         _workspace->eagle3_stable_kv          = _active_cache->cached_eagle3_stable_kv;
         draft_lm._workspace->eagle3_stable_kv = draft_lm._active_cache->cached_eagle3_stable_kv;
         result.root_ready_time = std::chrono::steady_clock::now();
         result.time_to_first_token = timer_ttft.stop();
-        _notify_first_token(result.token, result.time_to_first_token);
+        _notify_first_token(_active_cache->cached_first_generated_token, result.time_to_first_token);
         return result;
     }
 
@@ -1178,12 +1160,13 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
 
     // Pre-allocate the 3 capture buffers at full input length; each group's
     // memcpy fills its slice.
-    result.hidden_states.resize(3);
-    for (auto& cap : result.hidden_states) {
+    std::array<std::vector<Eigen::bfloat16>, 3> hidden_states;
+    for (auto& cap : hidden_states) {
         cap.assign(static_cast<size_t>(num_input_tokens) * hidden_size, Eigen::bfloat16{0.0f});
     }
 
     uint16_t skipped = 0;
+    uint32_t root_token = 0;
     for (size_t i = 0; i < offsets.size(); ++i) {
         const uint16_t offset = offsets[i];
         if (offset >= num_input_tokens) break;
@@ -1196,16 +1179,16 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
         }
         const uint16_t valid_rows = std::min<uint16_t>(num_tokens, num_input_tokens - offset);
 
-        // result.token is only meaningful at the LAST group; earlier ones get
+        // The root token is only meaningful at the last group; earlier ones get
         // overwritten by subsequent dispatches.
-        result.token = run_model_once(num_tokens, offset, num_input_tokens, 0);
+        root_token = run_model_once(num_tokens, offset, num_input_tokens, 0);
         if (_request_control->cancelled())
             return result;
 
         // Copy this group's captures into the accumulator before next dispatch.
-        for (size_t cap_idx = 0; cap_idx < result.hidden_states.size(); ++cap_idx) {
+        for (size_t cap_idx = 0; cap_idx < hidden_states.size(); ++cap_idx) {
             std::memcpy(
-                result.hidden_states[cap_idx].data()
+                hidden_states[cap_idx].data()
                     + static_cast<size_t>(offset) * hidden_size,
                 _workspace->eagle3_intermediate_hidden_states[cap_idx].data(),
                 static_cast<size_t>(valid_rows) * hidden_size * sizeof(Eigen::bfloat16)
@@ -1214,18 +1197,18 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
     }
 
     _report_prefill_reuse(skipped);
-    _logger->info("root token: {}", result.token);
+    _logger->info("root token: {}", root_token);
     result.root_ready_time = std::chrono::steady_clock::now();
     result.time_to_first_token = timer_ttft.stop();
-    _notify_first_token(result.token, result.time_to_first_token);
+    _notify_first_token(root_token, result.time_to_first_token);
 
     // Cache for next-turn prefix matching. Must run BEFORE push_back so
     // input_ids still matches the pre-root-token prefill length.
     _active_cache->cached_token_ids.assign(input_ids.begin(), input_ids.end());
     draft_lm._active_cache->cached_token_ids.assign(input_ids.begin(), input_ids.end());
-    _active_cache->cached_first_generated_token = result.token;
+    _active_cache->cached_first_generated_token = root_token;
 
-    input_ids.push_back(result.token);
+    input_ids.push_back(root_token);
 
     // Concat the 3 layer captures along the feature axis:
     // row i = [cap0[i], cap1[i], cap2[i]].
@@ -1236,31 +1219,21 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
         for (size_t c = 0; c < 3; ++c) {
             std::memcpy(
                 hidden_states_concat.data() + (i * 3 + c) * hidden_size,
-                result.hidden_states[c].data() + i * hidden_size,
+                hidden_states[c].data() + i * hidden_size,
                 hidden_size * sizeof(Eigen::bfloat16)
             );
         }
     }
 
-    // Pass prefix_cached (not the caller's num_cached_tokens, which is always 0)
-    // so the draft skips the same cached chunks the target just skipped.
-    auto topk_result = draft_lm.topk_generate(
+    // The draft skips the same cached chunks the target just skipped.
+    result.tree = draft_lm.topk_generate(
         *this, std::move(input_ids), std::move(hidden_states_concat),
         static_cast<int>(prefix_cached), /*is_prefill=*/true
     );
     if (_request_control->cancelled())
         return result;
-    result.draft_tokens       = std::move(topk_result.draft_tokens);
-    result.retrieve_indices   = std::move(topk_result.retrieve_indices);
-    result.tree_mask          = std::move(topk_result.tree_mask);
-    result.tree_position_ids  = std::move(topk_result.tree_position_ids);
-
     // Cache tree state for the next turn's full-match early-out.
-    // _active_cache->cached_first_generated_token was set above (before the push_back).
-    _active_cache->cached_draft_tokens       = result.draft_tokens;
-    _active_cache->cached_retrieve_indices   = result.retrieve_indices;
-    _active_cache->cached_tree_mask          = result.tree_mask;
-    _active_cache->cached_tree_position_ids  = result.tree_position_ids;
+    _active_cache->cached_eagle3_tree = result.tree;
     _active_cache->cached_eagle3_prompt_len  = num_input_tokens;
     _active_cache->cached_eagle3_stable_kv          = _workspace->eagle3_stable_kv;
     draft_lm._active_cache->cached_eagle3_stable_kv = draft_lm._workspace->eagle3_stable_kv;
@@ -1291,7 +1264,6 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
 
     std::vector<uint32_t> input_ids(input_token_ids.begin(), input_token_ids.end());
     const size_t input_len = input_ids.size();
-    const int num_cached_tokens = 0;
 
     const uint16_t max_length = std::min(
         override_max_num_tokens.value_or(_cfg.pipeline_cfg.max_num_tokens),
@@ -1311,7 +1283,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
         );
         _active_cache->cached_token_ids.clear();
         draft_lm._active_cache->cached_token_ids.clear();
-        _active_cache->cached_draft_tokens.clear();
+        _active_cache->cached_eagle3_tree = {};
         _active_cache->cached_eagle3_prompt_len = 0;
         _notify_cache_full();
         return std::nullopt;
@@ -1326,9 +1298,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
 
     std::vector<uint16_t> total_generated_tokens;
 
-    auto init = initialize_tree(
-        draft_lm, input_ids, num_cached_tokens, timer_ttft.value()
-    );
+    auto init = initialize_tree(draft_lm, input_ids, timer_ttft.value());
     if (_request_control->cancelled()) {
         _notify_interrupt();
         return std::nullopt;
@@ -1345,11 +1315,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
 
     // Loop-carried state: seeded from initialize_tree, rebound each iter by
     // update_inference_inputs.
-    auto draft_tokens       = std::move(init.draft_tokens);
-    auto tree_position_ids  = std::move(init.tree_position_ids);
-    auto retrieve_indices   = std::move(init.retrieve_indices);
-    auto tree_mask          = std::move(init.tree_mask);
-    int32_t new_token       = 0;
+    auto tree = std::move(init.tree);
 
     // The root was already streamed by initialize_tree. Include the initial
     // draft-tree construction in the time to the next streamed token.
@@ -1371,17 +1337,16 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
             break;
         }
         // Share the current tree_mask across target and draft via shared_ptr.
-        _workspace->eagle3_tree_mask = std::make_shared<eagle_helpers::EagleTreeMask>(tree_mask);
+        _workspace->eagle3_tree_mask = std::make_shared<eagle_helpers::EagleTreeMask>(tree.tree_mask);
         draft_lm._workspace->eagle3_tree_mask = _workspace->eagle3_tree_mask;
 
-        auto td = tree_decoding(
-            draft_tokens, tree_position_ids, input_ids, retrieve_indices
-        );
+        auto td = tree_decoding(tree, input_ids);
         if (_request_control->cancelled())
             break;
 
         // candidates[p][d] = draft_tokens[retrieve_indices[p][d]]; -1 entries
         // mean "path padding" and stay as -1 in the output.
+        const auto& retrieve_indices = tree.retrieve_indices;
         const size_t n_paths   = retrieve_indices.size();
         const size_t max_depth = retrieve_indices[0].size();
         std::vector<std::vector<int32_t>> candidates_2d(
@@ -1393,7 +1358,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
                 const int32_t r_idx = retrieve_indices[p][d];
                 if (r_idx >= 0) {
                     const int32_t tok =
-                        static_cast<int32_t>(draft_tokens[r_idx]);
+                        static_cast<int32_t>(tree.draft_tokens[r_idx]);
                     candidates_2d[p][d] = tok;
                     candidates_flat[p * max_depth + d] = tok;
                 }
@@ -1424,14 +1389,13 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
                 );
             }
         } else {
-            auto upd = update_inference_inputs(
+            auto next_tree = update_inference_inputs(
                 draft_lm,
                 input_ids,
                 candidates_2d,
                 post.best_candidate,
                 post.accept_length,
                 retrieve_indices,
-                new_token,
                 td.hidden_states,
                 post.bonus_token
             );
@@ -1442,12 +1406,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
             // initialize_tree.
             _workspace->eagle3_stable_kv = draft_lm._workspace->eagle3_stable_kv;
 
-            input_ids          = std::move(upd.input_ids);
-            draft_tokens       = std::move(upd.draft_tokens);
-            retrieve_indices   = std::move(upd.retrieve_indices);
-            tree_mask          = std::move(upd.tree_mask);
-            tree_position_ids  = std::move(upd.tree_position_ids);
-            new_token          = upd.new_token;
+            tree = std::move(next_tree);
         }
 
         // Stream the newly-accepted tokens. The first round's root was already
@@ -1528,7 +1487,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
     if (cache_full) {
         _active_cache->cached_token_ids.clear();
         draft_lm._active_cache->cached_token_ids.clear();
-        _active_cache->cached_draft_tokens.clear();
+        _active_cache->cached_eagle3_tree = {};
         _active_cache->cached_eagle3_prompt_len = 0;
         _notify_cache_full();
     } else {

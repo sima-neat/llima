@@ -42,6 +42,14 @@ struct LanguageAssets {
     std::vector<uint32_t> gemma4_token_ordering;
 };
 
+// Draft tokens and the masks and indices needed to verify their candidate paths.
+struct EagleProposalTree {
+    std::vector<uint32_t> draft_tokens;
+    std::vector<std::vector<int32_t>> retrieve_indices;
+    eagle_helpers::EagleTreeMask tree_mask;
+    std::vector<int32_t> tree_position_ids;
+};
+
 // Retains KV data, recurrent checkpoints and prompt-reuse information
 // between requests on one language model.
 struct SequenceCache {
@@ -52,10 +60,7 @@ struct SequenceCache {
     std::vector<uint32_t> cached_token_ids;
     uint32_t cached_first_generated_token = 0;
     // Restore the prior EAGLE3 tree only when the complete prompt matches.
-    std::vector<uint32_t> cached_draft_tokens;
-    std::vector<std::vector<int32_t>> cached_retrieve_indices;
-    eagle_helpers::EagleTreeMask cached_tree_mask;
-    std::vector<int32_t> cached_tree_position_ids;
+    EagleProposalTree cached_eagle3_tree;
     uint16_t cached_eagle3_prompt_len = 0;
     size_t cached_eagle3_stable_kv = 0;
     uint16_t kv_cache_len = 0; // tokens in KV cache;
@@ -66,24 +71,11 @@ struct SequenceCache {
     std::string image_identity;
 };
 
-// Initial EAGLE3 proposal tree, captured target features and first-token timing.
+// Initial EAGLE3 proposal tree and first-token timing.
 struct LanguageModel::InitTreeResult {
-    std::vector<uint32_t> draft_tokens;
-    std::vector<std::vector<int32_t>> retrieve_indices;
-    eagle_helpers::EagleTreeMask tree_mask;  // 4D (1, 1, N, N)
-    std::vector<int32_t> tree_position_ids;
-    std::vector<std::vector<Eigen::bfloat16>> hidden_states;  // 3 captured layers
-    uint32_t token;                                            // root token
+    EagleProposalTree tree;
     std::chrono::steady_clock::time_point root_ready_time;
-    double time_to_first_token;
-};
-
-// Draft proposal tree and the masks/indices needed to verify its candidate paths.
-struct LanguageModel::TopkGenerateResult {
-    std::vector<uint32_t> draft_tokens;
-    std::vector<std::vector<int32_t>> retrieve_indices;
-    eagle_helpers::EagleTreeMask tree_mask;  // 4D (1, 1, N, N)
-    std::vector<int32_t> tree_position_ids;
+    double time_to_first_token = 0;
 };
 
 // Hidden states and vocabulary logits produced by one EAGLE3 draft forward pass.
@@ -114,17 +106,6 @@ struct LanguageModel::TargetVerifyResult {
 struct LanguageModel::TreeDecodingResult {
     std::vector<int32_t> next_token_ids;          // flat (n_paths × max_depth)
     std::vector<Eigen::bfloat16> hidden_states;   // flat (K × 3 × hidden_size)
-};
-
-// Accepted sequence, bonus token and prepared proposal tree for the next EAGLE3 round.
-struct LanguageModel::UpdateInferenceInputsResult {
-    std::vector<uint32_t> input_ids;                       // old + accepted + bonus
-    std::vector<uint32_t> draft_tokens;                    // next round's tree tokens
-    std::vector<std::vector<int32_t>> retrieve_indices;    // next round
-    eagle_helpers::EagleTreeMask tree_mask;                // next round
-    std::vector<int32_t> tree_position_ids;                // next round
-    int32_t new_token;                                     // accumulated generated-token count
-    uint32_t bonus_token;
 };
 
 // References one LM-head output buffer and records which vocabulary entries it covers.

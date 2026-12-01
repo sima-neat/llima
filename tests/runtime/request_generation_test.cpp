@@ -55,8 +55,8 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
     };
     auto generate = [&](const std::vector<uint32_t>& prompt) {
         GenerationPerformanceResult performance;
-        auto result = target.run_model_speculative_decoding(*draft, prompt, {
-            .max_total_tokens = limit_for(prompt), .performance = &performance});
+        auto result = target.run_model(prompt, {
+            .max_total_tokens = limit_for(prompt), .performance = &performance}, draft.get());
         require(result && !result->empty(), "Direct speculative generation did not return tokens");
         require(performance.accepted_draft_tokens.has_value(), "Direct generation did not run speculative decoding");
         return std::pair{std::move(*result), *performance.accepted_draft_tokens};
@@ -74,8 +74,8 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
     require(generate(b) == gold_b, "Direct speculative error recovery changed output or draft acceptance");
     std::stop_source stop_at_first_token;
     trace->cancel_at("Time to the first token: ", stop_at_first_token);
-    const auto interrupted = target.run_model_speculative_decoding(*draft, a, {
-        .max_total_tokens = limit_for(a), .stop = stop_at_first_token.get_token()});
+    const auto interrupted = target.run_model(a, {
+        .max_total_tokens = limit_for(a), .stop = stop_at_first_token.get_token()}, draft.get());
     require(stop_at_first_token.stop_requested(), "The direct speculative request never reached its first token");
     require(!interrupted, "Direct speculative generation returned tokens after cancellation");
     require(LanguageModelTestAccess::kv_cache_len(*draft) == 0, "Cancellation retained the draft cache");
@@ -84,7 +84,7 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
     require(LanguageModelTestAccess::kv_cache_len(target) > 0, "Recovery did not populate the target cache");
     const auto previous_length = LanguageModelTestAccess::kv_cache_len(target);
     const auto previous_draft_length = LanguageModelTestAccess::kv_cache_len(*draft);
-    rejected([&] { target.run_model_speculative_decoding(target, a, {.max_total_tokens = limit_for(a)}); },
+    rejected([&] { target.run_model(a, {.max_total_tokens = limit_for(a)}, &target); },
              "Direct speculative generation accepted the target as its own draft");
     require(LanguageModelTestAccess::kv_cache_len(target) == previous_length &&
                 LanguageModelTestAccess::kv_cache_len(*draft) == previous_draft_length,

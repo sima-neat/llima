@@ -57,12 +57,6 @@ inline void from_json(const nlohmann::json& j, LayerTypes& layers) {
     layers = std::move(parsed);
 }
 
-// Token-budget constants for draft proposal and target verification.
-struct SpeculativeBudget {
-    static constexpr uint16_t draft = 5;
-    static constexpr uint16_t target = 16;
-};
-
 // Compiled image sizes, patch layout and vision-encoder feature dimensions.
 struct VisionModelConfig {
     std::vector<uint16_t> image_sizes;

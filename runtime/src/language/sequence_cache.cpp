@@ -131,10 +131,7 @@ void LanguageModel::clear_kv_caches() {
 void SequenceCache::invalidate_reuse() {
     cached_token_ids.clear();
     cached_first_generated_token = 0;
-    cached_draft_tokens.clear();
-    cached_retrieve_indices.clear();
-    cached_tree_mask = {};
-    cached_tree_position_ids.clear();
+    cached_eagle3_tree = {};
     cached_eagle3_prompt_len = 0;
     cached_eagle3_stable_kv = 0;
     kv_cache_len = 0;

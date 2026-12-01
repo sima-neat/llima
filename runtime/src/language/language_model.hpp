@@ -34,6 +34,7 @@ namespace simaai {
 namespace llima {
 
 struct EmbeddingOffload;
+struct EagleProposalTree;
 struct LanguageAssets;
 struct LoRAAdapter;
 struct SequenceCache;
@@ -69,12 +70,8 @@ using LayerPrograms = std::map<LayerProgramKey, MLAModelWithBuffer>;
 // Options for raw-token execution. The token limit includes the input prompt.
 struct TokenRunOptions {
     std::optional<uint16_t> max_total_tokens;
-    std::optional<std::set<uint32_t>> stop_token_ids;
     std::stop_token stop;
-    std::optional<ChronoTimer> timer_ttft;
-    uint16_t stable_prefix_token_count = 0;
     GenerationPerformanceResult* performance = nullptr;
-    std::optional<std::string> cache_id;
 };
 
 // Runs token prefill, decoding and scoring with shared model data.
@@ -93,13 +90,10 @@ class LanguageModel {
         );
         ~LanguageModel();
 
-        // Both entry points stage their raw input tokens. Callers serialize access.
+        // Stages raw input tokens for ordinary or speculative decoding. Callers serialize access.
         std::optional<std::vector<uint32_t>> run_model(
-            std::span<const uint32_t> input_token_ids, const TokenRunOptions& options = {}
-        );
-        std::optional<std::vector<uint32_t>> run_model_speculative_decoding(
-            LanguageModel& draft_lm, std::span<const uint32_t> input_token_ids,
-            const TokenRunOptions& options = {}
+            std::span<const uint32_t> input_token_ids, const TokenRunOptions& options = {},
+            LanguageModel* draft = nullptr
         );
         LogLikelihoodResult run_model_for_loglikelihood(
             std::span<const uint32_t> input_token_ids,
@@ -145,12 +139,9 @@ class LanguageModel {
         // Result of initialize_tree.
         struct InitTreeResult;
 
-        // Result of topk_generate.
-        struct TopkGenerateResult;
-
         // Draft-side tree expansion. `hidden_states` is (seq_length × 3*hidden_size)
         // target captures for prefill, or (K × hidden_size) per-iter for decode.
-        TopkGenerateResult topk_generate(
+        EagleProposalTree topk_generate(
             LanguageModel& target_lm,
             std::vector<uint32_t> input_ids,
             std::vector<Eigen::bfloat16> hidden_states,
@@ -193,10 +184,7 @@ class LanguageModel {
         // Tree decoding: target verify + retrieve_indices logit gather +
         // concat of the 3 layer captures.
         TreeDecodingResult tree_decoding(
-            std::vector<uint32_t> tree_candidates,
-            std::vector<int32_t> tree_position_ids,
-            std::span<const uint32_t> input_ids,
-            const std::vector<std::vector<int32_t>>& retrieve_indices
+            const EagleProposalTree& tree, std::span<const uint32_t> input_ids
         );
 
         // Target prefill + initial topk_generate. input_ids is by-value so the
@@ -204,7 +192,6 @@ class LanguageModel {
         InitTreeResult initialize_tree(
             LanguageModel& draft_lm,
             std::vector<uint32_t> input_ids,
-            int num_cached_tokens,
             ChronoTimer timer_ttft
         );
 
@@ -218,16 +205,13 @@ class LanguageModel {
 
         // Per-iter update after target verify + accept/reject: compacts KV to the
         // accepted path and builds the next tree from the target bonus token.
-        struct UpdateInferenceInputsResult;
-
-        UpdateInferenceInputsResult update_inference_inputs(
+        EagleProposalTree update_inference_inputs(
             LanguageModel& draft_lm,
-            std::vector<uint32_t> input_ids,
+            std::vector<uint32_t>& input_ids,
             const std::vector<std::vector<int32_t>>& candidates,
             size_t best_candidate,
             int32_t accept_length,
             const std::vector<std::vector<int32_t>>& retrieve_indices,
-            int32_t new_token,
             const std::vector<Eigen::bfloat16>& hidden_state_new,
             uint32_t bonus_token
         );

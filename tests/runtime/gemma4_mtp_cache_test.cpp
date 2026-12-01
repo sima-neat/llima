@@ -112,9 +112,9 @@ int main(int argc, char** argv) {
                 trace->reset();
                 std::stop_source stop;
                 if (cancel) trace->cancel_at("Processing token no. ", stop);
-                auto tokens = target.run_model_speculative_decoding(
-                    draft, prompt, {.max_total_tokens = static_cast<uint16_t>(prompt.size() + generated),
-                                    .stop = stop.get_token()}
+                auto tokens = target.run_model(
+                    prompt, {.max_total_tokens = static_cast<uint16_t>(prompt.size() + generated),
+                             .stop = stop.get_token()}, &draft
                 );
                 require(!cancel || stop.stop_requested(), "Test never reached the first prefill dispatch");
                 std::lock_guard<std::mutex> lock(metrics_mutex);

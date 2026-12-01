@@ -182,17 +182,17 @@ const LinearAttentionConfig& LanguageModel::_linear_attn_cfg() const {
 
 
 std::optional<std::vector<uint32_t>> LanguageModel::run_model(
-    std::span<const uint32_t> input_token_ids, const TokenRunOptions& options
+    std::span<const uint32_t> input_token_ids, const TokenRunOptions& options, LanguageModel* draft
 ) {
     if (options.stop.stop_requested()) {
         if (options.performance) *options.performance = {};
         return std::nullopt;
     }
-    RequestScope request(*this, nullptr, {}, options.stop, options.stop_token_ids, options.cache_id);
+    RequestScope request(*this, draft, {}, options.stop);
     request.start();
     create_input_buffers(input_token_ids);
     auto output = _generate_tokens(request, input_token_ids, options.max_total_tokens,
-        options.timer_ttft, options.performance, options.stable_prefix_token_count);
+        std::nullopt, options.performance, 0);
     request.finish(options.performance);
     return request.cancelled() ? std::nullopt : output;
 }
@@ -265,23 +265,6 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_ordinary(
     return output_token_ids;
 }
 
-
-std::optional<std::vector<uint32_t>> LanguageModel::run_model_speculative_decoding(
-    LanguageModel& draft_lm, std::span<const uint32_t> input_token_ids,
-    const TokenRunOptions& options
-) {
-    if (options.stop.stop_requested()) {
-        if (options.performance) *options.performance = {};
-        return std::nullopt;
-    }
-    RequestScope request(*this, &draft_lm, {}, options.stop, options.stop_token_ids, options.cache_id);
-    request.start();
-    create_input_buffers(input_token_ids);
-    auto output = _generate_tokens(request, input_token_ids, options.max_total_tokens,
-        options.timer_ttft, options.performance, options.stable_prefix_token_count);
-    request.finish(options.performance);
-    return request.cancelled() ? std::nullopt : output;
-}
 
 namespace {
 void validate_dflash_pair(const VlmConfig& target_cfg, const VlmConfig& draft_cfg) {
