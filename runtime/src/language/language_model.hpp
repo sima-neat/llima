@@ -37,6 +37,7 @@ struct EmbeddingOffload;
 struct EagleProposalTree;
 struct LanguageAssets;
 struct LoRAAdapter;
+struct CacheLayout;
 struct SequenceCache;
 struct LanguageWorkspace;
 struct RequestControl;
@@ -106,8 +107,7 @@ class LanguageModel {
         size_t workspace_memory_bytes() const;
         size_t kv_cache_count() const;
         size_t kv_cache_bytes_per_slot() const;
-        bool remove_kv_cache(const std::string& id);
-        void clear_kv_caches();
+        void clear_kv_caches(LanguageModel* draft = nullptr);
 
         void stop_model();
 
@@ -116,7 +116,6 @@ class LanguageModel {
 
     private:
         friend struct LanguageAssets;
-        friend struct SequenceCache;
         friend struct LanguageWorkspace;
         friend class VisionLanguageModel;
         friend class RequestScope;
@@ -175,7 +174,8 @@ class LanguageModel {
         // at layers 2, N/2, N-3. KV write offset is baked via model_key.
         TargetVerifyResult run_eagle3_target_verify(
             std::vector<uint32_t> input_ids,
-            std::vector<int32_t> position_ids
+            std::vector<int32_t> position_ids,
+            uint16_t start_position
         );
 
         // Result of tree_decoding.
@@ -192,7 +192,8 @@ class LanguageModel {
         InitTreeResult initialize_tree(
             LanguageModel& draft_lm,
             std::vector<uint32_t> input_ids,
-            ChronoTimer timer_ttft
+            ChronoTimer timer_ttft,
+            GenerationPerformanceResult* performance
         );
 
         // Gather the accepted path's scattered KVs (at select_indices) and move
@@ -233,10 +234,12 @@ class LanguageModel {
         CacheSlots::Selection _select_cache(const std::optional<std::string>& id, LanguageModel* draft);
         void _prepare_cache_slot(size_t index);
         void _bind_cache(size_t index);
-        std::optional<size_t> _release_cache(const std::optional<std::string>& id);
+        bool _remove_cache(const std::optional<std::string>& id, LanguageModel* draft);
         void _reset_cache_slot(size_t index);
         bool _is_paired_with(const LanguageModel& draft) const;
-        void _report_prefill_reuse(uint16_t tokens);
+        std::vector<uint8_t> _validate_pair(const LanguageModel& draft) const;
+        void _commit_pair(LanguageModel& draft, std::vector<uint8_t> mtp_layers);
+        void _invalidate_cache_slots(bool reset_slots);
         void _validate_eagle3_target() const;
         void _bind_adapter(const std::shared_ptr<LoRAAdapter>& adapter);
         void set_image_identity(std::string identity);
@@ -247,10 +250,11 @@ class LanguageModel {
         const std::filesystem::path& _devkit_dir;
         const std::shared_ptr<FileProvider>& _files;
         std::shared_ptr<spdlog::logger> _logger;
+        std::unique_ptr<CacheLayout> _cache_layout;
         // Slots own their buffers. _active_cache selects which slot the workspace uses.
         std::vector<std::unique_ptr<SequenceCache>> _cache_slots;
         SequenceCache* _active_cache;
-        CacheSlots _cache_ids;
+        std::optional<CacheSlots> _cache_ids;
         std::unique_ptr<LanguageWorkspace> _workspace;
         std::unique_ptr<RequestControl> _request_control;
 
@@ -276,7 +280,6 @@ class LanguageModel {
         );
         struct DFlashScratch;
         MLABuffer* _get_dflash_hidden_buffer(uint16_t num_tokens, uint8_t layer_idx);
-        void _bind_dflash_linear_conv_state(uint16_t prefix_tokens);
         void _resolve_dflash_linear_state(uint16_t prefix_tokens);
         void _commit_dflash_linear_state(uint16_t prefix_tokens);
         void _save_dflash_state_checkpoint(
@@ -289,7 +292,7 @@ class LanguageModel {
         );
         std::pair<uint16_t, uint32_t> _run_dflash_target_verify(
             std::span<const uint32_t> input_ids, uint16_t token_idx,
-            DFlashScratch& scratch
+            uint16_t conv_prefix_tokens, DFlashScratch& scratch
         );
         const std::vector<uint32_t>& _run_dflash_draft(
             LanguageModel& target_lm, uint32_t anchor_token, uint16_t token_idx,
@@ -310,32 +313,6 @@ class LanguageModel {
             std::optional<ChronoTimer> timer_ttft,
             GenerationPerformanceResult* performance_result
         );
-        // Describes which recurrent or convolution layers to save and their state layout in memory.
-        struct CheckpointLayout {
-            // Hidden-layer indices belonging to this stateful family.
-            std::vector<uint8_t> layer_indices;
-            // MLA buffer name prefix; full name is `{prefix}{layer_idx}`.
-            std::string buffer_name_prefix;
-            // Sequence positions in one tail snapshot (e.g. conv_L_cache - 1).
-            uint16_t tail_len;
-            // Elements per sequence position (e.g. hidden_size).
-            uint32_t num_elems;
-            // Bytes per element.
-            size_t elem_size;
-            // Bytes per tail snapshot = tail_len * num_elems * elem_size.
-            size_t tail_bytes;
-            // Group prefill models output only one final state row, not per-token state history.
-            bool prefill_single_output = false;
-        };
-        static constexpr size_t checkpoint_slot_count = 4;
-        // Owns per-layer state snapshots at saved sequence positions for prompt-prefix reuse.
-        struct RecurrentCheckpoints {
-            explicit RecurrentCheckpoints(const CheckpointLayout& description)
-                : layout(description), checkpoints(layout.layer_indices.size()) {}
-            CheckpointLayout layout;
-            // Each occupied slot owns the snapshot for one layer at one sequence position.
-            std::vector<std::array<std::vector<uint8_t>, checkpoint_slot_count>> checkpoints;
-        };
         void _initialize();
         void _finalize();
         void _define_buffer_freq_table(const std::string& name, uint32_t rope_dimension_count);
@@ -493,7 +470,8 @@ class LanguageModel {
         );
 
         uint32_t _prefill(std::span<const uint32_t> input_token_ids, uint16_t num_cached_tokens,
-                          std::optional<ChronoTimer> timer_ttft, std::vector<double>* durations);
+                          std::optional<ChronoTimer> timer_ttft, std::vector<double>* durations,
+                          uint32_t* cached_prompt_tokens = nullptr);
         void _decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations);
         void _notify_first_token(uint32_t token_id, double duration);
         void _notify_new_token(

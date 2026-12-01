@@ -3,7 +3,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -25,14 +24,9 @@ void require(bool condition, const std::string& message) {
     if (!condition) throw std::runtime_error(message);
 }
 
-struct Metrics {
-    std::optional<uint32_t> cached_tokens;
-    std::optional<double> ttft;
-};
-
 struct Result {
     std::optional<std::vector<uint32_t>> tokens;
-    Metrics metrics;
+    GenerationPerformanceResult performance;
     std::vector<size_t> prefill_positions;
 };
 
@@ -91,47 +85,35 @@ int main(int argc, char** argv) {
 
         std::vector<uint32_t> public_prompt, public_reference;
         {
-            Metrics metrics;
-            std::mutex metrics_mutex;
             TextStreamer streamer(tokenizer.get());
-            streamer.set_text_callback([](const std::string&, bool, bool) {});
-            streamer.set_info_callback([&](const std::string& name, double value) {
-                std::lock_guard<std::mutex> lock(metrics_mutex);
-                if (name == "cached_prompt_tokens") metrics.cached_tokens = static_cast<uint32_t>(value);
-                else if (name == "ttft") metrics.ttft = value;
-            });
+            streamer.disable();
             LanguageModel target(target_dir, {}, std::nullopt, std::nullopt, streamer);
             LanguageModel draft(argv[2], {}, std::nullopt, std::nullopt, streamer);
 
             auto run = [&](const std::vector<uint32_t>& prompt,
                            uint16_t generated = 16, bool cancel = false) {
-                {
-                    std::lock_guard<std::mutex> lock(metrics_mutex);
-                    metrics = {};
-                }
+                GenerationPerformanceResult performance;
                 trace->reset();
                 std::stop_source stop;
                 if (cancel) trace->cancel_at("Processing token no. ", stop);
                 auto tokens = target.run_model(
                     prompt, {.max_total_tokens = static_cast<uint16_t>(prompt.size() + generated),
-                             .stop = stop.get_token()}, &draft
+                             .stop = stop.get_token(), .performance = &performance}, &draft
                 );
                 require(!cancel || stop.stop_requested(), "Test never reached the first prefill dispatch");
-                std::lock_guard<std::mutex> lock(metrics_mutex);
-                require(metrics.cached_tokens.has_value(), "Missing cache reuse metric");
                 if (!cancel) {
                     require(
                         tokens.has_value() && !tokens->empty()
                             && tokens->size() <= generated,
                         "MTP produced no tokens or exceeded the requested count"
                     );
-                    require(metrics.ttft.has_value(), "Missing TTFT metric");
+                    require(!performance.token_durations.empty(), "Missing TTFT metric");
                     std::cout << "prompt=" << prompt.size()
-                              << " cached=" << *metrics.cached_tokens
+                              << " cached=" << performance.cached_prompt_tokens
                               << " prefill_calls=" << trace->positions().size()
-                              << " ttft=" << *metrics.ttft << '\n';
+                              << " ttft=" << performance.token_durations.front() << '\n';
                 }
-                return Result{std::move(tokens), metrics, trace->positions()};
+                return Result{std::move(tokens), std::move(performance), trace->positions()};
             };
             auto reset_cache = [&] {
                 LanguageModelTestAccess::reset_cache(target);
@@ -140,7 +122,7 @@ int main(int argc, char** argv) {
             auto cold_reference = [&](const std::vector<uint32_t>& prompt) {
                 reset_cache();
                 auto result = run(prompt);
-                require(*result.metrics.cached_tokens == 0,
+                require(result.performance.cached_prompt_tokens == 0,
                     "Reference must start from a cold cache");
                 return result;
             };
@@ -158,9 +140,9 @@ int main(int argc, char** argv) {
                 const auto cold = run(prompt, 1);
                 const auto warm = run(prompt, 1);
                 require(cold.tokens == warm.tokens, "Repeated prompt changed its next token");
-                require(*cold.metrics.cached_tokens == 0,
+                require(cold.performance.cached_prompt_tokens == 0,
                     "Initial prompt should use a cold cache");
-                require(*warm.metrics.cached_tokens == (length - 1) / group * group,
+                require(warm.performance.cached_prompt_tokens == (length - 1) / group * group,
                     "Repeated prompt must report skipped prefill rows");
                 require(warm.prefill_positions == std::vector<size_t>{(length - 1) / group * group},
                     "Full match must run only the final prefill group");
@@ -180,7 +162,7 @@ int main(int argc, char** argv) {
             const auto continuation_cold = cold_reference(continuation);
             require(continuation_warm.tokens == continuation_cold.tokens,
                 "Continuation differs between warm and cold prefill");
-            require(*continuation_warm.metrics.cached_tokens == committed / group * group,
+            require(continuation_warm.performance.cached_prompt_tokens == committed / group * group,
                 "Continuation reused uncommitted speculative KV");
 
             auto partial = prompt_a;
@@ -193,7 +175,7 @@ int main(int argc, char** argv) {
             const auto partial_cold = cold_reference(partial);
             require(partial_warm.tokens == partial_cold.tokens,
                 "Partial-prefix reuse changed generated tokens");
-            require(*partial_warm.metrics.cached_tokens == group,
+            require(partial_warm.performance.cached_prompt_tokens == group,
                 "Partial-prefix match has the wrong length");
             require(partial_warm.prefill_positions == std::vector<size_t>{group, 2 * group},
                 "Partial-prefix reuse did not skip the first prefill group");
@@ -201,7 +183,7 @@ int main(int argc, char** argv) {
             // A logical KV truncation must win over a longer token history.
             LanguageModelTestAccess::truncate_kv(target, static_cast<uint16_t>(group));
             const auto truncated = run(partial);
-            require(*truncated.metrics.cached_tokens == group && truncated.tokens == partial_cold.tokens,
+            require(truncated.performance.cached_prompt_tokens == group && truncated.tokens == partial_cold.tokens,
                 "Reuse exceeded the valid KV length after truncation");
 
             // Stop synchronously at the first prefill dispatch, then verify the
@@ -214,7 +196,7 @@ int main(int argc, char** argv) {
             require(!interrupted.tokens.has_value(), "Prefill ignored cancellation");
             require(LanguageModelTestAccess::kv_cache_len(target) == 0, "Interrupted target KV remains valid");
             const auto recovered = run(prompt_a);
-            require(*recovered.metrics.cached_tokens == 0,
+            require(recovered.performance.cached_prompt_tokens == 0,
                 "Recovery must recompute from an empty cache");
             require(recovered.tokens == reference.tokens, "Recovery changed generated tokens");
 
@@ -230,7 +212,7 @@ int main(int argc, char** argv) {
             const auto long_warm = run(long_prompt);
             require(long_warm.tokens == long_cold.tokens,
                 "Long-prefix reuse changed generated tokens");
-            require(*long_warm.metrics.cached_tokens == long_group
+            require(long_warm.performance.cached_prompt_tokens == long_group
                     && long_warm.prefill_positions == std::vector<size_t>{long_group},
                 "Long-prefix reuse did not skip all earlier prefill groups");
         }
@@ -241,7 +223,7 @@ int main(int argc, char** argv) {
                 [&](uint32_t token) { return default_stop_tokens.contains(token); });
             const std::vector<uint32_t> default_reference(public_reference.begin(),
                 default_stop == public_reference.end() ? default_stop : default_stop + 1);
-            VisionLanguageModel target(target_dir, ModelOptions{2}), draft(argv[2], ModelOptions{2});
+            VisionLanguageModel target(target_dir, ModelOptions{2}), draft(argv[2]);
             target.set_draft_vlm(&draft);
             const GenerationOptions options{.max_new_tokens = 16};
             require(target.run_model(public_prompt, {.max_new_tokens = 16, .stop_token_ids = std::set<uint32_t>{}})

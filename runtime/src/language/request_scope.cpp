@@ -21,10 +21,9 @@ void RequestScope::start() {
     try {
         _target._request_control->text_streamer.begin_request(std::move(_stream));
     } catch (...) {
-        if (selection.assigned_new_id) _target._release_cache(_cache_id);
+        if (selection.assigned_new_id) _target._remove_cache(_cache_id, _draft);
         throw;
     }
-    _request.metrics_model = &_target;
     _target._request_control->active = &_request;
     if (_draft) _draft->_request_control->active = &_request;
     _selection = selection;
@@ -37,17 +36,13 @@ void RequestScope::finish(GenerationPerformanceResult* performance) {
         _completed = true;
         return;
     }
-    auto info = _target._request_control->text_streamer._finish_request();
+    _target._request_control->text_streamer.finish();
     const bool has_cache = !_target._active_cache->cached_token_ids.empty();
-    if (info && _request.report_cache_metrics) {
-        info("cached_prompt_tokens", _request.cancelled() ? 0 : _request.cached_prompt_tokens);
-        info("cache_created", !_request.cancelled() && has_cache && _selection->assigned_new_id);
-    }
     _cancelled_at_finish = _request.cancelled();
     const bool retain_cache = !_cancelled_at_finish && has_cache;
     if (performance) {
         performance->cache_created = retain_cache && _selection->assigned_new_id;
-        performance->cached_prompt_tokens = _cancelled_at_finish ? 0 : _request.cached_prompt_tokens;
+        if (_cancelled_at_finish) performance->cached_prompt_tokens = 0;
     }
     close(retain_cache, _cancelled_at_finish);
     _completed = true;
@@ -62,13 +57,11 @@ RequestScope::~RequestScope() {
 }
 
 void RequestScope::close(bool retain_cache, bool invalidate_cache) {
-    if (invalidate_cache) {
+    if (!retain_cache && _selection->assigned_new_id) {
+        _target._remove_cache(_cache_id, _draft);
+    } else if (invalidate_cache) {
         _target.invalidate_prompt_reuse();
         if (_draft) _draft->invalidate_prompt_reuse();
-    }
-    if (!retain_cache && _selection->assigned_new_id) {
-        _target._release_cache(_cache_id);
-        if (_draft) _draft->_reset_cache_slot(_selection->index);
     }
     _target._workspace->capture_state_checkpoints = false;
     _target._workspace->rolling_checkpoint_slot = 0;

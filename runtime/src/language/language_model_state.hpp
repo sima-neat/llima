@@ -44,17 +44,62 @@ struct LanguageAssets {
 
 // Draft tokens and the masks and indices needed to verify their candidate paths.
 struct EagleProposalTree {
+    uint16_t start_position = 0; // Committed KV rows before this proposal tree.
     std::vector<uint32_t> draft_tokens;
     std::vector<std::vector<int32_t>> retrieve_indices;
     eagle_helpers::EagleTreeMask tree_mask;
     std::vector<int32_t> tree_position_ids;
 };
 
+// Describes which recurrent or convolution layers to save and their state layout in memory.
+struct CheckpointLayout {
+    // Hidden-layer indices belonging to this stateful family.
+    std::vector<uint8_t> layer_indices;
+    // MLA buffer name prefix; full name is `{prefix}{layer_idx}`.
+    std::string buffer_name_prefix;
+    // Sequence positions in one tail snapshot (e.g. conv_L_cache - 1).
+    uint16_t tail_len;
+    // Elements per sequence position (e.g. hidden_size).
+    uint32_t num_elems;
+    // Bytes per element.
+    size_t elem_size;
+    // Bytes per tail snapshot = tail_len * num_elems * elem_size.
+    size_t tail_bytes;
+    // Group prefill models output only one final state row, not per-token state history.
+    bool prefill_single_output = false;
+};
+
+inline constexpr size_t checkpoint_slot_count = 4;
+
+// Immutable model-level buffer and checkpoint descriptions shared by all slots.
+struct CacheLayout {
+    // Shape and element type used to construct one persistent buffer per slot.
+    struct BufferSpec {
+        std::vector<size_t> shape;
+        std::string dtype;
+    };
+
+    std::map<std::string, BufferSpec> buffers;
+    std::vector<uint16_t> checkpoint_boundaries;
+    std::vector<CheckpointLayout> checkpoint_layouts;
+    size_t bytes_per_slot = 0;
+};
+
+// Per-layer snapshots for one state family. The immutable layout outlives every slot.
+struct RecurrentCheckpoints {
+    explicit RecurrentCheckpoints(const CheckpointLayout& description)
+        : layout(description), checkpoints(layout.layer_indices.size()) {}
+    const CheckpointLayout& layout;
+    std::vector<std::array<std::vector<uint8_t>, checkpoint_slot_count>> checkpoints;
+};
+
 // Retains KV data, recurrent checkpoints and prompt-reuse information
 // between requests on one language model.
 struct SequenceCache {
+    explicit SequenceCache(const CacheLayout& layout);
     void allocate();
     void invalidate_reuse();
+    void reset();
     bool allocated = false;
     std::map<std::string, MLABuffer> buffers;
     std::vector<uint32_t> cached_token_ids;
@@ -62,12 +107,10 @@ struct SequenceCache {
     // Restore the prior EAGLE3 tree only when the complete prompt matches.
     EagleProposalTree cached_eagle3_tree;
     uint16_t cached_eagle3_prompt_len = 0;
-    size_t cached_eagle3_stable_kv = 0;
     uint16_t kv_cache_len = 0; // tokens in KV cache;
-    std::vector<uint16_t> checkpoint_boundaries;
-    std::vector<LanguageModel::RecurrentCheckpoints> cached_states;
+    std::vector<RecurrentCheckpoints> cached_states;
     // Zero marks an unused checkpoint. Checkpoint index 0 stores a stable system/tool prefix.
-    std::array<uint16_t, LanguageModel::checkpoint_slot_count> state_checkpoint_positions{};
+    std::array<uint16_t, checkpoint_slot_count> state_checkpoint_positions{};
     std::string image_identity;
 };
 
@@ -150,7 +193,6 @@ struct LanguageWorkspace {
         dflash_resolved_prefix = 0;
         gemma4_mtp_prefill_hidden_state.reset();
         eagle3_tree_mask.reset();
-        eagle3_stable_kv = 0;
     }
     std::shared_ptr<LoRAAdapter> bound_adapter;
     // A target and its current draft share this identity. Reusing either runner with a
@@ -195,7 +237,6 @@ struct LanguageWorkspace {
     std::shared_ptr<eagle_helpers::EagleTreeMask> eagle3_tree_mask;
     eagle_helpers::EagleTreeMask eagle3_tree_mask_init;
     std::vector<int32_t> eagle3_position_ids;
-    size_t eagle3_stable_kv = 0;
 };
 
 // Stop-token IDs and total token limit, including the prompt.
@@ -226,9 +267,6 @@ struct RequestState {
     Interrupt target_interrupt;
     std::optional<Interrupt> draft_interrupt;
     bool length_limit_reached = false;
-    bool report_cache_metrics = false;
-    uint32_t cached_prompt_tokens = 0;
-    const LanguageModel* metrics_model = nullptr;
 
     bool cancelled() const {
         return stop.stop_requested() || target_interrupt.fired() ||

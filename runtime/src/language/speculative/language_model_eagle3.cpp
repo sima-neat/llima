@@ -290,7 +290,8 @@ void LanguageModel::_validate_eagle3_target() const {
 // downloads fused lm_head logits at the end.
 LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
     std::vector<uint32_t> input_ids,
-    std::vector<int32_t> position_ids
+    std::vector<int32_t> position_ids,
+    uint16_t start_position
 ) {
     auto execution = LayerExecutor::lock_execution();
     if (_request_control->cancelled())
@@ -298,14 +299,13 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
 
     // Direct verification can also be called without first attaching a draft.
     _validate_eagle3_target();
-    const int num_cached_tokens = static_cast<int>(_workspace->eagle3_stable_kv);
 
     // num_tokens = 16 for target verify; seq_length is the valid candidate count.
     const uint16_t num_tokens = _cfg.lm_cfg.get_single_num_tokens();
     const uint8_t  num_layers = _cfg.lm_cfg.num_hidden_layers;
     const uint32_t hidden_size = _cfg.lm_cfg.hidden_size;
     const size_t   seq_length = input_ids.size();
-    const int      past_key_values_length = num_cached_tokens;
+    const int      past_key_values_length = start_position;
     const size_t   seq_len_with_past = seq_length + past_key_values_length;
 
     if (position_ids.size() != seq_length) {
@@ -501,7 +501,8 @@ LanguageModel::TreeDecodingResult LanguageModel::tree_decoding(
 
     auto target_out = run_eagle3_target_verify(
         tree.draft_tokens,
-        std::move(position_ids)
+        std::move(position_ids),
+        tree.start_position
     );
     if (_request_control->cancelled())
         return {};
@@ -599,13 +600,12 @@ EagleProposalTree LanguageModel::update_inference_inputs(
     std::vector<uint32_t> input_ids_with_bonus = input_ids;
     input_ids_with_bonus.push_back(bonus_token);
 
-    // Build next round's tree from the accepted hidden states. Caller must sync
-    // target's _workspace->eagle3_stable_kv with draft's after this returns.
+    // Build the next tree from the accepted hidden states.
     auto next_tree = draft_lm.topk_generate(
         *this,
         std::move(input_ids_with_bonus),
         std::move(accept_hidden_state_new),
-        /*num_cached_tokens=*/static_cast<int>(draft_lm._workspace->eagle3_stable_kv),
+        /*num_cached_tokens=*/static_cast<int>(draft_lm._active_cache->kv_cache_len),
         /*is_prefill=*/false
     );
 
@@ -668,8 +668,8 @@ EagleProposalTree LanguageModel::topk_generate(
     // stable_kv advance and last_hidden indexing.
     const uint32_t embed_size_for_kv = _cfg.lm_cfg.hidden_size;
     const size_t hidden_rows = hidden_states.size() / (3 * embed_size_for_kv);
-    const size_t stable_kv_before = _workspace->eagle3_stable_kv;
-    input_ids.erase(input_ids.begin(), input_ids.begin() + _workspace->eagle3_stable_kv);
+    const size_t stable_kv_before = _active_cache->kv_cache_len;
+    input_ids.erase(input_ids.begin(), input_ids.begin() + _active_cache->kv_cache_len);
 
     DraftForwardResult draft_out;
     size_t last_row;
@@ -725,7 +725,7 @@ EagleProposalTree LanguageModel::topk_generate(
         // Last valid row of the last chunk = where lm_head logits for the
         // final input position live.
         last_row = static_cast<size_t>(last_valid_in_chunk) - 1;
-        _workspace->eagle3_stable_kv += hidden_rows;
+        _active_cache->kv_cache_len += hidden_rows;
     } else {
         // Cross-round single dispatch (n=5). Absolute position_ids are required
         // so the per-token freq slice matches stable_kv+1..+K, not 0..K-1.
@@ -741,7 +741,7 @@ EagleProposalTree LanguageModel::topk_generate(
             input_ids,
             /*attention_mask=*/std::nullopt,
             /*position_ids=*/first_call_position_ids,
-            /*num_cached_tokens=*/static_cast<int>(_workspace->eagle3_stable_kv),
+            /*num_cached_tokens=*/static_cast<int>(_active_cache->kv_cache_len),
             /*is_prefill=*/false
         );
         if (target_lm._request_control->cancelled())
@@ -750,7 +750,7 @@ EagleProposalTree LanguageModel::topk_generate(
         // Trim trailing bonus_token row (zero-FC slot, uninformative).
         hidden_states.resize(hidden_rows * embed_size_for_kv);
         last_row = hidden_rows - 1;
-        _workspace->eagle3_stable_kv += hidden_rows;
+        _active_cache->kv_cache_len += hidden_rows;
     }
 
     // lm_head logits row for the final input position.
@@ -817,7 +817,7 @@ EagleProposalTree LanguageModel::topk_generate(
 
     // Reuse the function parameter slot; the depth loop advances it by topk
     // each iter.
-    num_cached_tokens = static_cast<int>(_workspace->eagle3_stable_kv);
+    num_cached_tokens = static_cast<int>(_active_cache->kv_cache_len);
 
     for (int i = 0; i < depth - 1; ++i) {
         // Share the current tree mask with the target via shared_ptr.
@@ -1103,6 +1103,7 @@ EagleProposalTree LanguageModel::topk_generate(
         ++rid;
     }
 
+    result.start_position = _active_cache->kv_cache_len;
     result.draft_tokens = std::move(draft_tokens);
     result.retrieve_indices = std::move(retrieve_indices);
     result.tree_mask = std::move(final_tree_mask);
@@ -1118,7 +1119,8 @@ EagleProposalTree LanguageModel::topk_generate(
 LanguageModel::InitTreeResult LanguageModel::initialize_tree(
     LanguageModel& draft_lm,
     std::vector<uint32_t> input_ids,
-    ChronoTimer timer_ttft
+    ChronoTimer timer_ttft,
+    GenerationPerformanceResult* performance
 ) {
     InitTreeResult result;
 
@@ -1137,10 +1139,9 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
     if (prefix_cached == num_input_tokens
         && _active_cache->cached_eagle3_prompt_len == num_input_tokens
         && !_active_cache->cached_eagle3_tree.draft_tokens.empty()) {
-        _report_prefill_reuse(num_input_tokens);
+        if (performance) performance->cached_prompt_tokens = num_input_tokens;
         result.tree = _active_cache->cached_eagle3_tree;
-        _workspace->eagle3_stable_kv          = _active_cache->cached_eagle3_stable_kv;
-        draft_lm._workspace->eagle3_stable_kv = draft_lm._active_cache->cached_eagle3_stable_kv;
+        draft_lm._active_cache->kv_cache_len = result.tree.start_position;
         result.root_ready_time = std::chrono::steady_clock::now();
         result.time_to_first_token = timer_ttft.stop();
         _notify_first_token(_active_cache->cached_first_generated_token, result.time_to_first_token);
@@ -1196,7 +1197,7 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
         }
     }
 
-    _report_prefill_reuse(skipped);
+    if (performance) performance->cached_prompt_tokens = skipped;
     _logger->info("root token: {}", root_token);
     result.root_ready_time = std::chrono::steady_clock::now();
     result.time_to_first_token = timer_ttft.stop();
@@ -1235,8 +1236,6 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
     // Cache tree state for the next turn's full-match early-out.
     _active_cache->cached_eagle3_tree = result.tree;
     _active_cache->cached_eagle3_prompt_len  = num_input_tokens;
-    _active_cache->cached_eagle3_stable_kv          = _workspace->eagle3_stable_kv;
-    draft_lm._active_cache->cached_eagle3_stable_kv = draft_lm._workspace->eagle3_stable_kv;
 
     return result;
 }
@@ -1289,7 +1288,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
         return std::nullopt;
     }
 
-    draft_lm._workspace->eagle3_stable_kv = 0;
+    draft_lm._active_cache->kv_cache_len = 0;
 
     // Paired-clear keeps target and draft shared_ptr both null so neither
     // sees a stale mask from a previous run.
@@ -1298,7 +1297,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
 
     std::vector<uint16_t> total_generated_tokens;
 
-    auto init = initialize_tree(draft_lm, input_ids, timer_ttft.value());
+    auto init = initialize_tree(draft_lm, input_ids, timer_ttft.value(), performance_result);
     if (_request_control->cancelled()) {
         _notify_interrupt();
         return std::nullopt;
@@ -1308,10 +1307,6 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
         performance_result->token_durations.emplace_back(init.time_to_first_token);
         performance_result->generated_tokens = 1;
     }
-
-    // Sync target's _workspace->eagle3_stable_kv with draft's — the draft incremented it
-    // inside initialize_tree's first topk_generate, and tree_decoding reads it.
-    _workspace->eagle3_stable_kv = draft_lm._workspace->eagle3_stable_kv;
 
     // Loop-carried state: seeded from initialize_tree, rebound each iter by
     // update_inference_inputs.
@@ -1401,10 +1396,6 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
             );
             if (_request_control->cancelled())
                 break;
-
-            // Sync target's stable_kv with draft's — same pattern as after
-            // initialize_tree.
-            _workspace->eagle3_stable_kv = draft_lm._workspace->eagle3_stable_kv;
 
             tree = std::move(next_tree);
         }

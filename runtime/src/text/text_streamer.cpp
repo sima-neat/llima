@@ -87,9 +87,7 @@ void TextStreamer::begin_request(RequestOptions options) {
     _begin_locked(std::move(options), RequestMode::Explicit);
 }
 
-void TextStreamer::finish() { _finish_request(); }
-
-InfoCallback TextStreamer::_finish_request() {
+void TextStreamer::finish() {
     {
         std::lock_guard lock(_mutex);
         if (!_completion_queued) {
@@ -98,28 +96,25 @@ InfoCallback TextStreamer::_finish_request() {
             _cv.notify_one();
         }
     }
-    return _wait_for_completion(true);
+    _wait_for_completion(true);
 }
 
 void TextStreamer::wait_streaming() { _wait_for_completion(false); }
 
-InfoCallback TextStreamer::_wait_for_completion(bool owner) {
+void TextStreamer::_wait_for_completion(bool owner) {
     _is_streaming.wait(true);
     Settings completed;
     std::exception_ptr error;
-    bool deliver_info = false;
     {
         std::lock_guard lock(_mutex);
         // An observer must not take the owning request's callback exception.
         const bool explicit_request = _mode == RequestMode::Explicit || _mode == RequestMode::Muted;
-        if (_is_streaming || (explicit_request && !owner)) return {};
+        if (_is_streaming || (explicit_request && !owner)) return;
         completed = std::move(_request);
         error = std::exchange(_callback_error, {});
-        deliver_info = owner && _mode != RequestMode::Muted;
         _mode = RequestMode::Idle;
     }
     if (error) std::rethrow_exception(error);
-    return deliver_info ? std::move(completed.info) : InfoCallback{};
 }
 
 void TextStreamer::push(DecodeCallbackData data) {

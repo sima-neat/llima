@@ -34,39 +34,6 @@ MLABuffer* LanguageModel::_get_dflash_hidden_buffer(uint16_t num_tokens, uint8_t
       "dflash_target_hidden_n{}_{}", num_tokens, std::distance(layers.begin(), layer)));
 }
 
-void LanguageModel::_bind_dflash_linear_conv_state(uint16_t prefix_tokens) {
-  const uint16_t block_size = _cfg.lm_cfg.get_single_num_tokens();
-  if (prefix_tokens > block_size) {
-    throw std::invalid_argument("Invalid DFlash convolution-state prefix length");
-  }
-  if (!_has_linear_attention_layers()) {
-    return;
-  }
-
-  const uint32_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
-  for (uint8_t layer_idx = 0; layer_idx < _cfg.lm_cfg.num_hidden_layers;
-       ++layer_idx) {
-    if (_cfg.lm_cfg.layer_types[layer_idx] != LayerType::LinearAttention) {
-      continue;
-    }
-    auto &model = _workspace->linear_model_map.at(
-        LayerProgramKey{block_size, layer_idx});
-    const uint8_t conv_ifm =
-        1 + (_cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0);
-    if (prefix_tokens == 0) {
-      model._bind_ifm(
-          conv_ifm,
-          &get_buffer(fmt::format("linear_conv_cache_history_l{}", layer_idx)),
-          {tail_begin, 0});
-    } else {
-      model._bind_ifm(
-          conv_ifm,
-          &get_buffer(fmt::format("linear_conv_prefix_states_l{}", layer_idx)),
-          {static_cast<uint32_t>(prefix_tokens - 1), 0});
-    }
-  }
-}
-
 void LanguageModel::_resolve_dflash_linear_state(uint16_t prefix_tokens) {
   auto execution = LayerExecutor::lock_execution();
   const uint16_t block_size = _cfg.lm_cfg.get_single_num_tokens();
@@ -124,9 +91,9 @@ void LanguageModel::_commit_dflash_linear_state(uint16_t prefix_tokens) {
             ? fmt::format("linear_delta_state_history_alt_l{}", layer_idx)
             : fmt::format("linear_delta_resolver_output_l{}", layer_idx);
     auto &delta_source = get_buffer(delta_source_name);
+    // Workspace and slot allocations are interchangeable and must have the same size.
     delta_state.swap_storage(delta_source);
   }
-  _bind_dflash_linear_conv_state(prefix_tokens);
 }
 
 void LanguageModel::_save_dflash_state_checkpoint(uint16_t token_count,
@@ -329,6 +296,7 @@ const std::vector<uint32_t> &LanguageModel::_run_dflash_draft(
 std::pair<uint16_t, uint32_t>
 LanguageModel::_run_dflash_target_verify(std::span<const uint32_t> input_ids,
                                          uint16_t token_idx,
+                                         uint16_t conv_prefix_tokens,
                                          DFlashScratch &scratch) {
   auto execution = LayerExecutor::lock_execution();
   const uint16_t num_tokens = _cfg.lm_cfg.get_single_num_tokens();
@@ -362,9 +330,17 @@ LanguageModel::_run_dflash_target_verify(std::span<const uint32_t> input_ids,
                                         {0, 0},
                                         {num_tokens, _cfg.lm_cfg.hidden_size}});
     }
+    const auto &layer_type = _cfg.lm_cfg.layer_types[layer_idx];
+    if (layer_type == LayerType::LinearAttention && conv_prefix_tokens != 0) {
+      const auto &linear = _linear_attn_cfg();
+      const uint8_t port = 1 + (_cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0);
+      inputs.emplace(port, MLABufferSlice{
+          &get_buffer(fmt::format("linear_conv_prefix_states_l{}", layer_idx)),
+          {static_cast<uint32_t>(conv_prefix_tokens - 1), 0},
+          {linear.conv_kernel_dim - 1u, linear.get_conv_dim()}});
+    }
     auto *input_overrides = inputs.empty() ? nullptr : &inputs;
     auto *output_overrides = outputs.empty() ? nullptr : &outputs;
-    const auto &layer_type = _cfg.lm_cfg.layer_types[layer_idx];
     if (is_attention(layer_type)) {
       if (!active_mask_type.has_value() || *active_mask_type != layer_type) {
         MLAModelWithBuffer::run_queue();
@@ -413,10 +389,6 @@ LanguageModel::_run_model_dflash_speculative_decoding(
   }
 
   const auto cancelled = [this] { return _request_control->cancelled(); };
-  // A prior DFlash request may leave the verification model bound to its
-  // accepted scratch tail. Prefill restores or clears the persistent state.
-  _bind_dflash_linear_conv_state(0);
-
   _init_state_checkpoint_capture(input_token_ids.size(), stable_prefix_token_count);
   uint16_t cached_tokens = _set_input_text_embeds(input_token_ids);
   uint16_t draft_cached_tokens = 0;
@@ -434,7 +406,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
         std::upper_bound(offsets.begin(), offsets.end(), cached_tokens);
     cached_tokens = next_offset == offsets.begin() ? 0 : *std::prev(next_offset);
   }
-  _report_prefill_reuse(cached_tokens);
+  if (performance_result) performance_result->cached_prompt_tokens = cached_tokens;
   _active_cache->kv_cache_len = cached_tokens;
   draft_lm._active_cache->kv_cache_len = cached_tokens;
 
@@ -487,6 +459,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
   scratch.verify_input.resize(block_size);
   scratch.emitted.reserve(block_size);
 
+  uint16_t conv_prefix_tokens = 0;
   while (!stopped && !cancelled() &&
          output.size() + prompt_len < max_length) {
     if (_active_cache->kv_cache_len + block_size > _cfg.pipeline_cfg.max_num_tokens) {
@@ -505,7 +478,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     verify_input.front() = anchor;
     std::copy(proposals.begin(), proposals.end(), verify_input.begin() + 1);
     const auto [accepted, bonus_token] =
-        _run_dflash_target_verify(verify_input, verify_start, scratch);
+        _run_dflash_target_verify(verify_input, verify_start, conv_prefix_tokens, scratch);
     // GenerationTrace tests cancel here before verification results are committed.
     _logger->debug("DFlash target verification completed at position {}", verify_start);
     if (cancelled()) {
@@ -525,10 +498,10 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     }
     const uint16_t committed_rows = static_cast<uint16_t>(produced);
     if (_workspace->capture_state_checkpoints) {
-      auto boundary = std::upper_bound(_active_cache->checkpoint_boundaries.begin(),
-                                       _active_cache->checkpoint_boundaries.end(),
+      auto boundary = std::upper_bound(_cache_layout->checkpoint_boundaries.begin(),
+                                       _cache_layout->checkpoint_boundaries.end(),
                                        verify_start + committed_rows);
-      if (boundary != _active_cache->checkpoint_boundaries.begin()) {
+      if (boundary != _cache_layout->checkpoint_boundaries.begin()) {
         --boundary;
         if (*boundary > verify_start) {
           _save_dflash_state_checkpoint(*boundary, *boundary - verify_start);
@@ -538,6 +511,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     if (cancelled())
       break;
     _commit_dflash_linear_state(committed_rows);
+    conv_prefix_tokens = committed_rows;
     _active_cache->kv_cache_len = verify_start + committed_rows;
     draft_lm._active_cache->kv_cache_len = verify_start;
     draft_lm._append_dflash_context(*this, block_size, verify_start,

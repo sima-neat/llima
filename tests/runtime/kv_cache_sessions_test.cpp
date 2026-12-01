@@ -17,7 +17,7 @@ void require(bool ok, const char* message) {
 void exercise(const std::filesystem::path& path, const char* draft_path) {
     VisionLanguageModel model(path, ModelOptions{2});
     if (draft_path) {
-        VisionLanguageModel draft(draft_path, ModelOptions{2});
+        VisionLanguageModel draft(draft_path);
         model.set_draft_vlm(&draft);
     }
     require(model.kv_cache_count() == 0, "construction retained a warmup context");
@@ -42,25 +42,13 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
         options.max_new_tokens = 24;
         options.performance_summary = false;
         options.cache_id = id;
-        std::optional<bool> callback_created;
-        std::optional<uint32_t> callback_cached;
-        options.callbacks.info = [&, saw_ttft = false](const std::string& name, double value) mutable {
-            if (name == "ttft") saw_ttft = true;
-            if (name == "cache_created" || name == "cached_prompt_tokens")
-                require(saw_ttft, "Cache metrics must reach the same callback that received TTFT");
-            if (name == "cache_created") callback_created = value != 0;
-            if (name == "cached_prompt_tokens") callback_cached = static_cast<uint32_t>(value);
-        };
         options.callbacks.text = [](const std::string&, bool, bool) {};
         auto result = model.generate(prompt, options);
         require(result.finish != ChatResult::Finish::Cancelled, "unexpected cancellation");
         require(!test::trim(result.text).empty(), "missing generated text");
         require(result.performance.cache_created == created, "wrong cache creation metric");
         require((result.performance.cached_prompt_tokens > 0) == warm, "wrong cached-token metric");
-        require(callback_created == created, "cache creation callback disagrees with result");
-        require(callback_cached == result.performance.cached_prompt_tokens,
-                "cached-token callback disagrees with result");
-        return result.token_ids;
+        return std::pair{std::move(result.token_ids), result.performance.accepted_draft_tokens};
     };
     const auto a = run(chat, "a", true, false);
     const auto b = run(other, "b", true, false);
@@ -118,15 +106,15 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
             "first-use cancellation failed");
     require(model.kv_cache_count() == 1, "cancelled first use claimed a slot");
     require(run(other, "b", false, true) == b, "first-use cancellation invalidated B");
-    std::stop_source stop_at_metrics;
-    GenerationOptions metrics_cancel{.max_new_tokens = 24, .stop = stop_at_metrics.get_token(),
-                                     .performance_summary = false, .cache_id = "metrics-cancelled"};
-    metrics_cancel.callbacks.info = [&](const std::string& key, double) {
-        if (key == "cached_prompt_tokens") stop_at_metrics.request_stop();
+    std::stop_source stop_at_end;
+    GenerationOptions terminal_cancel{.max_new_tokens = 24, .stop = stop_at_end.get_token(),
+                                     .performance_summary = false, .cache_id = "terminal-cancelled"};
+    terminal_cancel.callbacks.info = [&](const std::string& key, double) {
+        if (key == "END" || key == "FULL") stop_at_end.request_stop();
     };
-    require(model.generate(chat, metrics_cancel).finish == ChatResult::Finish::Cancelled,
-            "cache metrics callback cancelled too late to affect the result");
-    require(model.kv_cache_count() == 1, "cancellation from the metrics callback retained a new slot");
+    require(model.generate(chat, terminal_cancel).finish == ChatResult::Finish::Cancelled,
+            "terminal callback cancelled too late to affect the result");
+    require(model.kv_cache_count() == 1, "cancellation from the terminal callback retained a new slot");
     require(run(chat, "a", true, false) == a, "cancelled first use left the slot unusable");
     bool invalid = false;
     try { run(chat, "", false, false); }

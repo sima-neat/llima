@@ -33,7 +33,12 @@ void LanguageModel::_define_resource_buffer(const std::string& name,
 void LanguageModel::_define_cache_buffer(const std::string& name,
                                            const std::vector<size_t>& shape,
                                            const std::string& dtype) {
-    _active_cache->buffers.try_emplace(name, name, shape, dtype, true);
+    if (!_cache_layout->buffers.try_emplace(name, CacheLayout::BufferSpec{shape, dtype}).second)
+        return;
+    const auto bytes = MLABuffer(name, shape, dtype, true).get_allocation_size();
+    if (bytes > std::numeric_limits<size_t>::max() - _cache_layout->bytes_per_slot)
+        throw std::overflow_error("KV cache slot allocation size overflows size_t");
+    _cache_layout->bytes_per_slot += bytes;
     _workspace->cache_bindings.try_emplace(name);
 }
 
@@ -475,7 +480,7 @@ void LanguageModel::_define_buffers() {
                 dtype
             );
             if (!_assets->ready) {
-                _assets->per_layer_embedding_shards.emplace_back(&get_buffer(name));
+                _assets->per_layer_embedding_shards.emplace_back(&_assets->buffers.at(name));
             }
         }
         // MTP target verification consumes a native speculative-width projection.
@@ -559,13 +564,12 @@ void LanguageModel::_define_buffers() {
         }
     }
 
-    _workspace->global_freq_real = &get_buffer("global_freq_real");
-    _workspace->global_freq_imag = &get_buffer("global_freq_imag");
+    _workspace->global_freq_real = &_workspace->buffers.at("global_freq_real");
+    _workspace->global_freq_imag = &_workspace->buffers.at("global_freq_imag");
     if (_cfg.lm_cfg.attn_cfg.swa_enable) {
-        _workspace->local_freq_real = &get_buffer("local_freq_real");
-        _workspace->local_freq_imag = &get_buffer("local_freq_imag");
+        _workspace->local_freq_real = &_workspace->buffers.at("local_freq_real");
+        _workspace->local_freq_imag = &_workspace->buffers.at("local_freq_imag");
     }
-    _init_attention_bindings();
 }
 
 

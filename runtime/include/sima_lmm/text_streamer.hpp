@@ -111,7 +111,6 @@ class TextStreamer {
         void wait_streaming();
 
     private:
-        friend class RequestScope;
         // Resolved callbacks and output settings used as defaults or for the active request.
         struct Settings {
             InfoCallback info;
@@ -122,8 +121,7 @@ class TextStreamer {
         // Tracks who owns completion, including explicit requests with streaming disabled.
         enum class RequestMode : uint8_t { Idle, Implicit, Explicit, Muted };
         void _begin_locked(RequestOptions options, RequestMode mode);
-        InfoCallback _finish_request();
-        InfoCallback _wait_for_completion(bool owner);
+        void _wait_for_completion(bool owner);
         // Direct put/end callers are synchronous and use the current defaults.
         const Settings& _settings() const { return _is_streaming ? _request : _defaults; }
         void _on_finalized_text(const std::string& text, bool stream_end = false);

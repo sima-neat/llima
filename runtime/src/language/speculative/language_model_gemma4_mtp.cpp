@@ -548,7 +548,8 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
         );
         _workspace->gemma4_mtp_prefill_hidden_state.reset();
         const auto first_begin = std::chrono::steady_clock::now();
-        auto first_token = _prefill(input_token_ids, prefill_cached_tokens, timer_ttft, nullptr);
+        auto first_token = _prefill(input_token_ids, prefill_cached_tokens, timer_ttft, nullptr,
+            performance_result ? &performance_result->cached_prompt_tokens : nullptr);
         const double first_duration = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - first_begin
         ).count();

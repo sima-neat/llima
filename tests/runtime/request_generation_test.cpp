@@ -63,6 +63,8 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
     };
 
     const auto gold_a = generate(a);
+    if (cfg.lm_cfg.speculative_decoding_cfg->is_eagle3())
+        require(generate(a) == gold_a, "Exact EAGLE3 prompt reuse changed output or draft acceptance");
     const auto gold_b = generate(b);
     require(generate(a) == gold_a && generate(b) == gold_b,
             "Direct speculative output or draft acceptance changed after prompt reuse");
@@ -120,7 +122,9 @@ int main(int argc, char** argv) {
         connected = true;
         auto trace = GenerationTrace::install(cfg.lm_cfg.is_dflash() ? spdlog::level::debug : spdlog::level::info);
         std::signal(SIGINT, interrupt);
-        auto first = std::make_unique<VisionLanguageModel>(root, std::string(""));
+        const ModelOptions model_options{cfg.lm_cfg.is_dflash() ? 2u : 1u};
+        auto first = std::make_unique<VisionLanguageModel>(
+            root, std::string(""), std::nullopt, nullptr, model_options);
         active_model = first.get();
         std::unique_ptr<VisionLanguageModel> draft;
         std::weak_ptr<FileProvider> draft_files;
@@ -198,7 +202,15 @@ int main(int argc, char** argv) {
         std::cout << json{{"case", "cancel_exception_recovery"}, {"runtime_ok", true}}.dump() << '\n';
 
         if (draft && cfg.lm_cfg.is_dflash()) {
+            first->clear_kv_caches();
+            const GenerationOptions surviving_options{
+                .max_new_tokens = 64, .stop_token_ids = std::set<uint32_t>{},
+                .performance_summary = false, .cache_id = "verify-survivor"};
+            const auto reference = first->generate(primes, surviving_options);
+            require(reference.performance.accepted_draft_tokens.value_or(0) > 0,
+                    "DFlash reference must exercise draft acceptance");
             GenerationOptions block_options{.max_new_tokens = 128, .stop_token_ids = std::set<uint32_t>{}};
+            block_options.cache_id = "verify-cancelled";
             std::stop_source stop_at_verification;
             trace->cancel_at("DFlash target verification completed", stop_at_verification);
             block_options.stop = stop_at_verification.get_token();
@@ -215,6 +227,13 @@ int main(int argc, char** argv) {
             require(interrupted.finish == ChatResult::Finish::Cancelled && streamed_first_token &&
                         !streamed_verified_token && !signalled_full,
                     "DFlash published verification output or completed after cancellation");
+            require(first->kv_cache_count() == 1, "Cancelled DFlash request retained a new slot");
+            const auto resumed = first->generate(primes, surviving_options);
+            require(resumed.performance.cached_prompt_tokens > 0 &&
+                        resumed.token_ids == reference.token_ids &&
+                        resumed.performance.accepted_draft_tokens == reference.performance.accepted_draft_tokens,
+                    "DFlash verification cancellation changed the other slot");
+            require(first->remove_kv_cache("verify-survivor"), "DFlash survivor slot was lost");
             require(generate(a) == gold_a, "DFlash block cancellation left stale state");
         }
 

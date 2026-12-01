@@ -46,9 +46,11 @@ LanguageModel::LanguageModel(
     _devkit_dir(_assets->package->devkit_dir),
     _files(_assets->package->files),
     _logger(_assets->package->logger),
-    _cache_slots(max_kv_cache_slots),
+    _cache_layout(std::make_unique<CacheLayout>()),
+    _cache_slots(1),
     _active_cache(nullptr),
-    _cache_ids(max_kv_cache_slots),
+    _cache_ids(_cfg.lm_cfg.is_speculative_draft() ? std::nullopt
+                                               : std::optional<CacheSlots>(std::in_place, max_kv_cache_slots)),
     _workspace(std::make_unique<LanguageWorkspace>()),
     _request_control(std::make_unique<RequestControl>(std::move(stop_token_ids),
         _cfg.pipeline_cfg.max_num_tokens, text_streamer)),
@@ -84,10 +86,6 @@ LanguageModel::LanguageModel(
     );
     _need_argmax = _cfg.lm_cfg.lm_head_num_splits > 1 || _cfg.pipeline_cfg.return_logits;
 
-    _cache_slots.front() = std::make_unique<SequenceCache>();
-    _active_cache = _cache_slots.front().get();
-    _init_cache_layout();
-
     // EAGLE3: build the constant tree_mask_init (eye(topk)) once. Only the
     // draft uses it (consumed in topk_generate's depth loop seed and concat).
     if (_cfg.lm_cfg.is_eagle3_draft()) {
@@ -112,12 +110,16 @@ void LanguageModel::_initialize() {
     _logger->info("Language model initialize starting ...");
     _assets->prepare_embeddings();
     _define_buffers();
+    _init_cache_layout();
+    _cache_slots.front() = std::make_unique<SequenceCache>(*_cache_layout);
+    _active_cache = _cache_slots.front().get();
+    _init_attention_bindings();
     for (auto* buffers : {&_assets->buffers, &_workspace->buffers}) {
         for (auto& [name, buffer] : *buffers) buffer.try_allocate();
     }
 
     const auto slot_bytes = kv_cache_bytes_per_slot();
-    if (slot_bytes && _cache_ids.capacity() > std::numeric_limits<size_t>::max() / slot_bytes)
+    if (_cache_ids && slot_bytes && _cache_ids->capacity() > std::numeric_limits<size_t>::max() / slot_bytes)
         throw std::overflow_error("KV cache pool allocation size overflows size_t");
     // Define and load the models in parallel.
     _define_models();
@@ -208,7 +210,6 @@ std::optional<std::vector<uint32_t>> LanguageModel::_generate_tokens(
     auto& state = _request_control->require_active_request();
     auto& max_tokens = state.limits.max_num_tokens;
     if (limit) max_tokens = std::min(*limit, _cfg.pipeline_cfg.max_num_tokens);
-    state.report_cache_metrics = true;
     auto* draft = request.draft();
     if (!draft) return _run_model_ordinary(ids, timer, stable_prefix, performance);
     const auto& spec = *_cfg.lm_cfg.speculative_decoding_cfg;
@@ -241,7 +242,8 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_ordinary(
         auto num_cached_tokens = _set_input_text_embeds(input_token_ids);
 
         // Prefill.
-        auto token_id = _prefill(input_token_ids, num_cached_tokens, timer_ttft, durations);
+        auto token_id = _prefill(input_token_ids, num_cached_tokens, timer_ttft, durations,
+                                 performance ? &performance->cached_prompt_tokens : nullptr);
         const auto output_token_id_begin = input_token_ids.size();
         if (_request_control->cancelled()) {
             return std::nullopt;
@@ -290,24 +292,25 @@ void validate_dflash_pair(const VlmConfig& target_cfg, const VlmConfig& draft_cf
 } // namespace
 
 bool LanguageModel::_is_paired_with(const LanguageModel& draft) const {
-    return _workspace->speculative_pair &&
+    return this != &draft && _workspace->speculative_pair &&
         _workspace->speculative_pair == draft._workspace->speculative_pair;
 }
 
 void LanguageModel::attach_draft(LanguageModel& draft_lm) {
     std::lock_guard lock(RuntimeContext::instance().execution_mutex);
+    if (!_is_paired_with(draft_lm))
+        _commit_pair(draft_lm, _validate_pair(draft_lm));
+}
+
+std::vector<uint8_t> LanguageModel::_validate_pair(const LanguageModel& draft_lm) const {
     if (_request_control->active || draft_lm._request_control->active)
         throw std::logic_error("Cannot change the target/draft pair during generation");
-    if (_cache_ids.capacity() != draft_lm._cache_ids.capacity())
-        throw std::invalid_argument("Target and draft must configure the same max_kv_cache_slots");
     if (!_cfg.lm_cfg.speculative_decoding_cfg || !draft_lm._cfg.lm_cfg.speculative_decoding_cfg)
         throw std::invalid_argument("Both models must contain speculative-decoding configuration");
     const auto& target = *_cfg.lm_cfg.speculative_decoding_cfg;
     const auto& draft = *draft_lm._cfg.lm_cfg.speculative_decoding_cfg;
     if (target.is_draft || !draft.is_draft)
         throw std::invalid_argument("Speculative decoding requires a target paired with a draft");
-    if (_is_paired_with(draft_lm))
-        return;
     if (target.method != draft.method)
         throw std::invalid_argument("Target and draft speculative methods do not match");
 
@@ -320,7 +323,7 @@ void LanguageModel::attach_draft(LanguageModel& draft_lm) {
         if (!draft.speculative_budget || width != draft.speculative_budget + 1
             || draft_lm._cfg.lm_cfg.get_single_num_tokens() != 1)
             throw std::invalid_argument("Gemma4 MTP requires an N1 assistant and budget-plus-one target width");
-        _workspace->mtp_target_kv_layers = gemma4_mtp_helpers::resolve_target_kv_layers(_cfg, draft_lm._cfg);
+        return gemma4_mtp_helpers::resolve_target_kv_layers(_cfg, draft_lm._cfg);
     } else {
         if (_cfg.lm_cfg.hidden_size != draft_lm._cfg.lm_cfg.hidden_size ||
             _cfg.lm_cfg.token_cfg.vocab_size != draft_lm._cfg.lm_cfg.token_cfg.vocab_size)
@@ -332,16 +335,22 @@ void LanguageModel::attach_draft(LanguageModel& draft_lm) {
         else
             throw std::invalid_argument("Unsupported speculative-decoding method: " + target.method);
     }
+    return {};
+}
+
+void LanguageModel::_commit_pair(LanguageModel& draft_lm, std::vector<uint8_t> mtp_layers) {
     auto pair = std::make_shared<LanguageWorkspace::SpeculativePair>();
     invalidate_all_prompt_reuse();
     draft_lm.invalidate_all_prompt_reuse();
+    _workspace->mtp_target_kv_layers = std::move(mtp_layers);
     _workspace->speculative_pair = pair;
     draft_lm._workspace->speculative_pair = std::move(pair);
 }
 
 uint32_t LanguageModel::_prefill(
     std::span<const uint32_t> input_token_ids, uint16_t num_cached_tokens,
-    std::optional<ChronoTimer> timer_ttft, std::vector<double>* durations
+    std::optional<ChronoTimer> timer_ttft, std::vector<double>* durations,
+    uint32_t* cached_prompt_tokens
 ) {
     _request_control->require_active_request();
     if (_uses_per_layer_inputs())
@@ -356,7 +365,7 @@ uint32_t LanguageModel::_prefill(
     num_cached_tokens = _prepare_state_checkpoints_for_prefill(num_cached_tokens);
 
     if (num_input_tokens == num_cached_tokens) {
-        _report_prefill_reuse(num_cached_tokens);
+        if (cached_prompt_tokens) *cached_prompt_tokens = num_cached_tokens;
         // All input tokens are already cached.
         if (num_cached_tokens < _active_cache->cached_token_ids.size())
             next_token_id = _active_cache->cached_token_ids[num_cached_tokens];
@@ -379,7 +388,7 @@ uint32_t LanguageModel::_prefill(
             break;
         }
 
-        _report_prefill_reuse(token_idx);
+        if (cached_prompt_tokens) *cached_prompt_tokens = token_idx;
         while (token_idx < num_input_tokens) {
             if (it != offsets.end()) {
                 assert(token_idx >= *it && token_idx < *it + num_tokens);
@@ -415,7 +424,7 @@ uint32_t LanguageModel::_prefill(
             _move_state_tail_for_decode(last_group_valid_tokens);
         }
     } else {
-        _report_prefill_reuse(num_cached_tokens);
+        if (cached_prompt_tokens) *cached_prompt_tokens = num_cached_tokens;
         for (token_idx = num_cached_tokens; token_idx < num_input_tokens; ++token_idx) {
             if (_uses_per_layer_inputs()) {
                 _compute_and_upload_per_layer_inputs_prefill(1, token_idx, num_input_tokens);
@@ -662,7 +671,7 @@ uint32_t LanguageModel::run_model_once(
     const bool save_checkpoint = (
         _workspace->capture_state_checkpoints
         && std::binary_search(
-            _active_cache->checkpoint_boundaries.begin(), _active_cache->checkpoint_boundaries.end(), next_token_idx
+            _cache_layout->checkpoint_boundaries.begin(), _cache_layout->checkpoint_boundaries.end(), next_token_idx
         )
     );
     if (save_checkpoint) {
@@ -885,7 +894,7 @@ void LanguageModel::invalidate_prompt_reuse() {
 
 void LanguageModel::set_image_identity(std::string identity) {
     if (_active_cache->image_identity != identity) {
-        _active_cache->invalidate_reuse();
+        invalidate_prompt_reuse();
         _active_cache->image_identity = std::move(identity);
     }
 }

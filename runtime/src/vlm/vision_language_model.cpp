@@ -534,21 +534,16 @@ bool VisionLanguageModel::remove_kv_cache(const std::string& id) {
     auto lock = idle_lock(_language->run_mutex);
     std::unique_lock<std::mutex> draft_lock;
     if (_language->draft) draft_lock = idle_lock(_language->draft->run_mutex);
-    auto& target = *_language->language_model_ptr;
-    const auto removed = target._release_cache(id);
-    if (removed && _language->draft && target._is_paired_with(*_language->draft->language_model_ptr))
-        _language->draft->language_model_ptr->_reset_cache_slot(*removed);
-    return removed.has_value();
+    auto* draft = _language->draft ? _language->draft->language_model_ptr.get() : nullptr;
+    return _language->language_model_ptr->_remove_cache(id, draft);
 }
 
 void VisionLanguageModel::clear_kv_caches() {
     auto lock = idle_lock(_language->run_mutex);
     std::unique_lock<std::mutex> draft_lock;
     if (_language->draft) draft_lock = idle_lock(_language->draft->run_mutex);
-    auto& target = *_language->language_model_ptr;
-    if (_language->draft && target._is_paired_with(*_language->draft->language_model_ptr))
-        _language->draft->language_model_ptr->clear_kv_caches();
-    target.clear_kv_caches();
+    auto* draft = _language->draft ? _language->draft->language_model_ptr.get() : nullptr;
+    _language->language_model_ptr->clear_kv_caches(draft);
 }
 
 }

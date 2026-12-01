@@ -1,11 +1,18 @@
 #include "language/language_model_state.hpp"
+#include "mla/runtime_context.hpp"
 #include <algorithm>
 #include <cstring>
-#include <limits>
 #include <utility>
 #include <fmt/format.h>
 
 namespace simaai::llima {
+
+SequenceCache::SequenceCache(const CacheLayout& layout) {
+    for (const auto& [name, spec] : layout.buffers)
+        buffers.try_emplace(name, name, spec.shape, spec.dtype, true);
+    for (const auto& checkpoint : layout.checkpoint_layouts)
+        cached_states.emplace_back(checkpoint);
+}
 
 void SequenceCache::allocate() {
     if (allocated) return;
@@ -24,44 +31,45 @@ void SequenceCache::allocate() {
 CacheSlots::Selection LanguageModel::_select_cache(
     const std::optional<std::string>& id, LanguageModel* draft
 ) {
-    if (draft && _cache_ids.capacity() != draft->_cache_ids.capacity())
-        throw std::invalid_argument("Target and draft must configure the same max_kv_cache_slots");
-    const auto selection = _cache_ids.acquire(id);
+    if (!_cache_ids)
+        throw std::invalid_argument("A speculative draft cannot select its own cache");
+
+    std::lock_guard execution_lock(RuntimeContext::instance().execution_mutex);
+    const bool new_pair = draft && !_is_paired_with(*draft);
+    auto mtp_layers = new_pair ? _validate_pair(*draft) : std::vector<uint8_t>{};
+    const auto selection = _cache_ids->acquire(id);
     try {
         const auto index = selection.index;
         _prepare_cache_slot(index);
-        if (draft) {
-            // The draft uses the target's slot index within the current pair.
+        if (draft)
             draft->_prepare_cache_slot(index);
-            attach_draft(*draft);
-        } else if (_workspace->speculative_pair) {
-            invalidate_all_prompt_reuse();
-        }
-        if (_active_cache != _cache_slots[index].get() ||
+        if (_active_cache != _cache_slots[index].get() || new_pair ||
             (draft && draft->_active_cache != draft->_cache_slots[index].get()))
             MLAModelWithBuffer::run_queue();
+
+        if (new_pair)
+            _commit_pair(*draft, std::move(mtp_layers));
+        else if (!draft && _workspace->speculative_pair)
+            invalidate_all_prompt_reuse();
+
         _bind_cache(index);
         if (draft) draft->_bind_cache(index);
     } catch (...) {
-        if (selection.assigned_new_id) _release_cache(id);
+        if (selection.assigned_new_id) _cache_ids->remove(id);
         throw;
     }
     return selection;
 }
 
 void LanguageModel::_prepare_cache_slot(size_t index) {
-    auto& slot = _cache_slots.at(index);
+    if (index >= _cache_slots.size())
+        _cache_slots.resize(index + 1);
+    auto& slot = _cache_slots[index];
     if (slot) {
         slot->allocate();
         return;
     }
-    const auto& layout = *_cache_slots.front();
-    auto cache = std::make_unique<SequenceCache>();
-    cache->checkpoint_boundaries = layout.checkpoint_boundaries;
-    for (const auto& state : layout.cached_states)
-        cache->cached_states.emplace_back(state.layout);
-    for (const auto& [name, buffer] : layout.buffers)
-        cache->buffers.try_emplace(name, name, buffer.get_shape(), buffer.get_dtype(), true);
+    auto cache = std::make_unique<SequenceCache>(*_cache_layout);
     cache->allocate();
     slot = std::move(cache);
 }
@@ -77,55 +85,52 @@ void LanguageModel::_bind_cache(size_t index) {
     _workspace->reset_speculative_scratch();
 }
 
-void LanguageModel::_report_prefill_reuse(uint16_t tokens) {
-    auto& request = _request_control->require_active_request();
-    if (request.metrics_model == this)
-        request.cached_prompt_tokens = tokens;
-}
+size_t LanguageModel::kv_cache_count() const { return _cache_ids ? _cache_ids->count() : 0; }
 
-size_t LanguageModel::kv_cache_count() const { return _cache_ids.count(); }
+size_t LanguageModel::kv_cache_bytes_per_slot() const { return _cache_layout->bytes_per_slot; }
 
-size_t LanguageModel::kv_cache_bytes_per_slot() const {
-    size_t bytes = 0;
-    for (const auto& [name, buffer] : _cache_slots.front()->buffers) {
-        const auto size = buffer.get_allocation_size();
-        if (size > std::numeric_limits<size_t>::max() - bytes)
-            throw std::overflow_error("KV cache slot allocation size overflows size_t");
-        bytes += size;
-    }
-    return bytes;
-}
-
-std::optional<size_t> LanguageModel::_release_cache(const std::optional<std::string>& id) {
-    const auto index = _cache_ids.remove(id);
-    if (index) _reset_cache_slot(*index);
-    return index;
+bool LanguageModel::_remove_cache(const std::optional<std::string>& id, LanguageModel* draft) {
+    if (!_cache_ids) return false;
+    const auto index = _cache_ids->remove(id);
+    if (!index) return false;
+    _reset_cache_slot(*index);
+    if (draft && _is_paired_with(*draft))
+        draft->_reset_cache_slot(*index);
+    return true;
 }
 
 void LanguageModel::_reset_cache_slot(size_t index) {
-    auto* cache = _cache_slots.at(index).get();
+    if (index >= _cache_slots.size()) return;
+    auto* cache = _cache_slots[index].get();
     if (!cache) return;
-    cache->invalidate_reuse();
-    cache->image_identity.clear();
+    cache->reset();
     if (cache == _active_cache) _workspace->reset_speculative_scratch();
 }
 
-bool LanguageModel::remove_kv_cache(const std::string& id) {
-    return _release_cache(id).has_value();
+void LanguageModel::_invalidate_cache_slots(bool reset_slots) {
+    _workspace->reset_speculative_scratch();
+    _workspace->speculative_pair.reset();
+    for (auto& cache : _cache_slots) {
+        if (!cache) continue;
+        if (reset_slots) cache->reset();
+        else cache->invalidate_reuse();
+    }
 }
 
 void LanguageModel::invalidate_all_prompt_reuse() {
-    _workspace->reset_speculative_scratch();
-    _workspace->speculative_pair.reset();
-    for (auto& cache : _cache_slots)
-        if (cache) cache->invalidate_reuse();
+    _invalidate_cache_slots(false);
 }
 
-void LanguageModel::clear_kv_caches() {
-    invalidate_all_prompt_reuse();
-    for (auto& cache : _cache_slots)
-        if (cache) cache->image_identity.clear();
-    _cache_ids.clear();
+void LanguageModel::clear_kv_caches(LanguageModel* draft) {
+    if (draft && _is_paired_with(*draft))
+        draft->clear_kv_caches();
+    _invalidate_cache_slots(true);
+    if (_cache_ids) _cache_ids->clear();
+}
+
+void SequenceCache::reset() {
+    invalidate_reuse();
+    image_identity.clear();
 }
 
 void SequenceCache::invalidate_reuse() {
@@ -133,7 +138,6 @@ void SequenceCache::invalidate_reuse() {
     cached_first_generated_token = 0;
     cached_eagle3_tree = {};
     cached_eagle3_prompt_len = 0;
-    cached_eagle3_stable_kv = 0;
     kv_cache_len = 0;
     state_checkpoint_positions.fill(0);
 }
@@ -156,18 +160,18 @@ void LanguageModel::_init_cache_layout() {
     const auto& offsets = _cfg.pipeline_cfg.input_token_group_offsets.value();
     for (const auto offset : offsets) {
         if (offset)
-            _active_cache->checkpoint_boundaries.push_back(offset);
+            _cache_layout->checkpoint_boundaries.push_back(offset);
     }
     if (!offsets.empty()) {
         const uint32_t after_last = offsets.back() + _cfg.pipeline_cfg.input_token_group_size;
         if (after_last < _cfg.pipeline_cfg.max_num_tokens)
-            _active_cache->checkpoint_boundaries.push_back(after_last);
+            _cache_layout->checkpoint_boundaries.push_back(after_last);
     }
 
     const auto add_state = [&](std::string prefix, uint16_t tail_len, uint32_t num_elems,
                                std::vector<uint8_t> layers, bool single_output = false) {
         const size_t element_size = sizeof(Eigen::bfloat16);
-        _active_cache->cached_states.emplace_back(CheckpointLayout{
+        _cache_layout->checkpoint_layouts.push_back(CheckpointLayout{
             std::move(layers), std::move(prefix), tail_len, num_elems, element_size,
             static_cast<size_t>(tail_len) * num_elems * element_size, single_output});
     };
@@ -193,10 +197,10 @@ void LanguageModel::_init_state_checkpoint_capture(
     _workspace->rolling_checkpoint_slot = 0;
     _workspace->writable_checkpoint_slots = 0;
     const auto system_boundary = std::upper_bound(
-        _active_cache->checkpoint_boundaries.begin(), _active_cache->checkpoint_boundaries.end(),
+        _cache_layout->checkpoint_boundaries.begin(), _cache_layout->checkpoint_boundaries.end(),
         std::min<size_t>(stable_prefix_token_count, input_token_count)
     );
-    _workspace->system_checkpoint_position = system_boundary == _active_cache->checkpoint_boundaries.begin()
+    _workspace->system_checkpoint_position = system_boundary == _cache_layout->checkpoint_boundaries.begin()
         ? 0 : *std::prev(system_boundary);
     if (_workspace->system_checkpoint_position && _active_cache->state_checkpoint_positions[0] != _workspace->system_checkpoint_position)
         _active_cache->state_checkpoint_positions[0] = 0;

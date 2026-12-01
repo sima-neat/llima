@@ -125,6 +125,8 @@ and `kv_cache_count()` counts assigned IDs, including the legacy context.
 all associations while retaining physical allocations. New IDs at capacity raise
 `KVCacheCapacityError`; there is no automatic eviction. Lifecycle calls require
 an idle model and reject calls made during generation. Cancellation invalidates
-the selected context; changing LoRA invalidates all contexts. A speculative
-target and draft must have equal slot limits. Rebuild consumers against matching
+the selected context; changing LoRA invalidates all contexts. Only the speculative
+target needs a slot limit. A draft allocates its corresponding slots on demand
+and retains them for reuse, including when it is shared by targets with different
+limits. The draft's allocated slots add to the target's cache memory. Rebuild consumers against matching
 LLiMa headers and library; the added options and metrics change value-type layouts.
