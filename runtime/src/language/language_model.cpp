@@ -567,7 +567,7 @@ uint32_t LanguageModel::run_model_once(
         next_token_idx = token_idx + 1;
     }
     auto use_input_tokens = token_idx < num_input_tokens;
-    // PrefillTrace tests parse this message prefix.
+    // GenerationTrace tests parse this message prefix.
     _logger->info("Processing token no. {}-{}", token_idx, next_token_idx);
 
     _upload_group_future_token_masks(num_tokens, token_idx);
@@ -942,6 +942,7 @@ uint32_t LanguageModel::_calc_next_token_id(MLABuffer* buf_ptr) {
 
 
 void LanguageModel::_notify_first_token(uint32_t token_id, double duration) {
+    // GenerationTrace tests cancel when the first token is ready.
     _logger->info("Time to the first token: {:d} in {:.5f}s", token_id, duration);
     _run->text_streamer.push(DecodeCallbackType::TTFT, token_id, duration);
 }

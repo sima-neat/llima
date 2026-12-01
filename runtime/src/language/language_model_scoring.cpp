@@ -191,7 +191,7 @@ void LanguageModel::_run_model_once_for_loglikelihood_logits(
     auto execution = LayerExecutor::lock_execution();
     constexpr uint16_t num_tokens = 1;
     const uint16_t next_token_idx = token_idx + 1;
-    // PrefillTrace tests parse this message prefix.
+    // GenerationTrace tests parse this message prefix.
     _logger->info("Processing token no. {}-{}", token_idx, next_token_idx);
 
     // Loglikelihood only needs the single-token decode path to refresh n1_buffer4.

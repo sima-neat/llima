@@ -29,6 +29,7 @@ template<class F> void rejected(F&& action, const char* message) {
 
 void check_direct_pair(const std::filesystem::path& target_root, const std::filesystem::path& draft_root) {
     const auto cfg = json::parse(std::ifstream(target_root / "devkit/vlm_config.json")).get<VlmConfig>();
+    auto trace = GenerationTrace::install();
     VlmHelper helper(cfg, target_root / "devkit", std::string(""), std::nullopt);
     TextStreamer target_stream(helper.get_tokenizer()), draft_stream(helper.get_tokenizer());
     target_stream.disable();
@@ -71,18 +72,11 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
                 LanguageModelTestAccess::kv_cache_len(target) == 0,
             "A failed direct request retained target or draft cache state");
     require(generate(b) == gold_b, "Direct speculative error recovery changed output or draft acceptance");
-    std::atomic<bool> cancelled_on_first_token = false;
-    target_stream.set_info_callback([&](const std::string& key, double) {
-        if (key == "ttft") {
-            target.stop_model();
-            cancelled_on_first_token = true;
-        }
-    });
-    target_stream.enable();
-    const auto interrupted = target.run_model_speculative_decoding(*draft, a, {.max_total_tokens = limit_for(a)});
-    target_stream.disable();
-    target_stream.set_info_callback([](const std::string&, double) {});
-    require(cancelled_on_first_token, "The direct speculative request did not emit a first-token event");
+    std::stop_source stop_at_first_token;
+    trace->cancel_at("Time to the first token: ", stop_at_first_token);
+    const auto interrupted = target.run_model_speculative_decoding(*draft, a, {
+        .max_total_tokens = limit_for(a), .stop = stop_at_first_token.get_token()});
+    require(stop_at_first_token.stop_requested(), "The direct speculative request never reached its first token");
     require(!interrupted, "Direct speculative generation returned tokens after cancellation");
     require(LanguageModelTestAccess::kv_cache_len(*draft) == 0, "Cancellation retained the draft cache");
     require(LanguageModelTestAccess::kv_cache_len(target) == 0, "Cancellation retained the target cache");
@@ -124,7 +118,7 @@ int main(int argc, char** argv) {
         const auto cfg = json::parse(std::ifstream(root / "devkit/vlm_config.json")).get<VlmConfig>();
         connect({}, "/tmp/llima-request-generation.log", spdlog::level::warn);
         connected = true;
-        auto trace = PrefillTrace::install();
+        auto trace = GenerationTrace::install(cfg.lm_cfg.is_dflash() ? spdlog::level::debug : spdlog::level::info);
         std::signal(SIGINT, interrupt);
         auto first = std::make_unique<VisionLanguageModel>(root, std::string(""));
         active_model = first.get();
@@ -205,18 +199,22 @@ int main(int argc, char** argv) {
 
         if (draft && cfg.lm_cfg.is_dflash()) {
             GenerationOptions block_options{.max_new_tokens = 128, .stop_token_ids = std::set<uint32_t>{}};
-            bool stopped_after_verification = false;
+            std::stop_source stop_at_verification;
+            trace->cancel_at("DFlash target verification completed", stop_at_verification);
+            block_options.stop = stop_at_verification.get_token();
+            bool streamed_first_token = false;
+            bool streamed_verified_token = false;
             bool signalled_full = false;
             block_options.callbacks.info = [&](const std::string& key, double) {
-                if (key == "tps" && !stopped_after_verification) {
-                    stopped_after_verification = true;
-                    first->stop_model();
-                }
+                if (key == "ttft") streamed_first_token = true;
+                if (key == "tps") streamed_verified_token = true;
                 if (key == "FULL") signalled_full = true;
             };
             const auto interrupted = first->generate(cancel_chat, block_options);
-            require(interrupted.finish == ChatResult::Finish::Cancelled && stopped_after_verification && !signalled_full,
-                    "DFlash reported successful completion or a full cache after cancellation");
+            require(stop_at_verification.stop_requested(), "DFlash never completed target verification");
+            require(interrupted.finish == ChatResult::Finish::Cancelled && streamed_first_token &&
+                        !streamed_verified_token && !signalled_full,
+                    "DFlash published verification output or completed after cancellation");
             require(generate(a) == gold_a, "DFlash block cancellation left stale state");
         }
 

@@ -506,6 +506,8 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     std::copy(proposals.begin(), proposals.end(), verify_input.begin() + 1);
     const auto [accepted, bonus_token] =
         _run_dflash_target_verify(verify_input, verify_start, scratch);
+    // GenerationTrace tests cancel here before verification results are committed.
+    _logger->debug("DFlash target verification completed at position {}", verify_start);
     if (cancelled()) {
       break;
     }

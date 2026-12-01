@@ -87,7 +87,7 @@ int main(int argc, char** argv) {
 
         connect({}, "/tmp/llima-gemma4-mtp-cache.log", spdlog::level::info);
         connected = true;
-        auto trace = PrefillTrace::install();
+        auto trace = GenerationTrace::install();
 
         std::vector<uint32_t> public_prompt, public_reference;
         {
@@ -109,10 +109,14 @@ int main(int argc, char** argv) {
                     std::lock_guard<std::mutex> lock(metrics_mutex);
                     metrics = {};
                 }
-                trace->reset(cancel ? &target : nullptr);
+                trace->reset();
+                std::stop_source stop;
+                if (cancel) trace->cancel_at("Processing token no. ", stop);
                 auto tokens = target.run_model_speculative_decoding(
-                    draft, prompt, {.max_total_tokens = static_cast<uint16_t>(prompt.size() + generated)}
+                    draft, prompt, {.max_total_tokens = static_cast<uint16_t>(prompt.size() + generated),
+                                    .stop = stop.get_token()}
                 );
+                require(!cancel || stop.stop_requested(), "Test never reached the first prefill dispatch");
                 std::lock_guard<std::mutex> lock(metrics_mutex);
                 require(metrics.cached_tokens.has_value(), "Missing cache reuse metric");
                 if (!cancel) {

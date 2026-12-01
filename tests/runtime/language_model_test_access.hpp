@@ -1,5 +1,11 @@
 #pragma once
 
+#include <optional>
+#include <stop_token>
+#include <string>
+#include <string_view>
+#include <thread>
+
 #include "language/language_model.hpp"
 #include "language/language_model_state.hpp"
 #include <spdlog/sinks/base_sink.h>
@@ -12,27 +18,33 @@ struct LanguageModelTestAccess {
     static void truncate_kv(LanguageModel& model, uint16_t length) { model.set_kv_cache_len(length); }
 };
 
-// Observe the actual grouped/pointwise prefill calls without adding a runtime
-// API just for tests. MTP verification uses its own target-batch entry point.
-class PrefillTrace : public spdlog::sinks::base_sink<std::mutex> {
+// Observe prefill positions and request cancellation from the generation thread.
+class GenerationTrace : public spdlog::sinks::base_sink<std::mutex> {
 public:
-    static std::shared_ptr<PrefillTrace> install() {
-        auto trace = std::make_shared<PrefillTrace>();
+    static std::shared_ptr<GenerationTrace> install(spdlog::level::level_enum level = spdlog::level::info) {
+        auto trace = std::make_shared<GenerationTrace>();
         auto previous = spdlog::get("llima");
         auto logger = std::make_shared<spdlog::logger>(
             "llima", previous->sinks().begin(), previous->sinks().end());
         logger->sinks().push_back(trace);
-        logger->set_level(spdlog::level::info);
+        logger->set_level(level);
         spdlog::drop("llima");
         spdlog::register_logger(logger);
         spdlog::set_default_logger(logger);
         return trace;
     }
 
-    void reset(LanguageModel* cancel_on_prefill = nullptr) {
+    void reset() {
         std::lock_guard<std::mutex> lock(mutex_);
         positions_.clear();
-        cancel_on_prefill_ = cancel_on_prefill;
+        stop_.reset();
+    }
+
+    void cancel_at(std::string_view prefix, const std::stop_source& stop) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        cancel_prefix_ = prefix;
+        generation_thread_ = std::this_thread::get_id();
+        stop_ = stop;
     }
 
     std::vector<size_t> positions() {
@@ -42,20 +54,23 @@ public:
 
 private:
     void sink_it_(const spdlog::details::log_msg& message) override {
-        const std::string text(message.payload.data(), message.payload.size());
+        const std::string_view text(message.payload.data(), message.payload.size());
         constexpr std::string_view prefix = "Processing token no. ";
-        if (!text.starts_with(prefix)) return;
-        positions_.push_back(std::stoul(text.substr(prefix.size())));
-        if (cancel_on_prefill_ != nullptr) {
-            cancel_on_prefill_->stop_model();
-            cancel_on_prefill_ = nullptr;
+        if (text.starts_with(prefix)) {
+            positions_.push_back(std::stoul(std::string(text.substr(prefix.size()))));
+        }
+        if (stop_ && std::this_thread::get_id() == generation_thread_ && text.starts_with(cancel_prefix_)) {
+            stop_->request_stop();
+            stop_.reset();
         }
     }
 
     void flush_() override {}
 
     std::vector<size_t> positions_;
-    LanguageModel* cancel_on_prefill_ = nullptr;
+    std::string cancel_prefix_;
+    std::thread::id generation_thread_;
+    std::optional<std::stop_source> stop_;
 };
 
 } // namespace simaai::llima
