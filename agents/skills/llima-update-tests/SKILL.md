@@ -15,6 +15,12 @@ description: Add or change LLiMa tests, model fixtures, packaged test contents, 
    `devkit` label in the [packaged CTest manifest](../../../tests/runtime/CTestTestfile.cmake).
    Add Python test files to the CMake extras install list.
 2. **Prepare the fixture in the job.** Reuse approved, pinned model inputs.
+   Pin new compiler fixtures by Hugging Face commit in the matching
+   [cache manifest](../../../tools/hf-safetensors/), using
+   [manifest.txt](../../../tools/hf-safetensors/manifest.txt) for safetensors weights.
+   Manually run [Cache Hugging Face Model Inputs](https://github.com/sima-neat/llima/actions/workflows/cache-hf-safetensors.yml)
+   on that branch with `vulcan_env=production`, `dry_run=false`, and an empty
+   `repo_id` before rerunning compiler CI.
    Compiler jobs use [prepare_model_inputs.py](../../../tools/ci/prepare_model_inputs.py).
    DevKit CI uses **Prepare GenAI models** and consumes installed packages and
    the extras archive. Keep model preparation outside individual tests.
