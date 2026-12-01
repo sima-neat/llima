@@ -45,6 +45,7 @@ jobs:
           set -euo pipefail
           python3 -m unittest -v \
             tests.ci.test_resolve_test_scope \
+            tests.ci.test_resolve_dependencies \
             tests.ci.test_runtime_includes \
             tests.test_ci_sysroot \
             tests.test_platform_package_boundary
@@ -247,6 +248,8 @@ jobs:
             echo "::group::Build Debian packages"
             ./build.sh --install-deps-only
             ./build.sh --all --clean
+            SIMA_LMM_RUNTIME_LIBRARY=build-deb/libsima_lmm_runtime.so \
+              python3 -m unittest -v tests.ci.test_runtime_symbols
             echo "::endgroup::"
 
             echo "::group::Build wheel packages"
@@ -332,9 +335,18 @@ jobs:
 
         dist = Path("dist")
         llima_debs = sorted(path.name for path in dist.glob("sima-lmm-*.deb"))
+        runner_lock = json.loads(
+            (dist / "resolved-dependencies.lock.json").read_text(encoding="utf-8")
+        )
+        runner_debs = sorted(item["file"] for item in runner_lock["packages"].values())
+        if "simaai-runner.deb" not in runner_debs:
+            raise SystemExit(f"Runner lock does not bundle simaai-runner: {runner_debs!r}")
+        for item in runner_lock["packages"].values():
+            if hashlib.sha256((dist / item["file"]).read_bytes()).hexdigest() != item["sha256"]:
+                raise SystemExit(f"bundled {item['file']} differs from the Runner lock")
         unexpected_debs = sorted(
             path.name for path in dist.glob("*.deb")
-            if not path.name.startswith("sima-lmm-")
+            if not path.name.startswith("sima-lmm-") and path.name not in runner_debs
         )
         if len(llima_debs) != 3:
             raise SystemExit(f"expected three root LLiMa DEBs, got {llima_debs!r}")
@@ -346,7 +358,7 @@ jobs:
             for line in (dist / "llima-install-manifest.txt").read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         ]
-        expected_debs = llima_debs
+        expected_debs = sorted(llima_debs + runner_debs)
         if sorted(manifest_entries) != expected_debs:
             raise SystemExit(
                 "install manifest does not match root DEBs:\n"
@@ -409,7 +421,7 @@ jobs:
                 if actual != checksum:
                     raise SystemExit(f"checksum mismatch: {label}/{resource}")
 
-        print("Verified standalone three-package LLiMa root bundle")
+        print(f"Verified standalone LLiMa root bundle with Runner {runner_lock['runner']['selector']}")
         PY
 
         python3 - <<'PY'

@@ -39,8 +39,10 @@ The Model Compiler tooling is delivered as a Python wheel:
 ## Install Runtime Packages
 
 For NEAT applications, `sima-cli neat install core` installs Core with its matching LLiMa runtime.
-For standalone LLiMa development, use the command below. APT can remove incompatible
-`sima-neat` and `sima-neat-dev` packages during this install.
+For standalone LLiMa development, use the command below. APT can remove Core's
+`sima-neat`, `sima-neat-dev`, `simaai-scheduler`, `simaai-scheduler-client-test-dev`
+and `simaai-runtime` packages during this install when they are incompatible
+with the bundled packages.
 
 ```bash
 sima-cli neat install llima
@@ -54,11 +56,21 @@ sima-cli neat install llima@<version-or-ref>
 ```
 
 The root artifact contains `install_llima.sh`, an explicit install manifest,
-and the three LLiMa Debian packages. The installer verifies the Modalix 3.0.0
-platform before APT resolves the MLA-RT and SiMa DMA-heap runtime dependencies.
+the three LLiMa Debian packages, and the exact `simaai-runner` and
+`simaai-kernels-dev` builds that `sima-lmm-core` requires. It does not include
+MLA-RT, the SiMa DMA heap, Core or other NEAT packages. The installer verifies
+the Modalix 3.0.0 platform before APT resolves those runtime dependencies from
+the platform packages.
 
-Build consumers that only need to download the three LLiMa Debian packages can
-use the download-only subpackage:
+`sima-lmm-core` requires that exact Runner build. When the Core packages listed
+above need a different one, the installer lets APT remove them, logs
+each removal, and refuses to remove anything else. Run `sima-cli neat install core`
+afterwards to install Core again with its matching Runner and LLiMa runtime. If
+any other installed package requires a different Runner build, the installer
+stops before APT runs and changes nothing.
+
+Build consumers that only need to download the three LLiMa Debian packages,
+without the Runner packages, can use the download-only subpackage:
 
 ```bash
 sima-cli neat install llima/debs@<version-or-ref>
@@ -90,9 +102,21 @@ Build output is generated under `build-deb/`. The installable bundle is written
 to `dist/`; its download-only three-package profile and archive are written to
 `dist/debs/`.
 
-The runtime links directly to the platform `simaai-mlart-modalix` and
-`simaai-heap` libraries. Building LLiMa does not fetch or install NEAT Internals
-packages.
+The runtime reaches MLA-RT through the Runner MLA backend (`simaai-runner`) and
+links the platform `simaai-heap` library. The build fetches no NEAT package other
+than Runner, and it extracts Runner into the build directory without changing the
+SDK sysroot.
+
+`deps/manifest.json` selects Runner with the `snap` policy: `build.sh` uses the
+latest published Runner artifact for the current branch, or `develop` when that
+branch has none, and verifies its checksums. `sima-lmm-core` depends on that
+exact `simaai-runner` version. The installable bundle in `dist/` includes the
+Runner packages and `resolved-dependencies.lock.json`, which records the selected
+publication, package versions and hashes. Later builds reuse the Runner packages
+already resolved in the build directory while they match that lock; `--clean`
+resolves Runner again. Set `NEAT_VULCAN_ENV` to resolve from another artifact
+service environment. To build against Runner packages built locally, pass their
+folder with `./build.sh --runner <dir>`.
 
 Install and validate those packages on Modalix; do not use the DevKit as the
 source-build environment.

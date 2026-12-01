@@ -54,10 +54,14 @@ class PlatformPackageBoundaryTest(unittest.TestCase):
         self.assertNotIn("NeatInternals::", cmake)
         self.assertIn("find_package(SimaRunner CONFIG REQUIRED COMPONENTS mla)", cmake)
         self.assertIn("SimaRunner::mla", cmake)
-        self.assertIn("simaai-runner, ", cmake)
+        self.assertIn("simaai-runner (= ${SIMA_LMM_RUNNER_PACKAGE_VERSION}), ", cmake)
         self.assertNotIn("MLArt", cmake)
         self.assertNotIn("simaai-mlart-modalix", cmake)
         self.assertIn("simaai-heap (>= 3.0~), ", cmake)
+        self.assertEqual(manifest["runner"], {"policy": "snap"})
+        self.assertNotIn("runner-version", manifest)
+        self.assertNotIn("runner-version", installer)
+        self.assertIn('-DSIMA_LMM_RUNNER_PACKAGE_VERSION="$RUNNER_PACKAGE_VERSION"', build)
         self.assertNotIn("NEAT_INTERNALS", build)
         self.assertNotIn("neat-runtime", installer)
         self.assertNotIn("neat-gst-plugins", installer)
@@ -67,12 +71,19 @@ class PlatformPackageBoundaryTest(unittest.TestCase):
     def test_build_checks_direct_platform_development_files(self) -> None:
         build = read("build.sh")
 
-        self.assertIn("simaai-mlart-modalix-dev:arm64", build)
+        # Runner is extracted into the build directory, never into the shared SDK sysroot.
+        self.assertIn('dpkg-deb -x "${BUILD_DIR}/runner/debs/simaai-runner.deb" "${RUNNER_ROOT}"', build)
+        self.assertIn('RUNNER_CMAKE_DIR="${RUNNER_ROOT}/usr/lib/aarch64-linux-gnu/cmake/SimaRunner"', build)
+        self.assertIn('-DSimaRunner_DIR="$RUNNER_CMAKE_DIR"', build)
+        self.assertNotIn("runner/sysroot-payload", build)
         self.assertIn("simaai-heap-dev:arm64", build)
-        self.assertIn("/usr/include/simaai/gst-api.h", build)
+        self.assertIn('"${RUNNER_ROOT}/usr/include/simaai/runtime/backends/mla.h"', build)
+        self.assertIn('"${RUNNER_CMAKE_DIR}/SimaRunnerConfig.cmake"', build)
         self.assertIn("/usr/include/simaai/simaai_heap.h", build)
-        self.assertIn("/usr/lib/aarch64-linux-gnu/libMLArt.so", build)
         self.assertIn("/usr/lib/aarch64-linux-gnu/libsimaai_heap.so", build)
+        self.assertNotIn("simaai-mlart-modalix-dev", build)
+        self.assertNotIn("gst-api.h", build)
+        self.assertNotIn("libMLArt.so", build)
 
     def test_build_bootstrap_uses_modalix_3_library_abis(self) -> None:
         build = read("build.sh")
