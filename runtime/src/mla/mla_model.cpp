@@ -38,7 +38,7 @@ struct QueuedRun {
 
     void release_locked() {
         auto& context = *program->context;
-        if (context.handle && epoch == context.epoch) {
+        if (context.handle && connection_generation == context.connection_generation) {
             --program->queued_runs;
             if (program->queued_runs == 0 && program->unload_requested)
                 program->unload();
@@ -50,9 +50,8 @@ struct QueuedRun {
 
     std::shared_ptr<RuntimeProgram> program;
     std::shared_ptr<const RuntimeRelocation> relocation;
-    uint64_t epoch = 0;
+    uint64_t connection_generation = 0;
     std::vector<std::shared_ptr<RuntimeBufferImport>> imports;
-    std::size_t model_index = 0;
     std::vector<mla_tensor> ifms;
     std::vector<mla_tensor> ofms;
 };
@@ -92,7 +91,7 @@ const std::shared_ptr<RuntimeBufferImport>& import_buffer(MLABuffer* buffer) {
         ));
     }
     return state.imported_buffers.emplace(generation,
-        std::shared_ptr<RuntimeBufferImport>(new RuntimeBufferImport{&state, id, state.epoch})).first->second;
+        std::shared_ptr<RuntimeBufferImport>(new RuntimeBufferImport{&state, id, state.connection_generation})).first->second;
 }
 
 bool path_matches_family(
@@ -284,7 +283,7 @@ std::shared_ptr<RuntimeProgram> RuntimeContext::reserve(std::filesystem::path pa
 
 RuntimeBufferImport::~RuntimeBufferImport() {
     std::lock_guard execution_lock(context->execution_mutex);
-    if (!context->handle || context->epoch != epoch)
+    if (!context->handle || context->connection_generation != connection_generation)
         return;
     const int rc = mla_release_dmabuf(context->handle, id);
     if (rc != 0) {
@@ -372,7 +371,7 @@ void connect_mla_rt(const std::vector<std::string>& args) {
             cfg_rc, std::strerror(cfg_rc < 0 ? -cfg_rc : cfg_rc)
         ));
     }
-    ++state.epoch;
+    ++state.connection_generation;
     spdlog::info("MLA-RT context group priority: {}", applied_cfg.group_prio);
 }
 
@@ -412,20 +411,21 @@ MLAModelWithBuffer::MLAModelWithBuffer(
     std::vector<MLABufferSlice> ifms,
     std::vector<MLABufferSlice> ofms
 ) : _program(RuntimeContext::instance().reserve(std::move(model_path))),
-    _model_idx(_program->index), _ifms(std::move(ifms)), _ofms(std::move(ofms)) {}
+    _ifms(std::move(ifms)), _ofms(std::move(ofms)) {}
 
 void MLAModelWithBuffer::load() {
     auto& state = runtime_state();
     std::lock_guard execution_lock(state.execution_mutex);
     require_handle();
-    if (state.models[_model_idx]) return;
-    state.models[_model_idx] = mla_load_model(state.handle, state.paths[_model_idx].c_str());
-    if (!state.models[_model_idx]) {
+    const auto index = _program->index;
+    if (state.models[index]) return;
+    state.models[index] = mla_load_model(state.handle, state.paths[index].c_str());
+    if (!state.models[index]) {
         throw std::runtime_error(fmt::format(
-            "MLA-RT failed to load model: {}", state.paths[_model_idx]
+            "MLA-RT failed to load model: {}", state.paths[index]
         ));
     }
-    spdlog::info("Loaded model: {}", state.paths[_model_idx]);
+    spdlog::info("Loaded model: {}", state.paths[index]);
 }
 
 void MLAModelWithBuffer::free() {
@@ -451,7 +451,7 @@ void MLAModelWithBuffer::run(
     make_bindings(_ofms, ofm_map_ptr, "OFM", ofms);
     mla_job_h job = nullptr;
     int rc = mla_submit_async(
-        model_for(_model_idx),
+        model_for(_program->index),
         static_cast<int>(ifms.size()), ifms.data(),
         static_cast<int>(ofms.size()), ofms.data(),
         &job
@@ -459,7 +459,7 @@ void MLAModelWithBuffer::run(
     if (rc != 0) {
         throw std::runtime_error(fmt::format(
             "MLA-RT submit failed for {}: rc={} ({})",
-            path_for(_model_idx), rc, std::strerror(rc < 0 ? -rc : rc)
+            path_for(_program->index), rc, std::strerror(rc < 0 ? -rc : rc)
         ));
     }
     uint64_t tile_us = 0;
@@ -468,13 +468,13 @@ void MLAModelWithBuffer::run(
     if (rc != 0) {
         throw std::runtime_error(fmt::format(
             "MLA-RT wait failed for {}: rc={} ({})",
-            path_for(_model_idx), rc, std::strerror(rc < 0 ? -rc : rc)
+            path_for(_program->index), rc, std::strerror(rc < 0 ? -rc : rc)
         ));
     }
     if (_profile) {
         spdlog::info(
             "MLA-RT run {}: tile={} us, submit-to-reap={} us",
-            path_for(_model_idx), tile_us, submit_to_reap_us
+            path_for(_program->index), tile_us, submit_to_reap_us
         );
     }
     _debug_inouts("ofm", ofm_map_ptr);
@@ -502,10 +502,9 @@ void MLAModelWithBuffer::add_to_queue(
         queued.imports.clear();
         throw;
     }
-    queued.model_index = _model_idx;
     queued.program = _program;
     queued.relocation = _relocation;
-    queued.epoch = state.epoch;
+    queued.connection_generation = state.connection_generation;
     ++_program->queued_runs;
     ++queued_run_count;
 }
@@ -536,15 +535,15 @@ void MLAModelWithBuffer::run_queue() {
         while (first_error.empty() && next < run_count &&
                inflight.size() < queue_ahead_depth) {
             const auto& queued = queued_runs[next];
-            if (queued.epoch != state.epoch) {
+            if (queued.connection_generation != state.connection_generation) {
                 first_error = "Queued MLA run belongs to a closed connection";
                 break;
             }
-            mla_model_p model = model_for(queued.model_index);
+            mla_model_p model = model_for(queued.program->index);
             if (!model) {
                 first_error = fmt::format(
                     "MLA model was released before queued execution: {}",
-                    path_for(queued.model_index)
+                    path_for(queued.program->index)
                 );
                 break;
             }
@@ -552,7 +551,7 @@ void MLAModelWithBuffer::run_queue() {
                 // The driver rejects relocation changes on a model with pending
                 // jobs. Finish this batch before starting the next adapter.
                 if (std::ranges::any_of(inflight, [&](const auto& job) {
-                        return job.second == queued.model_index;
+                        return job.second == queued.program->index;
                     })) break;
                 try {
                     queued.program->activate_relocation(queued.relocation);
@@ -571,12 +570,12 @@ void MLAModelWithBuffer::run_queue() {
             if (rc != 0) {
                 first_error = fmt::format(
                     "MLA-RT queued submit failed for {}: rc={} ({})",
-                    path_for(queued.model_index), rc,
+                    path_for(queued.program->index), rc,
                     std::strerror(rc < 0 ? -rc : rc)
                 );
                 break;
             }
-            inflight.emplace_back(job, queued.model_index);
+            inflight.emplace_back(job, queued.program->index);
             ++next;
         }
 
@@ -612,10 +611,10 @@ std::shared_ptr<const RuntimeRelocation> MLAModelWithBuffer::_prepare_reloc(
 ) {
     if (buffers.empty()) return {};
     load();
-    const auto lengths = mla_get_ifm_ofm_len_vector(model_for(_model_idx)).reloc_len_array;
+    const auto lengths = mla_get_ifm_ofm_len_vector(model_for(_program->index)).reloc_len_array;
     if (lengths.size() != buffers.size())
         throw std::invalid_argument(fmt::format("Relocation count for {} is {}, model expects {}",
-                                                path_for(_model_idx), buffers.size(), lengths.size()));
+                                                path_for(_program->index), buffers.size(), lengths.size()));
     auto binding = std::make_shared<RuntimeRelocation>();
     auto neutral = _program->neutral_reloc ? nullptr : std::make_shared<RuntimeRelocation>();
     auto add_port = [&](RuntimeRelocation& reloc, MLABuffer& buffer, size_t size) {
@@ -627,10 +626,10 @@ std::shared_ptr<const RuntimeRelocation> MLAModelWithBuffer::_prepare_reloc(
         const auto size = lengths[binding->ports.size()];
         if (!buffer || size <= 0 || buffer->get_allocation_size() < static_cast<size_t>(size))
             throw std::invalid_argument(fmt::format("Relocation {} for {} needs {} bytes",
-                                                    name, path_for(_model_idx), size));
+                                                    name, path_for(_program->index), size));
         if (complete_sections && buffer->get_num_elems() * buffer->get_elem_size() != static_cast<size_t>(size))
             throw std::invalid_argument(fmt::format("LoRA tensor {} must contain exactly {} bytes for {}",
-                                                    name, size, path_for(_model_idx)));
+                                                    name, size, path_for(_program->index)));
         add_port(*binding, *buffer, size);
         if (neutral) {
             MLABuffer zero(name + "_neutral", {static_cast<size_t>(size)}, "int8", false);
@@ -644,7 +643,7 @@ std::shared_ptr<const RuntimeRelocation> MLAModelWithBuffer::_prepare_reloc(
 }
 
 void MLAModelWithBuffer::_refresh_reloc() {
-    if (_relocation && _relocation->imports.front()->epoch != runtime_state().epoch)
+    if (_relocation && _relocation->imports.front()->connection_generation != runtime_state().connection_generation)
         _relocation = _prepare_reloc(_reloc_buffers);
 }
 
@@ -785,12 +784,12 @@ void MLAModelWithBuffer::_debug_inouts(
 
         if (_print_inouts) {
             std::ostringstream output;
-            output << path_for(_model_idx) << '\n' << name << i << ' ' << view;
+            output << path_for(_program->index) << '\n' << name << i << ' ' << view;
             spdlog::info("{}", output.str());
         }
         if (_save_inouts) {
             const auto directory = std::filesystem::path(_save_inout_dir)
-                / path_for(_model_idx).stem() / fmt::format("{}{}", name, i);
+                / path_for(_program->index).stem() / fmt::format("{}{}", name, i);
             std::filesystem::create_directories(directory);
             const auto file = directory / fmt::format("{}.bin", count_regular_files(directory));
             view.to_file(file);

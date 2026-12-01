@@ -13,7 +13,7 @@
 namespace simaai::llima {
 
 struct LanguageModelTestAccess {
-    static uint16_t kv_cache_len(const LanguageModel& model) { return model._cache->kv_cache_len; }
+    static uint16_t kv_cache_len(const LanguageModel& model) { return model._active_cache->kv_cache_len; }
     static void reset_cache(LanguageModel& model) { model.invalidate_prompt_reuse(); }
     static void truncate_kv(LanguageModel& model, uint16_t length) { model.set_kv_cache_len(length); }
 };

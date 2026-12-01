@@ -27,27 +27,27 @@ void LanguageModel::define_buffer(const std::string& name, const std::vector<siz
 void LanguageModel::_define_resource_buffer(const std::string& name,
                                             const std::vector<size_t>& shape,
                                             const std::string& dtype, bool align_last_dim) {
-    _resources->buffers.try_emplace(name, name, shape, dtype, align_last_dim);
+    _assets->buffers.try_emplace(name, name, shape, dtype, align_last_dim);
 }
 
 void LanguageModel::_define_cache_buffer(const std::string& name,
                                            const std::vector<size_t>& shape,
                                            const std::string& dtype) {
-    _cache->buffers.try_emplace(name, name, shape, dtype, true);
+    _active_cache->buffers.try_emplace(name, name, shape, dtype, true);
     _workspace->cache_bindings.try_emplace(name);
 }
 
 MLABuffer& LanguageModel::get_buffer(const std::string& name) {
     if (auto it = _workspace->buffers.find(name); it != _workspace->buffers.end())
         return it->second;
-    if (auto it = _cache->buffers.find(name); it != _cache->buffers.end())
+    if (auto it = _active_cache->buffers.find(name); it != _active_cache->buffers.end())
         return it->second;
-    return _resources->buffers.at(name);
+    return _assets->buffers.at(name);
 }
 
 bool LanguageModel::has_buffer(const std::string& name) const {
-    return _workspace->buffers.contains(name) || _cache->buffers.contains(name) ||
-           _resources->buffers.contains(name);
+    return _workspace->buffers.contains(name) || _active_cache->buffers.contains(name) ||
+           _assets->buffers.contains(name);
 }
 
 void LanguageModel::_define_buffer_freq_table(const std::string& name, uint32_t rope_dimension_count) {
@@ -68,12 +68,12 @@ void LanguageModel::_define_buffers() {
     const bool is_eagle3_draft = _cfg.lm_cfg.is_eagle3_draft();
     const bool is_gemma4_mtp_draft = _cfg.lm_cfg.is_gemma4_mtp_draft();
     if (!is_draft) {
-        if (!_resources->embedding_offload) _define_resource_buffer(
+        if (!_assets->embedding_offload) _define_resource_buffer(
             "embeddings",
             {_cfg.lm_cfg.token_cfg.vocab_size, _cfg.lm_cfg.hidden_size},
             (_cfg.pipeline_cfg.quantize_embeddings)? "int8" : "bfloat16"
         );
-        if (_resources->embedding_offload) {
+        if (_assets->embedding_offload) {
             define_buffer("offload_decode_embeds", {1, _cfg.lm_cfg.hidden_size},
                 _cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16");
             if (_cfg.pipeline_cfg.quantize_embeddings) define_buffer("offload_decode_scales", {1, 1});
@@ -88,23 +88,23 @@ void LanguageModel::_define_buffers() {
     ) {
         const uint16_t single_num_tokens = _cfg.lm_cfg.get_single_num_tokens();
         define_buffer(
-            fmt::format("eagle3_input_embeds_n{}", single_num_tokens),
+            fmt::format("speculative_input_embeds_n{}", single_num_tokens),
             {single_num_tokens, _cfg.lm_cfg.hidden_size},
             "int8"
         );
         define_buffer(
-            fmt::format("eagle3_input_embedding_scales_n{}", single_num_tokens),
+            fmt::format("speculative_input_embedding_scales_n{}", single_num_tokens),
             {single_num_tokens, 1}
         );
         const uint16_t group_num_tokens = _cfg.pipeline_cfg.input_token_group_size;
         if (is_draft && _use_group_token_models && group_num_tokens != single_num_tokens) {
             define_buffer(
-                fmt::format("eagle3_input_embeds_n{}", group_num_tokens),
+                fmt::format("speculative_input_embeds_n{}", group_num_tokens),
                 {group_num_tokens, _cfg.lm_cfg.hidden_size},
                 "int8"
             );
             define_buffer(
-                fmt::format("eagle3_input_embedding_scales_n{}", group_num_tokens),
+                fmt::format("speculative_input_embedding_scales_n{}", group_num_tokens),
                 {group_num_tokens, 1}
             );
         }
@@ -247,7 +247,7 @@ void LanguageModel::_define_buffers() {
     if (_cfg.vm_cfg.has_value()) {
         for (size_t i = 0; i < _cfg.vm_cfg.value().deepstack_visual_indexes.size(); ++i) {
             define_buffer(
-                fmt::format("deepstack_feature_l{}_cache", i),
+                fmt::format("deepstack_feature_l{}_active_cache", i),
                 {_cfg.pipeline_cfg.max_num_tokens, _cfg.lm_cfg.hidden_size}
             );
         }
@@ -447,26 +447,26 @@ void LanguageModel::_define_buffers() {
                              * _cfg.lm_cfg.hidden_size_per_layer_input;
         const size_t elem_size = _cfg.pipeline_cfg.quantize_embeddings
             ? sizeof(int8_t) : sizeof(Eigen::bfloat16);
-        if (!_resources->ready) {
-            _resources->per_layer_embedding_rows_per_shard = std::max<size_t>(
+        if (!_assets->ready) {
+            _assets->per_layer_embedding_rows_per_shard = std::max<size_t>(
                 1, PER_LAYER_EMBEDDING_MAX_SHARD_SIZE / (out_dim * elem_size)
             );
         }
         const size_t vocab_size = _cfg.lm_cfg.token_cfg.vocab_size;
         const size_t num_shards = (
-            vocab_size + _resources->per_layer_embedding_rows_per_shard - 1
-        ) / _resources->per_layer_embedding_rows_per_shard;
-        if (!_resources->ready) {
-            _resources->per_layer_embedding_shards.clear();
-            _resources->per_layer_embedding_shards.reserve(num_shards);
+            vocab_size + _assets->per_layer_embedding_rows_per_shard - 1
+        ) / _assets->per_layer_embedding_rows_per_shard;
+        if (!_assets->ready) {
+            _assets->per_layer_embedding_shards.clear();
+            _assets->per_layer_embedding_shards.reserve(num_shards);
         }
         if (_cfg.pipeline_cfg.quantize_embeddings) {
             _define_resource_buffer("per_layer_embedding_scales", {vocab_size, 1});
         }
-        for (size_t shard_idx = 0; !_resources->embedding_offload && shard_idx < num_shards; ++shard_idx) {
-            const size_t row_begin = shard_idx * _resources->per_layer_embedding_rows_per_shard;
+        for (size_t shard_idx = 0; !_assets->embedding_offload && shard_idx < num_shards; ++shard_idx) {
+            const size_t row_begin = shard_idx * _assets->per_layer_embedding_rows_per_shard;
             const size_t num_rows = std::min(
-                _resources->per_layer_embedding_rows_per_shard, vocab_size - row_begin
+                _assets->per_layer_embedding_rows_per_shard, vocab_size - row_begin
             );
             const auto name = fmt::format("per_layer_embeddings_s{}", shard_idx);
             _define_resource_buffer(
@@ -474,8 +474,8 @@ void LanguageModel::_define_buffers() {
                 {num_rows, out_dim},
                 dtype
             );
-            if (!_resources->ready) {
-                _resources->per_layer_embedding_shards.emplace_back(&get_buffer(name));
+            if (!_assets->ready) {
+                _assets->per_layer_embedding_shards.emplace_back(&get_buffer(name));
             }
         }
         // MTP target verification consumes a native speculative-width projection.

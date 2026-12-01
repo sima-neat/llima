@@ -15,7 +15,11 @@ namespace simaai::llima {
 // The serialized model owner keeps storage and execution separate from this policy.
 class CacheSlots {
 public:
-    struct Selection { size_t index; bool created; };
+    // Selected slot and whether this call assigned its cache ID.
+    struct Selection {
+        size_t index;
+        bool assigned_new_id;
+    };
     explicit CacheSlots(size_t capacity) : used_(checked_capacity(capacity), false) {}
 
     void check_available(const std::optional<std::string>& id) const {

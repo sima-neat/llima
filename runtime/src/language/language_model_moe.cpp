@@ -76,7 +76,7 @@ void LanguageModel::_run_moe_post(
     // The last layer processes only the last token (n1), like the non-MoE last post.
     const uint16_t moe_nt = (is_last && !_cfg.lm_cfg.is_spec_decode()) ? 1 : num_tokens;
 
-    const LanguageModelMapKey model_key{num_tokens, layer_idx, 0};
+    const LayerProgramKey model_key{num_tokens, layer_idx};
 
     // Router -> values + indices + residual + norm(h) (TopK+softmax on MLA).
     _workspace->router_model_map.at(model_key).add_to_queue(ifm_map);

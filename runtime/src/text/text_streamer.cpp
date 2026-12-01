@@ -58,7 +58,7 @@ TextStreamer::~TextStreamer() {
     if (_pop_thread.joinable()) _pop_thread.join();
 }
 
-void TextStreamer::_begin_locked(RequestOptions options) {
+void TextStreamer::_begin_locked(RequestOptions options, RequestMode mode) {
     auto& cb = options.callbacks;
     _request = {
         cb.info ? std::move(*cb.info) : _defaults.info,
@@ -66,9 +66,10 @@ void TextStreamer::_begin_locked(RequestOptions options) {
         options.preserved_tokens ? std::move(*options.preserved_tokens) : _defaults.preserved_tokens,
         options.performance_summary.value_or(_defaults.performance_summary)
     };
-    _muted = !options.streaming || !_is_enabled;
-    _completion_queued = _muted;
-    _is_streaming.store(!_muted);
+    const bool streaming = options.streaming && _is_enabled;
+    _mode = streaming ? mode : RequestMode::Muted;
+    _completion_queued = !streaming;
+    _is_streaming.store(streaming);
 }
 
 void TextStreamer::begin() { begin_request({}); }
@@ -79,12 +80,11 @@ void TextStreamer::begin(StreamCallbacks callbacks) {
 
 void TextStreamer::begin_request(RequestOptions options) {
     std::lock_guard lock(_mutex);
-    if (_explicit_request || _is_streaming)
+    if (_mode == RequestMode::Explicit || _mode == RequestMode::Muted || _is_streaming)
         throw std::logic_error("Text streaming is already active");
     if (_callback_error)
         std::rethrow_exception(std::exchange(_callback_error, {}));
-    _begin_locked(std::move(options));
-    _explicit_request = true;
+    _begin_locked(std::move(options), RequestMode::Explicit);
 }
 
 void TextStreamer::finish() { _finish_request(); }
@@ -111,12 +111,12 @@ InfoCallback TextStreamer::_wait_for_completion(bool owner) {
     {
         std::lock_guard lock(_mutex);
         // An observer must not take the owning request's callback exception.
-        if (_is_streaming || (_explicit_request && !owner)) return {};
+        const bool explicit_request = _mode == RequestMode::Explicit || _mode == RequestMode::Muted;
+        if (_is_streaming || (explicit_request && !owner)) return {};
         completed = std::move(_request);
         error = std::exchange(_callback_error, {});
-        deliver_info = owner && !_muted;
-        _explicit_request = false;
-        _muted = false;
+        deliver_info = owner && _mode != RequestMode::Muted;
+        _mode = RequestMode::Idle;
     }
     if (error) std::rethrow_exception(error);
     return deliver_info ? std::move(completed.info) : InfoCallback{};
@@ -125,11 +125,12 @@ InfoCallback TextStreamer::_wait_for_completion(bool owner) {
 void TextStreamer::push(DecodeCallbackData data) {
     if (!_is_enabled) return;
     std::lock_guard lock(_mutex);
-    if (_muted) return;
+    if (_mode == RequestMode::Muted) return;
     if (_callback_error) std::rethrow_exception(std::exchange(_callback_error, {}));
     if (!_is_streaming) {
-        if (_explicit_request) return;
-        _begin_locked({});
+        if (_mode == RequestMode::Explicit) return;
+        // Legacy standalone callers can push without beginning a request.
+        _begin_locked({}, RequestMode::Implicit);
     }
     if (data.type == DecodeCallbackType::STOP || data.type == DecodeCallbackType::CACHE_FULL) {
         _completion_queued = true;

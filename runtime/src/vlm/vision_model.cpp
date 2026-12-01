@@ -1,4 +1,3 @@
-#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -7,30 +6,16 @@
 
 #include "vlm/vision_model.hpp"
 #include "package/model_resources.hpp"
-#include "mla_model.hpp"
-#include "mla/runtime_context.hpp"
 
 
 namespace simaai {
 namespace llima {
 
-// Working buffers and program bindings for one encoder, with a lock to prevent simultaneous use.
-struct VisionWorkspace {
-    std::map<std::string, MLABuffer> buffers;
-    std::vector<std::unique_ptr<MLAModelWithBuffer>> models;
-    std::mutex mutex;
-};
-
-VisionModel::~VisionModel() = default;
-
 void VisionModel::define_buffer(const std::string& name, const std::vector<size_t>& shape,
                                const std::string& dtype, bool align_last_dim) {
-    _workspace->buffers.try_emplace(name, name, shape, dtype, align_last_dim);
+    _buffers.try_emplace(name, name, shape, dtype, align_last_dim);
 }
-MLABuffer& VisionModel::get_buffer(const std::string& name) { return _workspace->buffers.at(name); }
-
-VisionModel::VisionModel(std::filesystem::path model_path)
-    : VisionModel(std::move(model_path), nullptr) {}
+MLABuffer& VisionModel::get_buffer(const std::string& name) { return _buffers.at(name); }
 
 VisionModel::VisionModel(
     std::filesystem::path model_path,
@@ -38,10 +23,8 @@ VisionModel::VisionModel(
 ) : _resources(ModelResources<VlmConfig>::acquire(model_path, std::move(file_provider))),
     _cfg(_resources->cfg),
     _elf_dir(_resources->elf_dir),
-    _devkit_dir(_resources->devkit_dir),
     _files(_resources->files),
     _logger(_resources->logger),
-    _workspace(std::make_unique<VisionWorkspace>()),
     _vm_cfg(_cfg.vm_cfg.value()),
     _mm_cfg(_cfg.mm_cfg.value())
 {
@@ -52,8 +35,7 @@ VisionModel::VisionModel(
 void VisionModel::run_model(
     const std::vector<Eigen::bfloat16>& ifm_tensor, std::map<uint8_t, MLABufferSlice>* ofm_map_ptr
 ) {
-    std::lock_guard workspace_lock(_workspace->mutex);
-    _run_locked(ifm_tensor, ofm_map_ptr);
+    _run_encoder(ifm_tensor, ofm_map_ptr);
     if (ofm_map_ptr) {
         // Image rows come from DMA. A later CPU write to an adjacent text or encoded-image
         // row must read the new edge cache line, especially for 16-byte embedding scales.
@@ -70,8 +52,7 @@ void VisionModel::run_model(
 }
 
 std::vector<std::vector<std::byte>> VisionModel::encode(const std::vector<Eigen::bfloat16>& tensor) {
-    std::lock_guard workspace_lock(_workspace->mutex);
-    _run_locked(tensor, nullptr);
+    _run_encoder(tensor, nullptr);
 
     // Preserve the MLA row padding. The language model uploads these bytes into equal-shaped slices.
     std::vector<std::vector<std::byte>> outputs;
@@ -89,22 +70,22 @@ std::vector<std::vector<std::byte>> VisionModel::encode(const std::vector<Eigen:
     return outputs;
 }
 
-void VisionModel::_run_locked(
+void VisionModel::_run_encoder(
     const std::vector<Eigen::bfloat16>& ifm_tensor, std::map<uint8_t, MLABufferSlice>* ofm_map_ptr
 ) {
     // Upload the ifm.
     get_buffer("vision_ifm").upload(ifm_tensor.data());
 
-    if (_workspace->models.size() == 1) {
-        _workspace->models.front()->run(nullptr, ofm_map_ptr);
+    if (_models.size() == 1) {
+        _models.front()->run(nullptr, ofm_map_ptr);
         return;
     }
 
     // Each layer is a separate MLA job so other MLA workloads can run
     // between dependent vision layers.
     const uint8_t final_ofm_count = _cfg.pipeline_cfg.quantize_embeddings ? 2 : 1;
-    for (size_t layer_idx = 0; layer_idx < _workspace->models.size(); ++layer_idx) {
-        const bool is_last = layer_idx + 1 == _workspace->models.size();
+    for (size_t layer_idx = 0; layer_idx < _models.size(); ++layer_idx) {
+        const bool is_last = layer_idx + 1 == _models.size();
         std::map<uint8_t, MLABufferSlice> layer_ofm_map;
 
         if (ofm_map_ptr != nullptr) {
@@ -131,7 +112,7 @@ void VisionModel::_run_locked(
             }
         }
 
-        _workspace->models[layer_idx]->run(
+        _models[layer_idx]->run(
             nullptr, layer_ofm_map.empty() ? nullptr : &layer_ofm_map
         );
     }
@@ -142,7 +123,7 @@ void VisionModel::_initialize() {
     _logger->info("Vision model initialize starting ...");
     _validate_model_names();
     _define_buffers();
-    for (auto& [name, buffer] : _workspace->buffers) buffer.allocate();
+    for (auto& [name, buffer] : _buffers) buffer.allocate();
     _define_models();
     for (const auto& model_name: _cfg.vision_model_name) {
         MLAModelWithBuffer::load_all_models(_elf_dir / model_name, _files.get());
@@ -237,7 +218,7 @@ void VisionModel::_define_models() {
             }
         }
         auto elf_file_name = fmt::format("{}_stage1_mla.elf", _cfg.vision_model_name[i]);
-        _workspace->models.emplace_back(std::make_unique<MLAModelWithBuffer>(
+        _models.emplace_back(std::make_unique<MLAModelWithBuffer>(
             _elf_dir / elf_file_name,
             std::vector<MLABufferSlice>{&ifm},
             std::move(ofms)

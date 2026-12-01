@@ -37,13 +37,13 @@ CacheSlots::Selection LanguageModel::_select_cache(
         } else if (_workspace->speculative_pair) {
             invalidate_all_prompt_reuse();
         }
-        if (_cache != _cache_slots[index].get() ||
-            (draft && draft->_cache != draft->_cache_slots[index].get()))
+        if (_active_cache != _cache_slots[index].get() ||
+            (draft && draft->_active_cache != draft->_cache_slots[index].get()))
             MLAModelWithBuffer::run_queue();
         _bind_cache(index);
         if (draft) draft->_bind_cache(index);
     } catch (...) {
-        if (selection.created) _release_cache(id);
+        if (selection.assigned_new_id) _release_cache(id);
         throw;
     }
     return selection;
@@ -68,17 +68,17 @@ void LanguageModel::_prepare_cache_slot(size_t index) {
 
 void LanguageModel::_bind_cache(size_t index) {
     auto* selected = _cache_slots.at(index).get();
-    if (_cache == selected) return;
+    if (_active_cache == selected) return;
     for (const auto& [name, bindings] : _workspace->cache_bindings) {
         auto* buffer = &selected->buffers.at(name);
         for (auto** binding : bindings) *binding = buffer;
     }
-    _cache = selected;
-    _workspace->clear_cached_scratch();
+    _active_cache = selected;
+    _workspace->reset_speculative_scratch();
 }
 
 void LanguageModel::_report_prefill_reuse(uint16_t tokens) {
-    auto& request = _run->require_active_request();
+    auto& request = _request_control->require_active_request();
     if (request.metrics_model == this)
         request.cached_prompt_tokens = tokens;
 }
@@ -107,7 +107,7 @@ void LanguageModel::_reset_cache_slot(size_t index) {
     if (!cache) return;
     cache->invalidate_reuse();
     cache->image_identity.clear();
-    if (cache == _cache) _workspace->clear_cached_scratch();
+    if (cache == _active_cache) _workspace->reset_speculative_scratch();
 }
 
 bool LanguageModel::remove_kv_cache(const std::string& id) {
@@ -115,7 +115,7 @@ bool LanguageModel::remove_kv_cache(const std::string& id) {
 }
 
 void LanguageModel::invalidate_all_prompt_reuse() {
-    _workspace->clear_cached_scratch();
+    _workspace->reset_speculative_scratch();
     _workspace->speculative_pair.reset();
     for (auto& cache : _cache_slots)
         if (cache) cache->invalidate_reuse();
@@ -159,18 +159,18 @@ void LanguageModel::_init_cache_layout() {
     const auto& offsets = _cfg.pipeline_cfg.input_token_group_offsets.value();
     for (const auto offset : offsets) {
         if (offset)
-            _cache->checkpoint_boundaries.push_back(offset);
+            _active_cache->checkpoint_boundaries.push_back(offset);
     }
     if (!offsets.empty()) {
         const uint32_t after_last = offsets.back() + _cfg.pipeline_cfg.input_token_group_size;
         if (after_last < _cfg.pipeline_cfg.max_num_tokens)
-            _cache->checkpoint_boundaries.push_back(after_last);
+            _active_cache->checkpoint_boundaries.push_back(after_last);
     }
 
     const auto add_state = [&](std::string prefix, uint16_t tail_len, uint32_t num_elems,
                                std::vector<uint8_t> layers, bool single_output = false) {
         const size_t element_size = sizeof(Eigen::bfloat16);
-        _cache->cached_states.emplace_back(CheckpointLayout{
+        _active_cache->cached_states.emplace_back(CheckpointLayout{
             std::move(layers), std::move(prefix), tail_len, num_elems, element_size,
             static_cast<size_t>(tail_len) * num_elems * element_size, single_output});
     };
@@ -190,25 +190,25 @@ void LanguageModel::_init_cache_layout() {
 void LanguageModel::_init_state_checkpoint_capture(
     size_t input_token_count, uint16_t stable_prefix_token_count
 ) {
-    if (_cache->cached_states.empty())
+    if (_active_cache->cached_states.empty())
         return;
     _workspace->capture_state_checkpoints = true;
     _workspace->rolling_checkpoint_slot = 0;
     _workspace->writable_checkpoint_slots = 0;
     const auto system_boundary = std::upper_bound(
-        _cache->checkpoint_boundaries.begin(), _cache->checkpoint_boundaries.end(),
+        _active_cache->checkpoint_boundaries.begin(), _active_cache->checkpoint_boundaries.end(),
         std::min<size_t>(stable_prefix_token_count, input_token_count)
     );
-    _workspace->system_checkpoint_position = system_boundary == _cache->checkpoint_boundaries.begin()
+    _workspace->system_checkpoint_position = system_boundary == _active_cache->checkpoint_boundaries.begin()
         ? 0 : *std::prev(system_boundary);
-    if (_workspace->system_checkpoint_position && _cache->state_checkpoint_positions[0] != _workspace->system_checkpoint_position)
-        _cache->state_checkpoint_positions[0] = 0;
+    if (_workspace->system_checkpoint_position && _active_cache->state_checkpoint_positions[0] != _workspace->system_checkpoint_position)
+        _active_cache->state_checkpoint_positions[0] = 0;
 }
 
 
 // Restore the latest checkpoint, or clear state when checkpoints are unavailable.
 uint16_t LanguageModel::_prepare_state_checkpoints_for_prefill(uint16_t num_cached_tokens) {
-    if (_cache->cached_states.empty()) {
+    if (_active_cache->cached_states.empty()) {
         bool cleared_state = false;
         for (uint8_t layer_idx = 0; layer_idx < _cfg.lm_cfg.num_hidden_layers; ++layer_idx) {
             if (_cfg.lm_cfg.layer_types[layer_idx] == LayerType::Conv) {
@@ -235,23 +235,23 @@ uint16_t LanguageModel::_prepare_state_checkpoints_for_prefill(uint16_t num_cach
 
     // Invalidate checkpoints from the old conversation branch and select the newest match.
     size_t checkpoint_slot = 0;
-    for (size_t i = 0; i < _cache->state_checkpoint_positions.size(); ++i) {
-        if (_cache->state_checkpoint_positions[i] > num_cached_tokens)
-            _cache->state_checkpoint_positions[i] = 0;
-        if (_cache->state_checkpoint_positions[i] > _cache->state_checkpoint_positions[checkpoint_slot])
+    for (size_t i = 0; i < _active_cache->state_checkpoint_positions.size(); ++i) {
+        if (_active_cache->state_checkpoint_positions[i] > num_cached_tokens)
+            _active_cache->state_checkpoint_positions[i] = 0;
+        if (_active_cache->state_checkpoint_positions[i] > _active_cache->state_checkpoint_positions[checkpoint_slot])
             checkpoint_slot = i;
     }
-    if (!_cache->state_checkpoint_positions[checkpoint_slot]) {
-        for (const auto& state: _cache->cached_states) {
+    if (!_active_cache->state_checkpoint_positions[checkpoint_slot]) {
+        for (const auto& state: _active_cache->cached_states) {
             for (const auto& layer_idx: state.layout.layer_indices) {
                 get_buffer(fmt::format("{}{}", state.layout.buffer_name_prefix, layer_idx)).clear();
             }
         }
         return 0;
     }
-    const auto restored_token_count = _cache->state_checkpoint_positions[checkpoint_slot];
+    const auto restored_token_count = _active_cache->state_checkpoint_positions[checkpoint_slot];
     const uint32_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
-    for (auto& state: _cache->cached_states) {
+    for (auto& state: _active_cache->cached_states) {
         const uint32_t restore_row_offset = state.layout.prefill_single_output ? 0 : tail_begin;
         const size_t dst_offset = static_cast<size_t>(
             restore_row_offset * state.layout.num_elems * state.layout.elem_size
@@ -282,19 +282,19 @@ std::optional<size_t> LanguageModel::_select_state_checkpoint_slot(
         if (!_workspace->writable_checkpoint_slots) {
             const size_t first_slot = _workspace->system_checkpoint_position ? 1 : 0;
             _workspace->rolling_checkpoint_slot = first_slot;
-            for (size_t i = first_slot; i < _cache->state_checkpoint_positions.size(); ++i) {
-                if (!_cache->state_checkpoint_positions[i])
+            for (size_t i = first_slot; i < _active_cache->state_checkpoint_positions.size(); ++i) {
+                if (!_active_cache->state_checkpoint_positions[i])
                     _workspace->writable_checkpoint_slots |= 1u << i;
-                if (_cache->state_checkpoint_positions[i] < _cache->state_checkpoint_positions[_workspace->rolling_checkpoint_slot])
+                if (_active_cache->state_checkpoint_positions[i] < _active_cache->state_checkpoint_positions[_workspace->rolling_checkpoint_slot])
                     _workspace->rolling_checkpoint_slot = i;
             }
             _workspace->writable_checkpoint_slots |= 1u << _workspace->rolling_checkpoint_slot;
         }
         // Prefill keeps the latest boundaries in spare slots; decode advances only the newest one.
         if (is_prefill) {
-            for (size_t i = 0; i < _cache->state_checkpoint_positions.size(); ++i) {
+            for (size_t i = 0; i < _active_cache->state_checkpoint_positions.size(); ++i) {
                 if ((_workspace->writable_checkpoint_slots & (1u << i))
-                    && _cache->state_checkpoint_positions[i] < _cache->state_checkpoint_positions[_workspace->rolling_checkpoint_slot])
+                    && _active_cache->state_checkpoint_positions[i] < _active_cache->state_checkpoint_positions[_workspace->rolling_checkpoint_slot])
                     _workspace->rolling_checkpoint_slot = i;
             }
         }
@@ -315,7 +315,7 @@ void LanguageModel::_save_state_checkpoint(
     // so a future prefill can resume from this boundary without replay.
     const uint32_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
 
-    for (auto& state: _cache->cached_states) {
+    for (auto& state: _active_cache->cached_states) {
         const uint32_t tail_row_offset = state.layout.prefill_single_output
             ? 0
             : (
@@ -333,7 +333,7 @@ void LanguageModel::_save_state_checkpoint(
             snapshot.assign(ptr + src_offset_bytes, ptr + src_offset_bytes + state.layout.tail_bytes);
         }
     }
-    _cache->state_checkpoint_positions[*checkpoint_slot] = token_count;
+    _active_cache->state_checkpoint_positions[*checkpoint_slot] = token_count;
 }
 
 
@@ -341,7 +341,7 @@ void LanguageModel::_move_state_tail_for_decode(uint16_t valid_tokens) {
     // After a partial last group, move the valid tail to the end of the conv buffer,
     //  where the decode MLAModel expects it.
     const uint32_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
-    for (auto& state: _cache->cached_states) {
+    for (auto& state: _active_cache->cached_states) {
         if (state.layout.prefill_single_output)
             continue;
         const size_t src_offset_bytes = (valid_tokens - 1) * state.layout.num_elems * state.layout.elem_size;

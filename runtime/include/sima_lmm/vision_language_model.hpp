@@ -103,14 +103,17 @@ class VisionLanguageModel {
 
         // Returns generated token IDs, decoded text, metrics and the finish reason.
         ChatResult generate(const Chat& chat, const GenerationOptions& options = {});
+        // Streams when callbacks are supplied. Image and marker options apply to generate().
         std::vector<uint32_t> run_model(std::span<const uint32_t> input_token_ids,
                                         const GenerationOptions& options = {});
+        // Scoring and timing calls run without streaming callbacks.
         std::vector<Eigen::bfloat16> run_model_for_logits(std::span<const uint32_t> input_token_ids,
                                                           const GenerationOptions& options = {});
         LogLikelihoodResult run_model_for_loglikelihood(
             std::span<const uint32_t> input_token_ids, size_t continuation_start,
             std::span<const uint32_t> continuation_token_ids, const GenerationOptions& options = {},
             bool use_group_prefill = true);
+        // Profiles sampled tokens, including the stop token.
         GenerationPerformanceResult run_model_for_ttnt(std::span<const uint32_t> input_token_ids,
                                                        const GenerationOptions& options = {});
 
@@ -137,7 +140,7 @@ class VisionLanguageModel {
         void unset_reloc();
 
     private:
-        std::shared_ptr<LanguageRuntime> _state;
+        std::shared_ptr<LanguageRuntime> _language;
         std::unique_ptr<VisionModel> _vision_model;
         // ZMQ also uses the model configuration and chat benchmark metadata.
         friend class ZMQServer;

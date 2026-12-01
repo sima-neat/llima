@@ -106,7 +106,6 @@ class MLAModelWithBuffer {
         );
 
         std::shared_ptr<RuntimeProgram> _program;
-        std::size_t _model_idx;
         std::vector<MLABufferSlice> _ifms;
         std::vector<MLABufferSlice> _ofms;
         std::map<std::string, MLABuffer*> _reloc_buffers;

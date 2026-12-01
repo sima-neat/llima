@@ -61,7 +61,7 @@ struct SequenceCache {
     uint16_t kv_cache_len = 0; // tokens in KV cache;
     std::vector<uint16_t> checkpoint_boundaries;
     std::vector<LanguageModel::RecurrentCheckpoints> cached_states;
-    // Zero marks an unused slot. Slot 0 is reserved for a stable system/tool prefix.
+    // Zero marks an unused checkpoint. Checkpoint index 0 stores a stable system/tool prefix.
     std::array<uint16_t, LanguageModel::checkpoint_slot_count> state_checkpoint_positions{};
     std::string image_identity;
 };
@@ -165,7 +165,7 @@ struct LanguageModel::DFlashScratch {
 // Owns reusable working buffers, program bindings and temporary data for one language model.
 // SequenceCache stores the sequence history kept between requests.
 struct LanguageWorkspace {
-    void clear_cached_scratch() {
+    void reset_speculative_scratch() {
         dflash_resolved_prefix = 0;
         gemma4_mtp_prefill_hidden_state.reset();
         eagle3_tree_mask.reset();
@@ -181,22 +181,23 @@ struct LanguageWorkspace {
     std::vector<uint32_t> offload_prompt_ids;
     bool offload_chunk_staging = false;
     std::map<std::string, MLABuffer> buffers;
-    LanguageModelMap pre_model_map;
-    LanguageModelMap cache_model_map;
-    std::map<LanguageModelMapKey, CachePorts> cache_ports;
-    LanguageModelMap post_model_map;
-    LanguageModelMap conv_model_map;
-    LanguageModelMap conv_final_model_map;
-    LanguageModelMap per_layer_model_map;
-    LanguageModelMap linear_model_map;
-    LanguageModelMap router_model_map;
-    LanguageModelMap expert_model_map;
-    LanguageModelMap weightedsum_model_map;
+    LayerPrograms pre_model_map;
+    std::map<CacheProgramKey, MLAModelWithBuffer> cache_model_map;
+    std::map<CacheProgramKey, CachePorts> cache_ports;
+    LayerPrograms post_model_map;
+    LayerPrograms conv_model_map;
+    LayerPrograms conv_final_model_map;
+    LayerPrograms per_layer_model_map;
+    LayerPrograms linear_model_map;
+    LayerPrograms router_model_map;
+    std::map<ExpertProgramKey, MLAModelWithBuffer> expert_model_map;
+    LayerPrograms weightedsum_model_map;
     std::map<uint16_t, MLAModelWithBuffer> fc_model_map;
-    LanguageModelMap dflash_context_model_map;
-    LanguageModelMap dflash_state_resolver_model_map;
+    LayerPrograms dflash_context_model_map;
+    LayerPrograms dflash_state_resolver_model_map;
     uint16_t dflash_resolved_prefix = 0;
     std::vector<CacheLayerBuffers> attention_binding_buffers;
+    // Addresses of buffer pointers in bindings stay stable for the workspace lifetime.
     std::map<std::string, std::vector<MLABuffer**>> cache_bindings;
     MLABuffer* global_freq_real = nullptr;
     MLABuffer* global_freq_imag = nullptr;

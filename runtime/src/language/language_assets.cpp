@@ -37,7 +37,7 @@ LanguageAssets::acquire(const std::filesystem::path &path,
 
 size_t LanguageModel::shared_resource_bytes() const {
   size_t bytes = 0;
-  for (const auto &[name, buffer] : _resources->buffers)
+  for (const auto &[name, buffer] : _assets->buffers)
     bytes += buffer.get_allocation_size();
   return bytes;
 }

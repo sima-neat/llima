@@ -17,7 +17,7 @@ class MLABuffer;
 struct RuntimeBufferImport {
     RuntimeContext* context;
     uint32_t id;
-    uint64_t epoch;
+    uint64_t connection_generation;
     ~RuntimeBufferImport();
 };
 // Buffer addresses applied to a program's relocatable sections.
@@ -55,9 +55,10 @@ class RuntimeContext {
     std::vector<std::filesystem::path> paths;
     std::vector<mla_model_p> models;
     std::vector<std::weak_ptr<RuntimeProgram>> programs;
-    // Allocation identity follows storage when recurrent state swaps buffers.
-    uint64_t epoch = 0;
+    // Queued work and imports can only be released on their original connection.
+    uint64_t connection_generation = 0;
     std::vector<uint32_t> failed_buffer_releases;
+    // Allocation identity follows storage when recurrent state swaps buffers.
     std::unordered_map<uint64_t, std::shared_ptr<RuntimeBufferImport>> imported_buffers;
 };
 

@@ -15,7 +15,7 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <tuple>
+#include <compare>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -41,10 +41,30 @@ struct LanguageWorkspace;
 struct RequestControl;
 class LayerExecutor;
 class RequestScope;
-// Pre/post maps use (num_tokens, layer_idx, 0). Cache maps use
-// (num_tokens, cache_kind, aligned_cache_token_idx).
-using LanguageModelMapKey = std::tuple<uint16_t, uint8_t, uint16_t>;
-using LanguageModelMap = std::map<LanguageModelMapKey, MLAModelWithBuffer>;
+// Identifies a compiled program for a layer and query width.
+struct LayerProgramKey {
+    uint16_t width;
+    uint8_t layer;
+    auto operator<=>(const LayerProgramKey&) const = default;
+};
+
+// Identifies a cache program shared by layers with the same attention layout.
+struct CacheProgramKey {
+    uint16_t width;
+    bool sliding;
+    uint16_t aligned_position;
+    auto operator<=>(const CacheProgramKey&) const = default;
+};
+
+// Identifies one compiled MoE expert within a layer and query width.
+struct ExpertProgramKey {
+    uint16_t width;
+    uint8_t layer;
+    uint16_t expert;
+    auto operator<=>(const ExpertProgramKey&) const = default;
+};
+
+using LayerPrograms = std::map<LayerProgramKey, MLAModelWithBuffer>;
 
 // Options for raw-token execution. The token limit includes the input prompt.
 struct TokenRunOptions {
@@ -58,7 +78,7 @@ struct TokenRunOptions {
 };
 
 // Runs token prefill, decoding and scoring with shared model data.
-// Owns one cache and working buffers. The caller must prevent simultaneous requests.
+// Owns cache slots and reusable working buffers. The caller serializes model execution.
 class LanguageModel {
     public:
         // Reads the model files through file_provider (nullptr = from disk).
@@ -190,7 +210,7 @@ class LanguageModel {
 
         // Gather the accepted path's scattered KVs (at select_indices) and move
         // them to contiguous positions starting at prev_input_len. Updates
-        // _cache->kv_cache_len. Operates on all layers' cache_{key,val}_l{i} buffers.
+        // _active_cache->kv_cache_len. Operates on all layers' cache_{key,val}_l{i} buffers.
         void compact_kv_after_accept(
             std::span<const uint16_t> select_indices,
             uint16_t prev_input_len
@@ -237,18 +257,18 @@ class LanguageModel {
         void _bind_adapter(const std::shared_ptr<LoRAAdapter>& adapter);
         void set_image_identity(std::string identity);
 
-        std::shared_ptr<LanguageAssets> _resources;
+        std::shared_ptr<LanguageAssets> _assets;
         const VlmConfig& _cfg;
         const std::filesystem::path& _elf_dir;
         const std::filesystem::path& _devkit_dir;
         const std::shared_ptr<FileProvider>& _files;
         std::shared_ptr<spdlog::logger> _logger;
-        // Slots own their buffers. _cache selects which slot the workspace uses.
+        // Slots own their buffers. _active_cache selects which slot the workspace uses.
         std::vector<std::unique_ptr<SequenceCache>> _cache_slots;
-        SequenceCache* _cache;
+        SequenceCache* _active_cache;
         CacheSlots _cache_ids;
         std::unique_ptr<LanguageWorkspace> _workspace;
-        std::unique_ptr<RequestControl> _run;
+        std::unique_ptr<RequestControl> _request_control;
 
         void define_buffer(const std::string& name, const std::vector<size_t>& shape,
                            const std::string& dtype = "bfloat16", bool align_last_dim = true);
@@ -338,9 +358,10 @@ class LanguageModel {
         bool _has_linear_attention_layers() const;
         const LinearAttentionConfig& _linear_attn_cfg() const;
         void _define_buffers();
+        template<class Key>
         void _define_model(
-            LanguageModelMap& models,
-            const LanguageModelMapKey& key,
+            std::map<Key, MLAModelWithBuffer>& models,
+            const Key& key,
             const std::filesystem::path& model_path,
             const std::vector<MLABufferSlice>& ifms,
             const std::vector<MLABufferSlice>& ofms
@@ -358,7 +379,7 @@ class LanguageModel {
             std::map<uint8_t, MLABufferSlice>* ifm_map,
             uint16_t num_tokens, uint8_t layer_idx
         );
-        LanguageModelMapKey _get_cache_model_key(
+        CacheProgramKey _get_cache_model_key(
             uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx
         ) const;
         uint16_t _get_cache_token_idx_begin(
@@ -503,9 +524,6 @@ class LanguageModel {
         bool _use_group_token_models;
         bool _need_argmax;
 
-        // Mixture-of-Experts maps. router/weightedsum are keyed like post
-        // ({num_tokens, layer_idx, 0}); the expert map repurposes the third key slot
-        // as the expert index ({num_tokens, layer_idx, expert_idx}).
         // Preresolved handles + staging for the MoE host round-trip, one per MoE variant.
         struct MoeHostCache;
         std::vector<MoeHostCache> _moe_host;

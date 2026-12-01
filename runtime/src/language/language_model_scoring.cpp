@@ -66,7 +66,7 @@ LogLikelihoodResult LanguageModel::_score(
     std::span<const uint32_t> continuation_token_ids,
     bool use_group_prefill
 ) {
-    _run->require_active_request();
+    _request_control->require_active_request();
     if (!_cfg.pipeline_cfg.return_logits) {
         throw std::runtime_error(
             "model not compiled with --return_logits; "
@@ -76,12 +76,12 @@ LogLikelihoodResult LanguageModel::_score(
     if (input_token_ids.empty()) {
         throw std::runtime_error("Loglikelihood request must include at least one input token");
     }
-    if (input_token_ids.size() > _run->limits().max_num_tokens) {
+    if (input_token_ids.size() > _request_control->limits().max_num_tokens) {
         throw std::runtime_error(
             fmt::format(
                 "Loglikelihood input length {} exceeds max_num_tokens {}",
                 input_token_ids.size(),
-                _run->limits().max_num_tokens
+                _request_control->limits().max_num_tokens
             )
         );
     }
@@ -136,7 +136,7 @@ LogLikelihoodResult LanguageModel::_score(
     if (!should_group_prefill) {
         // Single-token scoring rewrites the model cache from token zero without going
         // through _prefill(), so the cached-token metadata is no longer valid.
-        _cache->cached_token_ids.clear();
+        _active_cache->cached_token_ids.clear();
         _prepare_state_checkpoints_for_prefill(0);
     }
     if (should_group_prefill) {
@@ -155,7 +155,7 @@ LogLikelihoodResult LanguageModel::_score(
             num_cached_tokens = static_cast<uint16_t>(prefill_token_count - 1);
         }
         _prefill(prefill_input_tokens, num_cached_tokens, std::nullopt, nullptr);
-        if (_run->cancelled()) {
+        if (_request_control->cancelled()) {
             throw std::runtime_error("Loglikelihood group prefill was interrupted");
         }
         const auto first_token_score = score_current_logits(continuation_token_ids[0]);
@@ -165,7 +165,7 @@ LogLikelihoodResult LanguageModel::_score(
     }
 
     for (size_t token_idx = token_idx_begin; token_idx < input_token_ids.size(); ++token_idx) {
-        if (_run->cancelled())
+        if (_request_control->cancelled())
             throw std::runtime_error("Loglikelihood request was interrupted");
         if (token_idx >= continuation_start && token_idx < continuation_end) {
             const auto token_score = _run_model_once_for_loglikelihood(
@@ -196,16 +196,16 @@ void LanguageModel::_run_model_once_for_loglikelihood_logits(
 
     // Loglikelihood only needs the single-token decode path to refresh n1_buffer4.
     // Keep this separate from run_model_once(), which is shared by normal generation.
-    MLABuffer* normal_input_buf = &get_buffer(_resources->embedding_offload ? "offload_decode_embeds" : "embeddings");
-    const uint32_t normal_input_row = _resources->embedding_offload ? 0 : input_token_id;
+    MLABuffer* normal_input_buf = &get_buffer(_assets->embedding_offload ? "offload_decode_embeds" : "embeddings");
+    const uint32_t normal_input_row = _assets->embedding_offload ? 0 : input_token_id;
     MLABuffer* normal_scale_buf = _cfg.pipeline_cfg.quantize_embeddings
-        ? &get_buffer(_resources->embedding_offload ? "offload_decode_scales" : "embedding_scales") : nullptr;
-    if (_resources->embedding_offload) _gather_embedding_rows({&input_token_id, 1}, *normal_input_buf, normal_scale_buf);
+        ? &get_buffer(_assets->embedding_offload ? "offload_decode_scales" : "embedding_scales") : nullptr;
+    if (_assets->embedding_offload) _gather_embedding_rows({&input_token_id, 1}, *normal_input_buf, normal_scale_buf);
 
     if (_uses_per_layer_inputs()) {
         auto inputs = LayerExecutor::per_layer_inputs(*this, normal_input_buf,
             normal_scale_buf, normal_input_row, 1, input_token_id);
-        _workspace->per_layer_model_map.at({num_tokens, 0, 0}).add_to_queue(&inputs);
+        _workspace->per_layer_model_map.at({num_tokens, 0}).add_to_queue(&inputs);
     }
 
     for (uint8_t layer = 0; layer < _cfg.lm_cfg.num_hidden_layers; ++layer) {

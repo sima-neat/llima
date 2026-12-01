@@ -258,6 +258,14 @@ int main(int argc, char** argv) {
                 "Cancellation from the terminal callback arrived after result assembly");
         require(completions == 1, "Streaming completion was delivered more than once");
 
+        std::stop_source raw_stop;
+        GenerationOptions raw_options{.max_new_tokens = 16, .stop = raw_stop.get_token()};
+        raw_options.callbacks.info = [&](const std::string& key, double) {
+            if (key == "END" || key == "FULL") raw_stop.request_stop();
+        };
+        require(first->run_model(a, raw_options).empty() && raw_stop.stop_requested(),
+                "The raw-token callback could not cancel its request");
+
         std::stop_source retired;
         options.stop = retired.get_token();
         options.max_new_tokens = 32;
@@ -323,6 +331,14 @@ int main(int argc, char** argv) {
             const auto stopped = first->run_model_for_ttnt(a, limits);
             require(stopped.generated_tokens == 1 && stopped.token_durations.size() == 1,
                     "An immediate stop token must have exactly one timing sample");
+            const auto late_raw_stop = std::find_if(gold_a.begin() + 1, gold_a.end(),
+                [&](uint32_t token) { return token != gold_a.front(); });
+            require(late_raw_stop != gold_a.end(), "Need a distinct late stop token for profiling");
+            const auto profiled = first->run_model_for_ttnt(a,
+                {.max_new_tokens = 64, .stop_token_ids = std::set{*late_raw_stop}});
+            const size_t sampled = std::distance(gold_a.begin(), late_raw_stop) + 1;
+            require(profiled.generated_tokens == sampled && profiled.token_durations.size() == sampled,
+                    "Profiling omitted the later stop token's timing");
             const auto late_stop = std::find_if(
                 reference.token_ids.begin() + 1, reference.token_ids.end(),
                 [&](uint32_t token) { return token != reference.token_ids.front(); });

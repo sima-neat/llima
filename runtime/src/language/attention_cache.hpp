@@ -46,12 +46,13 @@ struct CacheLayerBuffers {
 // Identifies which cached KV rows are visible and how many query tokens use them.
 struct CacheWindow {
     uint32_t begin;             // First visible KV row in the backing buffer.
-    uint32_t length;            // Compiled cache ELF's aligned context width.
-    uint32_t effective_length;  // Valid context, before alignment.
+    uint32_t compiled_width;            // Compiled cache ELF's aligned context width.
+    uint32_t valid_rows;  // Valid context, before alignment.
     uint32_t queries;
 };
 
-enum class CacheMask { None, Group, Single, Speculative };
+// Selects the shape and offset of the cache program's attention mask input.
+enum class CacheMaskLayout { None, Group, Single, Speculative };
 
 // Defines cache-stage input positions and slice layouts from the compiled configuration.
 // Used by both binding construction and execution to keep optional inputs consistent.
@@ -61,20 +62,20 @@ struct CachePorts {
     std::optional<uint8_t> key_scale, mask, sinks, value_scale;
     uint8_t value;
     uint8_t count;
-    CacheMask mask_kind;
+    CacheMaskLayout mask_kind;
 
     CachePorts(const VlmConfig& config, uint16_t queries, uint16_t mask_size)
-        : mask_kind(CacheMask::None) {
+        : mask_kind(CacheMaskLayout::None) {
         const auto& language = config.lm_cfg;
         if (queries == language.get_single_num_tokens()) {
             if (mask_size > 1)
-                mask_kind = language.is_spec_decode() ? CacheMask::Speculative : CacheMask::Single;
+                mask_kind = language.is_spec_decode() ? CacheMaskLayout::Speculative : CacheMaskLayout::Single;
         } else if (mask_size > queries) {
-            mask_kind = CacheMask::Group;
+            mask_kind = CacheMaskLayout::Group;
         }
         uint8_t next = key + 1;
         if (config.pipeline_cfg.quantize_kv_cache) key_scale = next++;
-        if (mask_kind != CacheMask::None) mask = next++;
+        if (mask_kind != CacheMaskLayout::None) mask = next++;
         if (language.uses_attention_sinks()) sinks = next++;
         value = next++;
         if (config.pipeline_cfg.quantize_kv_cache) value_scale = next++;
@@ -82,7 +83,7 @@ struct CachePorts {
     }
 
     uint32_t context_width(uint16_t aligned_index, uint16_t queries) const {
-        const bool single_mask = mask_kind == CacheMask::Single || mask_kind == CacheMask::Speculative;
+        const bool single_mask = mask_kind == CacheMaskLayout::Single || mask_kind == CacheMaskLayout::Speculative;
         return static_cast<uint32_t>(aligned_index) + (single_mask ? 1u : queries);
     }
 
@@ -101,7 +102,7 @@ struct CachePorts {
         if (config.pipeline_cfg.use_strided_kv_cache) {
             bind_pair({0, window.begin, 0}, {heads, capacity, attention.get_head_dim(type)});
         } else {
-            bind_pair({window.begin, 0}, {window.length, attention.get_kv_size(type)});
+            bind_pair({window.begin, 0}, {window.compiled_width, attention.get_kv_size(type)});
         }
         if (key_scale) {
             bind(*key_scale, buffers.key_scale, {0, window.begin, 0}, {heads, capacity, 1});
@@ -115,17 +116,17 @@ struct CachePorts {
     void bind_mask(MLABuffer* buffer, CacheWindow window, uint32_t capacity,
                    bool packed_rows, Bind bind) const {
         switch (mask_kind) {
-        case CacheMask::None:
+        case CacheMaskLayout::None:
             break;
-        case CacheMask::Group:
-            bind(*mask, buffer, {0}, {window.queries * window.length});
+        case CacheMaskLayout::Group:
+            bind(*mask, buffer, {0}, {window.queries * window.compiled_width});
             break;
-        case CacheMask::Single:
-            bind(*mask, buffer, {capacity - window.effective_length}, {window.length});
+        case CacheMaskLayout::Single:
+            bind(*mask, buffer, {capacity - window.valid_rows}, {window.compiled_width});
             break;
-        case CacheMask::Speculative:
+        case CacheMaskLayout::Speculative:
             // DFlash and MTP upload packed rows relative to the bound KV slice.
-            bind(*mask, buffer, {0, packed_rows ? 0u : window.begin}, {window.queries, window.length});
+            bind(*mask, buffer, {0, packed_rows ? 0u : window.begin}, {window.queries, window.compiled_width});
             break;
         }
     }

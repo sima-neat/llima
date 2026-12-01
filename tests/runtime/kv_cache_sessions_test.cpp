@@ -118,6 +118,15 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
             "first-use cancellation failed");
     require(model.kv_cache_count() == 1, "cancelled first use claimed a slot");
     require(run(other, "b", false, true) == b, "first-use cancellation invalidated B");
+    std::stop_source stop_at_metrics;
+    GenerationOptions metrics_cancel{.max_new_tokens = 24, .stop = stop_at_metrics.get_token(),
+                                     .performance_summary = false, .cache_id = "metrics-cancelled"};
+    metrics_cancel.callbacks.info = [&](const std::string& key, double) {
+        if (key == "cached_prompt_tokens") stop_at_metrics.request_stop();
+    };
+    require(model.generate(chat, metrics_cancel).finish == ChatResult::Finish::Cancelled,
+            "cache metrics callback cancelled too late to affect the result");
+    require(model.kv_cache_count() == 1, "cancellation from the metrics callback retained a new slot");
     require(run(chat, "a", true, false) == a, "cancelled first use left the slot unusable");
     bool invalid = false;
     try { run(chat, "", false, false); }

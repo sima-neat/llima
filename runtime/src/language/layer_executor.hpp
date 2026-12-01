@@ -15,6 +15,7 @@ class LayerExecutor {
         MLABuffer* values;
         MLABuffer* scales;
     };
+    // CacheOnly updates KV without computing logits. LogitsRow keeps one output row.
     enum class LayerOutput { AllRows, CacheOnly, LogitsRow };
     // Range of hidden-state rows the compiled post stage needs to produce a selected logits row.
     struct LogitsWindow {

@@ -25,11 +25,11 @@ namespace llima {
 
 LanguageModel::~LanguageModel() { _finalize(); }
 
-void LanguageModel::stop_model() { _run->interrupts.fetch_add(1, std::memory_order_relaxed); }
+void LanguageModel::stop_model() { _request_control->interrupts.fetch_add(1, std::memory_order_relaxed); }
 
-const std::set<uint32_t>& LanguageModel::get_stop_token_ids() const { return _run->limits().stop_token_ids; }
+const std::set<uint32_t>& LanguageModel::get_stop_token_ids() const { return _request_control->limits().stop_token_ids; }
 
-void LanguageModel::set_kv_cache_len(uint16_t len) { _cache->kv_cache_len = len; }
+void LanguageModel::set_kv_cache_len(uint16_t len) { _active_cache->kv_cache_len = len; }
 
 
 LanguageModel::LanguageModel(
@@ -40,17 +40,17 @@ LanguageModel::LanguageModel(
     TextStreamer& text_streamer,
     std::shared_ptr<FileProvider> file_provider,
     size_t max_kv_cache_slots
-) : _resources(LanguageAssets::acquire(model_path, std::move(file_provider))),
-    _cfg(_resources->cfg),
-    _elf_dir(_resources->package->elf_dir),
-    _devkit_dir(_resources->package->devkit_dir),
-    _files(_resources->package->files),
-    _logger(_resources->package->logger),
+) : _assets(LanguageAssets::acquire(model_path, std::move(file_provider))),
+    _cfg(_assets->cfg),
+    _elf_dir(_assets->package->elf_dir),
+    _devkit_dir(_assets->package->devkit_dir),
+    _files(_assets->package->files),
+    _logger(_assets->package->logger),
     _cache_slots(max_kv_cache_slots),
-    _cache(nullptr),
+    _active_cache(nullptr),
     _cache_ids(max_kv_cache_slots),
     _workspace(std::make_unique<LanguageWorkspace>()),
-    _run(std::make_unique<RequestControl>(std::move(stop_token_ids),
+    _request_control(std::make_unique<RequestControl>(std::move(stop_token_ids),
         _cfg.pipeline_cfg.max_num_tokens, text_streamer)),
     _image_token_id(image_token_id),
     _pad_token_id(pad_token_id)
@@ -85,7 +85,7 @@ LanguageModel::LanguageModel(
     _need_argmax = _cfg.lm_cfg.lm_head_num_splits > 1 || _cfg.pipeline_cfg.return_logits;
 
     _cache_slots.front() = std::make_unique<SequenceCache>();
-    _cache = _cache_slots.front().get();
+    _active_cache = _cache_slots.front().get();
     _init_cache_layout();
 
     // EAGLE3: build the constant tree_mask_init (eye(topk)) once. Only the
@@ -110,9 +110,9 @@ LanguageModel::LanguageModel(
 
 void LanguageModel::_initialize() {
     _logger->info("Language model initialize starting ...");
-    _resources->prepare_embeddings();
+    _assets->prepare_embeddings();
     _define_buffers();
-    for (auto* buffers : {&_resources->buffers, &_workspace->buffers}) {
+    for (auto* buffers : {&_assets->buffers, &_workspace->buffers}) {
         for (auto& [name, buffer] : *buffers) buffer.try_allocate();
     }
 
@@ -128,13 +128,13 @@ void LanguageModel::_initialize() {
         _init_moe_host_cache();
     }
 
-    _resources->load();
+    _assets->load();
 
-    get_buffer("global_freq_real").upload(_resources->global_freq_host.re.data());
-    get_buffer("global_freq_imag").upload(_resources->global_freq_host.im.data());
+    get_buffer("global_freq_real").upload(_assets->global_freq_host.re.data());
+    get_buffer("global_freq_imag").upload(_assets->global_freq_host.im.data());
     if (_cfg.lm_cfg.attn_cfg.swa_enable) {
-        get_buffer("local_freq_real").upload(_resources->local_freq_host.re.data());
-        get_buffer("local_freq_imag").upload(_resources->local_freq_host.im.data());
+        get_buffer("local_freq_real").upload(_assets->local_freq_host.re.data());
+        get_buffer("local_freq_imag").upload(_assets->local_freq_host.im.data());
     }
 
     // Upload the future token mask.
@@ -205,7 +205,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_generate_tokens(
         if (performance) *performance = {};
         return std::nullopt;
     }
-    auto& state = _run->require_active_request();
+    auto& state = _request_control->require_active_request();
     auto& max_tokens = state.limits.max_num_tokens;
     if (limit) max_tokens = std::min(*limit, _cfg.pipeline_cfg.max_num_tokens);
     state.report_cache_metrics = true;
@@ -224,14 +224,14 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_ordinary(
     std::span<const uint32_t> input_token_ids, std::optional<ChronoTimer> timer_ttft,
     uint16_t stable_prefix_token_count, GenerationPerformanceResult* performance
 ) {
-    _run->require_active_request();
+    _request_control->require_active_request();
     if (performance) *performance = {};
     auto* durations = performance ? &performance->token_durations : nullptr;
 
     std::optional<std::vector<uint32_t>> output_token_ids{};
 
     // If the input is already greater than the cache size, no need to run the model.
-    if (input_token_ids.size() > _run->limits().max_num_tokens) {
+    if (input_token_ids.size() > _request_control->limits().max_num_tokens) {
         _notify_cache_full();
         output_token_ids = std::vector<uint32_t>();
     } else {
@@ -243,20 +243,20 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_ordinary(
         // Prefill.
         auto token_id = _prefill(input_token_ids, num_cached_tokens, timer_ttft, durations);
         const auto output_token_id_begin = input_token_ids.size();
-        if (_run->cancelled()) {
+        if (_request_control->cancelled()) {
             return std::nullopt;
         }
-        if (input_token_ids.size() == _run->limits().max_num_tokens) {
+        if (input_token_ids.size() == _request_control->limits().max_num_tokens) {
             _notify_cache_full();
             output_token_ids = std::vector<uint32_t>();
-        } else if (_run->limits().stop_token_ids.contains(token_id)) {
+        } else if (_request_control->limits().stop_token_ids.contains(token_id)) {
             _notify_stop();
             output_token_ids = std::vector<uint32_t>{token_id};
         } else {
             // Decode.
             _decode(input_token_ids.size(), token_id, durations);
             output_token_ids = std::vector<uint32_t>(
-                _cache->cached_token_ids.begin() + output_token_id_begin, _cache->cached_token_ids.end()
+                _active_cache->cached_token_ids.begin() + output_token_id_begin, _active_cache->cached_token_ids.end()
             );
         }
     }
@@ -313,7 +313,7 @@ bool LanguageModel::_is_paired_with(const LanguageModel& draft) const {
 
 void LanguageModel::attach_draft(LanguageModel& draft_lm) {
     std::lock_guard lock(RuntimeContext::instance().execution_mutex);
-    if (_run->active || draft_lm._run->active)
+    if (_request_control->active || draft_lm._request_control->active)
         throw std::logic_error("Cannot change the target/draft pair during generation");
     if (_cache_ids.capacity() != draft_lm._cache_ids.capacity())
         throw std::invalid_argument("Target and draft must configure the same max_kv_cache_slots");
@@ -360,7 +360,7 @@ uint32_t LanguageModel::_prefill(
     std::span<const uint32_t> input_token_ids, uint16_t num_cached_tokens,
     std::optional<ChronoTimer> timer_ttft, std::vector<double>* durations
 ) {
-    _run->require_active_request();
+    _request_control->require_active_request();
     if (_uses_per_layer_inputs())
         _workspace->prompt_per_layer_token_ids = _get_per_layer_token_ids(input_token_ids);
     if (!timer_ttft.has_value())
@@ -375,10 +375,10 @@ uint32_t LanguageModel::_prefill(
     if (num_input_tokens == num_cached_tokens) {
         _report_prefill_reuse(num_cached_tokens);
         // All input tokens are already cached.
-        if (num_cached_tokens < _cache->cached_token_ids.size())
-            next_token_id = _cache->cached_token_ids[num_cached_tokens];
+        if (num_cached_tokens < _active_cache->cached_token_ids.size())
+            next_token_id = _active_cache->cached_token_ids[num_cached_tokens];
         else
-            next_token_id = _cache->cached_first_generated_token;
+            next_token_id = _active_cache->cached_first_generated_token;
     } else if (_use_group_token_models) {
         const auto& offsets = _cfg.pipeline_cfg.input_token_group_offsets.value();
         const auto& num_tokens = _cfg.pipeline_cfg.input_token_group_size;
@@ -419,13 +419,13 @@ uint32_t LanguageModel::_prefill(
                 next_token_id = run_model_once(1, token_idx, num_input_tokens, 0);
                 token_idx += 1;
             }
-            if (_run->cancelled()) {
+            if (_request_control->cancelled()) {
                 if (!_cfg.lm_cfg.is_gemma4_mtp_target()) _notify_interrupt();
                 return next_token_id;
             }
         }
         if (
-            !_cache->cached_states.empty()
+            !_active_cache->cached_states.empty()
             && last_group_valid_tokens > 0
             && last_group_valid_tokens < group_size
         ) {
@@ -438,54 +438,54 @@ uint32_t LanguageModel::_prefill(
                 _compute_and_upload_per_layer_inputs_prefill(1, token_idx, num_input_tokens);
             }
             next_token_id = run_model_once(1, token_idx, num_input_tokens, 0);
-            if (_run->cancelled()) {
+            if (_request_control->cancelled()) {
                 if (!_cfg.lm_cfg.is_gemma4_mtp_target()) _notify_interrupt();
                 return next_token_id;
             }
         }
     }
-    _cache->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
+    _active_cache->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
     auto duration = timer_ttft.value().stop();
-    if (num_input_tokens < _run->limits().max_num_tokens) {
+    if (num_input_tokens < _request_control->limits().max_num_tokens) {
         if (durations) durations->push_back(duration);
         _notify_first_token(next_token_id, duration);
     }
-    _cache->cached_first_generated_token = next_token_id;
+    _active_cache->cached_first_generated_token = next_token_id;
     return next_token_id;
 }
 
 
 void LanguageModel::_decode(uint16_t num_input_tokens, uint32_t token_id,
                             std::vector<double>* durations) {
-    _run->require_active_request();
+    _request_control->require_active_request();
     ChronoTimer timer_tps(true);
     uint16_t token_idx;
-    for (token_idx = num_input_tokens; token_idx < _run->limits().max_num_tokens; ++token_idx ) {
-        if (_run->cancelled()) {
+    for (token_idx = num_input_tokens; token_idx < _request_control->limits().max_num_tokens; ++token_idx ) {
+        if (_request_control->cancelled()) {
             _notify_interrupt();
             return;
         }
         auto next_token_id = run_model_once(1, token_idx, num_input_tokens, token_id);
-        if (_run->cancelled()) {
+        if (_request_control->cancelled()) {
             _notify_interrupt();
             return;
         }
-        _cache->cached_token_ids.emplace_back(token_id);
+        _active_cache->cached_token_ids.emplace_back(token_id);
         token_id = next_token_id;
 
         auto duration = timer_tps.stop(true);
-        if (token_idx + 1 < _run->limits().max_num_tokens) {
+        if (token_idx + 1 < _request_control->limits().max_num_tokens) {
             _notify_new_token(next_token_id, duration);
-            if (_run->limits().stop_token_ids.contains(token_id)) {
+            if (durations) durations->push_back(duration);
+            if (_request_control->limits().stop_token_ids.contains(token_id)) {
                 _notify_stop();
                 return;
             }
-            if (durations) durations->push_back(duration);
         }
     }
 
     // Check if cache is full.
-    if (token_idx == _run->limits().max_num_tokens) {
+    if (token_idx == _request_control->limits().max_num_tokens) {
         _notify_cache_full();
     }
 }
@@ -554,7 +554,7 @@ uint32_t LanguageModel::run_model_once(
     uint32_t token_id,
     std::vector<Eigen::bfloat16>* logits_ptr
 ) {
-    _run->require_active_request();
+    _request_control->require_active_request();
     auto execution = LayerExecutor::lock_execution();
     if (token_idx == 0 && logits_ptr)
         _prepare_state_checkpoints_for_prefill(0);
@@ -579,23 +579,23 @@ uint32_t LanguageModel::run_model_once(
         normal_input_buf = &get_buffer("input_embeds");
         if (_cfg.pipeline_cfg.quantize_embeddings)
             normal_scale_buf = &get_buffer("input_embedding_scales");
-        if (_resources->embedding_offload) _prepare_offloaded_prompt(num_tokens, token_idx);
-        normal_input_row = _resources->embedding_offload && _workspace->offload_chunk_staging ? 0 : token_idx;
+        if (_assets->embedding_offload) _prepare_offloaded_prompt(num_tokens, token_idx);
+        normal_input_row = _assets->embedding_offload && _workspace->offload_chunk_staging ? 0 : token_idx;
         normal_input_num_tokens = num_tokens;
     } else {
-        normal_input_buf = &get_buffer(_resources->embedding_offload ? "offload_decode_embeds" : "embeddings");
+        normal_input_buf = &get_buffer(_assets->embedding_offload ? "offload_decode_embeds" : "embeddings");
         if (_cfg.pipeline_cfg.quantize_embeddings)
-            normal_scale_buf = &get_buffer(_resources->embedding_offload ? "offload_decode_scales" : "embedding_scales");
-        normal_input_row = _resources->embedding_offload ? 0 : token_id;
+            normal_scale_buf = &get_buffer(_assets->embedding_offload ? "offload_decode_scales" : "embedding_scales");
+        normal_input_row = _assets->embedding_offload ? 0 : token_id;
         normal_input_num_tokens = 1;
-        if (_resources->embedding_offload) _gather_embedding_rows({&token_id, 1}, *normal_input_buf, normal_scale_buf);
+        if (_assets->embedding_offload) _gather_embedding_rows({&token_id, 1}, *normal_input_buf, normal_scale_buf);
     }
 
     if (_uses_per_layer_inputs()) {
         auto inputs = LayerExecutor::per_layer_inputs(*this, normal_input_buf,
             normal_scale_buf, normal_input_row, normal_input_num_tokens,
             use_input_tokens ? std::nullopt : std::optional<uint32_t>(token_id));
-        _workspace->per_layer_model_map.at({num_tokens, 0, 0}).add_to_queue(&inputs);
+        _workspace->per_layer_model_map.at({num_tokens, 0}).add_to_queue(&inputs);
     }
 
     if (num_tokens > 1 && _has_linear_attention_layers()) {
@@ -679,7 +679,7 @@ uint32_t LanguageModel::run_model_once(
     const bool save_checkpoint = (
         _workspace->capture_state_checkpoints
         && std::binary_search(
-            _cache->checkpoint_boundaries.begin(), _cache->checkpoint_boundaries.end(), next_token_idx
+            _active_cache->checkpoint_boundaries.begin(), _active_cache->checkpoint_boundaries.end(), next_token_idx
         )
     );
     if (save_checkpoint) {
@@ -802,8 +802,8 @@ void LanguageModel::_finalize() {
     // Destroy bindings before their cache and workspace buffers and shared resources.
     _workspace.reset();
     _cache_slots.clear();
-    _cache = nullptr;
-    _resources.reset();
+    _active_cache = nullptr;
+    _assets.reset();
     _logger->info("Language model finalize completed");
 }
 
@@ -821,7 +821,7 @@ uint16_t LanguageModel::_get_cache_token_idx_begin(
 }
 
 
-LanguageModelMapKey LanguageModel::_get_cache_model_key(
+CacheProgramKey LanguageModel::_get_cache_model_key(
     uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx
 ) const {
     const auto& layer_type = _cfg.lm_cfg.layer_types[layer_idx];
@@ -891,24 +891,19 @@ LanguageModelMapKey LanguageModel::_get_cache_model_key(
         );
     }
 
-    // The second key field is a cache executable kind, not a transformer layer.
-    return LanguageModelMapKey{
-        num_tokens,
-        static_cast<uint8_t>(use_sliding_cache),
-        aligned_eff_token_idx
-    };
+    return {num_tokens, use_sliding_cache, aligned_eff_token_idx};
 }
 
 
 void LanguageModel::invalidate_prompt_reuse() {
-    _cache->invalidate_reuse();
-    _workspace->clear_cached_scratch();
+    _active_cache->invalidate_reuse();
+    _workspace->reset_speculative_scratch();
 }
 
 void LanguageModel::set_image_identity(std::string identity) {
-    if (_cache->image_identity != identity) {
-        _cache->invalidate_reuse();
-        _cache->image_identity = std::move(identity);
+    if (_active_cache->image_identity != identity) {
+        _active_cache->invalidate_reuse();
+        _active_cache->image_identity = std::move(identity);
     }
 }
 
@@ -943,7 +938,7 @@ uint32_t LanguageModel::_calc_next_token_id(MLABuffer* buf_ptr) {
 void LanguageModel::_notify_first_token(uint32_t token_id, double duration) {
     // GenerationTrace tests cancel when the first token is ready.
     _logger->info("Time to the first token: {:d} in {:.5f}s", token_id, duration);
-    _run->text_streamer.push(DecodeCallbackType::TTFT, token_id, duration);
+    _request_control->text_streamer.push(DecodeCallbackType::TTFT, token_id, duration);
 }
 
 
@@ -951,26 +946,26 @@ void LanguageModel::_notify_new_token(
     uint32_t token_id, double duration, bool from_draft
 ) {
     _logger->info("Got token: {:d} in {:.5f}s", token_id, duration);
-    _run->text_streamer.push(DecodeCallbackType::TPS, token_id, duration, from_draft);
+    _request_control->text_streamer.push(DecodeCallbackType::TPS, token_id, duration, from_draft);
 }
 
 
 void LanguageModel::_notify_cache_full() const {
-    if (_run->active) _run->active->length_limit_reached = true;
+    if (_request_control->active) _request_control->active->length_limit_reached = true;
     _logger->info("Cache full");
-    _run->text_streamer.push(DecodeCallbackType::CACHE_FULL, 0, 0);
+    _request_control->text_streamer.push(DecodeCallbackType::CACHE_FULL, 0, 0);
 }
 
 
 void LanguageModel::_notify_stop() const {
     _logger->info("Got stop token");
-    _run->text_streamer.push(DecodeCallbackType::STOP, 0, 0);
+    _request_control->text_streamer.push(DecodeCallbackType::STOP, 0, 0);
 }
 
 
 void LanguageModel::_notify_interrupt() const {
     _logger->info("Interrupted by user");
-    _run->text_streamer.push(DecodeCallbackType::STOP, 0, 0);
+    _request_control->text_streamer.push(DecodeCallbackType::STOP, 0, 0);
 }
 
 

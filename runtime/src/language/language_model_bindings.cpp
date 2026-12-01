@@ -15,9 +15,10 @@ namespace llima {
 
 
 
+template<class Key>
 void LanguageModel::_define_model(
-    LanguageModelMap& models,
-    const LanguageModelMapKey& key,
+    std::map<Key, MLAModelWithBuffer>& models,
+    const Key& key,
     const std::filesystem::path& model_path,
     const std::vector<MLABufferSlice>& ifms,
     const std::vector<MLABufferSlice>& ofms
@@ -31,8 +32,8 @@ void LanguageModel::_define_model(
 void LanguageModel::_define_attn_models_iter(
     uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx
 ) {
-    const LanguageModelMapKey pre_post_key{num_tokens, layer_idx, 0};
-    const LanguageModelMapKey cache_key = _get_cache_model_key(
+    const LayerProgramKey pre_post_key{num_tokens, layer_idx};
+    const auto cache_key = _get_cache_model_key(
         num_tokens, token_idx, layer_idx
     );
     const bool define_pre = !_workspace->pre_model_map.contains(pre_post_key);
@@ -176,12 +177,12 @@ void LanguageModel::_define_attn_models_iter(
                                 {0, 0}, {num_tokens, _cfg.lm_cfg.attn_cfg.get_q_size(layer_type)}};
     if (define_cache) {
         const bool single = num_tokens == single_num_tokens;
-        const bool sliding = std::get<1>(cache_key) != 0;
+        const bool sliding = cache_key.sliding;
         const LayerType cache_type = sliding ? LayerType::SlidingAttention : LayerType::FullAttention;
         const uint16_t effective_length = token_idx + num_tokens - cache_token_idx_begin;
         const auto mask_size = _get_cache_mask_size(cache_type, effective_length, !single);
         const auto& ports = _workspace->cache_ports.try_emplace(cache_key, _cfg, num_tokens, mask_size).first->second;
-        const uint16_t aligned_idx = std::get<2>(cache_key);
+        const uint16_t aligned_idx = cache_key.aligned_position;
         const CacheWindow window{cache_token_idx_begin, ports.context_width(aligned_idx, num_tokens),
                                  effective_length, num_tokens};
         std::vector<MLABufferSlice> inputs(ports.count);
@@ -194,7 +195,7 @@ void LanguageModel::_define_attn_models_iter(
         ports.bind_layer(_workspace->attention_binding_buffers.at(layer_idx), _cfg, layer_type, window, bind);
         if (ports.mask) {
             const char* name = "future_token_mask";
-            if (ports.mask_kind == CacheMask::Group)
+            if (ports.mask_kind == CacheMaskLayout::Group)
                 name = sliding ? "group_sliding_future_token_mask" : "group_future_token_mask";
             ports.bind_mask(&get_buffer(name), window, _cfg.pipeline_cfg.max_num_tokens, false, bind);
         }
@@ -266,7 +267,7 @@ void LanguageModel::_define_attn_models_iter(
         && layer_idx < _cfg.vm_cfg.value().deepstack_visual_indexes.size()
         && num_tokens > 1
     ) {
-        buf_name = fmt::format("deepstack_feature_l{}_cache", layer_idx);
+        buf_name = fmt::format("deepstack_feature_l{}_active_cache", layer_idx);
         post_ifms.emplace_back(
             MLABufferSlice{
                 &get_buffer(buf_name),
@@ -383,7 +384,7 @@ void LanguageModel::_define_moe_post_models(
         MLABufferSlice{&get_buffer(fmt::format("n{}_residual", moe_nt))},
         MLABufferSlice{&get_buffer(fmt::format("n{}_norm_hidden", moe_nt))},
     };
-    const LanguageModelMapKey model_key{num_tokens, layer_idx, 0};
+    const LayerProgramKey model_key{num_tokens, layer_idx};
     _define_model(
         _workspace->router_model_map, model_key, _get_elf_path_router(moe_nt, layer_idx), post_ifms, router_ofms
     );
@@ -399,7 +400,7 @@ void LanguageModel::_define_moe_post_models(
         std::vector<MLABufferSlice> expert_ofms{
             MLABufferSlice{&get_buffer(fmt::format("n{}_expert{}", moe_nt, output_slot))},
         };
-        LanguageModelMapKey expert_key{num_tokens, layer_idx, e};
+        ExpertProgramKey expert_key{num_tokens, layer_idx, e};
         _define_model(
             _workspace->expert_model_map, expert_key, _get_elf_path_expert(moe_nt, layer_idx, e),
             expert_ifms, expert_ofms
@@ -430,7 +431,7 @@ void LanguageModel::_define_state_models_iter(uint16_t num_tokens, uint8_t layer
 
 
 void LanguageModel::_define_conv_models_iter(uint16_t num_tokens, uint8_t layer_idx) {
-    LanguageModelMapKey model_key{num_tokens, layer_idx, 0};
+    LayerProgramKey model_key{num_tokens, layer_idx};
     const uint16_t tail_size = std::max<uint16_t>(1, _cfg.lm_cfg.conv_L_cache - 1);
     const uint16_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
 
@@ -505,7 +506,7 @@ void LanguageModel::_define_conv_models_iter(uint16_t num_tokens, uint8_t layer_
 
 void LanguageModel::_define_linear_models_iter(uint16_t num_tokens, uint8_t layer_idx) {
     const auto& linear_cfg = _linear_attn_cfg();
-    LanguageModelMapKey model_key{num_tokens, layer_idx, 0};
+    LayerProgramKey model_key{num_tokens, layer_idx};
     const uint16_t conv_tail_size = static_cast<uint16_t>(linear_cfg.conv_kernel_dim - 1);
     const uint16_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
     const bool is_dflash_target_verify = (
@@ -724,7 +725,7 @@ void LanguageModel::_define_dflash_models() {
                 continue;
             }
             auto [model, inserted] = _workspace->dflash_state_resolver_model_map.emplace(
-                LanguageModelMapKey{single_num_tokens, layer_idx, 0},
+                LayerProgramKey{single_num_tokens, layer_idx},
                 MLAModelWithBuffer(
                     elf_path,
                     {
@@ -805,7 +806,7 @@ void LanguageModel::_define_dflash_models() {
                     {_cfg.lm_cfg.attn_cfg.num_key_value_heads, num_tokens, 1}
                 });
             }
-            const LanguageModelMapKey key_id{num_tokens, layer_idx, 0};
+            const LayerProgramKey key_id{num_tokens, layer_idx};
             auto [model, inserted] = _workspace->dflash_context_model_map.emplace(
                 key_id,
                 MLAModelWithBuffer(
@@ -852,7 +853,7 @@ void LanguageModel::_define_per_layer_models() {
     }
 
     for (auto num_tokens : num_tokens_vec) {
-        LanguageModelMapKey key{num_tokens, 0, 0};
+        LayerProgramKey key{num_tokens, 0};
         std::vector<MLABufferSlice> ifms{
             MLABufferSlice{&get_buffer(fmt::format("per_layer_emb_staging_n{}", num_tokens))}
         };

@@ -25,13 +25,14 @@ class RequestScope {
     LanguageModel* draft() const { return _draft; }
 
   private:
+    void close(bool retain_cache, bool invalidate_cache);
+
     LanguageModel& _target;
     LanguageModel* _draft;
     RequestState _request;
     std::optional<std::string> _cache_id;
     TextStreamer::RequestOptions _stream;
     std::optional<CacheSlots::Selection> _selection;
-    bool _retain_cache = false;
     bool _completed = false;
     bool _cancelled_at_finish = false;
 };

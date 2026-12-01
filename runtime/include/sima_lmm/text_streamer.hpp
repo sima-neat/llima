@@ -119,7 +119,9 @@ class TextStreamer {
             std::vector<std::pair<uint32_t, std::string>> preserved_tokens;
             bool performance_summary = true;
         };
-        void _begin_locked(RequestOptions options);
+        // Tracks who owns completion, including explicit requests with streaming disabled.
+        enum class RequestMode : uint8_t { Idle, Implicit, Explicit, Muted };
+        void _begin_locked(RequestOptions options, RequestMode mode);
         InfoCallback _finish_request();
         InfoCallback _wait_for_completion(bool owner);
         // Direct put/end callers are synchronous and use the current defaults.
@@ -156,8 +158,7 @@ class TextStreamer {
 
         Settings _defaults;
         Settings _request;
-        bool _explicit_request = false;
-        bool _muted = false;
+        RequestMode _mode = RequestMode::Idle;
         std::atomic<bool> _is_streaming = false;
         std::jthread _pop_thread;
 

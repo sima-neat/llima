@@ -50,7 +50,7 @@ void LanguageModel::_bind_dflash_linear_conv_state(uint16_t prefix_tokens) {
       continue;
     }
     auto &model = _workspace->linear_model_map.at(
-        LanguageModelMapKey{block_size, layer_idx, 0});
+        LayerProgramKey{block_size, layer_idx});
     const uint8_t conv_ifm =
         1 + (_cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0);
     if (prefix_tokens == 0) {
@@ -89,7 +89,7 @@ void LanguageModel::_resolve_dflash_linear_state(uint16_t prefix_tokens) {
       continue;
     }
     auto &model = _workspace->dflash_state_resolver_model_map.at(
-        LanguageModelMapKey{block_size, layer_idx, 0});
+        LayerProgramKey{block_size, layer_idx});
     model._bind_ifm(
         3,
         &get_buffer(fmt::format("linear_delta_resolver_decay_mask_l{}",
@@ -135,7 +135,7 @@ void LanguageModel::_save_dflash_state_checkpoint(uint16_t token_count,
   if (prefix_tokens == 0 || prefix_tokens > block_size) {
     throw std::invalid_argument("Invalid DFlash checkpoint prefix length");
   }
-  if (_cache->cached_states.empty()) {
+  if (_active_cache->cached_states.empty()) {
     return;
   }
 
@@ -146,7 +146,7 @@ void LanguageModel::_save_dflash_state_checkpoint(uint16_t token_count,
   }
   _resolve_dflash_linear_state(prefix_tokens);
   const uint32_t prefix_index = prefix_tokens - 1;
-  for (auto &state : _cache->cached_states) {
+  for (auto &state : _active_cache->cached_states) {
     std::string source_prefix;
     std::vector<uint32_t> source_begin;
     if (state.layout.buffer_name_prefix == "linear_conv_cache_history_l") {
@@ -174,7 +174,7 @@ void LanguageModel::_save_dflash_state_checkpoint(uint16_t token_count,
       snapshot.assign(source_ptr + source_offset, source_ptr + source_offset + state.layout.tail_bytes);
     }
   }
-  _cache->state_checkpoint_positions[*checkpoint_slot] = token_count;
+  _active_cache->state_checkpoint_positions[*checkpoint_slot] = token_count;
 }
 
 void LanguageModel::_upload_dflash_attention_mask(uint16_t num_tokens,
@@ -187,7 +187,7 @@ void LanguageModel::_upload_dflash_attention_mask(uint16_t num_tokens,
   const uint16_t cache_begin =
       _get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
   const auto cache_key = _get_cache_model_key(num_tokens, token_idx, layer_idx);
-  const uint16_t aligned_context = std::get<2>(cache_key) + 1;
+  const uint16_t aligned_context = cache_key.aligned_position + 1;
   const Eigen::bfloat16 neg_inf{-std::numeric_limits<float>::infinity()};
   mask.assign(static_cast<size_t>(num_tokens) * aligned_context, neg_inf);
 
@@ -240,7 +240,7 @@ void LanguageModel::_append_dflash_context(LanguageModel &target_lm,
     const char *freq_prefix =
         layer_type == LayerType::SlidingAttention ? "local" : "global";
     auto &model = _workspace->dflash_context_model_map.at(
-        LanguageModelMapKey{num_tokens, layer_idx, 0});
+        LayerProgramKey{num_tokens, layer_idx});
     model._bind_ifm(1, &get_buffer(fmt::format("{}_freq_real", freq_prefix)),
                     {token_idx, 0});
     model._bind_ifm(2, &get_buffer(fmt::format("{}_freq_imag", freq_prefix)),
@@ -269,7 +269,7 @@ void LanguageModel::_append_dflash_context(LanguageModel &target_lm,
     model.add_to_queue();
   }
   MLAModelWithBuffer::run_queue();
-  _cache->kv_cache_len = token_idx + valid_tokens;
+  _active_cache->kv_cache_len = token_idx + valid_tokens;
 }
 
 const std::vector<uint32_t> &LanguageModel::_run_dflash_draft(
@@ -322,7 +322,7 @@ const std::vector<uint32_t> &LanguageModel::_run_dflash_draft(
   }
 
   // Drop the noisy block. The next accepted target context overwrites its rows.
-  _cache->kv_cache_len = token_idx;
+  _active_cache->kv_cache_len = token_idx;
   return proposals;
 }
 
@@ -394,8 +394,8 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     std::optional<ChronoTimer> timer_ttft,
     GenerationPerformanceResult *performance_result,
     uint16_t stable_prefix_token_count) {
-  _run->require_active_request();
-  draft_lm._run->require_active_request();
+  _request_control->require_active_request();
+  draft_lm._request_control->require_active_request();
   if (!timer_ttft.has_value()) {
     timer_ttft = ChronoTimer{true};
   }
@@ -404,7 +404,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     performance_result->accepted_draft_tokens = 0;
   }
   const uint16_t max_length =
-      override_max_num_tokens.value_or(_run->limits().max_num_tokens);
+      override_max_num_tokens.value_or(_request_control->limits().max_num_tokens);
   const uint16_t block_size = _cfg.lm_cfg.get_single_num_tokens();
   if (input_token_ids.empty() || input_token_ids.size() >= max_length ||
       input_token_ids.size() > _cfg.pipeline_cfg.max_num_tokens) {
@@ -412,7 +412,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     return std::nullopt;
   }
 
-  const auto cancelled = [this] { return _run->cancelled(); };
+  const auto cancelled = [this] { return _request_control->cancelled(); };
   // A prior DFlash request may leave the verification model bound to its
   // accepted scratch tail. Prefill restores or clears the persistent state.
   _bind_dflash_linear_conv_state(0);
@@ -421,9 +421,9 @@ LanguageModel::_run_model_dflash_speculative_decoding(
   uint16_t cached_tokens = _set_input_text_embeds(input_token_ids);
   uint16_t draft_cached_tokens = 0;
   while (draft_cached_tokens < input_token_ids.size() &&
-         draft_cached_tokens < draft_lm._cache->cached_token_ids.size() &&
+         draft_cached_tokens < draft_lm._active_cache->cached_token_ids.size() &&
          input_token_ids[draft_cached_tokens] ==
-             draft_lm._cache->cached_token_ids[draft_cached_tokens]) {
+             draft_lm._active_cache->cached_token_ids[draft_cached_tokens]) {
     ++draft_cached_tokens;
   }
   cached_tokens = _prepare_state_checkpoints_for_prefill(
@@ -435,8 +435,8 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     cached_tokens = next_offset == offsets.begin() ? 0 : *std::prev(next_offset);
   }
   _report_prefill_reuse(cached_tokens);
-  _cache->kv_cache_len = cached_tokens;
-  draft_lm._cache->kv_cache_len = cached_tokens;
+  _active_cache->kv_cache_len = cached_tokens;
+  draft_lm._active_cache->kv_cache_len = cached_tokens;
 
   const uint16_t prompt_len = input_token_ids.size();
   const uint16_t prefill_width =
@@ -444,9 +444,9 @@ LanguageModel::_run_model_dflash_speculative_decoding(
                               : block_size;
   uint32_t anchor = 0;
   if (cached_tokens == prompt_len) {
-    anchor = cached_tokens < _cache->cached_token_ids.size()
-                 ? _cache->cached_token_ids[cached_tokens]
-                 : _cache->cached_first_generated_token;
+    anchor = cached_tokens < _active_cache->cached_token_ids.size()
+                 ? _active_cache->cached_token_ids[cached_tokens]
+                 : _active_cache->cached_first_generated_token;
   }
   for (uint16_t offset = cached_tokens; offset < prompt_len;
        offset += prefill_width) {
@@ -467,12 +467,12 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     _notify_interrupt();
     return std::nullopt;
   }
-  _cache->kv_cache_len = prompt_len;
-  draft_lm._cache->kv_cache_len = prompt_len;
-  _cache->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
-  draft_lm._cache->cached_token_ids = _cache->cached_token_ids;
-  _cache->cached_first_generated_token = anchor;
-  draft_lm._cache->cached_first_generated_token = anchor;
+  _active_cache->kv_cache_len = prompt_len;
+  draft_lm._active_cache->kv_cache_len = prompt_len;
+  _active_cache->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
+  draft_lm._active_cache->cached_token_ids = _active_cache->cached_token_ids;
+  _active_cache->cached_first_generated_token = anchor;
+  draft_lm._active_cache->cached_first_generated_token = anchor;
 
   std::vector<uint32_t> output{anchor};
   const double first_duration = timer_ttft->stop();
@@ -481,7 +481,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     performance_result->token_durations.push_back(first_duration);
     performance_result->generated_tokens = 1;
   }
-  bool stopped = _run->limits().stop_token_ids.contains(anchor);
+  bool stopped = _request_control->limits().stop_token_ids.contains(anchor);
   bool cache_full = false;
   auto& scratch = _workspace->dflash;
   scratch.verify_input.resize(block_size);
@@ -489,13 +489,13 @@ LanguageModel::_run_model_dflash_speculative_decoding(
 
   while (!stopped && !cancelled() &&
          output.size() + prompt_len < max_length) {
-    if (_cache->kv_cache_len + block_size > _cfg.pipeline_cfg.max_num_tokens) {
+    if (_active_cache->kv_cache_len + block_size > _cfg.pipeline_cfg.max_num_tokens) {
       // A fixed-width DFlash package cannot safely run a partial final block.
       cache_full = true;
       break;
     }
     ChronoTimer iteration_timer(true);
-    const uint16_t verify_start = _cache->kv_cache_len;
+    const uint16_t verify_start = _active_cache->kv_cache_len;
     const auto &proposals =
         draft_lm._run_dflash_draft(*this, anchor, verify_start, scratch);
     if (cancelled()) {
@@ -517,7 +517,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     size_t produced = std::min<size_t>(
         emitted.size(), max_length - prompt_len - output.size());
     for (size_t index = 0; index < produced; ++index) {
-      if (_run->limits().stop_token_ids.contains(emitted[index])) {
+      if (_request_control->limits().stop_token_ids.contains(emitted[index])) {
         produced = index + 1;
         stopped = true;
         break;
@@ -525,10 +525,10 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     }
     const uint16_t committed_rows = static_cast<uint16_t>(produced);
     if (_workspace->capture_state_checkpoints) {
-      auto boundary = std::upper_bound(_cache->checkpoint_boundaries.begin(),
-                                       _cache->checkpoint_boundaries.end(),
+      auto boundary = std::upper_bound(_active_cache->checkpoint_boundaries.begin(),
+                                       _active_cache->checkpoint_boundaries.end(),
                                        verify_start + committed_rows);
-      if (boundary != _cache->checkpoint_boundaries.begin()) {
+      if (boundary != _active_cache->checkpoint_boundaries.begin()) {
         --boundary;
         if (*boundary > verify_start) {
           _save_dflash_state_checkpoint(*boundary, *boundary - verify_start);
@@ -538,8 +538,8 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     if (cancelled())
       break;
     _commit_dflash_linear_state(committed_rows);
-    _cache->kv_cache_len = verify_start + committed_rows;
-    draft_lm._cache->kv_cache_len = verify_start;
+    _active_cache->kv_cache_len = verify_start + committed_rows;
+    draft_lm._active_cache->kv_cache_len = verify_start;
     draft_lm._append_dflash_context(*this, block_size, verify_start,
                                     committed_rows);
     const double duration = iteration_timer.stop();
@@ -557,11 +557,11 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     if (cancelled())
       break;
     for (auto* model : {this, &draft_lm}) {
-      model->_cache->cached_token_ids.insert(model->_cache->cached_token_ids.end(), verify_input.begin(),
+      model->_active_cache->cached_token_ids.insert(model->_active_cache->cached_token_ids.end(), verify_input.begin(),
                                       verify_input.begin() + committed_rows);
     }
-    _cache->cached_first_generated_token = emitted[produced - 1];
-    draft_lm._cache->cached_first_generated_token = _cache->cached_first_generated_token;
+    _active_cache->cached_first_generated_token = emitted[produced - 1];
+    draft_lm._active_cache->cached_first_generated_token = _active_cache->cached_first_generated_token;
     anchor = emitted[produced - 1];
     if (produced < emitted.size()) {
       cache_full = true;
