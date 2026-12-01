@@ -38,7 +38,9 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -52,6 +54,38 @@ namespace eagle_helpers {
 struct EagleTreeMask {
     std::vector<std::vector<std::vector<std::vector<float>>>> data;
 };
+
+// Record the current beams as one-based parents in the flattened tree, then advance them.
+inline void advance_tree_beams(
+    std::vector<int32_t>& beam_indices, std::vector<int32_t> next_indices,
+    int width, int level, std::vector<std::vector<int32_t>>& parents
+) {
+    const int32_t offset = 1 + width * width * std::max(0, level - 1) + (level > 0 ? width : 0);
+    auto& parent_indices = parents.emplace_back(beam_indices);
+    for (auto& index : parent_indices)
+        index += offset;
+    beam_indices = std::move(next_indices);
+}
+
+// Keep each selected parent's visibility and append the new level's identity mask.
+inline EagleTreeMask grow_tree_mask(
+    const EagleTreeMask& tree_mask, const EagleTreeMask& identity_mask,
+    std::span<const int32_t> parent_rows
+) {
+    EagleTreeMask result;
+    result.data.resize(1);
+    result.data[0].resize(1);
+    auto& rows = result.data[0][0];
+    rows.resize(parent_rows.size());
+    for (size_t row = 0; row < rows.size(); ++row) {
+        const auto& prefix = tree_mask.data[0][0][parent_rows[row]];
+        const auto& suffix = identity_mask.data[0][0][row];
+        rows[row].reserve(prefix.size() + suffix.size());
+        rows[row].insert(rows[row].end(), prefix.begin(), prefix.end());
+        rows[row].insert(rows[row].end(), suffix.begin(), suffix.end());
+    }
+    return result;
+}
 
 
 // Build a causal attention mask of shape (tgt_len, past_kv_len + tgt_len) in bfloat16.

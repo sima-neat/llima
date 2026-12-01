@@ -972,18 +972,6 @@ EagleProposalTree LanguageModel::topk_generate(
         len_posi += 1;
         num_cached_tokens += topk;
 
-        // Bias bookkeeping for finalize-time indexing into flat ss_token /
-        // scores. iter i: parents = topk_cs_index + (1 + topk^2*max(0,i-1)
-        // + (topk if i > 0 else 0)).
-        const int32_t bias1 = (i > 0) ? topk : 0;
-        const int32_t bias2 = std::max(0, i - 1);
-        const int32_t bias  = 1 + topk * topk * bias2 + bias1;
-        std::vector<int32_t> parents(topk_cs_index.size());
-        for (size_t k = 0; k < topk_cs_index.size(); ++k) {
-            parents[k] = topk_cs_index[k] + bias;
-        }
-        parents_list.push_back(parents);
-
         // Per-candidate top-K + logsoftmax. lm_head is fused into post_model,
         // so logits live in draft_out_d.logits at shape (topk, draft_vocab).
         auto last_p_topk = simaai::llima::topk<Eigen::bfloat16>(
@@ -1025,7 +1013,9 @@ EagleProposalTree LanguageModel::topk_generate(
             /*cols=*/static_cast<size_t>(topk) * topk,
             topk
         );
-        topk_cs_index = std::move(cs_topk.indices[0]);
+        eagle_helpers::advance_tree_beams(
+            topk_cs_index, std::move(cs_topk.indices[0]), topk, i, parents_list
+        );
         std::vector<float>   topk_cs_p     = std::move(cs_topk.values[0]);
         scores = topk_cs_p;
 
@@ -1069,30 +1059,7 @@ EagleProposalTree LanguageModel::topk_generate(
         ss_token.push_back(ss_token_entry_d);
         scores_list.push_back(cu_scores);
 
-        // Grow tree_mask: gather K rows by out_ids, then append the K-identity
-        // (tree_mask_init) along the col axis → (K, prev_cols + K).
-        {
-            const size_t prev_cols = tree_mask.data[0][0][0].size();
-            const size_t new_cols  = prev_cols + static_cast<size_t>(topk);
-            std::vector<std::vector<std::vector<std::vector<float>>>> new_tree_data(
-                1, std::vector<std::vector<std::vector<float>>>(
-                    1, std::vector<std::vector<float>>(
-                        static_cast<size_t>(topk), std::vector<float>(new_cols, 0.0f)
-                    )
-                )
-            );
-            for (size_t r = 0; r < static_cast<size_t>(topk); ++r) {
-                const size_t src_row = static_cast<size_t>(out_ids[r]);
-                for (size_t c = 0; c < prev_cols; ++c) {
-                    new_tree_data[0][0][r][c] = tree_mask.data[0][0][src_row][c];
-                }
-                for (size_t c = 0; c < static_cast<size_t>(topk); ++c) {
-                    new_tree_data[0][0][r][prev_cols + c] =
-                        _assets->eagle3_initial_mask.data[0][0][r][c];
-                }
-            }
-            tree_mask.data = std::move(new_tree_data);
-        }
+        tree_mask = eagle_helpers::grow_tree_mask(tree_mask, _assets->eagle3_initial_mask, out_ids);
     }
 
     return finalize_eagle_tree(scores_list, ss_token, parents_list, topk, depth, total_tokens,
@@ -1353,6 +1320,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
         total_generated_tokens.push_back(static_cast<uint16_t>(accepted_count));
 
         const size_t prev_size = input_ids.size();
+        // When only the accepted path fits, append it as the final batch.
         if (final_batch) {
             for (size_t i = 0; i < accepted_count; ++i) {
                 input_ids.push_back(

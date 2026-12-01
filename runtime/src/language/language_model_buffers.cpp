@@ -275,7 +275,7 @@ void LanguageModel::_define_workspace_buffers() {
         }
     }
 
-    // Other buffers.
+    // Select the compiled widths that need workspace buffers.
     const uint16_t single_num_tokens = _cfg.lm_cfg.get_single_num_tokens();
     std::vector<uint16_t> num_tokens_vec{single_num_tokens};
     if (
@@ -284,6 +284,7 @@ void LanguageModel::_define_workspace_buffers() {
     ) {
         num_tokens_vec.emplace_back(_cfg.pipeline_cfg.input_token_group_size);
     }
+    // Allocate masks for decode, speculative verification, and grouped prefill.
     const uint16_t max_future_token_mask_size = _get_max_future_token_mask_size();
     if (max_future_token_mask_size > 1) {
         if (_cfg.lm_cfg.is_spec_decode()) {
@@ -344,6 +345,7 @@ void LanguageModel::_define_workspace_buffers() {
         );
     }
 
+    // Allocate intermediate tensors for each compiled width.
     for (const auto& num_tokens: num_tokens_vec) {
         // Pre input (for layer_idx > 0), post input and post output.
         define_buffer(
@@ -461,6 +463,7 @@ void LanguageModel::_define_workspace_buffers() {
         }
     }
 
+    // Set up per-layer embedding tables and staging buffers.
     if (_uses_per_layer_inputs()) {
         const std::string dtype = _cfg.pipeline_cfg.quantize_embeddings
             ? "int8" : "bfloat16";

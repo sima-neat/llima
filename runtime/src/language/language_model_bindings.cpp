@@ -263,6 +263,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
             {single_num_tokens, _cfg.lm_cfg.attn_cfg.get_q_size(layer_type)}
         };
     }
+    // Append optional inputs in ELF port order.
     if (_uses_per_layer_inputs()) {
         post_ifms.emplace_back(
             MLABufferSlice{
@@ -297,6 +298,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
             }
         );
     }
+    // Bind the residual output or the final layer's prediction outputs.
     std::vector<MLABufferSlice> post_ofms;
     std::string post_elf_path;
     if (layer_idx < _cfg.lm_cfg.num_hidden_layers - 1) {
@@ -305,8 +307,8 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
         );
         post_elf_path = _get_elf_path_post(num_tokens, layer_idx);
     } else {
-        // Target speculative prefill only needs the final valid prompt row's
-        // logits, so reuse the n16 verification post instead of loading n128.
+        // Speculative target prefill can reuse the narrower verification post
+        // because only the final valid prompt row needs a prediction.
         const uint16_t post_num_tokens = use_single_post_for_target_group
             ? single_num_tokens
             : (_cfg.lm_cfg.is_spec_decode() ? num_tokens : 1);

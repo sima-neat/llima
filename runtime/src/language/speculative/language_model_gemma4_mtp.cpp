@@ -542,6 +542,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
             break;
         }
 
+        // Propose tokens using the preceding hidden state and the target's shared KV.
         std::vector<uint32_t> draft_token_ids;
         draft_token_ids.reserve(round_draft_tokens);
         if (round_draft_tokens > 0) {
@@ -583,6 +584,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
         if (_request_control->cancelled())
             break;
 
+        // Verify the current token and its proposals in one target batch.
         std::vector<uint32_t> verification_tokens;
         verification_tokens.reserve(verification_width);
         verification_tokens.emplace_back(current_token);
@@ -608,6 +610,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
             );
         }
 
+        // Apply the stop token and output limit before committing the reusable prefix.
         auto emitted_tokens = gemma4_mtp_helpers::resolve_draft_tokens(
             draft_token_ids, verification.next_token_ids
         );
@@ -637,6 +640,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
         }
         emitted_tokens.resize(emitted_count);
 
+        // Save the accepted prefix and its final hidden row for the next round.
         const size_t processed_tokens = static_cast<size_t>(current_pos) + 1
             + accepted_this_round;
         commit_processed_prefix(processed_tokens);
@@ -649,6 +653,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
                 + predecessor_hidden_begin + _cfg.lm_cfg.hidden_size
         );
 
+        // Emit the selected tokens after the KV updates succeed.
         const double round_duration = std::chrono::duration<double>(
             std::chrono::steady_clock::now() - round_begin
         ).count();

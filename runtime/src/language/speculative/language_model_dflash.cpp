@@ -406,6 +406,8 @@ LanguageModel::_run_model_dflash_speculative_decoding(
   }
 
   const auto cancelled = [this] { return _request_control->cancelled(); };
+
+  // Find the shared reusable prefix and prefill the remaining prompt.
   _init_state_checkpoint_capture(input_token_ids.size(), stable_prefix_token_count);
   uint16_t cached_tokens = _set_input_text_embeds(input_token_ids);
   uint16_t draft_cached_tokens = 0;
@@ -501,6 +503,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     if (cancelled()) {
       break;
     }
+    // Apply the stop token and output limit before advancing either model's KV.
     auto &emitted = scratch.emitted;
     emitted.assign(proposals.begin(), proposals.begin() + accepted);
     emitted.push_back(bonus_token);
@@ -533,6 +536,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     draft_lm._active_cache->kv_cache_len = verify_start;
     draft_lm._append_dflash_context(*this, block_size, verify_start,
                                     committed_rows);
+    // Emit the selected tokens after the KV updates succeed.
     const double duration = iteration_timer.stop();
     for (size_t index = 0; index < produced && !cancelled(); ++index) {
       const auto token = emitted[index];
@@ -547,6 +551,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     }
     if (cancelled())
       break;
+    // Update the reusable prefix after emission completes.
     for (auto* model : {this, &draft_lm}) {
       model->_active_cache->cached_token_ids.insert(model->_active_cache->cached_token_ids.end(), verify_input.begin(),
                                       verify_input.begin() + committed_rows);
