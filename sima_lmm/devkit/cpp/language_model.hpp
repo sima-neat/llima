@@ -139,9 +139,12 @@ class LanguageModel : public BaseModel<VlmConfig> {
         // Action expert (Alpamayo2-Edge). After a generation that stopped at the expert's anchor
         // token, caches the anchor and integrates the action flow from noise, a row-major
         // (num_waypoints, action_dim) tensor. The action tokens attend to the cached prefix.
-        // Returns the actions in the same layout.
+        // num_steps Euler steps (default: the config's num_inference_steps). Returns the actions
+        // in the same layout.
         bool has_action_expert() const { return _cfg.action_cfg.has_value(); }
-        std::vector<float> run_action_expert(std::span<const float> noise);
+        std::vector<float> run_action_expert(
+            std::span<const float> noise, std::optional<uint16_t> num_steps = std::nullopt
+        );
 
         // Captured hidden states from layers 2, N/2, N-3 during prefill (spec decoding).
         // Populated by run_model_once when queue is disabled and spec mode is active.

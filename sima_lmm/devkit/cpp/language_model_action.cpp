@@ -170,11 +170,17 @@ void LanguageModel::_queue_action_step(uint16_t prefix_length, MLAModelWithBuffe
 }
 
 
-std::vector<float> LanguageModel::run_action_expert(std::span<const float> noise) {
+std::vector<float> LanguageModel::run_action_expert(
+    std::span<const float> noise, std::optional<uint16_t> num_steps_opt
+) {
     if (!has_action_expert()) {
         throw std::runtime_error("The model has no action expert");
     }
     const auto& action_cfg = _cfg.action_cfg.value();
+    const uint16_t num_steps = num_steps_opt.value_or(action_cfg.num_inference_steps);
+    if (num_steps == 0) {
+        throw std::invalid_argument("The action expert needs at least one Euler step");
+    }
     const uint16_t num_tokens = action_cfg.num_waypoints;
     const size_t num_values = static_cast<size_t>(num_tokens) * action_cfg.action_dim;
     if (noise.size() != num_values) {
@@ -209,7 +215,6 @@ std::vector<float> LanguageModel::run_action_expert(std::span<const float> noise
         static_cast<size_t>(num_tokens) * action_cfg.num_input_features()
     );
     std::vector<Eigen::bfloat16> velocity(num_values);
-    const uint16_t num_steps = action_cfg.num_inference_steps;
     for (uint16_t step = 0; step < num_steps; ++step) {
         const float t = static_cast<float>(step) / num_steps;
         const float dt = static_cast<float>(step + 1) / num_steps - t;

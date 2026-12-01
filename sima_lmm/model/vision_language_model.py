@@ -59,6 +59,7 @@ class VisionLanguageModel(BaseModel):
         chat_template: str | None = None,
         override_language_group_size: int | None = None,
         override_language_future_token_mask_size: int = 1,
+        override_long_context_future_token_mask_size: int | None = None,
         return_logits: bool = False,
         quantize_embeddings: bool = False,
         quantize_kv_cache: bool = False,
@@ -75,6 +76,8 @@ class VisionLanguageModel(BaseModel):
             sima_path: Path to the generated SiMa files.
             max_num_tokens: Maximum number of tokens, including both input and output tokens.
             system_prompt: System prompt.
+            override_long_context_future_token_mask_size: Full-attention mask bucket past 2048
+                tokens (None: 1024).
             return_logits: Return logits at the last layer output instead of argmax token IDs.
             quantize_embeddings: True if embedding table is quantized.
             quantize_kv_cache: True if KV cache is quantized.
@@ -104,7 +107,8 @@ class VisionLanguageModel(BaseModel):
         # Set the token size and offsets for group processing.
         vlm_cfg.config_pipeline(
             system_prompt, chat_template, max_num_tokens, override_language_group_size,
-            override_language_future_token_mask_size
+            override_language_future_token_mask_size,
+            override_long_context_future_token_mask_size,
         )
 
         vlm_cfg.pipeline_cfg.set_return_logits(return_logits)

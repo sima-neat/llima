@@ -1048,7 +1048,8 @@ class PipelineConfig(BaseConfig):
         input_token_group_size: The group size of input token.
         input_token_group_offsets: The group offsets of input token.
         future_token_mask_size: The normal cache-model mask bucket size.
-        long_context_future_token_mask_size: Optional full-attention override for long contexts.
+        long_context_future_token_mask_size: Optional full-attention override for long contexts:
+            1024 past 2048 tokens unless set_long_context_future_token_mask_size chose another.
         return_logits: Return logits at the last layer.
         quantize_embeddings: Enables embedding quantization to reduce memory consumption.
         quantize_kv_cache: Enables KV cache quantization to reduce memory consumption.
@@ -1063,6 +1064,8 @@ class PipelineConfig(BaseConfig):
     return_logits: bool = False
     quantize_embeddings: bool = False
     quantize_kv_cache: bool = False
+    # Not a field: the serialized long_context_future_token_mask_size records the choice.
+    _long_context_mask_size_override = None
 
     def set_system_prompt(self, prompt: str | None):
         self.system_prompt = prompt
@@ -1097,9 +1100,24 @@ class PipelineConfig(BaseConfig):
         self.future_token_mask_size = mask_size
         self._set_long_context_future_token_mask_size()
 
+    def set_long_context_future_token_mask_size(self, mask_size: int | None):
+        """Full-attention mask bucket past LONG_CONTEXT_MIN_TOKENS tokens; None restores 1024.
+
+        Smaller buckets compile more cache models and spend less attention on padding.
+        """
+        if mask_size is not None and (
+            mask_size <= 0 or LONG_CONTEXT_FUTURE_TOKEN_MASK_SIZE % mask_size
+        ):
+            raise ValueError(
+                "long_context_future_token_mask_size must divide "
+                f"{LONG_CONTEXT_FUTURE_TOKEN_MASK_SIZE}"
+            )
+        self._long_context_mask_size_override = mask_size
+        self._set_long_context_future_token_mask_size()
+
     def _set_long_context_future_token_mask_size(self) -> None:
         self.long_context_future_token_mask_size = (
-            LONG_CONTEXT_FUTURE_TOKEN_MASK_SIZE
+            self._long_context_mask_size_override or LONG_CONTEXT_FUTURE_TOKEN_MASK_SIZE
             if self.max_num_tokens > LONG_CONTEXT_MIN_TOKENS
             else None
         )
@@ -1539,12 +1557,16 @@ class VlmConfig(BaseConfig):
         max_num_tokens: int,
         language_group_size: int | None,
         future_token_mask_size: int,
+        long_context_future_token_mask_size: int | None = None,
     ):
         self.pipeline_cfg.set_system_prompt(system_prompt)
         self.pipeline_cfg.set_chat_template(chat_template)
         self.pipeline_cfg.set_max_num_tokens(max_num_tokens)
         self.pipeline_cfg.set_group_size(language_group_size)
         self.pipeline_cfg.set_future_token_mask_size(future_token_mask_size)
+        self.pipeline_cfg.set_long_context_future_token_mask_size(
+            long_context_future_token_mask_size
+        )
 
         group_size = self.pipeline_cfg.input_token_group_size
         if (

@@ -2,11 +2,13 @@
 #define _SIMA_LLIMA_VLM_HELPER_
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -26,10 +28,30 @@ struct PreprocessedChat {
     std::string formatted_prompt;
     std::vector<uint32_t> input_token_ids;
     uint16_t stable_prefix_token_count;
+    // Empty for an image whose vision embeddings are cached (see CachedImageResolution).
     std::vector<std::vector<Eigen::bfloat16>> image_tensors;
     // Compiled vision resolution of each image tensor (0 unless the model has several).
     std::vector<size_t> image_resolution_indices = {};
+    // The file of each image; empty for an image given as data.
+    std::vector<std::filesystem::path> image_files = {};
 };
+
+
+// An image of a chat: a file, or the encoded bytes of a data: URL.
+using ImageSource = std::variant<std::filesystem::path, std::vector<uint8_t>>;
+
+// The compiled vision resolution of an image file whose vision embeddings are cached, or nullopt
+// when the file has to be preprocessed.
+using CachedImageResolution = std::function<std::optional<size_t>(const std::filesystem::path&)>;
+
+// Preprocesses images on up to max_threads threads (0: one per CPU core). Returns the tensors in
+// order, and each image's compiled vision resolution in resolution_indices.
+std::vector<std::vector<Eigen::bfloat16>> preprocess_images(
+    ImageProcessor& processor,
+    std::span<const ImageSource> images,
+    std::vector<size_t>& resolution_indices,
+    size_t max_threads = 0
+);
 
 
 // Replace the i-th occurrence of placeholder with token_counts[i] copies of it, in prompt order.
@@ -69,7 +91,16 @@ class VlmHelper {
             _reasoning_effort = std::move(reasoning_effort);
         }
         const std::string& get_reasoning_effort() const { return _reasoning_effort; }
-        PreprocessedChat preprocess(const Chat& chat);
+        // Images are preprocessed in parallel; image files for which cached_resolution returns a
+        // resolution are not (their tensors stay empty).
+        PreprocessedChat preprocess(
+            const Chat& chat, const CachedImageResolution& cached_resolution = {}
+        );
+        std::vector<std::vector<Eigen::bfloat16>> preprocess_images(
+            std::span<const ImageSource> images, std::vector<size_t>& resolution_indices
+        ) {
+            return llima::preprocess_images(*_image_processor_ptr, images, resolution_indices);
+        }
 
         bool is_multimodal() const { return _vlm_cfg.is_multimodal(); }
         bool support_image() const { return _vlm_cfg.support_image(); }
@@ -92,7 +123,10 @@ class VlmHelper {
         void _init_pad_token_id(const nlohmann::json& tokenizer_config_json);
         void _init_image_processor(FileProvider& files);
         std::vector<std::vector<Eigen::bfloat16>> _preprocess_images(
-            const Chat& chat, std::vector<size_t>& resolution_indices
+            const Chat& chat,
+            std::vector<size_t>& resolution_indices,
+            std::vector<std::filesystem::path>& image_files,
+            const CachedImageResolution& cached_resolution
         );
 
         const VlmConfig& _vlm_cfg;

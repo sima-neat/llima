@@ -96,12 +96,23 @@ Once `llima run` starts in CLI mode, use these commands at the prompt:
 
 Models compiled with an action expert (see Model Compilation) expose it in the
 C++ runtime. After `VisionLanguageModel::run_model` generates a chain of thought
-that stops at the expert's anchor token, `run_action_expert(noise)` caches the
-anchor and integrates the action flow. `noise` is the row-major
+that stops at the expert's anchor token, `run_action_expert(noise, num_steps)`
+caches the anchor and integrates the action flow in `num_steps` Euler steps
+(default: `action_cfg.num_inference_steps`). `noise` is the row-major
 (`num_waypoints`, `action_dim`) state at t=0; the call returns the actions at
 t=1 in the same layout. It throws if the last generation did not stop at the
 anchor. Decoding actions into a trajectory is left to the application;
 `vlm_config.json` carries the constants under `action_cfg.action_space`.
+
+## Image Embedding Cache
+
+`VisionLanguageModel::set_image_cache_size(n)` keeps the vision embeddings of
+the last `n` image files a chat showed (0, the default, disables it). A later
+chat that shows the same file (same path, size and modification time) skips its
+preprocessing and vision encoder. `encode_images(files)` fills the cache ahead
+of a chat, for example with camera frames as they arrive while the MLA is idle.
+Images given as data URLs are not cached. Without the cache, a chat's images
+are still preprocessed in parallel, on all CPU cores.
 
 ## Build an Application with Neat
 

@@ -1,7 +1,11 @@
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <map>
 #include <stdexcept>
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "reasoning_parser.hpp"
 #include "utils.hpp"
@@ -9,6 +13,43 @@
 
 namespace simaai {
 namespace llima {
+
+namespace {
+
+// The bytes of each vision output, read back from its MLA buffer.
+std::map<uint8_t, std::vector<uint8_t>> read_vision_outputs(
+    const std::map<uint8_t, MLABufferSlice>& outputs
+) {
+    std::map<uint8_t, std::vector<uint8_t>> bytes;
+    for (const auto& [ofm_idx, slice]: outputs) {
+        const MLABuffer* buffer = slice.get_buf_ptr();
+        const uint64_t offset = slice.get_byte_offset();
+        const uint64_t size = buffer->get_buf_len(slice.get_buf_shapes());
+        buffer->invalidate_cache(offset, size);
+        const auto* data = static_cast<const uint8_t*>(buffer->get_virtual_addr()) + offset;
+        bytes.emplace(ofm_idx, std::vector<uint8_t>(data, data + size));
+    }
+    return bytes;
+}
+
+
+void write_vision_outputs(
+    const std::map<uint8_t, std::vector<uint8_t>>& bytes,
+    const std::map<uint8_t, MLABufferSlice>& outputs
+) {
+    if (bytes.size() != outputs.size())
+        throw std::runtime_error("Cached image embeddings do not match the vision outputs");
+    for (const auto& [ofm_idx, slice]: outputs) {
+        const auto& data = bytes.at(ofm_idx);
+        MLABuffer* buffer = slice.get_buf_ptr();
+        if (data.size() != buffer->get_buf_len(slice.get_buf_shapes()))
+            throw std::runtime_error("Cached image embeddings do not match the vision outputs");
+        buffer->upload_raw(data.data(), slice.get_byte_offset(), data.size());
+    }
+}
+
+}  // namespace
+
 
 VisionLanguageModel::VisionLanguageModel(
     std::filesystem::path model_path,
@@ -73,9 +114,84 @@ std::optional<std::string> VisionLanguageModel::run_model(
 }
 
 
-std::vector<float> VisionLanguageModel::run_action_expert(std::span<const float> noise) {
+std::vector<float> VisionLanguageModel::run_action_expert(
+    std::span<const float> noise, std::optional<uint16_t> num_steps
+) {
     std::lock_guard<std::mutex> lock(_run_mutex);
-    return _language_model_ptr->run_action_expert(noise);
+    return _language_model_ptr->run_action_expert(noise, num_steps);
+}
+
+
+void VisionLanguageModel::set_image_cache_size(size_t max_images) {
+    std::lock_guard<std::mutex> lock(_run_mutex);
+    _image_cache.set_capacity(max_images);
+}
+
+
+std::map<uint8_t, MLABufferSlice>& VisionLanguageModel::_image_cache_outputs(
+    size_t resolution_idx
+) {
+    if (const auto it = _image_cache_output_maps.find(resolution_idx);
+        it != _image_cache_output_maps.end())
+        return it->second;
+    if (!_cfg.vm_cfg.value().deepstack_visual_indexes.empty())
+        throw std::runtime_error("encode_images does not support deepstack vision features");
+    // Shaped like the image's span of the input embeds (and scales), so the bytes are the same.
+    const size_t num_tokens = _cfg.mm_tokens_per_image(resolution_idx);
+    const bool quantized = _cfg.pipeline_cfg.quantize_embeddings;
+    auto add_output = [&](
+        std::map<uint8_t, MLABufferSlice>& outputs, uint8_t ofm_idx, std::vector<size_t> shape,
+        const std::string& dtype
+    ) {
+        auto buffer = std::make_unique<MLABuffer>(
+            fmt::format("image_cache_r{}_ofm{}", resolution_idx, ofm_idx), shape, dtype, true
+        );
+        buffer->allocate();
+        outputs.emplace(ofm_idx, MLABufferSlice(
+            buffer.get(), std::vector<uint32_t>(shape.size(), 0),
+            std::vector<uint32_t>(shape.begin(), shape.end())
+        ));
+        _image_cache_buffers.push_back(std::move(buffer));
+    };
+    std::map<uint8_t, MLABufferSlice> outputs;
+    add_output(outputs, 0, {num_tokens, _cfg.lm_cfg.hidden_size}, quantized ? "int8" : "bfloat16");
+    if (quantized)
+        add_output(outputs, 1, {num_tokens, 1}, "bfloat16");
+    return _image_cache_output_maps.emplace(resolution_idx, std::move(outputs)).first->second;
+}
+
+
+size_t VisionLanguageModel::encode_images(std::span<const std::filesystem::path> images) {
+    std::lock_guard<std::mutex> lock(_run_mutex);
+    if (!_vision_model_ptr)
+        throw std::runtime_error("The model has no vision encoder");
+    if (_image_cache.capacity() == 0)
+        throw std::logic_error("encode_images needs the image cache (set_image_cache_size)");
+    ChronoTimer timer(true);
+    std::vector<ImageSource> files;
+    std::vector<std::string> keys;
+    for (const auto& image: images) {
+        const auto key = ImageEmbeddingCache::key_of(image);
+        if (!key.has_value())
+            throw std::invalid_argument(fmt::format("Image {} does not exist", image.string()));
+        if (_image_cache.find(key.value()) != nullptr
+            || std::find(keys.begin(), keys.end(), key.value()) != keys.end())
+            continue;
+        files.emplace_back(image);
+        keys.push_back(key.value());
+    }
+    std::vector<size_t> resolution_indices;
+    const auto tensors = _vlm_helper.preprocess_images(files, resolution_indices);
+    for (size_t i = 0; i < tensors.size(); ++i) {
+        auto& outputs = _image_cache_outputs(resolution_indices[i]);
+        _vision_model_ptr->run_model(tensors[i], &outputs, resolution_indices[i]);
+        _image_cache.insert(keys[i], {resolution_indices[i], read_vision_outputs(outputs)});
+    }
+    _logger->info(
+        "Encoded {} of {} images ahead into the image cache: {:.3f}s",
+        tensors.size(), images.size(), timer.stop()
+    );
+    return tensors.size();
 }
 
 
@@ -124,7 +240,14 @@ std::optional<std::vector<uint32_t>> VisionLanguageModel::_run_chat_model(
     ChronoTimer timer_preprocess(true);
     if (!strict_max_context.has_value())
         _logger->info("Chat:\n{}", chat.get_messages().dump(4));
-    auto preprocessed_data = _vlm_helper.preprocess(chat);
+    const bool use_image_cache = _image_cache.capacity() > 0;
+    auto cached_resolution = [this](const std::filesystem::path& file) -> std::optional<size_t> {
+        const auto key = ImageEmbeddingCache::key_of(file);
+        const auto* entry = key.has_value() ? _image_cache.find(key.value()) : nullptr;
+        return entry != nullptr ? std::optional<size_t>(entry->resolution_idx) : std::nullopt;
+    };
+    auto preprocessed_data = use_image_cache
+        ? _vlm_helper.preprocess(chat, cached_resolution) : _vlm_helper.preprocess(chat);
     if (strict_max_context.has_value()) {
         const size_t context = strict_max_context.value();
         if (context > _cfg.pipeline_cfg.max_num_tokens)
@@ -163,14 +286,40 @@ std::optional<std::vector<uint32_t>> VisionLanguageModel::_run_chat_model(
             vision_ofm_maps.size(), preprocessed_data.image_tensors.size()
         ));
     }
+    // Cached images first: caching the others may evict them.
+    size_t num_cached_images = 0;
     for (size_t i = 0; i < vision_ofm_maps.size(); ++i) {
+        if (!preprocessed_data.image_tensors[i].empty())
+            continue;
+        const auto& file = preprocessed_data.image_files[i];
+        const auto key = ImageEmbeddingCache::key_of(file);
+        const auto* entry = key.has_value() ? _image_cache.find(key.value()) : nullptr;
+        if (entry == nullptr)
+            throw std::runtime_error(fmt::format(
+                "Image {} changed while the chat was prepared", file.string()
+            ));
+        write_vision_outputs(entry->outputs, vision_ofm_maps[i]);
+        ++num_cached_images;
+    }
+    for (size_t i = 0; i < vision_ofm_maps.size(); ++i) {
+        if (preprocessed_data.image_tensors[i].empty())
+            continue;
         const size_t resolution_idx = i < preprocessed_data.image_resolution_indices.size()
             ? preprocessed_data.image_resolution_indices[i] : 0;
         _vision_model_ptr->run_model(
             preprocessed_data.image_tensors[i], &vision_ofm_maps[i], resolution_idx
         );
+        if (use_image_cache && !preprocessed_data.image_files[i].empty()) {
+            if (const auto key = ImageEmbeddingCache::key_of(preprocessed_data.image_files[i]))
+                _image_cache.insert(
+                    key.value(), {resolution_idx, read_vision_outputs(vision_ofm_maps[i])}
+                );
+        }
     }
-    _logger->info("Image encode time: {:.2f}s", timer_image_encode.stop());
+    _logger->info(
+        "Image encode time: {:.2f}s ({} of {} images from the image cache)",
+        timer_image_encode.stop(), num_cached_images, vision_ofm_maps.size()
+    );
 
     // Decode the text and image embeddings. When a draft VLM is configured
     // (set_draft_vlm), dispatch to speculative decoding; otherwise run the

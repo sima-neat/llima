@@ -1,13 +1,20 @@
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <exception>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "eigen_types.hpp"
 #include "utils.hpp"
 #include "vlm_helper.hpp"
 
@@ -72,6 +79,80 @@ class DevkitDirProvider final : public FileProvider {
         }
         DiskFileProvider _disk;
 };
+
+
+// Threads that help preprocess_images, started on first use and kept until exit, so that a chat
+// does not start and stop threads.
+class HelperThreads {
+    public:
+        explicit HelperThreads(size_t num_threads) {
+            for (size_t i = 0; i < num_threads; ++i)
+                _threads.emplace_back([this] { _serve(); });
+        }
+        ~HelperThreads() {
+            {
+                std::lock_guard<std::mutex> lock(_mutex);
+                _stop = true;
+            }
+            _wake.notify_all();
+            for (auto& thread: _threads)
+                thread.join();
+        }
+
+        // Runs task on the calling thread and on up to num_helpers threads; returns when every
+        // run has returned. task must not throw. One caller at a time.
+        void run(const std::function<void()>& task, size_t num_helpers) {
+            std::lock_guard<std::mutex> run_lock(_run_mutex);
+            std::unique_lock<std::mutex> lock(_mutex);
+            _task = &task;
+            _to_start = std::min(num_helpers, _threads.size());
+            _running = _to_start;
+            ++_generation;
+            lock.unlock();
+            _wake.notify_all();
+            task();
+            lock.lock();
+            _done.wait(lock, [this] { return _running == 0; });
+            _task = nullptr;
+        }
+
+    private:
+        void _serve() {
+            uint64_t generation = 0;
+            std::unique_lock<std::mutex> lock(_mutex);
+            while (true) {
+                _wake.wait(lock, [&] {
+                    return _stop || (_generation != generation && _to_start > 0);
+                });
+                if (_stop)
+                    return;
+                generation = _generation;
+                --_to_start;
+                const auto* task = _task;
+                lock.unlock();
+                (*task)();
+                lock.lock();
+                if (--_running == 0)
+                    _done.notify_all();
+            }
+        }
+
+        std::vector<std::thread> _threads;
+        std::mutex _run_mutex;
+        std::mutex _mutex;
+        std::condition_variable _wake;
+        std::condition_variable _done;
+        const std::function<void()>* _task = nullptr;
+        uint64_t _generation = 0;
+        size_t _to_start = 0;
+        size_t _running = 0;
+        bool _stop = false;
+};
+
+HelperThreads& helper_threads() {
+    static HelperThreads threads(std::max(1u, std::thread::hardware_concurrency()) - 1);
+    return threads;
+}
 }  // namespace
 
 
@@ -152,7 +233,53 @@ void VlmHelper::set_system_prompt(const std::optional<std::string>& system_promp
 }
 
 
-PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
+std::vector<std::vector<Eigen::bfloat16>> preprocess_images(
+    ImageProcessor& processor,
+    std::span<const ImageSource> images,
+    std::vector<size_t>& resolution_indices,
+    size_t max_threads
+) {
+    std::vector<std::vector<Eigen::bfloat16>> tensors(images.size());
+    resolution_indices.assign(images.size(), 0);
+    if (max_threads == 0)
+        max_threads = std::max(1u, std::thread::hardware_concurrency());
+    // The debug dump names its files by counting them.
+    if (ImageProcessor::saves_preprocessed_images())
+        max_threads = 1;
+    std::atomic<size_t> next_image{0};
+    std::vector<std::exception_ptr> errors(images.size());
+    const std::function<void()> work = [&]() {
+        for (size_t i = next_image++; i < images.size(); i = next_image++) {
+            try {
+                tensors[i] = std::visit(
+                    [&](const auto& image) { return processor.preprocess(image, resolution_indices[i]); },
+                    images[i]
+                );
+            } catch (...) {
+                errors[i] = std::current_exception();
+            }
+        }
+    };
+    const size_t num_helpers = std::min(max_threads, images.size()) - (images.empty() ? 0 : 1);
+    if (num_helpers == 0) {
+        work();
+    } else {
+        // Start the Eigen thread pool (patchify) first, so that no threads are started while the
+        // helpers run: qemu-user, which runs the runtime tests on the host, crashes on that.
+        (void)get_eigen_device();
+        helper_threads().run(work, num_helpers);
+    }
+    for (const auto& error: errors) {
+        if (error)
+            std::rethrow_exception(error);
+    }
+    return tensors;
+}
+
+
+PreprocessedChat VlmHelper::preprocess(
+    const Chat& chat, const CachedImageResolution& cached_resolution
+) {
     // Apply chat template.
     minja::chat_template_inputs inputs;
     inputs.messages = chat.get_messages();
@@ -168,6 +295,7 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
     // is no known automatic way.
     std::vector<std::vector<Eigen::bfloat16>> image_tensors;
     std::vector<size_t> image_resolution_indices;
+    std::vector<std::filesystem::path> image_files;
     if (_vlm_cfg.support_image() && _vlm_cfg.has_multiple_resolutions()) {
         // Each image keeps its compiled resolution, so its token count is only known after it is
         // preprocessed. Multiple resolutions are only compiled for Cosmos3-Edge.
@@ -176,7 +304,9 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
                 "Multiple vision resolutions are not supported for {}", _vlm_cfg.model_type
             ));
         }
-        image_tensors = _preprocess_images(chat, image_resolution_indices);
+        image_tensors = _preprocess_images(
+            chat, image_resolution_indices, image_files, cached_resolution
+        );
         std::vector<uint32_t> token_counts;
         for (const auto resolution_idx: image_resolution_indices)
             token_counts.push_back(_vlm_cfg.mm_tokens_per_image(resolution_idx));
@@ -243,7 +373,9 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
 
         // Preprocess images.
         assert(chat.get_images().empty() || chat.get_images().size() == num_images);
-        image_tensors = _preprocess_images(chat, image_resolution_indices);
+        image_tensors = _preprocess_images(
+            chat, image_resolution_indices, image_files, cached_resolution
+        );
         if (image_tensors.size() != num_images)
             throw std::invalid_argument("Chat template image placeholders do not match image inputs");
     }
@@ -295,20 +427,24 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
         std::move(input_token_ids),
         stable_prefix_token_count,
         std::move(image_tensors),
-        std::move(image_resolution_indices)
+        std::move(image_resolution_indices),
+        std::move(image_files)
     };
 }
 
 
 std::vector<std::vector<Eigen::bfloat16>> VlmHelper::_preprocess_images(
-    const Chat& chat, std::vector<size_t>& resolution_indices
+    const Chat& chat,
+    std::vector<size_t>& resolution_indices,
+    std::vector<std::filesystem::path>& image_files,
+    const CachedImageResolution& cached_resolution
 ) {
-    std::vector<std::vector<Eigen::bfloat16>> image_tensors;
-    resolution_indices.clear();
-    auto add_image = [&](auto&& image) {
-        size_t resolution_idx = 0;
-        image_tensors.emplace_back(_image_processor_ptr->preprocess(image, resolution_idx));
-        resolution_indices.push_back(resolution_idx);
+    std::vector<ImageSource> images;
+    image_files.clear();
+    auto add_image = [&](ImageSource image) {
+        const auto* file = std::get_if<std::filesystem::path>(&image);
+        image_files.push_back(file ? *file : std::filesystem::path{});
+        images.push_back(std::move(image));
     };
     if (chat.get_images().empty()) {
         // Images are embedded in the messages.
@@ -341,6 +477,29 @@ std::vector<std::vector<Eigen::bfloat16>> VlmHelper::_preprocess_images(
         for (const auto& image_file_name: chat.get_images()) {
             add_image(image_file_name);
         }
+    }
+
+    // Preprocess the images whose embeddings are not cached.
+    resolution_indices.assign(images.size(), 0);
+    std::vector<size_t> uncached;
+    std::vector<ImageSource> uncached_images;
+    for (size_t i = 0; i < images.size(); ++i) {
+        std::optional<size_t> resolution_idx;
+        if (cached_resolution && !image_files[i].empty())
+            resolution_idx = cached_resolution(image_files[i]);
+        if (resolution_idx.has_value()) {
+            resolution_indices[i] = resolution_idx.value();
+        } else {
+            uncached.push_back(i);
+            uncached_images.push_back(std::move(images[i]));
+        }
+    }
+    std::vector<size_t> uncached_resolution_indices;
+    auto tensors = preprocess_images(uncached_images, uncached_resolution_indices);
+    std::vector<std::vector<Eigen::bfloat16>> image_tensors(images.size());
+    for (size_t k = 0; k < uncached.size(); ++k) {
+        image_tensors[uncached[k]] = std::move(tensors[k]);
+        resolution_indices[uncached[k]] = uncached_resolution_indices[k];
     }
     return image_tensors;
 }

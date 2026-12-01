@@ -14,6 +14,7 @@
 
 #include "base_model.hpp"
 #include "chat.hpp"
+#include "image_embedding_cache.hpp"
 #include "language_model.hpp"
 #include "tool_call_parser.hpp"
 #include "vision_model.hpp"
@@ -71,7 +72,17 @@ class VisionLanguageModel : public BaseModel<VlmConfig> {
         // at the expert's anchor token, integrates the action flow from noise. See
         // LanguageModel::run_action_expert.
         bool has_action_expert() const { return _cfg.action_cfg.has_value(); }
-        std::vector<float> run_action_expert(std::span<const float> noise);
+        std::vector<float> run_action_expert(
+            std::span<const float> noise, std::optional<uint16_t> num_steps = std::nullopt
+        );
+
+        // Vision embedding cache (ImageEmbeddingCache): keeps the embeddings of up to max_images
+        // image files, so that a chat showing a cached file skips its preprocessing and vision
+        // encoder. 0, the default, disables the cache.
+        void set_image_cache_size(size_t max_images);
+        // Encodes image files into the cache ahead of a chat, e.g. camera frames as they arrive
+        // while the MLA is idle. Returns how many were encoded; the others were cached already.
+        size_t encode_images(std::span<const std::filesystem::path> images);
 
         // Configure a non-owning draft VLM for speculative decoding. When set,
         // run_model dispatches through the spec path automatically.
@@ -124,12 +135,18 @@ class VisionLanguageModel : public BaseModel<VlmConfig> {
             uint16_t stable_prefix_token_count = 0
         );
 
+        std::map<uint8_t, MLABufferSlice>& _image_cache_outputs(size_t resolution_idx);
+
         VlmHelper _vlm_helper;
         TextStreamer _text_streamer;
         ToolCallFormat _tool_call_format = ToolCallFormat::GenericJson;
         std::unique_ptr<VisionModel> _vision_model_ptr;
         std::unique_ptr<LanguageModel> _language_model_ptr;
         std::mutex _run_mutex;  // Protects run_model from concurrent access
+        ImageEmbeddingCache _image_cache;
+        // Where encode_images has the vision model write, per resolution.
+        std::vector<std::unique_ptr<MLABuffer>> _image_cache_buffers;
+        std::map<size_t, std::map<uint8_t, MLABufferSlice>> _image_cache_output_maps;
         // Non-owning pointer to the draft VLM for speculative decoding;
         // nullptr in non-spec mode. The owner (CLI) outlives this target VLM.
         VisionLanguageModel* _draft_vlm_ptr = nullptr;

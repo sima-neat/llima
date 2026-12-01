@@ -563,6 +563,28 @@ def test_long_context_mask_starts_after_2k():
     assert single_cache_model_indices(config) == expected_single_indices
 
 
+def test_long_context_mask_size_can_be_chosen():
+    config = PipelineConfig()
+    config.set_max_num_tokens(4096)
+    config.set_group_size(128)
+    config.set_long_context_future_token_mask_size(256)
+    # Later pipeline changes keep the choice.
+    config.set_future_token_mask_size(128)
+
+    assert config.long_context_future_token_mask_size == 256
+    assert group_cache_model_indices(config) == [
+        *range(0, 2048, 128), *range(2176, 3969, 256)
+    ]
+    assert single_cache_model_indices(config) == [
+        *range(127, 2048, 128), *range(2303, 4096, 256)
+    ]
+    config.set_long_context_future_token_mask_size(None)
+    assert config.long_context_future_token_mask_size == 1024
+    with pytest.raises(ValueError, match="must divide 1024"):
+        config.set_long_context_future_token_mask_size(384)
+    assert "_long_context_mask_size_override" not in asdict(config)
+
+
 def test_long_context_mask_supports_groups_larger_than_base_mask():
     config = PipelineConfig()
     config.set_max_num_tokens(8192)

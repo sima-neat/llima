@@ -1,16 +1,21 @@
 // Hermetic checks of multi-resolution vision support (Cosmos3-Edge): configuration parsing,
-// placeholder expansion, per-image resolution selection and patch order in ImageProcessor, and
-// M-RoPE tables for prompts that mix image resolutions. No model files or MLA are needed.
+// placeholder expansion, per-image resolution selection and patch order in ImageProcessor,
+// parallel image preprocessing, the image embedding cache, and M-RoPE tables for prompts that mix
+// image resolutions. No model files or MLA are needed.
 #include <array>
 #include <cassert>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include <nlohmann/json.hpp>
 #include <opencv2/opencv.hpp>
 
+#include "image_embedding_cache.hpp"
 #include "image_processor.hpp"
 #include "rope_utils.hpp"
 #include "vlm_config.hpp"
@@ -134,6 +139,86 @@ void test_image_processor(const VlmConfig& cfg) {
     assert(resolution_idx == 0);
 }
 
+void test_parallel_preprocessing(const VlmConfig& cfg) {
+    ImageProcessor processor(cfg, false, false, cv::INTER_CUBIC, 1.0, {0.0, 0.0, 0.0}, {1.0, 1.0, 1.0});
+    const auto dir = std::filesystem::temp_directory_path()
+        / ("llima_preprocess_test_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    // Files and in-memory PNGs at both resolutions.
+    std::vector<ImageSource> images;
+    for (int i = 0; i < 9; ++i) {
+        const bool small = i % 3 == 1;
+        cv::Mat image(small ? 224 : 320, small ? 416 : 576, CV_8UC3, cv::Scalar(i * 20, 255 - i * 9, i * 5));
+        cv::circle(image, {40 + i * 30, 60}, 25, cv::Scalar(255, i * 25, 0), cv::FILLED);
+        if (i % 2 == 0) {
+            const auto file = dir / ("image" + std::to_string(i) + ".png");
+            cv::imwrite(file.string(), image);
+            images.emplace_back(file);
+        } else {
+            std::vector<uint8_t> png;
+            cv::imencode(".png", image, png);
+            images.emplace_back(std::move(png));
+        }
+    }
+    std::vector<size_t> serial_resolutions, parallel_resolutions;
+    const auto serial = preprocess_images(processor, images, serial_resolutions, 1);
+    const auto parallel = preprocess_images(processor, images, parallel_resolutions, 4);
+    assert(serial.size() == images.size() && parallel == serial);
+    assert(parallel_resolutions == serial_resolutions);
+    for (size_t i = 0; i < images.size(); ++i)
+        assert(serial_resolutions[i] == (i % 3 == 1 ? 1u : 0u));
+
+    // An unreadable image fails the whole batch.
+    images.emplace_back(dir / "missing.png");
+    bool threw = false;
+    try {
+        preprocess_images(processor, images, parallel_resolutions, 4);
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    assert(threw);
+    std::filesystem::remove_all(dir);
+}
+
+void test_image_embedding_cache() {
+    using Entry = ImageEmbeddingCache::Entry;
+    auto entry = [](size_t resolution_idx, uint8_t value) {
+        return Entry{resolution_idx, {{0, std::vector<uint8_t>(4, value)}, {1, {value}}}};
+    };
+    ImageEmbeddingCache cache;
+    cache.insert("a", entry(0, 1));
+    assert(cache.size() == 0 && cache.find("a") == nullptr);  // Disabled by default.
+
+    cache.set_capacity(2);
+    cache.insert("a", entry(0, 1));
+    cache.insert("b", entry(1, 2));
+    assert(cache.find("a") != nullptr);  // "a" becomes the most recently used ...
+    cache.insert("c", entry(0, 3));      // ... so "b" is evicted.
+    assert(cache.size() == 2 && cache.find("b") == nullptr);
+    const auto* found = cache.find("c");
+    assert(found != nullptr && found->resolution_idx == 0 && found->outputs.at(1).front() == 3);
+    cache.insert("a", entry(1, 4));      // Replaces "a".
+    assert(cache.size() == 2 && cache.find("a")->resolution_idx == 1);
+    assert(cache.find("a")->outputs.at(0) == std::vector<uint8_t>(4, 4));
+    cache.set_capacity(1);
+    assert(cache.size() == 1 && cache.find("a") != nullptr && cache.find("c") == nullptr);
+    cache.clear();
+    assert(cache.size() == 0);
+
+    // Keys follow the file, through other spellings of its path, and change when it is rewritten.
+    const auto dir = std::filesystem::temp_directory_path()
+        / ("llima_cache_test_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir / "sub");
+    const auto file = dir / "frame.png";
+    std::ofstream(file) << "first";
+    const auto key = ImageEmbeddingCache::key_of(file);
+    assert(key.has_value() && ImageEmbeddingCache::key_of(dir / "sub" / ".." / "frame.png") == key);
+    std::ofstream(file) << "second, longer";
+    assert(ImageEmbeddingCache::key_of(file) != key);
+    assert(!ImageEmbeddingCache::key_of(dir / "missing.png").has_value());
+    std::filesystem::remove_all(dir);
+}
+
 void test_mrope_with_mixed_resolutions(const VlmConfig& cfg) {
     // Master rows encode their position; columns encode their frequency index.
     const size_t freq_dim = 64;
@@ -195,6 +280,8 @@ int main() {
     test_configuration(cfg);
     test_placeholder_expansion();
     test_image_processor(cfg);
+    test_parallel_preprocessing(cfg);
+    test_image_embedding_cache();
     test_mrope_with_mixed_resolutions(cfg);
     std::cout << "multi_resolution_test passed" << std::endl;
     return 0;

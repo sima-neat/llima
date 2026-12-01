@@ -41,6 +41,8 @@ class ImageProcessor {
         );
         std::vector<Eigen::bfloat16> preprocess(const cv::Mat& rgb_image, size_t& resolution_idx);
 
+        static bool saves_preprocessed_images() { return _do_save_preprocessed_images; }
+
         static void read_env_vars() {
             // Set the debug info from env variables.
             _do_save_preprocessed_images = get_env_var(

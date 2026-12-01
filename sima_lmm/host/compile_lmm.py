@@ -65,6 +65,7 @@ def gen_files(
     log_level: int, image_resolution: list[int] | None, draft_model_path: Path | None,
     draft_output_path: Path | None, speculative_block_size: int | None = None,
     extra_image_resolutions: list[list[int]] | None = None,
+    long_context_future_token_mask_size: int | None = None,
 ):
     enable_verbose_error_messages()
     models = list()
@@ -78,6 +79,7 @@ def gen_files(
         chat_template=chat_template,
         override_language_group_size=language_group_size,
         override_language_future_token_mask_size=future_token_mask_size,
+        override_long_context_future_token_mask_size=long_context_future_token_mask_size,
         return_logits=return_logits,
         quantize_embeddings=quantize_embeddings,
         quantize_kv_cache=quantize_kv_cache,
@@ -101,6 +103,7 @@ def gen_files(
             chat_template=chat_template,
             override_language_group_size=language_group_size,
             override_language_future_token_mask_size=future_token_mask_size,
+            override_long_context_future_token_mask_size=long_context_future_token_mask_size,
             return_logits=return_logits,
             quantize_embeddings=quantize_embeddings,
             quantize_kv_cache=quantize_kv_cache,
@@ -242,9 +245,15 @@ def main():
         help="Size of token mask.  "
              "Token masks reduce compiled code size at the cost of redundant computation by "
              "reusing models for generating multiple tokens.  "
-             "Full attention uses 1024 at context lengths of 2048 or greater; sliding attention "
-             "continues to use this value.  "
+             "Full attention uses --long_context_future_token_mask_size past 2048 tokens; "
+             "sliding attention continues to use this value.  "
              "(default: 128)"
+    )
+    group.add_argument(
+        "--long_context_future_token_mask_size", type=int, metavar="N", default=1024,
+        help="Size of the full-attention token mask past 2048 tokens; must divide 1024.  "
+             "Smaller sizes compile more attention models and spend less time on padding.  "
+             "(default: 1024)"
     )
     group.add_argument(
         "--return_logits", action=argparse.BooleanOptionalAction, default=False,
@@ -452,6 +461,7 @@ def main():
             args.draft_model_path, draft_output_path,
             args.speculative_block_size,
             args.extra_input_resolution,
+            args.long_context_future_token_mask_size,
         )
     except (FileNotFoundError, NotADirectoryError, PermissionError) as exc:
         _abort(str(exc))

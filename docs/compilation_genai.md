@@ -131,6 +131,7 @@ Most models support context lengths up to 8192 tokens. Use `--max_num_tokens 819
 |----|----|
 | `--language_group_size` | Batch size for parallel token processing during prefill. Larger values (e.g., 256) can improve TTFT for large input prompts, but can decrease TTFT for smaller input prompts. Default: 128. |
 | `--future_token_mask_size` | Mask size for reusing compiled models across token positions. Larger values reduce number of compiled binary files, but may reduce TPS. Default: 128. |
+| `--long_context_future_token_mask_size` | Full-attention mask size past 2048 tokens; must divide 1024. Smaller values compile more attention models and spend less time on padding (prefill and decode). Default: 1024. |
 | `--no-quantize_embeddings` | Disable embedding-table quantization, which is enabled by default for supported LLMs and VLMs. |
 | `--no-quantize_kv_cache` | Disable KV-cache quantization, which is enabled by default. |
 | `--return_logits` | Return logits at the last layer output (needed for model evaluator). |
