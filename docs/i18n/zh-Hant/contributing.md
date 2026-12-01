@@ -1,21 +1,17 @@
 # 為 LLiMa 做出貢獻
 
-LLiMa 包含一個主機端 GenAI 編譯器和一個用於 Modalix 的 C++ 執行階段。該執行階段透過封裝後的 CLI/HTTP/ZMQ 入口點進行操作；Python 是 CLI 編排工具，而不是一個獨立的公開執行階段 API。請將編譯器和執行階段環境及其依賴項分開。在程式碼庫的檢出過程中，`CONTRIBUTING.md` 提供快速入門指南，而 `AGENTS.md` 定義了特定代理程式的規則；本指南是詳細的貢獻者政策。
+LLiMa 包含主機端的 GenAI 編譯器，以及適用於 Modalix 的 C++ 執行階段。
+執行階段套件提供 CLI、HTTP 和 ZMQ 進入點，並由 Python 協調 CLI 的執行。
+請將編譯器和執行階段的環境與相依性分開。
 
 ## 程式設計代理人的技能
 
-將兩個 LLiMa 開發者技能作為標準開發者設定的一部分進行安裝。
-它們不會被預設的 Neat SDK 腳本索引安裝，這是故意的：
+請在 LLiMa 的本機儲存庫中使用貢獻者技能。`AGENTS.md` 說明各項工作對應到 `agents/skills/` 中的哪個技能。Codex 透過 `.agents/skills/` 中的連結找到技能，Claude Code 則使用 `.claude/skills/`。
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
+使用 `llima-contribute` 查找儲存庫的指引，並使用 `llima-add-model-support` 處理架構或檢查點支援。`sima-llima-compile-run` 腳本涵蓋已支援檢查點的編譯及執行。
 
-一般貢獻者技能涵蓋整個程式碼庫的編譯器、執行階段、封裝、測試、檔案和技能變更。模型支援技能新增了對 LLM 和 VLM 架構、檢查點、張量佈局、權杖化器和提示合約的相容性和實作流程。請確保同時安裝這兩者，以便在貢獻跨越這些界線時，提供適當的指導。
-
+如果曾安裝 `sima-contribute-to-llima` 或 `sima-add-llima-model-support`，
+請在更新 Playbook 前，針對曾安裝的每個舊 ID 執行 `sima-cli playbooks remove <id>`。
 
 ## 儲存庫地圖
 
@@ -31,7 +27,7 @@ sima-cli playbooks install \
 | 測試 | `tests/` | 編譯器和 Modalix 執行階段測試 |
 | 包裝 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian、wheel 格式，以及成品組裝。 |
 | 持續整合/快取 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 建立、測試和快取模型。 |
-| 檔案/技能 | `README.md`, `docs/`, `skills/` | 使用者、貢獻者和《Playbooks》指南 |
+| 檔案/技能 | `README.md`, `docs/`, `agents/skills/`, `skills/` | 使用者、貢獻者和《Playbooks》指南 |
 
 僅編譯時所需的相依性不應納入 `runtime/` 或 Modalix 執行階段套件。
 
@@ -39,7 +35,7 @@ sima-cli playbooks install \
 
 ### 執行階段和封裝
 
-請使用 Neat SDK 作為支援的建置環境。建置所有執行階段套件和封裝的測試：
+請使用 Palette SDK 建置所有執行階段套件及套件內含的測試。
 
 ```bash
 ./build.sh --all --clean
@@ -171,7 +167,9 @@ DFlash 的上下文融合、K/V 投影與狀態解析器元件也使用 `generat
 
 ## 測試
 
-依據失效面選擇測試。建置作業並不能取代行為驗證，而且跳過的必要測試案例不視為通過。
+請參考[測試指南](https://github.com/sima-neat/llima/blob/develop/tests/README.md)，選擇涵蓋受影響行為的測試。
+請重複使用現有測試，必要時補上針對變更的測試。
+確認必要的測試已執行並通過。
 
 ### 氣密性測試
 
@@ -183,55 +181,30 @@ pytest -q <targeted-test-path>
 
 ### 以模型為基礎的編譯器測試
 
-編譯器測試位於 `tests/compilation/`。請選擇受影響的群組，以及 `tests/README.md` 中描述的標記。例如：
-
-```bash
-export LLIMA_HF_MODELS_PATH=/path/to/llima-model-inputs
-python -P -m pytest \
-  -c pytest.ini \
-  tests/compilation/configuration \
-  -m compiler_config \
-  --strict-markers \
-  -vv -ra
-```
-
-`--model-inputs-path` 和 `LLIMA_HF_MODELS_PATH` 選取已準備好的 Hugging Face/GGUF 輸入根目錄。CI 使用位於 `tools/hf-safetensors/` 中的資訊檔。
-
-設定所需的輸入，而不是接受跳過測試。
-
-測試矩陣、預期數量與基準政策位於 `tests/README.md`；CI 呼叫位於 `.github/workflows/model-compiler-tests.yml`。請在執行期間產生原生 SDK 圖與數值比較成品，而非提交二進位基準檔。
+從[編譯器測試指令](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-compiler-tests-locally)選擇受影響的測試群組，
+並準備必要的模型輸入。請在測試期間產生原生 SDK 圖形及數值比較用的成品。
 
 ### 執行階段驗證
 
-建立候選套件和執行階段測試的額外元件：
-
-```bash
-./build.sh --all --clean
-```
-
-這會建置程式碼，但不會執行測試。請在 Modalix 上安裝相符的候選 LLiMa 套件、解壓縮額外的封存檔，並按照 `tests/README.md` 中的 DevKit 執行階段測試說明，執行封裝的 CTest 和 pytest。
-
-當程式碼變更影響到模型載入、推論、分詞、多模態預處理、推測式解碼、CLI/HTTP/ZMQ 或資源生命週期時，請執行相關的硬體測試。必要時，新增一個具有代表性的簡短測試。
+建置待驗證的執行階段套件和測試用的 extras 封存檔。
+若變更涉及模型載入、推論、權杖化、多模態前處理、推測式解碼、CLI/HTTP/ZMQ
+或資源生命週期，請在 Modalix 上執行[DevKit 測試指令](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-runtime-tests-on-a-devkit)。
+視需要加入具代表性的冒煙測試。
 
 ```bash
 llima run <model_dir> --mode cli
 ```
 
-對於 VLM 的變更，請包含一個基於圖像的提示。手動煙霧測試是補充，但不會取代受影響的套件覆蓋範圍。
+若變更涉及 VLM，請加入需要依據影像內容作答的提示。
 
-Neat Core 會使用已安裝的 LLiMa 的 C++ API 和執行階段套件。當上述任何一個部分（或透過 Core 的 GenAI API 公開的行為）發生變更時，請使用候選的 `sima-lmm-core` 和 `sima-lmm-dev` 套件來建置 Core，而不是使用已發布或快取的 LLiMa 建置版本。在 Modalix 上執行受影響的 Core GenAI C++ 測試。此下游驗證對於獨立的編譯器、檔案或僅測試的變更而言，並非必要。
+若變更涉及已安裝的 C++ API、執行階段套件，或 Neat Core 的 GenAI API 所提供的行為，
+請使用待驗證的 `sima-lmm-core` 和 `sima-lmm-dev` 套件建置 Core，
+並在 Modalix 上執行受影響的 Core GenAI C++ 測試。
 
 ### 包裝驗證
 
-建立每個已變更的設定檔：
-
-```bash
-./build.sh --all --clean
-./build_compiler_wheel.sh
-./build_mole_package.sh
-```
-
-驗證套件名稱、檔案擁有者、安裝資訊檔、相依性、校驗總和以及中繼資料。
+使用開發環境一節的指令建置每個受影響的套件組態。
+確認套件名稱、檔案擁有權、安裝資訊清單、相依性、檢查碼及中繼資料。
 
 ## 程式碼規範
 
@@ -248,9 +221,8 @@ Neat Core 會使用已安裝的 LLiMa 的 C++ API 和執行階段套件。當上
   機械格式重置。
 - 盡可能減少已安裝介面的數量，並將實作細節保持私密。
 - 在適當的地方新增 Python 類型註解。
-- 解釋那些不易理解的合約條款、數值假設，以及硬體規格。
-  限制；請勿逐行解釋程式碼。
-- 在新增抽象概念之前，先重複使用附近的輔助函式。
+- 程式碼註解請保持簡短，說明擁有權、數值假設及硬體需求等限制。請在程式碼變更請求中說明設計理由。
+- 重複使用現有的輔助函式，並針對實際可能發生的失敗加入防護及備援路徑。
 - 保留確定性模型選擇、圖形結構和序列化功能。
   成品名稱。記錄種子，並避免檔案系統/程序排序。
 - 拒絕不支援或無效的輸入，並提供相關資訊；保留原始原因。
@@ -275,44 +247,24 @@ Neat Core 會使用已安裝的 LLiMa 的 C++ API 和執行階段套件。當上
 
 ## 檔案、技能和程式碼變更請求
 
-更新最接近的使用者指南：
+讀者需要新指引時，請更新[設定](setup.md)、[編譯](compilation_genai.md)、
+[部署](deployment.md)、[執行階段](runtime.md)或 [MoLE](mole.md) 中相應的指南。
+翻譯頁面請遵循[在地化指南](https://github.com/sima-neat/llima/blob/develop/docs/i18n/README.md)。
 
-- [系統需求](setup.md)
-- [模型編譯](compilation_genai.md)
-- [模型部署](deployment.md)
-- [ LLiMa CLI ](runtime.md)
-- [MoLE](mole.md)
-
-將根目錄的 `CONTRIBUTING.md` 檔案保留為快速入門指南，將此檔案作為詳細的策略檔案，並將 `AGENTS.md` 檔案作為可執行的代理規則。技能必須包含有效的 `SKILL.md`、`playbook.yml` 和代理中繼資料；保持其主要工作流程簡潔，並將條件細節移至直接引用中。
-
-在 Neat SDK 中，驗證來自儲存庫根目錄的所有技能負載，且不得更改已安裝的代理狀態：
+使用乾淨的本機儲存庫確認技能的中繼資料和探索結果。
+若要驗證 Playbook 安裝，請在一次性的 Palette SDK 環境中，從儲存庫根目錄執行下列指令。
+第三個指令會取代 SDK 預先安裝的編譯及執行 Playbook。
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install --force ./skills/sima-llima-compile-run
 ```
 
-安裝摘要必須報告 `detected: 3`、`valid: 3` 和 `discarded: 0`。
-每個 `playbook.yml` 中的 `sima-cli` 版本必須滿足 `min_cli_version`。
+每次安裝應回報 `detected: 1`、`valid: 1` 和 `discarded: 0`。
+`sima-cli` 的版本應符合每個 `playbook.yml` 的 `min_cli_version`。
 
-回報缺陷時，請使用[錯誤回報範本](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)；
-提出改善建議時，請使用[功能請求範本](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md)。
-請填寫相關欄位，並移除日誌和重現步驟中的機密資訊。
-
-對於提交的程式碼變更：
-
-- 從目前的分支切換到並以目前的分支作為目標分支：`develop`；
-- 讓提交訊息更具重點，使用祈使語氣的動詞開頭；
-- 使用 `.github/PULL_REQUEST_TEMPLATE.md`。
-- 將已完成的問題與「`Fixes #<issue>`」連結；
-- 回報風險、相容性／移轉問題、檔案影響、可重現的指令
-  模型/套件版本、硬體證據、已跳過的檢查項目，以及剩餘風險；
-- 排除憑證和私人資產。
-
-當相關測試在沒有意外跳過的情況下通過，所需套件和 Modalix 檢查完成或明確指出無法使用，且已處理相容性和檔案問題，並且 PR 包含可重複驗證的證據時，即表示貢獻已準備就緒。
+請依照 [CONTRIBUTING.md](https://github.com/sima-neat/llima/blob/develop/CONTRIBUTING.md) 準備議題及程式碼變更請求。
 
 ## SDK 套件鎖定處理
 

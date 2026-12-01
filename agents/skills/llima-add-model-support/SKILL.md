@@ -1,5 +1,5 @@
 ---
-name: sima-add-llima-model-support
+name: llima-add-model-support
 description: Assess LLM/VLM checkpoint compatibility with LLiMa or implement missing architecture, source-layout, tokenizer, or prompt support.
 ---
 
@@ -10,7 +10,7 @@ exact model/revision and source artifacts. For source changes, work in a LLiMa
 checkout under its `AGENTS.md`; repository docs are not installed with this
 skill. Already confirmed compatible models use `sima-llima-compile-run` when
 compilation or deployment is requested. Ordinary repository maintenance uses
-`sima-contribute-to-llima`.
+`llima-contribute`.
 
 ## Choose the Relevant Reference
 

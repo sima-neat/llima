@@ -101,7 +101,10 @@ TEST_NEUTRAL_PATHS = frozenset(
 )
 
 TEST_NEUTRAL_PATH_PREFIXES = (
+    ".agents/skills/",
+    ".claude/skills/",
     ".github/ISSUE_TEMPLATE/",
+    "agents/skills/",
     "docs/",
     "sima_lmm/mole/",
     "skills/",

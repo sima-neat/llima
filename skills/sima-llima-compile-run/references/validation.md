@@ -30,10 +30,13 @@ as failure.
 
 For speculative decoding, validate that the output parent contains one target
 tree and one draft tree, each with its own `sima_files/` directory. Keep the two
-trees separate and deploy their parent in one command. See the matching
-checkout's `docs/deployment.md` for supported speculative-decoding models.
+trees separate and deploy their parent in one command. See
+[speculative decoding deployment](https://developer.sima.ai/software/genai-llima/deployment#speculative-decoding-models).
 
 ## Deploy
+
+Check flags with `llima-deploy --help` in the Model Compiler environment.
+For the workflow, see [Model Deployment](https://developer.sima.ai/software/genai-llima/deployment).
 
 ```bash
 llima-deploy \
@@ -41,11 +44,11 @@ llima-deploy \
   <user@modalix:/media/nvme/llima/models/model-name>
 ```
 
-Use installed `llima-deploy --help` as the command contract. It validates the
-output, extracts runtime ELF files, and synchronizes configuration and optional
-LoRA arrays. Confirm expected runtime config and ELFs at the destination.
+Confirm expected runtime config and ELFs at the destination.
 
 ## LLM Smoke Test
+
+For runtime usage, see the [LLiMa CLI guide](https://developer.sima.ai/software/genai-llima/runtime).
 
 ```bash
 llima run <model-path-or-name> --mode cli

@@ -12,6 +12,19 @@ setup, graph development, validation commands, and contribution policy.
 - Use the [pull request template](.github/PULL_REQUEST_TEMPLATE.md) for PRs,
   target `develop`, and link completed issues with `Fixes #<issue>`.
 
+## Choose a contributor skill
+
+| Task | Skill |
+| --- | --- |
+| Find repository ownership and contribution rules | [llima-contribute](agents/skills/llima-contribute/SKILL.md) |
+| Assess or add LLM or VLM architecture and checkpoint support | [llima-add-model-support](agents/skills/llima-add-model-support/SKILL.md) |
+| Fix a defect and verify its regression | [llima-fix-bug](agents/skills/llima-fix-bug/SKILL.md) |
+| Update docs or examples | [llima-update-docs](agents/skills/llima-update-docs/SKILL.md) |
+| Change tests, model fixtures, or CI test selection | [llima-update-tests](agents/skills/llima-update-tests/SKILL.md) |
+| Review a PR or branch, including author self-review | [llima-review-pr](agents/skills/llima-review-pr/SKILL.md) |
+
+Use the linked skill file when your agent does not discover it.
+
 ## Before Editing
 
 1. Classify the primary surface:
@@ -20,7 +33,7 @@ setup, graph development, validation commands, and contribution policy.
    - evaluation: `sima_lmm/mole`;
    - packaging: `CMakeLists.txt`, `build*.sh`, `cmake`, `deps`, installers;
    - CI/tests: `.github/workflows`, `tools/ci`, `tests`; or
-   - documentation/skills: `README.md`, `docs`, `skills`.
+   - documentation/skills: `README.md`, `docs`, `agents/skills`, `skills`.
 2. Search for nearby implementations, tests, CLI definitions, and docs.
 3. Preserve unrelated working-tree changes.
 
@@ -48,6 +61,9 @@ update or required integration fix, and document submodule revisions.
   metadata, and artifact layouts as compatibility surfaces.
 - Keep public interfaces minimal and prefer backward-compatible additions.
   Document migrations and update callers for intentional breaks.
+- Reuse existing validation and helpers. Add guards or fallbacks for failures
+  reachable through supported inputs or runtime states. Keep implementation
+  comments short and put design rationale in the PR.
 - Preserve the roles of `sima-lmm-core`, `sima-lmm-dev`, `sima-lmm-cli`, and
   the compiler/MoLE publication profiles.
 - Keep compilation, serialization, model selection, and artifact naming
@@ -81,8 +97,8 @@ validation by behavioral risk, not the number of changed lines.
 - Native graph/numerical regression: generate comparison artifacts during the run.
 - MLA/runtime behavior: run affected packaged tests on Modalix.
 - Packaging: build every affected Debian or wheel profile.
-- Skills: run the isolated `sima-cli playbooks install ./skills` validation
-  documented in the contributor guide.
+- Skills: validate metadata and discovery links. For installable playbooks,
+  follow the validation in the contributor guide.
 
 Use exact commands from [Contributor Guide](docs/contributing.md) and
 [Test Suites](tests/README.md). Run targeted checks before broader tiers.
