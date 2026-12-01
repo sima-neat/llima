@@ -52,11 +52,11 @@ dequantize differently.
 
 ## Check Support First
 
-Use relevant sections of the release-matched `index.md` and
-`compilation_genai.md` guides (see [environments](environments.md)) for
-supported architectures/sizes, formats, required assets, vision shapes,
-quantization, and flags. Reject unsupported input rather than choosing a similarly named model.
-GGUF is not the VLM path.
+Check architectures, sizes, and input formats in the
+[LLiMa support overview](https://developer.sima.ai/software/genai-llima/#supported-models).
+For required assets, vision shapes, and quantization, see
+[Model Compilation](https://developer.sima.ai/software/genai-llima/compilation_genai).
+Report unsupported inputs. Use Hugging Face checkpoints for VLMs.
 
 ## Resolve Access
 
@@ -93,9 +93,8 @@ accuracy, size, compilation time, TTFT, and TPS.
 For speculative decoding, pass the supported draft model with
 `--draft_model_path`. Compilation produces separate target and draft artifact
 trees under one output parent. Keep those trees separate and pass their parent
-to `llima-deploy`. The release-matched `deployment.md` guide (see
-[environments](environments.md)) describes supported speculative-decoding models; do not assume every draft method is
-supported by the installed release.
+to `llima-deploy`. For the workflow, see
+[speculative decoding deployment](https://developer.sima.ai/software/genai-llima/deployment#speculative-decoding-models).
 
 A normal deployable output contains:
 

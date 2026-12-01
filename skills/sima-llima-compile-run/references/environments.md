@@ -1,27 +1,5 @@
 # LLiMa Environments
 
-Use CLI help and the LLiMa guides matching the installed release:
-
-- `llima-compile --help`
-- `llima-deploy --help`
-- `llima run --help`
-- the guides at the release tag for the installed LLiMa version,
-  `https://github.com/sima-neat/llima/blob/v<version>/docs/<guide>`:
-  `index.md` (supported models and limitations), `setup.md` (system
-  requirements), `compilation_genai.md` (compilation), `deployment.md`
-  (deployment), and `runtime.md` (LLiMa CLI).
-
-The CLIs do not print a version. Read it on the host where the step runs:
-
-```bash
-python3 -m pip show sima-lmm                      # compilation host, Model Compiler environment
-dpkg-query -W -f='${Version}\n' sima-lmm-core    # Modalix
-```
-
-Use `v` plus its `<major>.<minor>.<patch>` part as the tag. When LLiMa is not
-installed yet, use the version being installed. Do not substitute newer guides;
-if the version cannot be determined, report that instead.
-
 ## Custom Fine-Tune Quantization Host
 
 Skip this environment when compiling a published pre-quantized checkpoint.
@@ -47,6 +25,8 @@ calibration, compressed output, and temporary files. Never expose Hugging Face
 tokens or private fine-tuned weights.
 
 ## Compilation Host
+
+Check the compiler host's [system requirements](https://developer.sima.ai/software/genai-llima/setup).
 
 After selecting or producing the pre-quantized checkpoint, activate the Python
 3.12 environment installed by Model Compiler, commonly:

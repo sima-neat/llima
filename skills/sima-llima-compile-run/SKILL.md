@@ -22,9 +22,9 @@ validation.
 | Select compiler units or configure original FP/BF16 precision | [Configuration files](references/configuration-files.md) |
 | Check compiled artifacts, deploy, or smoke-test on Modalix | Relevant section of [validation](references/validation.md) |
 
-References are bundled with the skill. LLiMa user guides are linked at the
-installed release's tag (see [environments](references/environments.md)); use
-installed CLI help for the active release's flags.
+Follow the [public LLiMa guides](https://developer.sima.ai/software/genai-llima/)
+for workflows. Use the installed LLiMa command's `--help` for flags in the
+requested stage. Report any discrepancy between the guide and the installed tools.
 
 ## Input and Execution Contracts
 
