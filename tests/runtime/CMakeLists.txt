@@ -250,6 +250,7 @@ foreach(provider_test IN ITEMS file_provider file_provider_routing)
     set_tests_properties(runtime.${provider_test} PROPERTIES LABELS "devkit;runtime;provider" TIMEOUT 900)
     install(TARGETS sima_lmm_${provider_test}_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 endforeach()
+set_tests_properties(runtime.file_provider PROPERTIES TIMEOUT 30)
 set_tests_properties(runtime.file_provider_routing PROPERTIES LABELS "devkit;runtime;long" RESOURCE_LOCK mla)
 install(FILES file_provider_test.cpp file_provider_routing_test.cpp
     DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
@@ -276,6 +277,11 @@ foreach(method IN ITEMS eagle3 dflash gemma4_mtp)
     set_tests_properties(runtime.speculative_request_generation.${method} PROPERTIES
         LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
 endforeach()
+add_test(NAME runtime.gemma4_mtp_cache
+    COMMAND /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/run_speculative_generation_test.py
+            $<TARGET_FILE:sima_lmm_gemma4_mtp_cache_test> gemma4_mtp --skip-direct-pair)
+set_tests_properties(runtime.gemma4_mtp_cache PROPERTIES
+    LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
 install(FILES run_speculative_generation_test.py DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_request_generation_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(FILES request_generation_test.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)

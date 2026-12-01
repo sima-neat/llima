@@ -131,7 +131,7 @@ class TextStreamer {
         Tokenizer* _tokenizer_ptr;
         std::vector<uint32_t> _cached_token_ids;
         uint32_t _print_len;
-        std::atomic<bool> _is_enabled;
+        std::atomic<bool> _is_enabled; // Gate for starting streams and accepting events.
         // from_draft flag for the tokens currently buffered in
         // _cached_token_ids. Set when the buffer transitions from empty to
         // non-empty; used to color the next emit. put() force-flushes the
@@ -149,13 +149,15 @@ class TextStreamer {
         std::vector<double> _time_to_next_token_vec;
 
         std::queue<DecodeCallbackData> _queue;
-        bool _completion_queued = true;
+        bool _completion_queued = true; // An end event can be queued while callbacks still run.
         std::exception_ptr _callback_error;
         std::mutex _mutex;
         std::condition_variable_any _cv;
 
         Settings _defaults;
         Settings _request;
+        // A muted request owns its settings without a worker. Explicit requests
+        // remain owned until finish(), even after the worker sets _is_streaming to false.
         RequestMode _mode = RequestMode::Idle;
         std::atomic<bool> _is_streaming = false;
         std::jthread _pop_thread;

@@ -112,7 +112,7 @@ layered model or recompile the checkpoint with the current LLiMa version.
 
 Compiler changes normally touch `sima_lmm/config/whisper_config.py`,
 `sima_lmm/model/whisper_*.py`, and the script; runtime changes touch
-`runtime/src/whisper_*.cpp`. Validate with the packaged C++ ASR runtime
+`runtime/src/whisper/`. Validate with the packaged C++ ASR runtime
 test documented in `tests/README.md` and representative audio on Modalix. This
 is a Whisper-specific path, not a general ASR architecture framework.
 

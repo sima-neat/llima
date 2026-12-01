@@ -101,6 +101,8 @@ application.
 
 ## Reuse independent prompt contexts
 
+Standalone LLiMa CLI, web mode, and ZMQ use the unnamed context.
+
 C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
 (default one) and select a context with `GenerationOptions.cache_id`:
 

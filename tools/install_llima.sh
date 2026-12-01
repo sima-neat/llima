@@ -249,6 +249,7 @@ done
 
 removal_options=(--no-remove)
 if (( ${#allowed_removals[@]} )); then
+  log "APT plans to remove Core packages: ${allowed_removals[*]}."
   # Check APT's locked transaction too. Its v2 hook supplies package, old version,
   # direction, new version and action. Package names here come from the allowlist above.
   guard='NR == 1 && $0 != "VERSION 2" {exit 1}

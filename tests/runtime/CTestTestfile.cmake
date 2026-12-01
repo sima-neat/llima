@@ -100,6 +100,10 @@ foreach(method IN ITEMS eagle3 dflash gemma4_mtp)
     set_tests_properties(runtime.speculative_request_generation.${method} PROPERTIES
         LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
 endforeach()
+add_test(runtime.gemma4_mtp_cache "/usr/bin/python3" "./run_speculative_generation_test.py"
+         "./sima_lmm_gemma4_mtp_cache_test" gemma4_mtp --skip-direct-pair)
+set_tests_properties(runtime.gemma4_mtp_cache PROPERTIES
+    LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
 add_test(runtime.lora_adapter "./sima_lmm_lora_adapter_test")
 set_tests_properties(runtime.lora_adapter PROPERTIES LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 600)
 add_test(runtime.program_lifetime "./sima_lmm_runtime_program_lifetime_test")

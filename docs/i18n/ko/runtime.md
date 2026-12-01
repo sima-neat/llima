@@ -86,6 +86,8 @@ CLI 모드에서 `llima run`을 실행하면 프롬프트에서 다음 명령어
 
 ## 독립적인 프롬프트 컨텍스트 재사용
 
+독립 실행형 LLiMa CLI, 웹 모드, ZMQ 서버는 이름 없는 컨텍스트를 사용합니다.
+
 C++ 애플리케이션은 `ModelOptions.max_cache_slots`(기본값 1)로 제한된 풀을 로드하고 `GenerationOptions.cache_id`로 컨텍스트를 선택할 수 있습니다.
 
 ```cpp

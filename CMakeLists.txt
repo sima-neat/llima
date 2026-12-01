@@ -558,9 +558,7 @@ string(CONCAT CPACK_DEBIAN_CORE_PACKAGE_DEPENDS
 string(CONCAT CPACK_DEBIAN_DEV_PACKAGE_DEPENDS
     "sima-lmm-core (= ${CPACK_PACKAGE_VERSION}), "
     "nlohmann-json3-dev (>= 3.11.2), libeigen3-dev, libfmt-dev, libspdlog-dev, "
-    "libcpp-httplib-dev, libjsoncpp-dev, libopencv-dev, libfftw3-dev, "
-    "libavcodec-dev, libavformat-dev, libavutil-dev, libswresample-dev, "
-    "libssl-dev, cppzmq-dev, libzmq3-dev")
+    "libopencv-dev, libfftw3-dev")
 set(CPACK_DEBIAN_CLI_PACKAGE_DEPENDS
     "sima-lmm-core (= ${CPACK_PACKAGE_VERSION}), python3")
 

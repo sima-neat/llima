@@ -20,7 +20,7 @@
 Whisper compilation is a repository-local exception:
 `scripts/gen_models--openai--whisper.py`,
 `sima_lmm/config/whisper_config.py`, and `sima_lmm/model/whisper_*.py`.
-Its runtime starts at `runtime/src/whisper_*.cpp`; the script is not a
+Its runtime starts at `runtime/src/whisper/`; the script is not a
 public `llima-compile` entry point.
 
 Use:

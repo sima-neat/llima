@@ -164,7 +164,10 @@ def test_installer_allows_core_removal(tmp_path: Path, packages: tuple[str, ...]
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "LLiMa 0.4.0 installed successfully" in result.stdout
-    removed = " ".join(f"{package.split(':')[0]} 3.0.0" for package in packages)
+    names = [package.split(":")[0] for package in packages]
+    plan = f"APT plans to remove Core packages: {' '.join(names)}."
+    assert result.stdout.index(plan) < result.stdout.index("Installing LLiMa packages.")
+    removed = " ".join(f"{name} 3.0.0" for name in names)
     assert f"Removed Core packages: {removed}." in result.stdout
     assert "Install a matching Core" in result.stdout
     assert "--no-remove" not in (tmp_path / "apt-args").read_text().splitlines()

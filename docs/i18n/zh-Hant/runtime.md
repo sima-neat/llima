@@ -86,6 +86,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 ## 重複使用獨立的提示詞上下文
 
+獨立執行的 LLiMa CLI、網頁模式和 ZMQ 伺服器使用未命名的上下文。
+
 C++ 應用程式可透過 `ModelOptions.max_cache_slots`（預設為 1）載入有容量上限的集區，並以 `GenerationOptions.cache_id` 選擇上下文。
 
 ```cpp

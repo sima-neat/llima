@@ -85,6 +85,8 @@ CLIモードで`llima run`が起動したら、プロンプトで次のコマン
 
 ## 独立したプロンプトコンテキストの再利用
 
+スタンドアロンの LLiMa CLI、Web モード、ZMQ サーバーは、名前なしのコンテキストを使用します。
+
 C++ アプリケーションは `ModelOptions.max_cache_slots`（既定値は 1）で上限付きプールを読み込み、`GenerationOptions.cache_id` でコンテキストを選択できます。
 
 ```cpp

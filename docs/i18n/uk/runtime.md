@@ -86,6 +86,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 ## Повторне використання незалежних контекстів підказок
 
+Окремі CLI LLiMa, вебрежим і сервер ZMQ використовують безіменний контекст.
+
 Застосунки C++ можуть завантажити обмежений пул через `ModelOptions.max_cache_slots` (типово 1) і вибирати контекст через `GenerationOptions.cache_id`.
 
 ```cpp
