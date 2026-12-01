@@ -216,6 +216,22 @@ def test_zmq_image_text_generation_and_request_recovery(tmp_path):
                 if profile_metadata["finish_reason"] == "length":
                     assert profile["generated_tokens"] == output_budget
 
+        # A natural stop still has a duration even when it is omitted from the returned token IDs.
+        prompt = json.dumps({"messages": [{"role": "user", "content": [
+            {"type": "image", "image": encoded},
+            {"type": "text", "text": "Describe the scene in one sentence."},
+        ]}]}).encode()
+        options = dict(max_num_tokens=budget, max_new_tokens=64, enable_thinking=False)
+        generated, _ = request("generate_multimodal", prompt, **options)
+        profiled, body = request("generate_multimodal_for_perf", prompt, **options)
+        assert not generated.get("error"), generated
+        assert not profiled.get("error"), profiled
+        assert generated["finish_reason"] == profiled["finish_reason"]
+        if model.name == "LFM2.5-VL-450M-Autoround-a16w4":
+            assert profiled["finish_reason"] == "stop"
+        assert 0 < generated["generated_tokens"] == profiled["generated_tokens"] <= 64
+        assert len(json.loads(body)["token_durations"]) == profiled["generated_tokens"]
+
         client.send(b"stop")
         process.wait(timeout=30)
     finally:

@@ -25,8 +25,8 @@ static uint8_t target_kv_layer(const LanguageModelConfig& model, LayerType layer
     ));
 }
 
-std::vector<CacheLayerBuffers> resolve_target_kv(
-    const VlmConfig& target, const VlmConfig& assistant, std::span<const CacheLayerBuffers> target_buffers
+std::vector<uint8_t> resolve_target_kv_layers(
+    const VlmConfig& target, const VlmConfig& assistant
 ) {
     if (assistant.pipeline_cfg.use_strided_kv_cache != target.pipeline_cfg.use_strided_kv_cache) {
         throw std::runtime_error("Gemma4 MTP target/draft strided-KV settings must match");
@@ -43,7 +43,7 @@ std::vector<CacheLayerBuffers> resolve_target_kv(
     if (assistant.lm_cfg.layer_types.size() != assistant.lm_cfg.num_hidden_layers) {
         throw std::runtime_error("Gemma4 MTP assistant layer_types must match num_hidden_layers");
     }
-    std::vector<CacheLayerBuffers> sources;
+    std::vector<uint8_t> sources;
     sources.reserve(assistant.lm_cfg.num_hidden_layers);
     for (const auto& layer_type : assistant.lm_cfg.layer_types) {
         if (layer_type != LayerType::FullAttention && layer_type != LayerType::SlidingAttention) {
@@ -59,7 +59,7 @@ std::vector<CacheLayerBuffers> resolve_target_kv(
                 consumer_kv_heads, consumer_head_dim
             ));
         }
-        sources.push_back(target_buffers[source_layer]);
+        sources.push_back(source_layer);
     }
     return sources;
 }

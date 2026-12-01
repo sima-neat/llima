@@ -125,72 +125,49 @@ std::string ZMQServer::_generate_multimodal(
     }
     chat.set_messages(std::move(effective_messages));
     chat.set_enable_thinking(metadata.enable_thinking);
-    // Accumulates text, reasoning parsing and metrics for one multimodal ZMQ request.
-    struct GenerationState {
-        uint32_t tokens = 0;
-        std::string finish_reason;
-        std::string raw;
-        std::string answer;
-        double ttft = 0.0;
-        GenerationPerformanceResult performance;
-        ReasoningStreamParser parser;
-        GenerationState(ReasoningFormat format, bool thinking) : parser(format, thinking) {}
-    };
-    GenerationState state(reasoning_format_for_model(model.config().model_type), metadata.enable_thinking);
+    ReasoningStreamParser parser(reasoning_format_for_model(model.model_type()), metadata.enable_thinking);
+    std::string raw;
+    std::string answer;
+    std::vector<double> timings;
     GenerationOptions options;
     options.max_new_tokens = metadata.max_new_tokens;
-    options.callbacks.info = [&state](const std::string& event, double value) {
-        if (event == "ttft" || event == "tps") {
-            ++state.tokens;
-            if (event == "ttft")
-                state.ttft = value;
-        } else if (event == "END")
-            state.finish_reason = "stop";
-        else if (event == "FULL")
-            state.finish_reason = "length";
+    // ZMQ measures native token events, including EOS and end-to-end TTFT.
+    options.callbacks.info = [&timings](const std::string& event, double value) {
+        if (event == "ttft") timings.push_back(value);
+        else if (event == "tps") timings.push_back(1.0 / value);
     };
-    options.callbacks.text = [&state, for_performance](const std::string& text, bool end, bool from_draft) {
+    options.callbacks.text = [&, for_performance](const std::string& text, bool end, bool from_draft) {
         if (for_performance)
             return;
-        state.raw += text;
-        for (const auto& event : state.parser.add(text, end, from_draft)) {
+        raw += text;
+        for (const auto& event : parser.add(text, end, from_draft)) {
             if (!event.reasoning)
-                state.answer += event.text;
+                answer += event.text;
         }
     };
-    VisionLanguageModel::ChatBenchmark benchmark{
-        metadata.max_num_tokens.value(), for_performance ? &state.performance : nullptr};
-    auto tokens = model.benchmark_chat(chat, options, benchmark);
-    if (!tokens)
+    VisionLanguageModel::ChatBenchmark benchmark{metadata.max_num_tokens.value()};
+    const auto result = model.generate_chat(chat, options, &benchmark);
+    if (result.finish == ChatResult::Finish::Cancelled || timings.empty())
         throw std::runtime_error("Image generation was interrupted");
-    if (state.tokens > *metadata.max_new_tokens)
+    if (timings.size() > *metadata.max_new_tokens)
         throw std::runtime_error("Image generation exceeded its output budget");
     response.input_tokens = benchmark.input_tokens;
-    // A native stop event may include an EOS that has not been committed to the KV cache.
-    response.generated_tokens = state.tokens;
-    response.finish_reason = state.finish_reason;
-    response.raw_answer = state.raw;
+    response.generated_tokens = timings.size();
+    response.finish_reason = result.finish == ChatResult::Finish::Length ? "length" : "stop";
+    response.raw_answer = std::move(raw);
     response.prompt_sha256 = sha256(benchmark.formatted_prompt);
     if (for_performance) {
-        auto& result = state.performance;
-        if (result.token_durations.empty() || result.generated_tokens != state.tokens
-            || result.generated_tokens != result.token_durations.size()
-            || result.generated_tokens > metadata.max_new_tokens.value())
-            throw std::runtime_error("Runtime returned an invalid image generation profile");
-        // Gemma MTP's internal first timing covers prefill; the native TTFT event
-        // also includes image preprocessing and encoding, as for ordinary VLMs.
-        result.token_durations.front() = state.ttft;
-        response.accepted_draft_tokens = result.accepted_draft_tokens;
+        response.accepted_draft_tokens = result.performance.accepted_draft_tokens;
         return nlohmann::ordered_json{
-            {"token_durations", result.token_durations},
+            {"token_durations", timings},
             {"input_tokens", benchmark.input_tokens},
-            {"generated_tokens", result.generated_tokens},
-            {"accepted_draft_tokens", result.accepted_draft_tokens
-                ? nlohmann::ordered_json(*result.accepted_draft_tokens)
+            {"generated_tokens", timings.size()},
+            {"accepted_draft_tokens", response.accepted_draft_tokens
+                ? nlohmann::ordered_json(*response.accepted_draft_tokens)
                 : nlohmann::ordered_json(nullptr)}
         }.dump();
     }
-    return state.answer;
+    return answer;
 }
 
 

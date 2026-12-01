@@ -176,7 +176,7 @@ struct LanguageWorkspace {
     // different partner requires a cold prefill on both sides.
     struct SpeculativePair {};
     std::shared_ptr<SpeculativePair> speculative_pair;
-    std::vector<CacheLayerBuffers> mtp_target_kv;
+    std::vector<uint8_t> mtp_target_kv_layers;
     LanguageModel::DFlashScratch dflash;
     std::vector<uint32_t> offload_prompt_ids;
     bool offload_chunk_staging = false;

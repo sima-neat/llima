@@ -197,7 +197,7 @@ void CLI::run() {
                 std::cout << text << std::flush;
                 if (stream_end) std::cout << std::endl;
             };
-            auto result = _whisper_model_ptr->run_model(audio_file_name, options);
+            auto result = _whisper_model_ptr->transcribe(audio_file_name, options);
             chat.add_query(result.text);
         } else {
             std::cout << "Query: " << command << std::endl;

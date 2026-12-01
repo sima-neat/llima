@@ -16,8 +16,8 @@ class RequestScope {
     RequestScope(const RequestScope&) = delete;
     RequestScope& operator=(const RequestScope&) = delete;
 
-    // Called after input validation, before touching cache state.
-    void select_cache();
+    // Select the cache and start execution after validating inputs.
+    void start();
     // Wait for callbacks before recording the final cancellation state.
     void finish(GenerationPerformanceResult* performance = nullptr);
     bool cancelled() const { return _completed ? _cancelled_at_finish : _request.cancelled(); }
@@ -30,9 +30,7 @@ class RequestScope {
     RequestState _request;
     std::optional<std::string> _cache_id;
     TextStreamer::RequestOptions _stream;
-    std::optional<InfoCallback> _info;
-    bool _selected = false;
-    bool _new_target_cache = false;
+    std::optional<CacheSlots::Selection> _selection;
     bool _retain_cache = false;
     bool _completed = false;
     bool _cancelled_at_finish = false;

@@ -755,18 +755,6 @@ void MLAModelWithBuffer::_record_cache_bindings(
     }
 }
 
-void MLAModelWithBuffer::rebind_buffers(
-    const std::map<MLABuffer*, MLABuffer*>& replacements
-) {
-    for (auto* bindings : {&_ifms, &_ofms}) {
-        for (auto& slice : *bindings) {
-            if (auto found = replacements.find(slice._buf_ptr); found != replacements.end()) {
-                slice._buf_ptr = found->second;
-            }
-        }
-    }
-}
-
 void MLAModelWithBuffer::_bind_ifm(
     uint8_t index,
     MLABuffer* buffer,

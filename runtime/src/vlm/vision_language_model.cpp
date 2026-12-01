@@ -215,6 +215,12 @@ std::vector<EncodedImage> VisionLanguageModel::encode_images(std::span<const cv:
 }
 
 ChatResult VisionLanguageModel::generate(const Chat& chat, const GenerationOptions& options) {
+    return generate_chat(chat, options, nullptr);
+}
+
+ChatResult VisionLanguageModel::generate_chat(
+    const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark
+) {
     ChatResult result;
     ModelLock models(_state);
     if (options.stop.stop_requested()) {
@@ -228,7 +234,7 @@ ChatResult VisionLanguageModel::generate(const Chat& chat, const GenerationOptio
                          options.stop, options.stop_token_ids, options.cache_id);
 
     ChronoTimer timer_ttft(true);
-    auto input = prepare_chat_inputs(request, chat, options);
+    auto input = prepare_chat_inputs(request, chat, options, benchmark);
     const auto limit = context_limit(input.input_token_ids.size(), options.max_new_tokens,
                                     config().pipeline_cfg.max_num_tokens);
     auto ids = models.target()._generate_tokens(request, input.input_token_ids, limit,
@@ -244,35 +250,17 @@ ChatResult VisionLanguageModel::generate(const Chat& chat, const GenerationOptio
     if (ids) {
         result.token_ids = std::move(*ids);
         result.performance.generated_tokens = result.token_ids.size();
-        auto& tokenizer = *_state->vlm_helper.get_tokenizer();
-        result.text = markers.empty() ? tokenizer.decode(result.token_ids, true)
-            : decode_tool_call_output(tokenizer, result.token_ids, markers);
+        if (!benchmark) {
+            auto& tokenizer = *_state->vlm_helper.get_tokenizer();
+            result.text = markers.empty() ? tokenizer.decode(result.token_ids, true)
+                : decode_tool_call_output(tokenizer, result.token_ids, markers);
+        }
     }
     return result;
 }
 
 const VlmConfig& VisionLanguageModel::config() const {
     return _state->_cfg;
-}
-
-std::optional<std::vector<uint32_t>> VisionLanguageModel::benchmark_chat(
-    const Chat& chat, const GenerationOptions& options, ChatBenchmark& benchmark
-) {
-    ModelLock models(_state);
-    if (options.stop.stop_requested()) return std::nullopt;
-    auto markers = _state->structural_tokens(chat);
-    if (!options.preserve_structural_tokens) markers.clear();
-    RequestScope request(models.target(), models.draft(), stream_options(options, markers, true),
-                         options.stop, options.stop_token_ids, options.cache_id);
-
-    ChronoTimer timer_ttft(true);
-    auto input = prepare_chat_inputs(request, chat, options, &benchmark);
-    const auto limit = context_limit(input.input_token_ids.size(), options.max_new_tokens,
-                                    config().pipeline_cfg.max_num_tokens);
-    auto ids = models.target()._generate_tokens(request, input.input_token_ids, limit,
-        timer_ttft, benchmark.performance, input.stable_prefix_token_count);
-    request.finish(benchmark.performance);
-    return request.cancelled() ? std::nullopt : std::move(ids);
 }
 
 PreservedTokens LanguageRuntime::structural_tokens(const Chat& chat) {
@@ -358,7 +346,7 @@ PreprocessedChat VisionLanguageModel::prepare_chat_inputs(
         image_identity += image._data->identity;
     }
     if (request.cancelled()) return preprocessed_data;
-    request.select_cache();
+    request.start();
     if (benchmark) {
         // Each benchmark sample measures cold prefill for the selected target/draft pair.
         _state->language_model_ptr->invalidate_prompt_reuse();
@@ -411,7 +399,7 @@ std::vector<uint32_t> VisionLanguageModel::run_model(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) return {};
     auto& language = models.target();
-    request.select_cache();
+    request.start();
     language.set_image_identity({});
     if (auto* draft = models.draft()) draft->set_image_identity({});
     language.create_input_buffers(input_token_ids);
@@ -433,7 +421,7 @@ std::vector<Eigen::bfloat16> VisionLanguageModel::run_model_for_logits(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) throw std::runtime_error("Scoring request was interrupted");
     auto& language = models.target();
-    request.select_cache();
+    request.start();
     language.set_image_identity({});
     if (auto* draft = models.draft()) draft->set_image_identity({});
     language.invalidate_prompt_reuse();
@@ -460,7 +448,7 @@ LogLikelihoodResult VisionLanguageModel::run_model_for_loglikelihood(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) throw std::runtime_error("Scoring request was interrupted");
     auto& language = models.target();
-    request.select_cache();
+    request.start();
     language.set_image_identity({});
     if (auto* draft = models.draft()) draft->set_image_identity({});
     language.invalidate_prompt_reuse();
@@ -481,7 +469,7 @@ GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(
                          options.stop, options.stop_token_ids, options.cache_id);
     if (request.cancelled()) throw std::runtime_error("Performance request was interrupted");
     auto& language = models.target();
-    request.select_cache();
+    request.start();
     language.set_image_identity({});
     language.invalidate_prompt_reuse();
     if (auto* draft = models.draft()) {

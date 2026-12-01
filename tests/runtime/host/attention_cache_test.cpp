@@ -172,8 +172,8 @@ void mtp_shared_cache() {
             "target layers sharing KV must resolve to the owning layer");
     // Expose an erroneous selection of a trailing shared layer even when it aliases the right owner.
     target_layers[4] = target_layers[5] = {};
-    const auto sources = gemma4_mtp_helpers::resolve_target_kv(target, assistant, target_layers);
-    require(sources.size() == 3, "one target binding per assistant layer");
+    const auto sources = gemma4_mtp_helpers::resolve_target_kv_layers(target, assistant);
+    require(sources == std::vector<uint8_t>{3, 2, 3}, "one target source layer per assistant layer");
     for (uint8_t layer = 0; layer < sources.size(); ++layer) {
         const auto placeholders = CacheLayerBuffers::for_layer(assistant, layer, [](const auto&) -> MLABuffer* {
             throw std::runtime_error("looked up a shared KV buffer on the assistant");
@@ -188,15 +188,15 @@ void mtp_shared_cache() {
         {4, {"cache_val_l3", {0, 0, 0}, {2, 1024, 32}}},
         {5, {"cache_val_scale_l3", {0, 0, 0}, {2, 1024, 1}}}
     };
-    check_bindings("assistant full", ports, sources[0], assistant, FullAttention, {0, 128, 95, 1}, true, full);
-    check_bindings("assistant sliding", ports, sources[1], assistant, SlidingAttention, {37, 64, 58, 1}, true, {
+    check_bindings("assistant full", ports, target_layers[sources[0]], assistant, FullAttention, {0, 128, 95, 1}, true, full);
+    check_bindings("assistant sliding", ports, target_layers[sources[1]], assistant, SlidingAttention, {37, 64, 58, 1}, true, {
         {1, {"cache_key_l2", {0, 37, 0}, {2, 1024, 16}}},
         {2, {"cache_key_scale_l2", {0, 37, 0}, {2, 1024, 1}}},
         {3, {"mask", {0, 0}, {1, 64}}},
         {4, {"cache_val_l2", {0, 37, 0}, {2, 1024, 16}}},
         {5, {"cache_val_scale_l2", {0, 37, 0}, {2, 1024, 1}}}
     });
-    check_bindings("assistant full again", ports, sources[2], assistant, FullAttention, {0, 128, 95, 1}, true, full);
+    check_bindings("assistant full again", ports, target_layers[sources[2]], assistant, FullAttention, {0, 128, 95, 1}, true, full);
 }
 
 } // namespace

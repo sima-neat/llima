@@ -52,7 +52,6 @@ class MLAModelWithBuffer {
         void update_reloc(const std::map<std::string, MLABuffer*>& reloc_buffers);
         void reset_reloc();
 
-        void rebind_buffers(const std::map<MLABuffer*, MLABuffer*>& replacements);
         static void discard_queue();
         static void run_queue();
         // Existing disk-loading overload.

@@ -15,10 +15,8 @@ namespace simaai {
 namespace llima {
 namespace gemma4_mtp_helpers {
 
-// One target-owned cache binding per assistant layer, in assistant execution order.
-std::vector<CacheLayerBuffers> resolve_target_kv(
-    const VlmConfig& target, const VlmConfig& assistant, std::span<const CacheLayerBuffers> target_buffers
-);
+// Source layer in the target for each assistant layer, in execution order.
+std::vector<uint8_t> resolve_target_kv_layers(const VlmConfig& target, const VlmConfig& assistant);
 
 uint16_t draft_query_position(size_t input_length, size_t max_num_tokens);
 

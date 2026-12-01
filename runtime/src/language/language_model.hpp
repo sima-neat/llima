@@ -226,7 +226,7 @@ class LanguageModel {
             std::span<const uint32_t> continuation_ids, bool use_group_prefill);
         void invalidate_prompt_reuse();
         void invalidate_all_prompt_reuse();
-        CacheSlots::Selection _prepare_cache(const std::optional<std::string>& id);
+        CacheSlots::Selection _select_cache(const std::optional<std::string>& id, LanguageModel* draft);
         void _prepare_cache_slot(size_t index);
         void _bind_cache(size_t index);
         std::optional<size_t> _release_cache(const std::optional<std::string>& id);

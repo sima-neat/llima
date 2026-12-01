@@ -19,6 +19,12 @@ namespace {
 
 constexpr const char* kModelEnv = "SIMA_TEST_LLIMA_ASR_MODEL";
 
+static_assert(requires(simaai::llima::WhisperModel& model, const std::filesystem::path& audio,
+                       std::span<const float> pcm) {
+    model.run_model(audio, {});
+    model.run_model_from_pcm(pcm, 16000, {});
+});
+
 std::string normalize_transcript(const std::string& value) {
     std::string normalized;
     bool pending_space = false;
@@ -67,8 +73,8 @@ int main() {
             std::stop_source stop;
             stop.request_stop();
             const simaai::llima::TranscriptionOptions pre_cancelled{.stop = stop.get_token()};
-            if (!first->run_model(audio / "missing.wav", pre_cancelled).text.empty() ||
-                !first->run_model_from_pcm({}, 0, pre_cancelled).text.empty())
+            if (!first->transcribe(audio / "missing.wav", pre_cancelled).text.empty() ||
+                !first->transcribe_from_pcm({}, 0, pre_cancelled).text.empty())
                 throw std::runtime_error("Cancelled ASR request processed its audio");
             try {
                 first->run_model(audio, "invalid_language");
@@ -92,7 +98,7 @@ int main() {
                 // Keep later tokens queued until the first model releases the MLA transaction.
                 if (key == "ttft") nested_transcript = survivor->run_model(audio, "auto").text;
             };
-            const auto transcription = first->run_model(audio, options);
+            const auto transcription = first->transcribe(audio, options);
             if (default_callbacks || !stream_ended || streamed != result.text ||
                 transcription.text != streamed || nested_transcript != result.text)
                 throw std::runtime_error("ASR streaming and final transcripts differ");
@@ -102,7 +108,7 @@ int main() {
                 if (key == "ttft") throw std::runtime_error("Intentional ASR callback failure");
             };
             bool callback_failed = false;
-            try { first->run_model(audio, options); }
+            try { first->transcribe(audio, options); }
             catch (const std::runtime_error&) { callback_failed = true; }
             if (!callback_failed || first->run_model(audio, "auto").text != result.text)
                 throw std::runtime_error("ASR callback failure/recovery failed");

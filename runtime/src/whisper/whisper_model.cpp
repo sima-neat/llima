@@ -308,7 +308,7 @@ const std::map<std::string, std::string> WhisperModel::_TO_LANGUAGE_CODE = {
 };
 
 
-WhisperModel::~WhisperModel() { _finalize(); }
+WhisperModel::~WhisperModel() = default;
 
 void WhisperModel::define_buffer(const std::string& name, const std::vector<size_t>& shape,
                                 const std::string& dtype, bool align_last_dim) {
@@ -421,17 +421,17 @@ private:
 WhisperModel::TranscriptionResult WhisperModel::run_model(
     const std::filesystem::path& audio_file, const std::string& language, const std::string& task
 ) {
-    return run_model(audio_file, TranscriptionOptions{language, task});
+    return transcribe(audio_file, TranscriptionOptions{language, task});
 }
 
 WhisperModel::TranscriptionResult WhisperModel::run_model_from_pcm(
     std::span<const float> pcm, uint32_t sample_rate,
     const std::string& language, const std::string& task
 ) {
-    return run_model_from_pcm(pcm, sample_rate, TranscriptionOptions{language, task});
+    return transcribe_from_pcm(pcm, sample_rate, TranscriptionOptions{language, task});
 }
 
-WhisperModel::TranscriptionResult WhisperModel::run_model(
+WhisperModel::TranscriptionResult WhisperModel::transcribe(
     const std::filesystem::path& audio_file, const TranscriptionOptions& options
 ) {
     if (options.stop.stop_requested())
@@ -444,7 +444,7 @@ WhisperModel::TranscriptionResult WhisperModel::run_model(
     return request.complete(_run_model(mel, options.language, options.task, options.stop));
 }
 
-WhisperModel::TranscriptionResult WhisperModel::run_model_from_pcm(
+WhisperModel::TranscriptionResult WhisperModel::transcribe_from_pcm(
     std::span<const float> pcm, uint32_t sample_rate, const TranscriptionOptions& options
 ) {
     if (options.stop.stop_requested())
@@ -668,13 +668,6 @@ void WhisperModel::_initialize() {
         get_buffer(fmt::format("decoder_cache_val{}", layer_idx)).clear();
     }
     _logger->info("Whisper model initialize completed");
-}
-
-
-void WhisperModel::_finalize() {
-    if (!_workspace) return;
-    _workspace.reset();
-    _resources.reset();
 }
 
 

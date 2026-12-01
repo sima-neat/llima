@@ -139,19 +139,18 @@ class VisionLanguageModel {
     private:
         std::shared_ptr<LanguageRuntime> _state;
         std::unique_ptr<VisionModel> _vision_model;
-        // Internal ZMQ benchmarking also uses config() and benchmark_chat().
+        // ZMQ also uses the model configuration and chat benchmark metadata.
         friend class ZMQServer;
 
         // Settings and prompt details for an internal benchmark that starts without cached tokens.
         struct ChatBenchmark {
             uint16_t max_context;
-            GenerationPerformanceResult* performance;
             size_t input_tokens = 0;
             std::string formatted_prompt;
         };
         const VlmConfig& config() const;
-        std::optional<std::vector<uint32_t>> benchmark_chat(
-            const Chat& chat, const GenerationOptions& options, ChatBenchmark& benchmark);
+        ChatResult generate_chat(
+            const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark);
         PreprocessedChat prepare_chat_inputs(
             RequestScope& request, const Chat& chat, const GenerationOptions& options,
             ChatBenchmark* benchmark = nullptr);

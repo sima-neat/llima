@@ -21,7 +21,7 @@ struct VisionWorkspace {
     std::mutex mutex;
 };
 
-VisionModel::~VisionModel() { _finalize(); }
+VisionModel::~VisionModel() = default;
 
 void VisionModel::define_buffer(const std::string& name, const std::vector<size_t>& shape,
                                const std::string& dtype, bool align_last_dim) {
@@ -148,13 +148,6 @@ void VisionModel::_initialize() {
         MLAModelWithBuffer::load_all_models(_elf_dir / model_name, _files.get());
     }
     _logger->info("Vision model initialize completed");
-}
-
-
-void VisionModel::_finalize() {
-    if (!_workspace) return;
-    _workspace.reset();
-    _resources.reset();
 }
 
 

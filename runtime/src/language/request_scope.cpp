@@ -16,55 +16,34 @@ RequestScope::RequestScope(LanguageModel& target, LanguageModel* draft,
     if (draft) _request.draft_interrupt.emplace(draft->_run->interrupts);
 }
 
-void RequestScope::select_cache() {
-    auto& target = _target;
-    auto* draft = _draft;
-    if (draft && target._cache_ids.capacity() != draft->_cache_ids.capacity())
-        throw std::invalid_argument("Target and draft must configure the same max_kv_cache_slots");
-    if (_stream.streaming)
-        _info = _stream.callbacks.info ? *_stream.callbacks.info : target._run->text_streamer.callbacks().first;
-    const auto target_slot = target._prepare_cache(_cache_id);
-    _new_target_cache = target_slot.created;
+void RequestScope::start() {
+    const auto selection = _target._select_cache(_cache_id, _draft);
     try {
-        if (draft) {
-            // The draft uses the target's slot index within the current pair.
-            draft->_prepare_cache_slot(target_slot.index);
-            target.attach_draft(*draft);
-        } else if (target._workspace->speculative_pair) {
-            target.invalidate_all_prompt_reuse();
-        }
-        if (target._cache != target._cache_slots[target_slot.index].get() ||
-            (draft && draft->_cache != draft->_cache_slots[target_slot.index].get()))
-            MLAModelWithBuffer::run_queue();
-        target._run->text_streamer.begin_request(std::move(_stream));
+        _target._run->text_streamer.begin_request(std::move(_stream));
     } catch (...) {
-        if (_new_target_cache) target._release_cache(_cache_id);
+        if (selection.created) _target._release_cache(_cache_id);
         throw;
     }
-    target._bind_cache(target_slot.index);
-    if (draft) draft->_bind_cache(target_slot.index);
-    _request.metrics_model = &target;
-    target._run->active = &_request;
-    if (draft) {
-        draft->_run->active = &_request;
-    }
-    _selected = true;
+    _request.metrics_model = &_target;
+    _target._run->active = &_request;
+    if (_draft) _draft->_run->active = &_request;
+    _selection = selection;
 }
 
 void RequestScope::finish(GenerationPerformanceResult* performance) {
-    if (!_selected) {
+    if (!_selection) {
         _cancelled_at_finish = _request.cancelled();
         _completed = true;
         return;
     }
-    _target._run->text_streamer.finish();
+    auto info = _target._run->text_streamer._finish_request();
     _cancelled_at_finish = _request.cancelled();
     const bool retain_cache = !_cancelled_at_finish && !_target._cache->cached_token_ids.empty();
-    const bool cache_created = retain_cache && _new_target_cache;
+    const bool cache_created = retain_cache && _selection->created;
     const auto cached_prompt_tokens = _cancelled_at_finish ? 0 : _request.cached_prompt_tokens;
-    if (_info && *_info && _request.report_cache_metrics) {
-        (*_info)("cached_prompt_tokens", cached_prompt_tokens);
-        (*_info)("cache_created", cache_created ? 1.0 : 0.0);
+    if (info && _request.report_cache_metrics) {
+        info("cached_prompt_tokens", cached_prompt_tokens);
+        info("cache_created", cache_created ? 1.0 : 0.0);
     }
     if (performance) {
         performance->cache_created = cache_created;
@@ -75,7 +54,7 @@ void RequestScope::finish(GenerationPerformanceResult* performance) {
 }
 
 RequestScope::~RequestScope() {
-    if (!_selected) return;
+    if (!_selection) return;
     if (!_completed) {
         MLAModelWithBuffer::discard_queue();
         // Preserve the original exception while releasing request callbacks.
@@ -85,7 +64,7 @@ RequestScope::~RequestScope() {
         _target.invalidate_prompt_reuse();
         if (_draft) _draft->invalidate_prompt_reuse();
     }
-    if (!_retain_cache && _new_target_cache) {
+    if (!_retain_cache && _selection->created) {
         const auto released = _target._release_cache(_cache_id);
         if (released && _draft) _draft->_reset_cache_slot(*released);
     }

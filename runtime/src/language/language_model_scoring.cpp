@@ -54,7 +54,7 @@ LogLikelihoodResult LanguageModel::run_model_for_loglikelihood(
     bool use_group_prefill
 ) {
     RequestScope request(*this);
-    request.select_cache();
+    request.start();
     auto result = _score(input_token_ids, continuation_start, continuation_token_ids, use_group_prefill);
     request.finish();
     return result;

@@ -21,12 +21,29 @@ void SequenceCache::allocate() {
     allocated = true;
 }
 
-CacheSlots::Selection LanguageModel::_prepare_cache(const std::optional<std::string>& id) {
+CacheSlots::Selection LanguageModel::_select_cache(
+    const std::optional<std::string>& id, LanguageModel* draft
+) {
+    if (draft && _cache_ids.capacity() != draft->_cache_ids.capacity())
+        throw std::invalid_argument("Target and draft must configure the same max_kv_cache_slots");
     const auto selection = _cache_ids.acquire(id);
     try {
-        _prepare_cache_slot(selection.index);
+        const auto index = selection.index;
+        _prepare_cache_slot(index);
+        if (draft) {
+            // The draft uses the target's slot index within the current pair.
+            draft->_prepare_cache_slot(index);
+            attach_draft(*draft);
+        } else if (_workspace->speculative_pair) {
+            invalidate_all_prompt_reuse();
+        }
+        if (_cache != _cache_slots[index].get() ||
+            (draft && draft->_cache != draft->_cache_slots[index].get()))
+            MLAModelWithBuffer::run_queue();
+        _bind_cache(index);
+        if (draft) draft->_bind_cache(index);
     } catch (...) {
-        if (selection.created) _cache_ids.remove(id);
+        if (selection.created) _release_cache(id);
         throw;
     }
     return selection;
@@ -55,12 +72,6 @@ void LanguageModel::_bind_cache(size_t index) {
     for (const auto& [name, bindings] : _workspace->cache_bindings) {
         auto* buffer = &selected->buffers.at(name);
         for (auto** binding : bindings) *binding = buffer;
-    }
-    // The MTP assistant's cache inputs borrow buffers from its current target.
-    for (auto& layer : _workspace->mtp_target_kv) {
-        for (auto** binding : {&layer.key, &layer.value, &layer.key_scale, &layer.value_scale}) {
-            if (*binding) *binding = &selected->buffers.at((*binding)->get_name());
-        }
     }
     _cache = selected;
     _workspace->clear_cached_scratch();

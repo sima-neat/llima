@@ -599,7 +599,7 @@ void WEB::_execute_streaming_audio_transcription(
                 TranscriptionOptions options{language, task};
                 options.callbacks.info = info_callback;
                 options.callbacks.text = text_callback;
-                auto result = _whisper_model_ptr->run_model(_AUDIO_FILE_NAME, options);
+                auto result = _whisper_model_ptr->transcribe(_AUDIO_FILE_NAME, options);
                 std::string chunk = _format_audio_sse_chunk(
                     "", task, true, finish_reason.value_or("stop"), ttft_value, tps_value,
                     result.language, result.task, result.no_speech_prob, result.avg_logprob

@@ -112,10 +112,10 @@ class WhisperModel {
             const std::string& language,
             const std::string& task = "transcribe"
         );
-        TranscriptionResult run_model(const std::filesystem::path& audio_file,
-                                      const TranscriptionOptions& options);
-        TranscriptionResult run_model_from_pcm(std::span<const float> pcm, uint32_t sample_rate,
-                                               const TranscriptionOptions& options);
+        TranscriptionResult transcribe(const std::filesystem::path& audio_file,
+                                       const TranscriptionOptions& options);
+        TranscriptionResult transcribe_from_pcm(std::span<const float> pcm, uint32_t sample_rate,
+                                                const TranscriptionOptions& options);
         void set_info_callback(InfoCallback callback);
         void set_text_callback(TextCallback callback);
         void set_performance_summary_enabled(bool enabled);
@@ -136,7 +136,6 @@ class WhisperModel {
         MLABuffer& get_buffer(const std::string& name);
 
         void _initialize();
-        void _finalize();
         WhisperDecodeResult _run_model(
             const ArrayXXbf& mel,
             const std::string& language,

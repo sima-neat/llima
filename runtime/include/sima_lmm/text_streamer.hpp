@@ -111,6 +111,7 @@ class TextStreamer {
         void wait_streaming();
 
     private:
+        friend class RequestScope;
         // Resolved callbacks and output settings used as defaults or for the active request.
         struct Settings {
             InfoCallback info;
@@ -119,7 +120,8 @@ class TextStreamer {
             bool performance_summary = true;
         };
         void _begin_locked(RequestOptions options);
-        void _wait_for_completion(bool owner);
+        InfoCallback _finish_request();
+        InfoCallback _wait_for_completion(bool owner);
         // Direct put/end callers are synchronous and use the current defaults.
         const Settings& _settings() const { return _is_streaming ? _request : _defaults; }
         void _on_finalized_text(const std::string& text, bool stream_end = false);

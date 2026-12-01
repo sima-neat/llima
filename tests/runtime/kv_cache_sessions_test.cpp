@@ -44,7 +44,10 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
         options.cache_id = id;
         std::optional<bool> callback_created;
         std::optional<uint32_t> callback_cached;
-        options.callbacks.info = [&](const std::string& name, double value) {
+        options.callbacks.info = [&, saw_ttft = false](const std::string& name, double value) mutable {
+            if (name == "ttft") saw_ttft = true;
+            if (name == "cache_created" || name == "cached_prompt_tokens")
+                require(saw_ttft, "Cache metrics must reach the same callback that received TTFT");
             if (name == "cache_created") callback_created = value != 0;
             if (name == "cached_prompt_tokens") callback_cached = static_cast<uint32_t>(value);
         };

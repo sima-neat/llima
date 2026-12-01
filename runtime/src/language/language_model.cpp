@@ -189,7 +189,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model(
         return std::nullopt;
     }
     RequestScope request(*this, nullptr, {}, options.stop, options.stop_token_ids, options.cache_id);
-    request.select_cache();
+    request.start();
     create_input_buffers(input_token_ids);
     auto output = _generate_tokens(request, input_token_ids, options.max_total_tokens,
         options.timer_ttft, options.performance, options.stable_prefix_token_count);
@@ -275,7 +275,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model_speculative_decodi
         return std::nullopt;
     }
     RequestScope request(*this, &draft_lm, {}, options.stop, options.stop_token_ids, options.cache_id);
-    request.select_cache();
+    request.start();
     create_input_buffers(input_token_ids);
     auto output = _generate_tokens(request, input_token_ids, options.max_total_tokens,
         options.timer_ttft, options.performance, options.stable_prefix_token_count);
@@ -337,8 +337,7 @@ void LanguageModel::attach_draft(LanguageModel& draft_lm) {
         if (!draft.speculative_budget || width != draft.speculative_budget + 1
             || draft_lm._cfg.lm_cfg.get_single_num_tokens() != 1)
             throw std::invalid_argument("Gemma4 MTP requires an N1 assistant and budget-plus-one target width");
-        _workspace->mtp_target_kv = gemma4_mtp_helpers::resolve_target_kv(
-            _cfg, draft_lm._cfg, _workspace->attention_binding_buffers);
+        _workspace->mtp_target_kv_layers = gemma4_mtp_helpers::resolve_target_kv_layers(_cfg, draft_lm._cfg);
     } else {
         if (_cfg.lm_cfg.hidden_size != draft_lm._cfg.lm_cfg.hidden_size ||
             _cfg.lm_cfg.token_cfg.vocab_size != draft_lm._cfg.lm_cfg.token_cfg.vocab_size)

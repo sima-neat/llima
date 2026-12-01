@@ -452,8 +452,10 @@ LanguageModel::Gemma4MtpDraftStepResult LanguageModel::_run_gemma4_mtp_draft_ste
                 mask_uploaded[is_sliding] = true;
             }
         }
+        const auto& target_workspace = *target_lm._workspace;
+        const auto source_layer = target_workspace.mtp_target_kv_layers.at(layer_idx);
         auto cache_ifm_map = mtp_cache_inputs(
-            ports, target_lm._workspace->mtp_target_kv.at(layer_idx), _cfg, layer_type,
+            ports, target_workspace.attention_binding_buffers.at(source_layer), _cfg, layer_type,
             {cache_token_idx_begin, aligned_eff_num_cached_tokens,
              static_cast<uint32_t>(cache_model_token_idx) + num_tokens - cache_token_idx_begin, num_tokens},
             mask_buffer

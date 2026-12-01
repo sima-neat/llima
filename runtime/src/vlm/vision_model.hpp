@@ -56,7 +56,6 @@ class VisionModel {
                            const std::string& dtype = "bfloat16", bool align_last_dim = true);
         MLABuffer& get_buffer(const std::string& name);
         void _initialize();
-        void _finalize();
 
         void _define_buffers();
         void _define_models();
