@@ -1,6 +1,6 @@
 ---
 name: sima-llima-compile-run
-description: Quantize and compile LLMs and VLMs for SiMa Modalix with LLiMa, then deploy and validate them on the device. Use when a user asks to quantize, compile, or quantize and compile an LLM or VLM for Modalix, including compile-only requests, for Llama, Qwen, Qwen-VL, Gemma, Phi, Mistral, LFM2, LLaVA, or PaliGemma models and their fine-tunes, from Hugging Face safetensors, pre-quantized compressed-tensors GPTQ/AWQ/AutoRound checkpoints (including SiMa.ai's), or GGUF (LLMs only), optionally with LoRA adapters; or to deploy, run, or validate a compiled LLM or VLM on Modalix. Not for non-LLM ONNX or PyTorch models, such as vision models (use `sima-model-quantize-compile`), application code around a deployed model (use `neat-application-builder`), LLiMa repository changes (use `sima-contribute-to-llima`), or checkpoint compatibility and new architecture support (use `sima-add-llima-model-support`).
+description: Quantize and compile LLMs and VLMs for SiMa Modalix with LLiMa, including compile-only requests and fine-tuned models such as Llama or Qwen. Use for Hugging Face checkpoints, GGUF LLMs, or deploying and testing compiled models. Route ordinary ONNX and PyTorch models to `sima-model-quantize-compile`.
 ---
 
 # Compile and Test LLiMa Models
@@ -11,8 +11,8 @@ Fixes to an existing compiler/runtime path and Whisper maintenance use
 `sima-contribute-to-llima`. ONNX or PyTorch models that are not LLMs or VLMs
 use `sima-model-quantize-compile`. LLiMa compiles a Hugging Face directory or
 a GGUF file, not an ONNX export of an LLM or VLM; ask for the source
-checkpoint. Application composition is outside model-level compilation and
-validation.
+checkpoint. For application code around a deployed model, use
+`neat-application-builder` when available.
 
 ## Load Only the Needed Guidance
 
@@ -38,10 +38,11 @@ there is no generic collection recipe. Report a missing match rather than
 silently substituting another model, recipe, precision, or format.
 
 Keep GPU quantization separate from the Python 3.12 Model Compiler environment.
-A pre-quantized checkpoint's encoded weights and scales are authoritative;
-`config.py` can select units but does not requantize them. Prefer local inputs
-or approved immutable caches, and keep credentials, private data, and artifacts
-out of reports and unauthorized destinations.
+For pre-quantized inputs, preserve the encoded base weights and scales. Follow
+the [configuration reference](references/configuration-files.md#pre-quantized-inputs)
+when selecting units or compiling a LoRA adapter.
+Prefer local inputs or approved immutable caches, and keep credentials,
+private data, and artifacts out of reports and unauthorized destinations.
 
 ## Completion
 
