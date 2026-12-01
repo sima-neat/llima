@@ -42,6 +42,7 @@ struct LanguageAssets {
     std::vector<MLABuffer*> per_layer_embedding_shards;
     std::vector<int32_t> d2t;
     std::vector<uint32_t> gemma4_token_ordering;
+    eagle_helpers::EagleTreeMask eagle3_initial_mask;
 };
 
 // Draft tokens and the masks and indices needed to verify their candidate paths.
@@ -116,43 +117,6 @@ struct SequenceCache {
     std::string image_identity;
 };
 
-// Initial EAGLE3 proposal tree and first-token timing.
-struct LanguageModel::InitTreeResult {
-    EagleProposalTree tree;
-    std::chrono::steady_clock::time_point root_ready_time;
-    double time_to_first_token = 0;
-};
-
-// Hidden states and vocabulary logits produced by one EAGLE3 draft forward pass.
-struct LanguageModel::DraftForwardResult {
-    std::vector<Eigen::bfloat16> hidden_states;  // (seq_length, hidden_size)
-    std::vector<Eigen::bfloat16> logits;         // (num_tokens, draft_vocab_size)
-};
-
-// Target predictions and hidden states for a batch of Gemma 4 MTP candidate tokens.
-struct LanguageModel::Gemma4MtpTargetBatchResult {
-    std::vector<uint32_t> next_token_ids;
-    std::vector<Eigen::bfloat16> hidden_states;
-};
-
-// One MTP draft token and its projected hidden state for the next draft step.
-struct LanguageModel::Gemma4MtpDraftStepResult {
-    uint32_t token_id;
-    std::vector<Eigen::bfloat16> projected_hidden_state;  // (backbone_hidden_size)
-};
-
-// Target predictions and captured features for all nodes in an EAGLE3 proposal tree.
-struct LanguageModel::TargetVerifyResult {
-    std::vector<uint32_t> next_token_ids;                     // target argmax per node
-    std::vector<std::vector<Eigen::bfloat16>> hidden_states;   // 3 captures, each (num_tokens, hidden_size)
-};
-
-// Target predictions rearranged by candidate path, with the captured tree hidden states.
-struct LanguageModel::TreeDecodingResult {
-    std::vector<int32_t> next_token_ids;          // flat (n_paths × max_depth)
-    std::vector<Eigen::bfloat16> hidden_states;   // flat (K × 3 × hidden_size)
-};
-
 // References one LM-head output buffer and records which vocabulary entries it covers.
 struct LanguageModel::LMHeadLogitView {
     MLABuffer* buffer;
@@ -186,6 +150,7 @@ struct LanguageModel::DFlashScratch {
     std::vector<uint32_t> emitted;
     std::vector<LMHeadLogitView> logit_views;
     std::vector<Eigen::bfloat16> attention_mask;
+    uint16_t resolved_prefix = 0;
 };
 
 // Owns reusable working buffers, program bindings and temporary data for one language model.
@@ -196,53 +161,74 @@ struct LanguageWorkspace {
     std::atomic_size_t buffer_bytes{0};
 
     void reset_speculative_scratch() {
-        dflash_resolved_prefix = 0;
-        gemma4_mtp_prefill_hidden_state.reset();
-        eagle3_tree_mask.reset();
+        dflash.resolved_prefix = 0;
+        gemma4_mtp.prefill_hidden_state.reset();
+        eagle3.tree_mask.reset();
     }
+
     std::shared_ptr<LoRAAdapter> bound_adapter;
     // A target and its current draft share this identity. Reusing either runner with a
     // different partner requires a cold prefill on both sides.
     struct SpeculativePair {};
     std::shared_ptr<SpeculativePair> speculative_pair;
-    std::vector<uint8_t> mtp_target_kv_layers;
-    LanguageModel::DFlashScratch dflash;
     std::vector<uint32_t> offload_prompt_ids;
     bool offload_chunk_staging = false;
+    std::vector<uint32_t> prompt_per_layer_token_ids;
+    LanguageModel::DFlashScratch dflash;
+
+    // EAGLE3 hidden-state captures and the mask shared during a proposal round.
+    struct Eagle3Scratch {
+        std::vector<std::vector<Eigen::bfloat16>> intermediate_hidden_states;
+        std::shared_ptr<eagle_helpers::EagleTreeMask> tree_mask;
+    } eagle3;
+
+    // Maps assistant layers to target KV and carries the final prefill hidden row.
+    struct Gemma4MtpScratch {
+        std::vector<uint8_t> target_kv_layers;
+        std::optional<std::vector<Eigen::bfloat16>> prefill_hidden_state;
+    } gemma4_mtp;
+
+    // Active frequency buffers and the state of the most recently uploaded table.
+    struct RotaryBuffers {
+        MLABuffer* global_real = nullptr;
+        MLABuffer* global_imag = nullptr;
+        MLABuffer* local_real = nullptr;
+        MLABuffer* local_imag = nullptr;
+        bool has_image_positions = false;
+    } rope;
+
+    // Selects which recurrent checkpoints the current prefill may write.
+    struct CheckpointCapture {
+        bool enabled = false;
+        uint8_t writable_slots = 0;
+        uint16_t system_position = 0;
+        size_t rolling_slot = 0;
+    } checkpoints;
+
     std::map<std::string, MLABuffer> buffers;
-    LayerPrograms pre_model_map;
-    std::map<CacheProgramKey, MLAModelWithBuffer> cache_model_map;
-    std::map<CacheProgramKey, CachePorts> cache_ports;
-    LayerPrograms post_model_map;
-    LayerPrograms conv_model_map;
-    LayerPrograms conv_final_model_map;
-    LayerPrograms per_layer_model_map;
-    LayerPrograms linear_model_map;
-    LayerPrograms router_model_map;
-    std::map<ExpertProgramKey, MLAModelWithBuffer> expert_model_map;
-    LayerPrograms weightedsum_model_map;
-    std::map<uint16_t, MLAModelWithBuffer> fc_model_map;
-    LayerPrograms dflash_context_model_map;
-    LayerPrograms dflash_state_resolver_model_map;
-    uint16_t dflash_resolved_prefix = 0;
     std::vector<CacheLayerBuffers> attention_binding_buffers;
+
+    // Programs bind pointers into the buffers above. Declare them after the
+    // buffers so reverse member destruction releases the bindings first.
+    struct StagePrograms {
+        LayerPrograms pre;
+        std::map<CacheProgramKey, MLAModelWithBuffer> cache;
+        std::map<CacheProgramKey, CachePorts> cache_ports;
+        LayerPrograms post;
+        LayerPrograms conv;
+        LayerPrograms conv_final;
+        LayerPrograms per_layer;
+        LayerPrograms linear;
+        LayerPrograms router;
+        std::map<ExpertProgramKey, MLAModelWithBuffer> experts;
+        LayerPrograms weightedsum;
+        std::map<uint16_t, MLAModelWithBuffer> fc;
+        LayerPrograms dflash_context;
+        LayerPrograms dflash_state_resolver;
+    } stages;
+
     // Addresses of buffer pointers in bindings stay stable for the workspace lifetime.
     std::map<std::string, std::vector<MLABuffer**>> cache_bindings;
-    MLABuffer* global_freq_real = nullptr;
-    MLABuffer* global_freq_imag = nullptr;
-    MLABuffer* local_freq_real = nullptr;
-    MLABuffer* local_freq_imag = nullptr;
-    bool has_image_token = false;
-    std::vector<uint32_t> prompt_per_layer_token_ids;
-    bool capture_state_checkpoints = false;
-    uint8_t writable_checkpoint_slots = 0;
-    uint16_t system_checkpoint_position = 0;
-    size_t rolling_checkpoint_slot = 0;
-    std::vector<std::vector<Eigen::bfloat16>> eagle3_intermediate_hidden_states;
-    std::optional<std::vector<Eigen::bfloat16>> gemma4_mtp_prefill_hidden_state;
-    std::shared_ptr<eagle_helpers::EagleTreeMask> eagle3_tree_mask;
-    eagle_helpers::EagleTreeMask eagle3_tree_mask_init;
-    std::vector<int32_t> eagle3_position_ids;
 };
 
 // Stop-token IDs and total token limit, including the prompt.

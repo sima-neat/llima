@@ -27,6 +27,29 @@ bool is_attention(LayerType layer_type) {
 
 
 
+void LanguageModel::_validate_dflash_pair(const LanguageModel& other) const {
+    const auto& target_cfg = _cfg;
+    const auto& draft_cfg = other._cfg;
+    const auto& target = *target_cfg.lm_cfg.speculative_decoding_cfg;
+    const auto& draft = *draft_cfg.lm_cfg.speculative_decoding_cfg;
+    if (target.speculative_budget != draft.speculative_budget ||
+        target.target_layer_ids != draft.target_layer_ids)
+        throw std::invalid_argument("DFlash target and draft block configuration does not match");
+    if (target_cfg.pipeline_cfg.input_token_group_size != draft_cfg.pipeline_cfg.input_token_group_size)
+        throw std::invalid_argument("DFlash target and draft language group sizes do not match");
+    if (target_cfg.pipeline_cfg.input_token_group_size <= target.speculative_budget)
+        throw std::invalid_argument("DFlash language group size must exceed the block size");
+    if (draft_cfg.pipeline_cfg.max_num_tokens < target_cfg.pipeline_cfg.max_num_tokens)
+        throw std::invalid_argument("DFlash draft cache is smaller than the target cache");
+    if (target_cfg.pipeline_cfg.quantize_embeddings != draft_cfg.pipeline_cfg.quantize_embeddings)
+        throw std::invalid_argument("DFlash target and draft embedding quantization modes do not match");
+    if (target_cfg.pipeline_cfg.future_token_mask_size <= 1 || draft_cfg.pipeline_cfg.future_token_mask_size <= 1)
+        throw std::invalid_argument("DFlash models require a multi-token future-mask configuration");
+    if (target.mask_token_id != draft.mask_token_id || draft.mask_token_id < 0 ||
+        static_cast<uint32_t>(draft.mask_token_id) >= target_cfg.lm_cfg.token_cfg.vocab_size)
+        throw std::invalid_argument("DFlash target and draft mask token IDs do not match");
+}
+
 bool LanguageModel::_captures_dflash_prefill(uint16_t num_tokens) const {
     return _cfg.lm_cfg.is_dflash() && !_cfg.lm_cfg.speculative_decoding_cfg->is_draft
         && num_tokens == _cfg.pipeline_cfg.input_token_group_size;
@@ -46,11 +69,11 @@ void LanguageModel::_resolve_dflash_linear_state(uint16_t prefix_tokens) {
     throw std::invalid_argument("Invalid DFlash linear-state prefix length");
   }
   if (!_has_linear_attention_layers() ||
-      _workspace->dflash_resolved_prefix == prefix_tokens) {
+      _workspace->dflash.resolved_prefix == prefix_tokens) {
     return;
   }
   if (prefix_tokens == 1) {
-    _workspace->dflash_resolved_prefix = prefix_tokens;
+    _workspace->dflash.resolved_prefix = prefix_tokens;
     return;
   }
 
@@ -60,7 +83,7 @@ void LanguageModel::_resolve_dflash_linear_state(uint16_t prefix_tokens) {
     if (_cfg.lm_cfg.layer_types[layer_idx] != LayerType::LinearAttention) {
       continue;
     }
-    auto &model = _workspace->dflash_state_resolver_model_map.at(
+    auto &model = _workspace->stages.dflash_state_resolver.at(
         LayerProgramKey{block_size, layer_idx});
     model._bind_ifm(
         3,
@@ -70,7 +93,7 @@ void LanguageModel::_resolve_dflash_linear_state(uint16_t prefix_tokens) {
     model.add_to_queue();
   }
   MLAModelWithBuffer::run_queue();
-  _workspace->dflash_resolved_prefix = prefix_tokens;
+  _workspace->dflash.resolved_prefix = prefix_tokens;
 }
 
 void LanguageModel::_commit_dflash_linear_state(uint16_t prefix_tokens) {
@@ -196,7 +219,7 @@ void LanguageModel::_append_dflash_context(LanguageModel &target_lm,
     throw std::runtime_error("DFlash context write exceeds the draft cache");
   }
 
-  auto &fc_model = _workspace->fc_model_map.at(num_tokens);
+  auto &fc_model = _workspace->stages.fc.at(num_tokens);
   for (size_t index = 0; index < expected; ++index) {
     fc_model._bind_ifm(
         static_cast<uint8_t>(index),
@@ -211,7 +234,7 @@ void LanguageModel::_append_dflash_context(LanguageModel &target_lm,
     const auto &layer_type = _cfg.lm_cfg.layer_types[layer_idx];
     const char *freq_prefix =
         layer_type == LayerType::SlidingAttention ? "local" : "global";
-    auto &model = _workspace->dflash_context_model_map.at(
+    auto &model = _workspace->stages.dflash_context.at(
         LayerProgramKey{num_tokens, layer_idx});
     model._bind_ifm(1, &get_buffer(fmt::format("{}_freq_real", freq_prefix)),
                     {token_idx, 0});
@@ -309,7 +332,7 @@ LanguageModel::_run_dflash_target_verify(std::span<const uint32_t> input_ids,
     throw std::invalid_argument(
         "DFlash verification input must match the block size");
   }
-  _workspace->dflash_resolved_prefix = 0;
+  _workspace->dflash.resolved_prefix = 0;
   const auto embedding = LayerExecutor::stage_tokens(*this, *this, input_ids, num_tokens);
   auto& input = *embedding.values;
   auto* input_scale = embedding.scales;
@@ -371,21 +394,10 @@ LanguageModel::_run_dflash_target_verify(std::span<const uint32_t> input_ids,
 std::optional<std::vector<uint32_t>>
 LanguageModel::_run_model_dflash_speculative_decoding(
     LanguageModel &draft_lm, std::span<const uint32_t> input_token_ids,
-    std::optional<uint16_t> override_max_num_tokens,
-    std::optional<ChronoTimer> timer_ttft,
+    uint16_t max_length,
+    ChronoTimer timer_ttft,
     GenerationPerformanceResult *performance_result,
     uint16_t stable_prefix_token_count) {
-  _request_control->require_active_request();
-  draft_lm._request_control->require_active_request();
-  if (!timer_ttft.has_value()) {
-    timer_ttft = ChronoTimer{true};
-  }
-  if (performance_result != nullptr) {
-    *performance_result = GenerationPerformanceResult{};
-    performance_result->accepted_draft_tokens = 0;
-  }
-  const uint16_t max_length =
-      override_max_num_tokens.value_or(_request_control->limits().max_num_tokens);
   const uint16_t block_size = _cfg.lm_cfg.get_single_num_tokens();
   if (input_token_ids.empty() || input_token_ids.size() >= max_length ||
       input_token_ids.size() > _cfg.pipeline_cfg.max_num_tokens) {
@@ -452,7 +464,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
   draft_lm._active_cache->cached_first_generated_token = anchor;
 
   std::vector<uint32_t> output{anchor};
-  const double first_duration = timer_ttft->stop();
+  const double first_duration = timer_ttft.stop();
   _notify_first_token(anchor, first_duration);
   if (performance_result != nullptr) {
     performance_result->token_durations.push_back(first_duration);
@@ -502,7 +514,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
       }
     }
     const uint16_t committed_rows = static_cast<uint16_t>(produced);
-    if (_workspace->capture_state_checkpoints) {
+    if (_workspace->checkpoints.enabled) {
       auto boundary = std::upper_bound(_cache_layout->checkpoint_boundaries.begin(),
                                        _cache_layout->checkpoint_boundaries.end(),
                                        verify_start + committed_rows);

@@ -139,6 +139,7 @@ class LanguageModel {
             uint32_t row;
             uint32_t rows;
         };
+        StepInput _decode_embedding(uint32_t token_id);
         StepInput _select_step_input(uint16_t num_tokens, uint16_t token_idx,
                                      bool use_input_tokens, uint32_t token_id);
         void _queue_step_layers(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx,
@@ -146,6 +147,7 @@ class LanguageModel {
         void _finish_step(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx,
                           bool use_input_tokens);
         uint32_t _read_step_token(uint16_t num_tokens, uint16_t last_row);
+        uint32_t _read_token_row(uint16_t width, uint16_t row);
         void _append_step_logits(std::vector<Eigen::bfloat16>& logits);
         bool _captures_dflash_prefill(uint16_t num_tokens) const;
         void _capture_eagle3_layer(uint16_t num_tokens, uint8_t layer_idx);
@@ -242,9 +244,11 @@ class LanguageModel {
         std::optional<std::vector<uint32_t>> _run_model_ordinary(
             std::span<const uint32_t> ids, std::optional<ChronoTimer> timer,
             uint16_t stable_prefix, GenerationPerformanceResult* performance);
+        std::optional<uint32_t> _prefill_gemma4_mtp(
+            std::span<const uint32_t> ids, ChronoTimer timer_ttft, GenerationPerformanceResult* performance);
         std::optional<std::vector<uint32_t>> _run_model_gemma4_mtp(
             LanguageModel& draft, std::span<const uint32_t> ids, uint16_t limit,
-            std::optional<ChronoTimer> timer, GenerationPerformanceResult* performance);
+            ChronoTimer timer, GenerationPerformanceResult* performance);
         LogLikelihoodResult _score(std::span<const uint32_t> ids, size_t continuation_start,
             std::span<const uint32_t> continuation_ids, bool use_group_prefill);
         void invalidate_prompt_reuse();
@@ -259,6 +263,8 @@ class LanguageModel {
         void _commit_pair(LanguageModel& draft, std::vector<uint8_t> mtp_layers);
         void _invalidate_cache_slots(bool reset_slots);
         void _validate_eagle3_target() const;
+        void _validate_dflash_pair(const LanguageModel& draft) const;
+        std::vector<uint8_t> _validate_mtp_pair(const LanguageModel& draft) const;
         void _bind_adapter(const std::shared_ptr<LoRAAdapter>& adapter);
         void set_image_identity(std::string identity);
 
@@ -319,16 +325,17 @@ class LanguageModel {
         std::optional<std::vector<uint32_t>> _run_model_dflash_speculative_decoding(
             LanguageModel& draft_lm,
             std::span<const uint32_t> input_token_ids,
-            std::optional<uint16_t> override_max_num_tokens,
-            std::optional<ChronoTimer> timer_ttft,
+            uint16_t max_length,
+            ChronoTimer timer_ttft,
             GenerationPerformanceResult* performance_result,
             uint16_t stable_prefix_token_count
         );
+        void _stop_eagle3_at_cache_limit(LanguageModel& draft);
         std::optional<std::vector<uint32_t>> _run_model_eagle3_speculative_decoding(
             LanguageModel& draft_lm,
             std::span<const uint32_t> input_token_ids,
-            std::optional<uint16_t> override_max_num_tokens,
-            std::optional<ChronoTimer> timer_ttft,
+            uint16_t max_length,
+            ChronoTimer timer_ttft,
             GenerationPerformanceResult* performance_result
         );
         void _initialize();
@@ -337,6 +344,10 @@ class LanguageModel {
         bool _has_linear_attention_layers() const;
         const LinearAttentionConfig& _linear_attn_cfg() const;
         void _define_buffers();
+        void _define_embedding_and_position_buffers();
+        void _define_sequence_buffers();
+        void _define_workspace_buffers();
+        void _define_output_buffers(std::span<const uint16_t> widths);
         template<class Key>
         void _define_model(
             std::map<Key, MLAModelWithBuffer>& models,
@@ -346,6 +357,18 @@ class LanguageModel {
             const std::vector<MLABufferSlice>& ofms
         );
         void _define_attn_models_iter(uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx);
+        // Pre outputs consumed by the attention-cache and post stages.
+        struct AttentionPreOutput {
+            MLABufferSlice query;
+            MLABufferSlice residual;
+            bool uses_scales;
+        };
+        AttentionPreOutput _define_attention_pre(LayerProgramKey key, uint16_t token_idx, bool define_pre);
+        void _define_attention_cache(CacheProgramKey key, uint8_t layer_idx, uint16_t token_idx,
+                                     const MLABufferSlice& query, const MLABufferSlice& output);
+        void _define_attention_post(LayerProgramKey key, uint16_t token_idx,
+                                    const MLABufferSlice& residual, const MLABufferSlice& cache_output,
+                                    bool post_uses_embedding_scale);
         // Mixture-of-Experts post block: router + experts + weighted-sum (replaces post).
         void _define_moe_post_models(
             uint16_t num_tokens, uint8_t layer_idx,
@@ -455,6 +478,7 @@ class LanguageModel {
         static uint32_t _argmax_lm_head_row(
             std::span<const LMHeadLogitView> views, uint16_t row
         );
+        static uint32_t _read_lm_head_logit_row(std::span<const LMHeadLogitView> views, uint16_t row);
         uint32_t _argmax_gemma4_mtp_masked_row(uint16_t num_tokens, uint16_t row);
         std::vector<uint32_t> _argmax_lm_head_rows(
             uint16_t num_tokens, uint16_t valid_tokens,
@@ -464,6 +488,8 @@ class LanguageModel {
         std::vector<Eigen::bfloat16> _read_gemma4_mtp_target_hidden_rows(
             uint16_t num_tokens, uint16_t valid_tokens
         );
+        static void _upload_rope_rows(const RopeTable& host, std::span<const int32_t> positions,
+                                      uint16_t width, MLABuffer& real, MLABuffer& imag);
         void _upload_gemma4_mtp_freq_rows(
             uint16_t num_tokens, uint16_t position_id, uint16_t valid_tokens
         );

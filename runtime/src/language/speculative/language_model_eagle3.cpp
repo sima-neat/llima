@@ -45,10 +45,46 @@
 namespace simaai {
 namespace llima {
 
+// Initial EAGLE3 proposal tree and first-token timing.
+struct LanguageModel::InitTreeResult {
+    EagleProposalTree tree;
+    std::chrono::steady_clock::time_point root_ready_time;
+    double time_to_first_token = 0;
+};
+
+// Hidden states and vocabulary logits produced by one EAGLE3 draft forward pass.
+struct LanguageModel::DraftForwardResult {
+    std::vector<Eigen::bfloat16> hidden_states;  // (seq_length, hidden_size)
+    std::vector<Eigen::bfloat16> logits;         // (num_tokens, draft_vocab_size)
+};
+
+// Target predictions and captured features for all nodes in an EAGLE3 proposal tree.
+struct LanguageModel::TargetVerifyResult {
+    std::vector<uint32_t> next_token_ids;                     // target argmax per node
+    std::vector<std::vector<Eigen::bfloat16>> hidden_states;   // 3 captures, each (num_tokens, hidden_size)
+};
+
+// Target predictions rearranged by candidate path, with the captured tree hidden states.
+struct LanguageModel::TreeDecodingResult {
+    std::vector<int32_t> next_token_ids;          // flat (n_paths × max_depth)
+    std::vector<Eigen::bfloat16> hidden_states;   // flat (K × 3 × hidden_size)
+};
+
 
 namespace {
 std::array<uint8_t, 3> eagle_capture_layers(uint8_t layers) {
     return {2, static_cast<uint8_t>(layers / 2), static_cast<uint8_t>(layers - 3)};
+}
+
+std::vector<Eigen::bfloat16> pad_eagle_mask(std::span<const Eigen::bfloat16> mask,
+    size_t rows, size_t cols, size_t compiled_rows, size_t compiled_cols) {
+    if (rows > compiled_rows) throw std::invalid_argument("EAGLE3 mask rows exceed the compiled width");
+    const Eigen::bfloat16 neg_inf{-std::numeric_limits<float>::infinity()};
+    std::vector<Eigen::bfloat16> padded(compiled_rows * compiled_cols, neg_inf);
+    for (size_t row = 0; row < rows; ++row)
+        std::copy_n(mask.data() + row * cols, std::min(cols, compiled_cols),
+                    padded.data() + row * compiled_cols);
+    return padded;
 }
 }
 
@@ -58,7 +94,7 @@ void LanguageModel::_capture_eagle3_layer(uint16_t num_tokens, uint8_t layer_idx
     if (layer == layers.end()) return;
 
     MLAModelWithBuffer::run_queue();
-    auto& captures = _workspace->eagle3_intermediate_hidden_states;
+    auto& captures = _workspace->eagle3.intermediate_hidden_states;
     if (captures.size() < layers.size())
         captures.resize(layers.size());
     auto& capture = captures[std::distance(layers.begin(), layer)];
@@ -80,7 +116,8 @@ LanguageModel::DraftForwardResult LanguageModel::run_eagle3_draft_model(
 ) {
     auto execution = LayerExecutor::lock_execution();
     const size_t seq_length = input_ids.size();
-    const uint16_t num_tokens = is_prefill ? 128 : 5;
+    const uint16_t num_tokens = is_prefill ? _cfg.pipeline_cfg.input_token_group_size
+                                           : _cfg.lm_cfg.get_single_num_tokens();
     size_t seq_len_with_past = seq_length;
     int past_key_values_length = 0;
     if (num_cached_tokens > 0) {
@@ -92,24 +129,7 @@ LanguageModel::DraftForwardResult LanguageModel::run_eagle3_draft_model(
     auto& freq_real_buf = get_buffer("global_freq_real");
     auto& freq_imag_buf = get_buffer("global_freq_imag");
     if (position_ids.has_value()) {
-        const auto& positions = position_ids.value();
-        const uint32_t freq_dim = freq_real_buf.get_shape().back();
-        std::vector<Eigen::bfloat16> freq_real_padded(
-            static_cast<size_t>(num_tokens) * freq_dim, Eigen::bfloat16{0.0f}
-        );
-        std::vector<Eigen::bfloat16> freq_imag_padded(
-            static_cast<size_t>(num_tokens) * freq_dim, Eigen::bfloat16{0.0f}
-        );
-        for (size_t i = 0; i < positions.size(); ++i) {
-            const size_t pos = static_cast<size_t>(positions[i]);
-            for (size_t k = 0; k < freq_dim; ++k) {
-                freq_real_padded[i * freq_dim + k] = _assets->global_freq_host.re[pos * freq_dim + k];
-                freq_imag_padded[i * freq_dim + k] = _assets->global_freq_host.im[pos * freq_dim + k];
-            }
-        }
-        const size_t freq_bytes = freq_real_padded.size() * sizeof(Eigen::bfloat16);
-        freq_real_buf.upload_raw(freq_real_padded.data(), 0, freq_bytes);
-        freq_imag_buf.upload_raw(freq_imag_padded.data(), 0, freq_bytes);
+        _upload_rope_rows(_assets->global_freq_host, *position_ids, num_tokens, freq_real_buf, freq_imag_buf);
     } else {
         const size_t freq_bytes =
             static_cast<size_t>(num_tokens) * freq_real_buf.get_shape().back()
@@ -123,7 +143,7 @@ LanguageModel::DraftForwardResult LanguageModel::run_eagle3_draft_model(
         attention_mask = std::vector<uint8_t>(seq_len_with_past, 1);
     }
     auto mask = eagle_helpers::prepare_attention_mask(
-        attention_mask, seq_length, past_key_values_length, _workspace->eagle3_tree_mask
+        attention_mask, seq_length, past_key_values_length, _workspace->eagle3.tree_mask
     );
 
     // Decode mask stride must match the cache ELF's compiled bucket; a wider
@@ -136,16 +156,7 @@ LanguageModel::DraftForwardResult LanguageModel::run_eagle3_draft_model(
     const size_t pad_cols = is_prefill
         ? static_cast<size_t>(num_tokens)
         : static_cast<size_t>(round_up_to(static_cast<uint32_t>(seq_len_with_past), mask_bucket));
-    const Eigen::bfloat16 neg_inf{-std::numeric_limits<float>::infinity()};
-    std::vector<Eigen::bfloat16> padded_mask(pad_rows * pad_cols, neg_inf);
-    // Clamp c to pad_cols — multi-group prefill (offset > 0) has
-    // seq_len_with_past > 128 and unclamped writes overrun the buffer.
-    for (size_t r = 0; r < seq_length; ++r) {
-        for (size_t c = 0; c < std::min(seq_len_with_past, pad_cols); ++c) {
-            padded_mask[r * pad_cols + c] = mask[r * seq_len_with_past + c];
-        }
-    }
-
+    const auto padded_mask = pad_eagle_mask(mask, seq_length, seq_len_with_past, pad_rows, pad_cols);
     // Decode (n5) uses this runtime mask; prefill (n128) uses the group-mask buffer.
     if (!is_prefill) {
         get_buffer("future_token_mask").upload_raw(
@@ -170,8 +181,8 @@ LanguageModel::DraftForwardResult LanguageModel::run_eagle3_draft_model(
         auto& fc_input = get_buffer(fmt::format("fc_n{}_input", num_tokens));
         fc_input.upload(hidden_states_padded.data());
 
-        auto it = _workspace->fc_model_map.find(num_tokens);
-        if (it == _workspace->fc_model_map.end()) {
+        auto it = _workspace->stages.fc.find(num_tokens);
+        if (it == _workspace->stages.fc.end()) {
             throw std::runtime_error(
                 "run_eagle3_draft_model: FC model not defined for n="
                 + std::to_string(num_tokens)
@@ -343,18 +354,8 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
     // Gather rotary rows in tree order and zero-pad to the compiled verification width.
     auto& freq_real_buf = get_buffer("global_freq_real");
     auto& freq_imag_buf = get_buffer("global_freq_imag");
-    const auto freq_dim = freq_real_buf.get_shape().back();
-    const auto& host = _assets->global_freq_host;
-    std::vector<Eigen::bfloat16> real_padded(num_tokens * freq_dim, Eigen::bfloat16{0.0f});
-    std::vector<Eigen::bfloat16> imag_padded(real_padded.size(), Eigen::bfloat16{0.0f});
-    for (size_t i = 0; i < seq_length; ++i) {
-        const size_t offset = static_cast<size_t>(position_ids[i]) * freq_dim;
-        std::copy_n(host.re.data() + offset, freq_dim, real_padded.data() + i * freq_dim);
-        std::copy_n(host.im.data() + offset, freq_dim, imag_padded.data() + i * freq_dim);
-    }
-    const auto freq_bytes = real_padded.size() * sizeof(Eigen::bfloat16);
-    freq_real_buf.upload_raw(real_padded.data(), 0, freq_bytes);
-    freq_imag_buf.upload_raw(imag_padded.data(), 0, freq_bytes);
+    _upload_rope_rows(_assets->global_freq_host, position_ids, num_tokens, freq_real_buf, freq_imag_buf);
+    const auto freq_dim = static_cast<uint32_t>(freq_real_buf.get_shape().back());
 
     // Attention mask: ones over seq_len_with_past, overlay tree_mask, pad to
     // (16, aligned_cols), upload to future_token_mask.
@@ -362,7 +363,7 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
         std::vector<uint8_t>(seq_len_with_past, 1)
     };
     auto mask = eagle_helpers::prepare_attention_mask(
-        attention_mask, seq_length, past_key_values_length, _workspace->eagle3_tree_mask
+        attention_mask, seq_length, past_key_values_length, _workspace->eagle3.tree_mask
     );
 
     // pad_cols must match the cache ELF's compiled stride: rounding up
@@ -374,13 +375,7 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
     const size_t pad_cols = static_cast<size_t>(
         round_up_to(static_cast<uint32_t>(seq_len_with_past), mask_bucket)
     );
-    const Eigen::bfloat16 neg_inf{-std::numeric_limits<float>::infinity()};
-    std::vector<Eigen::bfloat16> padded_mask(pad_rows * pad_cols, neg_inf);
-    for (size_t r = 0; r < seq_length; ++r) {
-        for (size_t c = 0; c < seq_len_with_past; ++c) {
-            padded_mask[r * pad_cols + c] = mask[r * seq_len_with_past + c];
-        }
-    }
+    const auto padded_mask = pad_eagle_mask(mask, seq_length, seq_len_with_past, pad_rows, pad_cols);
     get_buffer("future_token_mask").upload_raw(
         padded_mask.data(), 0, padded_mask.size() * sizeof(Eigen::bfloat16)
     );
@@ -426,7 +421,7 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
             std::forward_as_tuple(
                 &freq_real_buf,
                 std::vector<uint32_t>{0, 0},
-                std::vector<uint32_t>{num_tokens, static_cast<uint32_t>(freq_dim)}
+                std::vector<uint32_t>{num_tokens, freq_dim}
             )
         );
         pre_ifm_map.emplace(
@@ -435,7 +430,7 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
             std::forward_as_tuple(
                 &freq_imag_buf,
                 std::vector<uint32_t>{0, 0},
-                std::vector<uint32_t>{num_tokens, static_cast<uint32_t>(freq_dim)}
+                std::vector<uint32_t>{num_tokens, freq_dim}
             )
         );
 
@@ -461,43 +456,12 @@ LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
         }
     }
 
-    // Download lm_head logits (fused into the last layer's post_model);
-    // multi-split heads concat the n16_lm_split{i} buffers along vocab.
-    const uint32_t lm_head_output_size = _cfg.lm_cfg.get_lm_head_output_size();
-    const auto num_splits = _cfg.lm_cfg.lm_head_num_splits;
-    const uint32_t split_dim = _cfg.lm_cfg.lm_head_split_dim;
-    result.next_token_ids.resize(num_tokens, 0);
-    std::vector<float> best_logits(
-        num_tokens, -std::numeric_limits<float>::infinity()
-    );
-
     MLAModelWithBuffer::run_queue();
-    if (_request_control->cancelled())
+    if (_request_control->cancelled()) {
+        result.next_token_ids.resize(num_tokens, 0);
         return result;
-    for (uint32_t s = 0; s < num_splits; ++s) {
-        const std::string buf_name = (num_splits == 1)
-            ? fmt::format("n{}_buffer4", num_tokens)
-            : fmt::format("n{}_lm_split{}", num_tokens, s);
-        auto& buf = get_buffer(buf_name);
-        const uint32_t this_split_dim = (num_splits == 1)
-            ? lm_head_output_size
-            : std::min<uint32_t>(split_dim, lm_head_output_size - s * split_dim);
-        std::vector<Eigen::bfloat16> split_data(
-            static_cast<size_t>(num_tokens) * this_split_dim
-        );
-        buf.download(split_data.data());
-        for (uint16_t r = 0; r < num_tokens; ++r) {
-            for (uint32_t j = 0; j < this_split_dim; ++j) {
-                const float value = static_cast<float>(
-                    split_data[static_cast<size_t>(r) * this_split_dim + j]
-                );
-                if (value > best_logits[r]) {
-                    best_logits[r] = value;
-                    result.next_token_ids[r] = s * split_dim + j;
-                }
-            }
-        }
     }
+    result.next_token_ids = _argmax_lm_head_rows(num_tokens, num_tokens, {});
 
     return result;
 }
@@ -639,6 +603,156 @@ EagleProposalTree LanguageModel::update_inference_inputs(
 // seeded by target captures, then `depth - 1` topk + cumulative-score growth
 // iterations, then final tree-mask / position-ids / retrieve-indices assembly.
 // `this` is the draft.
+namespace {
+EagleProposalTree finalize_eagle_tree(
+    const std::vector<std::vector<std::vector<float>>>& scores_list,
+    const std::vector<std::vector<std::vector<uint32_t>>>& ss_token,
+    const std::vector<std::vector<int32_t>>& parents_list,
+    int topk, int depth, int total_tokens, uint32_t sample_token, uint16_t start_position
+) {
+    // Flatten each expansion in tree order before selecting the survivors.
+    const size_t flattened_size = topk + (depth - 1) * topk * topk;
+    std::vector<float> scores_list_flat;
+    scores_list_flat.reserve(flattened_size);
+    for (const auto& entry : scores_list) {
+        for (const auto& row : entry) {
+            scores_list_flat.insert(scores_list_flat.end(), row.begin(), row.end());
+        }
+    }
+
+    std::vector<uint32_t> ss_token_list;
+    ss_token_list.reserve(flattened_size);
+    for (const auto& entry : ss_token) {
+        for (const auto& row : entry) {
+            ss_token_list.insert(ss_token_list.end(), row.begin(), row.end());
+        }
+    }
+
+    // Top `total_tokens` (= speculative_budget - 1) of the flat scores.
+    auto top_scores = simaai::llima::topk<float>(
+        scores_list_flat.data(),
+        /*rows=*/1,
+        /*cols=*/scores_list_flat.size(),
+        total_tokens
+    );
+    std::vector<int32_t> top_scores_index = std::move(top_scores.indices[0]);
+
+    std::sort(top_scores_index.begin(), top_scores_index.end());
+
+    // Build the surviving draft tokens: gather ss_token_list by top_scores_index,
+    // then prepend the root sample_token.
+    std::vector<uint32_t> draft_tokens(top_scores_index.size());
+    for (size_t i = 0; i < top_scores_index.size(); ++i) {
+        draft_tokens[i] = ss_token_list[top_scores_index[i]];
+    }
+    draft_tokens.insert(draft_tokens.begin(), sample_token);
+
+    // Flatten parents_list: size = 1 + (depth-1)*K.
+    std::vector<int32_t> draft_parents_flat;
+    draft_parents_flat.reserve(1 + (depth - 1) * topk);
+    for (const auto& entry : parents_list) {
+        draft_parents_flat.insert(draft_parents_flat.end(), entry.begin(), entry.end());
+    }
+
+    // For each survivor, look up its parent index (integer-div by topk).
+    std::vector<int64_t> draft_parents(top_scores_index.size());
+    for (size_t i = 0; i < top_scores_index.size(); ++i) {
+        draft_parents[i] = static_cast<int64_t>(
+            draft_parents_flat[top_scores_index[i] / topk]
+        );
+    }
+
+    // For each parent, find its position in the sorted top_scores_index —
+    // a back-pointer into the surviving entries.
+    std::vector<int32_t> queries(draft_parents.size());
+    for (size_t i = 0; i < draft_parents.size(); ++i) {
+        queries[i] = static_cast<int32_t>(draft_parents[i] - 1);
+    }
+    auto mask_index_raw = eagle_helpers::searchsorted<int32_t>(top_scores_index, queries);
+    std::vector<int64_t> mask_index(mask_index_raw.size());
+    for (size_t i = 0; i < mask_index_raw.size(); ++i) {
+        mask_index[i] = static_cast<int64_t>(mask_index_raw[i]);
+    }
+
+    // Root-parent (draft_parents == 0) sentinel: shift so mask_index[i] = 0 means
+    // root. Set -1 first, then +1 across the board.
+    for (size_t i = 0; i < draft_parents.size(); ++i) {
+        if (draft_parents[i] == 0) mask_index[i] = -1;
+    }
+    for (size_t i = 0; i < mask_index.size(); ++i) mask_index[i] += 1;
+
+    // Build tree_mask: identity + col 0 = 1, then for each non-root i propagate
+    // its parent's row via OR.
+    const int N = total_tokens + 1;
+    std::vector<std::vector<int>> tree_mask_2d(N, std::vector<int>(N, 0));
+    for (int i = 0; i < N; ++i) tree_mask_2d[i][i] = 1;  // identity
+    for (int i = 0; i < N; ++i) tree_mask_2d[i][0] = 1;  // col 0 = 1
+    for (int i = 0; i < total_tokens; ++i) {
+        const int src = static_cast<int>(mask_index[i]);
+        for (int j = 0; j < N; ++j) {
+            tree_mask_2d[i + 1][j] = tree_mask_2d[i + 1][j] | tree_mask_2d[src][j];
+        }
+    }
+
+    // Per-row count of 1s minus 1 → node depth in the tree.
+    std::vector<int32_t> tree_position_ids(N);
+    for (int r = 0; r < N; ++r) {
+        int sum = 0;
+        for (int c = 0; c < N; ++c) sum += tree_mask_2d[r][c];
+        tree_position_ids[r] = sum - 1;
+    }
+
+    // Wrap as 4D (1, 1, N, N) float tensor.
+    eagle_helpers::EagleTreeMask final_tree_mask;
+    final_tree_mask.data = std::vector<std::vector<std::vector<std::vector<float>>>>(
+        1, std::vector<std::vector<std::vector<float>>>(
+            1, std::vector<std::vector<float>>(N, std::vector<float>(N, 0.0f))
+        )
+    );
+    for (int r = 0; r < N; ++r) {
+        for (int c = 0; c < N; ++c) {
+            final_tree_mask.data[0][0][r][c] = static_cast<float>(tree_mask_2d[r][c]);
+        }
+    }
+
+    // Build retrieve_indices: for each leaf node, walk back to the root via
+    // mask_index and fill in the path right-to-left.
+    const int max_depth = *std::max_element(
+        tree_position_ids.begin(), tree_position_ids.end()
+    ) + 1;
+    std::set<int64_t> noleaf_set(mask_index.begin(), mask_index.end());
+    const int noleaf_num = static_cast<int>(noleaf_set.size()) - 1;
+    const int leaf_num = total_tokens - noleaf_num;
+
+    std::vector<std::vector<int32_t>> retrieve_indices(
+        leaf_num, std::vector<int32_t>(max_depth, -1)
+    );
+
+    int rid = 0;
+    for (int i = 0; i < total_tokens + 1; ++i) {
+        if (noleaf_set.find(static_cast<int64_t>(i)) != noleaf_set.end()) continue;
+        int cid = i;
+        const int depth_i = tree_position_ids[i];
+        for (int j = depth_i; j >= 0; --j) {
+            retrieve_indices[rid][j] = cid;
+            if (cid > 0) {
+                cid = static_cast<int>(mask_index[cid - 1]);
+            }
+        }
+        ++rid;
+    }
+
+    EagleProposalTree result;
+    result.start_position = start_position;
+    result.draft_tokens = std::move(draft_tokens);
+    result.retrieve_indices = std::move(retrieve_indices);
+    result.tree_mask = std::move(final_tree_mask);
+    result.tree_position_ids = std::move(tree_position_ids);
+
+    return result;
+}
+}
+
 EagleProposalTree LanguageModel::topk_generate(
     LanguageModel& target_lm,
     std::vector<uint32_t> input_ids,
@@ -651,11 +765,11 @@ EagleProposalTree LanguageModel::topk_generate(
         return result;
 
     // total_tokens = target's speculative_budget - 1 (typically 15 from 16).
-    // topk = draft's speculative_budget (typically 5). depth is hardcoded for now.
+    // topk = draft's speculative_budget (typically 5). Depth controls proposal expansion.
     const int total_tokens = static_cast<int>(
         target_lm._cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget
     ) - 1;
-    const int depth = 4;
+    constexpr int depth = 4;
     const int topk  = static_cast<int>(
         _cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget
     );
@@ -677,8 +791,8 @@ EagleProposalTree LanguageModel::topk_generate(
     size_t len_posi = input_ids.size();
 
     // Clear stale tree mask on both target and draft (shared shared_ptr).
-    _workspace->eagle3_tree_mask.reset();
-    target_lm._workspace->eagle3_tree_mask.reset();
+    _workspace->eagle3.tree_mask.reset();
+    target_lm._workspace->eagle3.tree_mask.reset();
 
     // Cross-round input_ids has one MORE entry than hidden_states (bonus_token
     // has no hidden state yet). Use hidden_rows, not input_ids.size(), for
@@ -701,8 +815,7 @@ EagleProposalTree LanguageModel::topk_generate(
         const size_t row_stride_3h = static_cast<size_t>(3) * embed_size_for_kv;
         uint16_t last_valid_in_chunk = 0;
 
-        for (size_t i = 0; i < offsets.size(); ++i) {
-            const uint16_t offset = offsets[i];
+        for (const uint16_t offset : offsets) {
             if (offset >= total_tokens) break;
             // Skip chunks fully covered by the prefix cache; the partial chunk
             // straddling the boundary is the last one we run.
@@ -827,7 +940,7 @@ EagleProposalTree LanguageModel::topk_generate(
     }
 
     // Copy because the depth-loop concat rebinds `tree_mask` later.
-    auto tree_mask = _workspace->eagle3_tree_mask_init;
+    auto tree_mask = _assets->eagle3_initial_mask;
 
     std::vector<int32_t> topk_cs_index(topk);
     std::iota(topk_cs_index.begin(), topk_cs_index.end(), 0);
@@ -838,13 +951,10 @@ EagleProposalTree LanguageModel::topk_generate(
 
     for (int i = 0; i < depth - 1; ++i) {
         // Share the current tree mask with the target via shared_ptr.
-        _workspace->eagle3_tree_mask = std::make_shared<eagle_helpers::EagleTreeMask>(tree_mask);
-        target_lm._workspace->eagle3_tree_mask = _workspace->eagle3_tree_mask;
+        _workspace->eagle3.tree_mask = std::make_shared<eagle_helpers::EagleTreeMask>(tree_mask);
+        target_lm._workspace->eagle3.tree_mask = _workspace->eagle3.tree_mask;
 
-        std::vector<int32_t> position_ids(_workspace->eagle3_position_ids.size());
-        for (size_t k = 0; k < _workspace->eagle3_position_ids.size(); ++k) {
-            position_ids[k] = static_cast<int32_t>(len_posi) + _workspace->eagle3_position_ids[k];
-        }
+        std::vector<int32_t> position_ids(topk, static_cast<int32_t>(len_posi));
 
         auto draft_out_d = run_eagle3_draft_model(
             target_lm,
@@ -978,155 +1088,15 @@ EagleProposalTree LanguageModel::topk_generate(
                 }
                 for (size_t c = 0; c < static_cast<size_t>(topk); ++c) {
                     new_tree_data[0][0][r][prev_cols + c] =
-                        _workspace->eagle3_tree_mask_init.data[0][0][r][c];
+                        _assets->eagle3_initial_mask.data[0][0][r][c];
                 }
             }
             tree_mask.data = std::move(new_tree_data);
         }
     }
 
-    // Tree finalization. Flatten scores_list and ss_token to 1D arrays.
-    const size_t flattened_size = topk + (depth - 1) * topk * topk;
-    std::vector<float> scores_list_flat;
-    scores_list_flat.reserve(flattened_size);
-    for (const auto& entry : scores_list) {
-        for (const auto& row : entry) {
-            scores_list_flat.insert(scores_list_flat.end(), row.begin(), row.end());
-        }
-    }
-
-    std::vector<uint32_t> ss_token_list;
-    ss_token_list.reserve(flattened_size);
-    for (const auto& entry : ss_token) {
-        for (const auto& row : entry) {
-            ss_token_list.insert(ss_token_list.end(), row.begin(), row.end());
-        }
-    }
-
-    // Top `total_tokens` (= speculative_budget - 1) of the flat scores.
-    auto top_scores = simaai::llima::topk<float>(
-        scores_list_flat.data(),
-        /*rows=*/1,
-        /*cols=*/scores_list_flat.size(),
-        total_tokens
-    );
-    std::vector<int32_t> top_scores_index = std::move(top_scores.indices[0]);
-    std::vector<float>   top_score_values = std::move(top_scores.values[0]);
-
-    std::sort(top_scores_index.begin(), top_scores_index.end());
-
-    // Build the surviving draft tokens: gather ss_token_list by top_scores_index,
-    // then prepend the root sample_token.
-    std::vector<uint32_t> draft_tokens(top_scores_index.size());
-    for (size_t i = 0; i < top_scores_index.size(); ++i) {
-        draft_tokens[i] = ss_token_list[top_scores_index[i]];
-    }
-    draft_tokens.insert(draft_tokens.begin(), sample_token);
-
-    // Flatten parents_list: size = 1 + (depth-1)*K.
-    std::vector<int32_t> draft_parents_flat;
-    draft_parents_flat.reserve(1 + (depth - 1) * topk);
-    for (const auto& entry : parents_list) {
-        draft_parents_flat.insert(draft_parents_flat.end(), entry.begin(), entry.end());
-    }
-
-    // For each survivor, look up its parent index (integer-div by topk).
-    std::vector<int64_t> draft_parents(top_scores_index.size());
-    for (size_t i = 0; i < top_scores_index.size(); ++i) {
-        draft_parents[i] = static_cast<int64_t>(
-            draft_parents_flat[top_scores_index[i] / topk]
-        );
-    }
-
-    // For each parent, find its position in the sorted top_scores_index —
-    // a back-pointer into the surviving entries.
-    std::vector<int32_t> queries(draft_parents.size());
-    for (size_t i = 0; i < draft_parents.size(); ++i) {
-        queries[i] = static_cast<int32_t>(draft_parents[i] - 1);
-    }
-    auto mask_index_raw = eagle_helpers::searchsorted<int32_t>(top_scores_index, queries);
-    std::vector<int64_t> mask_index(mask_index_raw.size());
-    for (size_t i = 0; i < mask_index_raw.size(); ++i) {
-        mask_index[i] = static_cast<int64_t>(mask_index_raw[i]);
-    }
-
-    // Root-parent (draft_parents == 0) sentinel: shift so mask_index[i] = 0 means
-    // root. Set -1 first, then +1 across the board.
-    for (size_t i = 0; i < draft_parents.size(); ++i) {
-        if (draft_parents[i] == 0) mask_index[i] = -1;
-    }
-    for (size_t i = 0; i < mask_index.size(); ++i) mask_index[i] += 1;
-
-    // Build tree_mask: identity + col 0 = 1, then for each non-root i propagate
-    // its parent's row via OR.
-    const int N = total_tokens + 1;
-    std::vector<std::vector<int>> tree_mask_2d(N, std::vector<int>(N, 0));
-    for (int i = 0; i < N; ++i) tree_mask_2d[i][i] = 1;  // identity
-    for (int i = 0; i < N; ++i) tree_mask_2d[i][0] = 1;  // col 0 = 1
-    for (int i = 0; i < total_tokens; ++i) {
-        const int src = static_cast<int>(mask_index[i]);
-        for (int j = 0; j < N; ++j) {
-            tree_mask_2d[i + 1][j] = tree_mask_2d[i + 1][j] | tree_mask_2d[src][j];
-        }
-    }
-
-    // Per-row count of 1s minus 1 → node depth in the tree.
-    std::vector<int32_t> tree_position_ids(N);
-    for (int r = 0; r < N; ++r) {
-        int sum = 0;
-        for (int c = 0; c < N; ++c) sum += tree_mask_2d[r][c];
-        tree_position_ids[r] = sum - 1;
-    }
-
-    // Wrap as 4D (1, 1, N, N) float tensor.
-    eagle_helpers::EagleTreeMask final_tree_mask;
-    final_tree_mask.data = std::vector<std::vector<std::vector<std::vector<float>>>>(
-        1, std::vector<std::vector<std::vector<float>>>(
-            1, std::vector<std::vector<float>>(N, std::vector<float>(N, 0.0f))
-        )
-    );
-    for (int r = 0; r < N; ++r) {
-        for (int c = 0; c < N; ++c) {
-            final_tree_mask.data[0][0][r][c] = static_cast<float>(tree_mask_2d[r][c]);
-        }
-    }
-
-    std::vector<std::vector<uint32_t>> draft_tokens_2d{draft_tokens};
-
-    // Build retrieve_indices: for each leaf node, walk back to the root via
-    // mask_index and fill in the path right-to-left.
-    const int max_depth = *std::max_element(
-        tree_position_ids.begin(), tree_position_ids.end()
-    ) + 1;
-    std::set<int64_t> noleaf_set(mask_index.begin(), mask_index.end());
-    const int noleaf_num = static_cast<int>(noleaf_set.size()) - 1;
-    const int leaf_num = total_tokens - noleaf_num;
-
-    std::vector<std::vector<int32_t>> retrieve_indices(
-        leaf_num, std::vector<int32_t>(max_depth, -1)
-    );
-
-    int rid = 0;
-    for (int i = 0; i < total_tokens + 1; ++i) {
-        if (noleaf_set.find(static_cast<int64_t>(i)) != noleaf_set.end()) continue;
-        int cid = i;
-        const int depth_i = tree_position_ids[i];
-        for (int j = depth_i; j >= 0; --j) {
-            retrieve_indices[rid][j] = cid;
-            if (cid > 0) {
-                cid = static_cast<int>(mask_index[cid - 1]);
-            }
-        }
-        ++rid;
-    }
-
-    result.start_position = _active_cache->kv_cache_len;
-    result.draft_tokens = std::move(draft_tokens);
-    result.retrieve_indices = std::move(retrieve_indices);
-    result.tree_mask = std::move(final_tree_mask);
-    result.tree_position_ids = std::move(tree_position_ids);
-
-    return result;
+    return finalize_eagle_tree(scores_list, ss_token, parents_list, topk, depth, total_tokens,
+                               sample_token, _active_cache->kv_cache_len);
 }
 
 
@@ -1185,8 +1155,7 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
 
     uint16_t skipped = 0;
     uint32_t root_token = 0;
-    for (size_t i = 0; i < offsets.size(); ++i) {
-        const uint16_t offset = offsets[i];
+    for (const uint16_t offset : offsets) {
         if (offset >= num_input_tokens) break;
         // Skip chunks fully covered by the prefix cache; lm_head row comes
         // from the last RUN chunk (draft mirrors this in topk_generate).
@@ -1208,7 +1177,7 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
             std::memcpy(
                 hidden_states[cap_idx].data()
                     + static_cast<size_t>(offset) * hidden_size,
-                _workspace->eagle3_intermediate_hidden_states[cap_idx].data(),
+                _workspace->eagle3.intermediate_hidden_states[cap_idx].data(),
                 static_cast<size_t>(valid_rows) * hidden_size * sizeof(Eigen::bfloat16)
             );
         }
@@ -1258,33 +1227,27 @@ LanguageModel::InitTreeResult LanguageModel::initialize_tree(
 }
 
 
+void LanguageModel::_stop_eagle3_at_cache_limit(LanguageModel& draft) {
+    _active_cache->cached_token_ids.clear();
+    draft._active_cache->cached_token_ids.clear();
+    _active_cache->cached_eagle3_tree = {};
+    _active_cache->cached_eagle3_prompt_len = 0;
+    _notify_cache_full();
+}
+
 // EAGLE3 speculative-decoding driver. Loops initialize_tree → tree_decoding →
 // update_inference_inputs while streaming accepted tokens. Caller serializes
 // invocations (VLM wrapper holds the run mutex).
 std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculative_decoding(
     LanguageModel& draft_lm,
     std::span<const uint32_t> input_token_ids,
-    std::optional<uint16_t> override_max_num_tokens,
-    std::optional<ChronoTimer> timer_ttft,
+    uint16_t max_length,
+    ChronoTimer timer_ttft,
     GenerationPerformanceResult* performance_result
 ) {
-    _request_control->require_active_request();
-    draft_lm._request_control->require_active_request();
-
-    if (performance_result != nullptr) {
-        *performance_result = GenerationPerformanceResult{};
-        performance_result->accepted_draft_tokens = 0;
-    }
-    if (!timer_ttft.has_value())
-        timer_ttft = ChronoTimer{true};
-
     std::vector<uint32_t> input_ids(input_token_ids.begin(), input_token_ids.end());
     const size_t input_len = input_ids.size();
 
-    const uint16_t max_length = std::min(
-        override_max_num_tokens.value_or(_cfg.pipeline_cfg.max_num_tokens),
-        _cfg.pipeline_cfg.max_num_tokens
-    );
     const size_t spec_budget =
         _cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget;
 
@@ -1297,11 +1260,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
             "stop (pre-init): input_len {} + spec_budget {} > max_length {}",
             input_len, spec_budget, max_length
         );
-        _active_cache->cached_token_ids.clear();
-        draft_lm._active_cache->cached_token_ids.clear();
-        _active_cache->cached_eagle3_tree = {};
-        _active_cache->cached_eagle3_prompt_len = 0;
-        _notify_cache_full();
+        _stop_eagle3_at_cache_limit(draft_lm);
         return std::nullopt;
     }
 
@@ -1309,12 +1268,12 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
 
     // Paired-clear keeps target and draft shared_ptr both null so neither
     // sees a stale mask from a previous run.
-    _workspace->eagle3_tree_mask.reset();
-    draft_lm._workspace->eagle3_tree_mask.reset();
+    _workspace->eagle3.tree_mask.reset();
+    draft_lm._workspace->eagle3.tree_mask.reset();
 
     std::vector<uint16_t> total_generated_tokens;
 
-    auto init = initialize_tree(draft_lm, input_ids, timer_ttft.value(), performance_result);
+    auto init = initialize_tree(draft_lm, input_ids, timer_ttft, performance_result);
     if (_request_control->cancelled()) {
         _notify_interrupt();
         return std::nullopt;
@@ -1349,8 +1308,8 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
             break;
         }
         // Share the current tree_mask across target and draft via shared_ptr.
-        _workspace->eagle3_tree_mask = std::make_shared<eagle_helpers::EagleTreeMask>(tree.tree_mask);
-        draft_lm._workspace->eagle3_tree_mask = _workspace->eagle3_tree_mask;
+        _workspace->eagle3.tree_mask = std::make_shared<eagle_helpers::EagleTreeMask>(tree.tree_mask);
+        draft_lm._workspace->eagle3.tree_mask = _workspace->eagle3.tree_mask;
 
         auto td = tree_decoding(tree, input_ids);
         if (_request_control->cancelled())
@@ -1493,11 +1452,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_eagle3_speculativ
     // Use CACHE_FULL when generation stopped because the K-cache was exhausted,
     // mirroring non-spec; the streamer prints the "Cache full" notice.
     if (cache_full) {
-        _active_cache->cached_token_ids.clear();
-        draft_lm._active_cache->cached_token_ids.clear();
-        _active_cache->cached_eagle3_tree = {};
-        _active_cache->cached_eagle3_prompt_len = 0;
-        _notify_cache_full();
+        _stop_eagle3_at_cache_limit(draft_lm);
     } else {
         _notify_stop();
     }

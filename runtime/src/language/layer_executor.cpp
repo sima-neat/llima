@@ -73,10 +73,10 @@ void LayerExecutor::bind_attention_inputs(LanguageModel& model, MLAModelWithBuff
     const uint8_t port = 1 + static_cast<uint8_t>(pre_scale) + static_cast<uint8_t>(eagle_draft);
     const bool sliding = model._cfg.lm_cfg.layer_types[layer] == LayerType::SlidingAttention;
     pre._bind_ifm(port,
-                  sliding ? model._workspace->local_freq_real : model._workspace->global_freq_real,
+                  sliding ? model._workspace->rope.local_real : model._workspace->rope.global_real,
                   {rope_row, 0});
     pre._bind_ifm(port + 1,
-                  sliding ? model._workspace->local_freq_imag : model._workspace->global_freq_imag,
+                  sliding ? model._workspace->rope.local_imag : model._workspace->rope.global_imag,
                   {rope_row, 0});
 }
 
@@ -181,8 +181,8 @@ void LayerExecutor::queue_layer(LanguageModel& model, uint16_t width, uint16_t p
     if (type != LayerType::LinearAttention && type != LayerType::Conv)
         throw std::runtime_error(fmt::format("Unsupported layer type: {}", layer_type_name(type)));
     const LayerProgramKey key{width, layer};
-    auto& program = type == LayerType::LinearAttention ? model._workspace->linear_model_map.at(key)
-                                               : model._workspace->conv_model_map.at(key);
+    auto& program = type == LayerType::LinearAttention ? model._workspace->stages.linear.at(key)
+                                               : model._workspace->stages.conv.at(key);
     if (model._cfg.pipeline_cfg.quantize_embeddings && layer == 0)
         program._bind_ifm(1, scales, {scale_row, 0});
     program.add_to_queue(bindings.input, bindings.output);
@@ -190,7 +190,7 @@ void LayerExecutor::queue_layer(LanguageModel& model, uint16_t width, uint16_t p
         Overrides row;
         if (width > 1)
             row.emplace(0, MLABufferSlice{nullptr, {logit_row, 0}, {1, cfg.hidden_size}});
-        model._workspace->conv_final_model_map.at(key).add_to_queue(&row);
+        model._workspace->stages.conv_final.at(key).add_to_queue(&row);
     }
 }
 
@@ -200,11 +200,11 @@ LayerExecutor::AttentionPrograms LayerExecutor::bind_attention(
     const auto& cfg = model._cfg;
     const LayerProgramKey pre_post_key{num_tokens, layer_idx};
     const auto cache_key = model._get_cache_model_key(num_tokens, token_idx, layer_idx);
-    auto& pre_model = model._workspace->pre_model_map.at(pre_post_key);
-    auto& cache_model = model._workspace->cache_model_map.at(cache_key);
+    auto& pre_model = model._workspace->stages.pre.at(pre_post_key);
+    auto& cache_model = model._workspace->stages.cache.at(cache_key);
     // MoE has no post model; bind these inputs to the router (it consumes the raw hidden).
-    auto& post_model = cfg.lm_cfg.is_moe() ? model._workspace->router_model_map.at(pre_post_key)
-                                            : model._workspace->post_model_map.at(pre_post_key);
+    auto& post_model = cfg.lm_cfg.is_moe() ? model._workspace->stages.router.at(pre_post_key)
+                                            : model._workspace->stages.post.at(pre_post_key);
 
     const auto& layer_type = cfg.lm_cfg.layer_types[layer_idx];
     const auto& binding_buffers = model._workspace->attention_binding_buffers.at(layer_idx);
@@ -223,7 +223,7 @@ LayerExecutor::AttentionPrograms LayerExecutor::bind_attention(
 
     bind_kv_outputs(model, pre_model, layer_idx, token_idx);
 
-    const auto& ports = model._workspace->cache_ports.at(cache_key);
+    const auto& ports = model._workspace->stages.cache_ports.at(cache_key);
     const CacheWindow window{
         cache_token_idx_begin, ports.context_width(cache_key.aligned_position, num_tokens),
         static_cast<uint32_t>(token_idx) + num_tokens - cache_token_idx_begin,

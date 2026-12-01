@@ -75,10 +75,14 @@ void LanguageModel::_define_buffer_freq_table(const std::string& name, uint32_t 
 
 
 void LanguageModel::_define_buffers() {
+    _define_embedding_and_position_buffers();
+    _define_sequence_buffers();
+    _define_workspace_buffers();
+}
+
+void LanguageModel::_define_embedding_and_position_buffers() {
     // Embedding table. Drafts use the target's embeddings, so skip.
     const bool is_draft = _cfg.lm_cfg.is_speculative_draft();
-    const bool is_eagle3_draft = _cfg.lm_cfg.is_eagle3_draft();
-    const bool is_gemma4_mtp_draft = _cfg.lm_cfg.is_gemma4_mtp_draft();
     if (!is_draft) {
         if (!_assets->embedding_offload) _define_resource_buffer(
             "embeddings",
@@ -145,8 +149,9 @@ void LanguageModel::_define_buffers() {
             true
         );
     }
+}
 
-    // KV caches.
+void LanguageModel::_define_sequence_buffers() {
     std::vector<size_t> cache_shape;
     const uint16_t conv_working_len = _cfg.pipeline_cfg.input_token_group_size + _cfg.lm_cfg.conv_L_cache - 2;
     std::vector<size_t> conv_cache_shape{conv_working_len, _cfg.lm_cfg.hidden_size};
@@ -239,7 +244,12 @@ void LanguageModel::_define_buffers() {
             }
         }
     }
+}
 
+void LanguageModel::_define_workspace_buffers() {
+    const bool is_draft = _cfg.lm_cfg.is_speculative_draft();
+    const bool is_eagle3_draft = _cfg.lm_cfg.is_eagle3_draft();
+    const bool is_gemma4_mtp_draft = _cfg.lm_cfg.is_gemma4_mtp_draft();
     // gpt_oss attention sinks: per-head logit for the (shared) cache model, one buffer per
     // layer broadcast across tokens; the cache model slices num_tokens rows.
     if (_cfg.lm_cfg.uses_attention_sinks()) {
@@ -523,7 +533,18 @@ void LanguageModel::_define_buffers() {
         }
     }
 
-    // Post output for last layer.
+    _define_output_buffers(num_tokens_vec);
+
+    _workspace->rope.global_real = &_workspace->buffers.at("global_freq_real");
+    _workspace->rope.global_imag = &_workspace->buffers.at("global_freq_imag");
+    if (_cfg.lm_cfg.attn_cfg.swa_enable) {
+        _workspace->rope.local_real = &_workspace->buffers.at("local_freq_real");
+        _workspace->rope.local_imag = &_workspace->buffers.at("local_freq_imag");
+    }
+}
+
+void LanguageModel::_define_output_buffers(std::span<const uint16_t> widths) {
+    const bool is_draft = _cfg.lm_cfg.is_speculative_draft();
     if (!_cfg.lm_cfg.is_spec_decode()){
         if (_cfg.lm_cfg.lm_head_num_splits == 1 && !_cfg.pipeline_cfg.return_logits)
             define_buffer("n1_buffer4", {1}, "int32");
@@ -532,7 +553,7 @@ void LanguageModel::_define_buffers() {
     } else {
         const auto lm_head_output_size = _cfg.lm_cfg.get_lm_head_output_size();
         const auto& split_dim = _cfg.lm_cfg.lm_head_split_dim;
-        for (const auto& num_tokens: num_tokens_vec) {
+        for (const auto& num_tokens : widths) {
             // Target prefill reuses the single-token-group final post model
             // (n16 for EAGLE3). Only drafts need group-width final-post outputs.
             if (
@@ -569,13 +590,6 @@ void LanguageModel::_define_buffers() {
                 }
             }
         }
-    }
-
-    _workspace->global_freq_real = &_workspace->buffers.at("global_freq_real");
-    _workspace->global_freq_imag = &_workspace->buffers.at("global_freq_imag");
-    if (_cfg.lm_cfg.attn_cfg.swa_enable) {
-        _workspace->local_freq_real = &_workspace->buffers.at("local_freq_real");
-        _workspace->local_freq_imag = &_workspace->buffers.at("local_freq_imag");
     }
 }
 

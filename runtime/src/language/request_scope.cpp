@@ -74,9 +74,9 @@ void RequestScope::close(bool retain_cache, bool invalidate_cache) {
         _target.invalidate_prompt_reuse();
         if (_draft) _draft->invalidate_prompt_reuse();
     }
-    _target._workspace->capture_state_checkpoints = false;
-    _target._workspace->rolling_checkpoint_slot = 0;
-    _target._workspace->writable_checkpoint_slots = 0;
+    _target._workspace->checkpoints.enabled = false;
+    _target._workspace->checkpoints.rolling_slot = 0;
+    _target._workspace->checkpoints.writable_slots = 0;
     _target._request_control->active = nullptr;
     if (_draft) _draft->_request_control->active = nullptr;
     _selection.reset();

@@ -193,7 +193,7 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
     // Update rope table if needed.
     if (
         _cfg.lm_cfg.rope_cfg.rope_scaling.rope_type == "mrope"
-        && (_workspace->has_image_token || num_images > 0)
+        && (_workspace->rope.has_image_positions || num_images > 0)
     ) {
         // Previous or current input has image.
         _logger->info("Update rope table");
@@ -203,7 +203,7 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
         get_buffer("global_freq_real").upload(rope_table.re.data());
         get_buffer("global_freq_imag").upload(rope_table.im.data());
     }
-    _workspace->has_image_token = num_images > 0;
+    _workspace->rope.has_image_positions = num_images > 0;
 
     _logger->info("Matching prompt tokens: {:d}", num_cached_tokens);
     return num_cached_tokens;
@@ -294,6 +294,77 @@ void LanguageModel::_compute_and_upload_per_layer_inputs_prefill(
         token_ids[i] = _workspace->prompt_per_layer_token_ids[token_idx + i];
     }
     _upload_per_layer_embedding_rows(token_ids, num_tokens);
+}
+
+void LanguageModel::_upload_rope_rows(const RopeTable& host, std::span<const int32_t> positions,
+                                      uint16_t width, MLABuffer& real, MLABuffer& imag) {
+    if (positions.size() > width)
+        throw std::invalid_argument("RoPE row count exceeds the compiled width");
+    const auto dim = real.get_shape().back();
+    std::vector<Eigen::bfloat16> real_rows(static_cast<size_t>(width) * dim, Eigen::bfloat16{0.0f});
+    std::vector<Eigen::bfloat16> imag_rows(real_rows.size(), Eigen::bfloat16{0.0f});
+    for (size_t row = 0; row < positions.size(); ++row) {
+        const auto position = positions[row];
+        if (position < 0 || (static_cast<size_t>(position) + 1) * dim > std::min(host.re.size(), host.im.size()))
+            throw std::out_of_range("RoPE position exceeds the host table");
+        const auto source = static_cast<size_t>(position) * dim;
+        std::copy_n(host.re.data() + source, dim, real_rows.data() + row * dim);
+        std::copy_n(host.im.data() + source, dim, imag_rows.data() + row * dim);
+    }
+    const auto bytes = real_rows.size() * sizeof(Eigen::bfloat16);
+    real.upload_raw(real_rows.data(), 0, bytes);
+    imag.upload_raw(imag_rows.data(), 0, bytes);
+}
+
+LanguageModel::StepInput LanguageModel::_decode_embedding(uint32_t token_id) {
+    const bool offloaded = static_cast<bool>(_assets->embedding_offload);
+    auto& values = get_buffer(offloaded ? "offload_decode_embeds" : "embeddings");
+    auto* scales = _cfg.pipeline_cfg.quantize_embeddings
+        ? &get_buffer(offloaded ? "offload_decode_scales" : "embedding_scales") : nullptr;
+    if (offloaded) _gather_embedding_rows({&token_id, 1}, values, scales);
+    return {&values, scales, offloaded ? 0 : token_id, 1};
+}
+
+std::vector<Eigen::bfloat16> LanguageModel::_read_embedding_row_bf16(uint32_t token_id) {
+    if (token_id >= _cfg.lm_cfg.token_cfg.vocab_size)
+        throw std::out_of_range(fmt::format("Embedding token ID {} is outside the vocabulary", token_id));
+    const auto input = _decode_embedding(token_id);
+    auto& embeddings = *input.values;
+    const auto& shape = embeddings.get_shape();
+    if (shape.size() != 2 || input.row >= shape.front())
+        throw std::runtime_error("Invalid token embedding table");
+    const uint32_t hidden_size = static_cast<uint32_t>(shape.back());
+    const size_t row_bytes = embeddings.get_buf_len(
+        std::vector<uint32_t>{1, hidden_size}
+    );
+    const auto* row_base = reinterpret_cast<const uint8_t*>(
+        embeddings.get_virtual_addr()
+    ) + static_cast<size_t>(input.row) * row_bytes;
+
+    std::vector<Eigen::bfloat16> row(hidden_size);
+    if (embeddings.get_dtype() == "bfloat16") {
+        std::memcpy(row.data(), row_base, hidden_size * sizeof(Eigen::bfloat16));
+        return row;
+    }
+
+    if (embeddings.get_dtype() != "int8") {
+        throw std::runtime_error(fmt::format(
+            "Unsupported embedding dtype: {}", embeddings.get_dtype()
+        ));
+    }
+
+    auto& scales = *input.scales;
+    const size_t scale_row_bytes = scales.get_buf_len(std::vector<uint32_t>{1, 1});
+    const auto* scale_base = reinterpret_cast<const uint8_t*>(
+        scales.get_virtual_addr()
+    ) + static_cast<size_t>(input.row) * scale_row_bytes;
+    const auto scale = *reinterpret_cast<const Eigen::bfloat16*>(scale_base);
+    const float scale_f = static_cast<float>(scale) / 127.0f;
+    const auto* quantized = reinterpret_cast<const int8_t*>(row_base);
+    for (uint32_t i = 0; i < hidden_size; ++i) {
+        row[i] = Eigen::bfloat16(static_cast<float>(quantized[i]) * scale_f);
+    }
+    return row;
 }
 
 void LanguageModel::_gather_embedding_rows(std::span<const uint32_t> ids, MLABuffer& destination,

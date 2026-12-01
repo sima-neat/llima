@@ -14,13 +14,13 @@ void for_each_adapter_model(LanguageWorkspace& workspace, Visit visit) {
     auto visit_map = [&](auto& models) {
         for (auto& [key, model] : models) visit(model);
     };
-    visit_map(workspace.pre_model_map);
-    visit_map(workspace.post_model_map);
-    visit_map(workspace.router_model_map);
-    visit_map(workspace.expert_model_map);
-    visit_map(workspace.conv_model_map);
-    visit_map(workspace.conv_final_model_map);
-    visit_map(workspace.linear_model_map);
+    visit_map(workspace.stages.pre);
+    visit_map(workspace.stages.post);
+    visit_map(workspace.stages.router);
+    visit_map(workspace.stages.experts);
+    visit_map(workspace.stages.conv);
+    visit_map(workspace.stages.conv_final);
+    visit_map(workspace.stages.linear);
 }
 
 } // namespace

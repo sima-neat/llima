@@ -196,28 +196,24 @@ void LanguageModel::_run_model_once_for_loglikelihood_logits(
 
     // Loglikelihood only needs the single-token decode path to refresh n1_buffer4.
     // Keep this separate from run_model_once(), which is shared by normal generation.
-    MLABuffer* normal_input_buf = &get_buffer(_assets->embedding_offload ? "offload_decode_embeds" : "embeddings");
-    const uint32_t normal_input_row = _assets->embedding_offload ? 0 : input_token_id;
-    MLABuffer* normal_scale_buf = _cfg.pipeline_cfg.quantize_embeddings
-        ? &get_buffer(_assets->embedding_offload ? "offload_decode_scales" : "embedding_scales") : nullptr;
-    if (_assets->embedding_offload) _gather_embedding_rows({&input_token_id, 1}, *normal_input_buf, normal_scale_buf);
+    const auto input = _decode_embedding(input_token_id);
 
     if (_uses_per_layer_inputs()) {
-        auto inputs = LayerExecutor::per_layer_inputs(*this, normal_input_buf,
-            normal_scale_buf, normal_input_row, 1, input_token_id);
-        _workspace->per_layer_model_map.at({num_tokens, 0}).add_to_queue(&inputs);
+        auto inputs = LayerExecutor::per_layer_inputs(*this, input.values,
+            input.scales, input.row, 1, input_token_id);
+        _workspace->stages.per_layer.at({num_tokens, 0}).add_to_queue(&inputs);
     }
 
     for (uint8_t layer = 0; layer < _cfg.lm_cfg.num_hidden_layers; ++layer) {
         LayerExecutor::Overrides inputs;
         if (layer == 0) {
-            inputs.emplace(0, MLABufferSlice{normal_input_buf, {normal_input_row, 0},
+            inputs.emplace(0, MLABufferSlice{input.values, {input.row, 0},
                                              {1, _cfg.lm_cfg.hidden_size}});
         }
         const auto output = layer + 1 == _cfg.lm_cfg.num_hidden_layers
             ? LayerExecutor::LayerOutput::LogitsRow : LayerExecutor::LayerOutput::AllRows;
-        LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer, normal_scale_buf,
-                                      normal_input_row, {.input = &inputs, .post_input = &inputs}, output);
+        LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer, input.scales,
+                                      input.row, {.input = &inputs, .post_input = &inputs}, output);
     }
 
     MLAModelWithBuffer::run_queue();

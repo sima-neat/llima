@@ -13,7 +13,6 @@
 #include <spdlog/spdlog.h>
 
 #include "language/speculative/eagle_helpers.hpp"
-#include "language/speculative/gemma4_mtp_helpers.hpp"
 #include "language/language_model.hpp"
 #include "language/layer_executor.hpp"
 #include "language/language_model_state.hpp"
@@ -86,22 +85,6 @@ LanguageModel::LanguageModel(
     );
     _need_argmax = _cfg.lm_cfg.lm_head_num_splits > 1 || _cfg.pipeline_cfg.return_logits;
 
-    // EAGLE3: build the constant tree_mask_init (eye(topk)) once. Only the
-    // draft uses it (consumed in topk_generate's depth loop seed and concat).
-    if (_cfg.lm_cfg.is_eagle3_draft()) {
-        const int topk = _cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget;
-        _workspace->eagle3_tree_mask_init.data = std::vector<std::vector<std::vector<std::vector<float>>>>(
-            1, std::vector<std::vector<std::vector<float>>>(
-                1, std::vector<std::vector<float>>(
-                    topk, std::vector<float>(topk, 0.0f)
-                )
-            )
-        );
-        for (int i = 0; i < topk; ++i) _workspace->eagle3_tree_mask_init.data[0][0][i][i] = 1.0f;
-
-        _workspace->eagle3_position_ids.assign(topk, 0);
-    }
-
     _initialize();
     _workspace->publish_buffer_bytes();
 }
@@ -119,9 +102,6 @@ void LanguageModel::_initialize() {
         for (auto& [name, buffer] : *buffers) buffer.try_allocate();
     }
 
-    const auto slot_bytes = cache_bytes_per_slot();
-    if (_cache_ids && slot_bytes && _cache_ids->capacity() > std::numeric_limits<size_t>::max() / slot_bytes)
-        throw std::overflow_error("KV cache pool allocation size overflows size_t");
     // Define and load the models in parallel.
     _define_models();
     MLAModelWithBuffer::load_all_models(_elf_dir / _cfg.language_model_name, _files.get());
@@ -213,13 +193,19 @@ std::optional<std::vector<uint32_t>> LanguageModel::_generate_tokens(
     if (limit) max_tokens = std::min(*limit, _cfg.pipeline_cfg.max_num_tokens);
     auto* draft = request.draft();
     if (!draft) return _run_model_ordinary(ids, timer, stable_prefix, performance);
+    draft->_request_control->require_active_request();
+    if (performance) {
+        *performance = {};
+        performance->accepted_draft_tokens = 0;
+    }
+    if (!timer) timer.emplace(true);
     const auto& spec = *_cfg.lm_cfg.speculative_decoding_cfg;
     if (spec.is_gemma4_mtp())
-        return _run_model_gemma4_mtp(*draft, ids, max_tokens, timer, performance);
+        return _run_model_gemma4_mtp(*draft, ids, max_tokens, *timer, performance);
     if (spec.is_dflash())
-        return _run_model_dflash_speculative_decoding(*draft, ids, max_tokens, timer,
+        return _run_model_dflash_speculative_decoding(*draft, ids, max_tokens, *timer,
                                                       performance, stable_prefix);
-    return _run_model_eagle3_speculative_decoding(*draft, ids, max_tokens, timer, performance);
+    return _run_model_eagle3_speculative_decoding(*draft, ids, max_tokens, *timer, performance);
 }
 
 std::optional<std::vector<uint32_t>> LanguageModel::_run_model_ordinary(
@@ -269,29 +255,6 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_ordinary(
 }
 
 
-namespace {
-void validate_dflash_pair(const VlmConfig& target_cfg, const VlmConfig& draft_cfg) {
-    const auto& target = *target_cfg.lm_cfg.speculative_decoding_cfg;
-    const auto& draft = *draft_cfg.lm_cfg.speculative_decoding_cfg;
-    if (target.speculative_budget != draft.speculative_budget ||
-        target.target_layer_ids != draft.target_layer_ids)
-        throw std::invalid_argument("DFlash target and draft block configuration does not match");
-    if (target_cfg.pipeline_cfg.input_token_group_size != draft_cfg.pipeline_cfg.input_token_group_size)
-        throw std::invalid_argument("DFlash target and draft language group sizes do not match");
-    if (target_cfg.pipeline_cfg.input_token_group_size <= target.speculative_budget)
-        throw std::invalid_argument("DFlash language group size must exceed the block size");
-    if (draft_cfg.pipeline_cfg.max_num_tokens < target_cfg.pipeline_cfg.max_num_tokens)
-        throw std::invalid_argument("DFlash draft cache is smaller than the target cache");
-    if (target_cfg.pipeline_cfg.quantize_embeddings != draft_cfg.pipeline_cfg.quantize_embeddings)
-        throw std::invalid_argument("DFlash target and draft embedding quantization modes do not match");
-    if (target_cfg.pipeline_cfg.future_token_mask_size <= 1 || draft_cfg.pipeline_cfg.future_token_mask_size <= 1)
-        throw std::invalid_argument("DFlash models require a multi-token future-mask configuration");
-    if (target.mask_token_id != draft.mask_token_id || draft.mask_token_id < 0 ||
-        static_cast<uint32_t>(draft.mask_token_id) >= target_cfg.lm_cfg.token_cfg.vocab_size)
-        throw std::invalid_argument("DFlash target and draft mask token IDs do not match");
-}
-} // namespace
-
 bool LanguageModel::_is_paired_with(const LanguageModel& draft) const {
     return this != &draft && _workspace->speculative_pair &&
         _workspace->speculative_pair == draft._workspace->speculative_pair;
@@ -316,21 +279,13 @@ std::vector<uint8_t> LanguageModel::_validate_pair(const LanguageModel& draft_lm
         throw std::invalid_argument("Target and draft speculative methods do not match");
 
     if (target.is_gemma4_mtp()) {
-        if (!_cfg.lm_cfg.is_gemma4_mtp_target() || !draft_lm._cfg.lm_cfg.is_gemma4_mtp_draft())
-            throw std::invalid_argument("Gemma4 MTP requires a target and an assistant");
-        if (_cfg.lm_cfg.hidden_size != draft.backbone_hidden_size)
-            throw std::invalid_argument("Gemma4 MTP target hidden size must match assistant backbone size");
-        const auto width = _cfg.lm_cfg.get_single_num_tokens();
-        if (!draft.speculative_budget || width != draft.speculative_budget + 1
-            || draft_lm._cfg.lm_cfg.get_single_num_tokens() != 1)
-            throw std::invalid_argument("Gemma4 MTP requires an N1 assistant and budget-plus-one target width");
-        return gemma4_mtp_helpers::resolve_target_kv_layers(_cfg, draft_lm._cfg);
+        return _validate_mtp_pair(draft_lm);
     } else {
         if (_cfg.lm_cfg.hidden_size != draft_lm._cfg.lm_cfg.hidden_size ||
             _cfg.lm_cfg.token_cfg.vocab_size != draft_lm._cfg.lm_cfg.token_cfg.vocab_size)
             throw std::invalid_argument("Target and draft hidden or vocabulary sizes do not match");
         if (target.method == "dflash")
-            validate_dflash_pair(_cfg, draft_lm._cfg);
+            _validate_dflash_pair(draft_lm);
         else if (target.is_eagle3())
             _validate_eagle3_target();
         else
@@ -343,7 +298,7 @@ void LanguageModel::_commit_pair(LanguageModel& draft_lm, std::vector<uint8_t> m
     auto pair = std::make_shared<LanguageWorkspace::SpeculativePair>();
     invalidate_all_prompt_reuse();
     draft_lm.invalidate_all_prompt_reuse();
-    _workspace->mtp_target_kv_layers = std::move(mtp_layers);
+    _workspace->gemma4_mtp.target_kv_layers = std::move(mtp_layers);
     _workspace->speculative_pair = pair;
     draft_lm._workspace->speculative_pair = std::move(pair);
 }
@@ -580,23 +535,13 @@ uint32_t LanguageModel::run_model_once(
 LanguageModel::StepInput LanguageModel::_select_step_input(
     uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id
 ) {
-    StepInput input{};
-    if (use_input_tokens) {
-        input.values = &get_buffer("input_embeds");
-        if (_cfg.pipeline_cfg.quantize_embeddings)
-            input.scales = &get_buffer("input_embedding_scales");
-        if (_assets->embedding_offload) _prepare_offloaded_prompt(num_tokens, token_idx);
-        input.row = _assets->embedding_offload && _workspace->offload_chunk_staging ? 0 : token_idx;
-        input.rows = num_tokens;
-    } else {
-        input.values = &get_buffer(_assets->embedding_offload ? "offload_decode_embeds" : "embeddings");
-        if (_cfg.pipeline_cfg.quantize_embeddings)
-            input.scales = &get_buffer(_assets->embedding_offload ? "offload_decode_scales" : "embedding_scales");
-        input.row = _assets->embedding_offload ? 0 : token_id;
-        input.rows = 1;
-        if (_assets->embedding_offload) _gather_embedding_rows({&token_id, 1}, *input.values, input.scales);
-    }
-    return input;
+    if (!use_input_tokens) return _decode_embedding(token_id);
+
+    auto& values = get_buffer("input_embeds");
+    auto* scales = _cfg.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
+    if (_assets->embedding_offload) _prepare_offloaded_prompt(num_tokens, token_idx);
+    const uint32_t row = _assets->embedding_offload && _workspace->offload_chunk_staging ? 0 : token_idx;
+    return {&values, scales, row, num_tokens};
 }
 
 void LanguageModel::_queue_step_layers(
@@ -608,7 +553,7 @@ void LanguageModel::_queue_step_layers(
         auto inputs = LayerExecutor::per_layer_inputs(*this, input.values,
             input.scales, input.row, input.rows,
             use_input_tokens ? std::nullopt : std::optional<uint32_t>(token_id));
-        _workspace->per_layer_model_map.at({num_tokens, 0}).add_to_queue(&inputs);
+        _workspace->stages.per_layer.at({num_tokens, 0}).add_to_queue(&inputs);
     }
 
     if (num_tokens > 1 && _has_linear_attention_layers()) {
@@ -667,7 +612,7 @@ void LanguageModel::_finish_step(
     }
     // If this run landed exactly on a checkpoint boundary, save the tail.
     const bool save_checkpoint = (
-        _workspace->capture_state_checkpoints
+        _workspace->checkpoints.enabled
         && std::binary_search(
             _cache_layout->checkpoint_boundaries.begin(), _cache_layout->checkpoint_boundaries.end(), next_token_idx
         )

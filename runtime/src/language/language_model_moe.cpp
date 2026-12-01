@@ -79,7 +79,7 @@ void LanguageModel::_run_moe_post(
     const LayerProgramKey model_key{num_tokens, layer_idx};
 
     // Router -> values + indices + residual + norm(h) (TopK+softmax on MLA).
-    _workspace->router_model_map.at(model_key).add_to_queue(ifm_map);
+    _workspace->stages.router.at(model_key).add_to_queue(ifm_map);
 
     // Flush this layer's pre+cache+router (+ prev layer's experts+ws) so indices are ready.
     MLAModelWithBuffer::run_queue();
@@ -118,7 +118,7 @@ void LanguageModel::_run_moe_post(
     if (moe_nt > 1) {
         for (uint16_t e = 0; e < num_experts; ++e) {
             if (activated[e]) {
-                _workspace->expert_model_map.at({num_tokens, layer_idx, e}).add_to_queue();
+                _workspace->stages.experts.at({num_tokens, layer_idx, e}).add_to_queue();
             } else {
                 mh.expert_out[e]->clear();
             }
@@ -127,13 +127,13 @@ void LanguageModel::_run_moe_post(
         for (uint16_t slot = 0; slot < top_k; ++slot) {
             const uint16_t e = static_cast<uint16_t>(indices[slot]);  // moe_nt==1 row 0
             // Route this expert's output into combine slot `slot` (prebuilt override).
-            _workspace->expert_model_map.at({num_tokens, layer_idx, e})
+            _workspace->stages.experts.at({num_tokens, layer_idx, e})
                 .add_to_queue(nullptr, &mh.slot_ofm[slot]);
         }
     }
 
     // Weighted sum -> layer output. No flush: experts+ws ride to the next router flush.
-    _workspace->weightedsum_model_map.at(model_key).add_to_queue();
+    _workspace->stages.weightedsum.at(model_key).add_to_queue();
 }
 
 } // namespace simaai::llima

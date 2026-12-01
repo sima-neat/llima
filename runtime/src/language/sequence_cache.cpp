@@ -193,16 +193,16 @@ void LanguageModel::_init_state_checkpoint_capture(
 ) {
     if (_active_cache->cached_states.empty())
         return;
-    _workspace->capture_state_checkpoints = true;
-    _workspace->rolling_checkpoint_slot = 0;
-    _workspace->writable_checkpoint_slots = 0;
+    _workspace->checkpoints.enabled = true;
+    _workspace->checkpoints.rolling_slot = 0;
+    _workspace->checkpoints.writable_slots = 0;
     const auto system_boundary = std::upper_bound(
         _cache_layout->checkpoint_boundaries.begin(), _cache_layout->checkpoint_boundaries.end(),
         std::min<size_t>(stable_prefix_token_count, input_token_count)
     );
-    _workspace->system_checkpoint_position = system_boundary == _cache_layout->checkpoint_boundaries.begin()
+    _workspace->checkpoints.system_position = system_boundary == _cache_layout->checkpoint_boundaries.begin()
         ? 0 : *std::prev(system_boundary);
-    if (_workspace->system_checkpoint_position && _active_cache->state_checkpoint_positions[0] != _workspace->system_checkpoint_position)
+    if (_workspace->checkpoints.system_position && _active_cache->state_checkpoint_positions[0] != _workspace->checkpoints.system_position)
         _active_cache->state_checkpoint_positions[0] = 0;
 }
 
@@ -275,31 +275,31 @@ uint16_t LanguageModel::_prepare_state_checkpoints_for_prefill(uint16_t num_cach
 std::optional<size_t> LanguageModel::_select_state_checkpoint_slot(
     uint16_t token_count, bool is_prefill
 ) {
-    if (token_count < _workspace->system_checkpoint_position)
+    if (token_count < _workspace->checkpoints.system_position)
         return std::nullopt;
 
     size_t checkpoint_slot = 0;
-    if (token_count != _workspace->system_checkpoint_position) {
-        if (!_workspace->writable_checkpoint_slots) {
-            const size_t first_slot = _workspace->system_checkpoint_position ? 1 : 0;
-            _workspace->rolling_checkpoint_slot = first_slot;
+    if (token_count != _workspace->checkpoints.system_position) {
+        if (!_workspace->checkpoints.writable_slots) {
+            const size_t first_slot = _workspace->checkpoints.system_position ? 1 : 0;
+            _workspace->checkpoints.rolling_slot = first_slot;
             for (size_t i = first_slot; i < _active_cache->state_checkpoint_positions.size(); ++i) {
                 if (!_active_cache->state_checkpoint_positions[i])
-                    _workspace->writable_checkpoint_slots |= 1u << i;
-                if (_active_cache->state_checkpoint_positions[i] < _active_cache->state_checkpoint_positions[_workspace->rolling_checkpoint_slot])
-                    _workspace->rolling_checkpoint_slot = i;
+                    _workspace->checkpoints.writable_slots |= 1u << i;
+                if (_active_cache->state_checkpoint_positions[i] < _active_cache->state_checkpoint_positions[_workspace->checkpoints.rolling_slot])
+                    _workspace->checkpoints.rolling_slot = i;
             }
-            _workspace->writable_checkpoint_slots |= 1u << _workspace->rolling_checkpoint_slot;
+            _workspace->checkpoints.writable_slots |= 1u << _workspace->checkpoints.rolling_slot;
         }
         // Prefill keeps the latest boundaries in spare slots; decode advances only the newest one.
         if (is_prefill) {
             for (size_t i = 0; i < _active_cache->state_checkpoint_positions.size(); ++i) {
-                if ((_workspace->writable_checkpoint_slots & (1u << i))
-                    && _active_cache->state_checkpoint_positions[i] < _active_cache->state_checkpoint_positions[_workspace->rolling_checkpoint_slot])
-                    _workspace->rolling_checkpoint_slot = i;
+                if ((_workspace->checkpoints.writable_slots & (1u << i))
+                    && _active_cache->state_checkpoint_positions[i] < _active_cache->state_checkpoint_positions[_workspace->checkpoints.rolling_slot])
+                    _workspace->checkpoints.rolling_slot = i;
             }
         }
-        checkpoint_slot = _workspace->rolling_checkpoint_slot;
+        checkpoint_slot = _workspace->checkpoints.rolling_slot;
     }
     return checkpoint_slot;
 }

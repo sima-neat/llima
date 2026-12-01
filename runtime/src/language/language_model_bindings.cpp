@@ -36,19 +36,32 @@ void LanguageModel::_define_attn_models_iter(
     const auto cache_key = _get_cache_model_key(
         num_tokens, token_idx, layer_idx
     );
-    const bool define_pre = !_workspace->pre_model_map.contains(pre_post_key);
-    const bool define_cache = !_workspace->cache_model_map.contains(cache_key);
-    const auto& post_model_map = _cfg.lm_cfg.is_moe() ? _workspace->router_model_map : _workspace->post_model_map;
+    const bool define_pre = !_workspace->stages.pre.contains(pre_post_key);
+    const bool define_cache = !_workspace->stages.cache.contains(cache_key);
+    const auto& post_model_map = _cfg.lm_cfg.is_moe() ? _workspace->stages.router : _workspace->stages.post;
     const bool define_post = !post_model_map.contains(pre_post_key);
     if (!define_pre && !define_cache && !define_post) {
         return;
     }
 
+    const auto pre = _define_attention_pre(pre_post_key, token_idx, define_pre);
+    const auto layer_type = _cfg.lm_cfg.layer_types[layer_idx];
+    const MLABufferSlice cache_output{&get_buffer(fmt::format("n{}_buffer3", num_tokens)),
+                                      {0, 0}, {num_tokens, _cfg.lm_cfg.attn_cfg.get_q_size(layer_type)}};
+    if (define_cache) {
+        _define_attention_cache(cache_key, layer_idx, token_idx, pre.query, cache_output);
+    }
+    if (define_post) {
+        _define_attention_post(pre_post_key, token_idx, pre.residual, cache_output, pre.uses_scales);
+    }
+}
+
+LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
+    LayerProgramKey key, uint16_t token_idx, bool define_pre
+) {
+    const auto [num_tokens, layer_idx] = key;
     const auto& layer_type = _cfg.lm_cfg.layer_types[layer_idx];
     const std::string freq_prefix = layer_type == LayerType::SlidingAttention ? "local" : "global";
-    const uint16_t cache_token_idx_begin = _get_cache_token_idx_begin(
-        num_tokens, token_idx, layer_type
-    );
 
     // Pre model.
     std::vector<uint32_t> pre_kv_cache_shape;
@@ -66,13 +79,11 @@ void LanguageModel::_define_attn_models_iter(
     }
 
     // Draft pre takes an extra IFM (buffer1a) for the FC fusion output / target hidden state.
-    const bool is_draft = _cfg.lm_cfg.is_speculative_draft();
     const bool is_eagle3_draft = _cfg.lm_cfg.is_eagle3_draft();
     const bool is_gemma4_mtp_draft = _cfg.lm_cfg.is_gemma4_mtp_draft();
     const bool pre_uses_embedding_scale = (
         _cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0 && !is_gemma4_mtp_draft
     );
-    const bool post_uses_embedding_scale = pre_uses_embedding_scale && !is_eagle3_draft;
 
     std::vector<MLABufferSlice> pre_ifms;
     std::vector<MLABufferSlice> pre_ofms;
@@ -164,57 +175,64 @@ void LanguageModel::_define_attn_models_iter(
     }
     if (define_pre) {
         _define_model(
-            _workspace->pre_model_map,
-            pre_post_key,
+            _workspace->stages.pre,
+            key,
             _get_elf_path_pre(num_tokens, layer_idx),
             pre_ifms,
             pre_ofms
         );
     }
+    const size_t residual_idx = is_eagle3_draft ? 1 + pre_uses_embedding_scale : 0;
+    return {pre_ofms.front(), pre_ifms[residual_idx], pre_uses_embedding_scale && !is_eagle3_draft};
+}
 
-    const uint16_t single_num_tokens = _cfg.lm_cfg.get_single_num_tokens();
-    MLABufferSlice cache_output{&get_buffer(fmt::format("n{}_buffer3", num_tokens)),
-                                {0, 0}, {num_tokens, _cfg.lm_cfg.attn_cfg.get_q_size(layer_type)}};
-    if (define_cache) {
-        const bool single = num_tokens == single_num_tokens;
-        const bool sliding = cache_key.sliding;
-        const LayerType cache_type = sliding ? LayerType::SlidingAttention : LayerType::FullAttention;
-        const uint16_t effective_length = token_idx + num_tokens - cache_token_idx_begin;
-        const auto mask_size = _get_cache_mask_size(cache_type, effective_length, !single);
-        const auto& ports = _workspace->cache_ports.try_emplace(cache_key, _cfg, num_tokens, mask_size).first->second;
-        const uint16_t aligned_idx = cache_key.aligned_position;
-        const CacheWindow window{cache_token_idx_begin, ports.context_width(aligned_idx, num_tokens),
-                                 effective_length, num_tokens};
-        std::vector<MLABufferSlice> inputs(ports.count);
-        // The cache consumes the query slice produced by the pre stage.
-        inputs[ports.query] = pre_ofms.front();
-        auto bind = [&](uint8_t port, MLABuffer* buffer, CachePorts::Dimensions begin,
-                        CachePorts::Dimensions shape) {
-            if (buffer) inputs[port] = MLABufferSlice{buffer, begin, shape};
-        };
-        ports.bind_layer(_workspace->attention_binding_buffers.at(layer_idx), _cfg, layer_type, window, bind);
-        if (ports.mask) {
-            const char* name = "future_token_mask";
-            if (ports.mask_kind == CacheMaskLayout::Group)
-                name = sliding ? "group_sliding_future_token_mask" : "group_future_token_mask";
-            ports.bind_mask(&get_buffer(name), window, _cfg.pipeline_cfg.max_num_tokens, false, bind);
-        }
-        _define_model(
-            _workspace->cache_model_map, cache_key,
-            _get_elf_path_cache(num_tokens, aligned_idx, sliding), inputs, {cache_output}
-        );
+void LanguageModel::_define_attention_cache(CacheProgramKey key, uint8_t layer_idx, uint16_t token_idx,
+                                            const MLABufferSlice& query, const MLABufferSlice& output) {
+    const auto num_tokens = key.width;
+    const auto layer_type = _cfg.lm_cfg.layer_types[layer_idx];
+    const uint16_t cache_token_idx_begin = _get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
+    const bool single = num_tokens == _cfg.lm_cfg.get_single_num_tokens();
+    const bool sliding = key.sliding;
+    const LayerType cache_type = sliding ? LayerType::SlidingAttention : LayerType::FullAttention;
+    const uint16_t effective_length = token_idx + num_tokens - cache_token_idx_begin;
+    const auto mask_size = _get_cache_mask_size(cache_type, effective_length, !single);
+    const auto& ports = _workspace->stages.cache_ports.try_emplace(key, _cfg, num_tokens, mask_size).first->second;
+    const uint16_t aligned_idx = key.aligned_position;
+    const CacheWindow window{cache_token_idx_begin, ports.context_width(aligned_idx, num_tokens),
+                             effective_length, num_tokens};
+    std::vector<MLABufferSlice> inputs(ports.count);
+    // The cache consumes the query slice produced by the pre stage.
+    inputs[ports.query] = query;
+    auto bind = [&](uint8_t port, MLABuffer* buffer, CachePorts::Dimensions begin,
+                    CachePorts::Dimensions shape) {
+        if (buffer) inputs[port] = MLABufferSlice{buffer, begin, shape};
+    };
+    ports.bind_layer(_workspace->attention_binding_buffers.at(layer_idx), _cfg, layer_type, window, bind);
+    if (ports.mask) {
+        const char* name = "future_token_mask";
+        if (ports.mask_kind == CacheMaskLayout::Group)
+            name = sliding ? "group_sliding_future_token_mask" : "group_future_token_mask";
+        ports.bind_mask(&get_buffer(name), window, _cfg.pipeline_cfg.max_num_tokens, false, bind);
     }
+    _define_model(
+        _workspace->stages.cache, key,
+        _get_elf_path_cache(num_tokens, aligned_idx, sliding), inputs, {output}
+    );
+}
 
-    if (!define_post) {
-        return;
-    }
+void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_idx,
+                                           const MLABufferSlice& residual, const MLABufferSlice& cache_output,
+                                           bool post_uses_embedding_scale) {
+    const auto [num_tokens, layer_idx] = key;
+    const auto layer_type = _cfg.lm_cfg.layer_types[layer_idx];
+    const auto single_num_tokens = _cfg.lm_cfg.get_single_num_tokens();
+    const bool is_draft = _cfg.lm_cfg.is_speculative_draft();
+    const bool is_eagle3_draft = _cfg.lm_cfg.is_eagle3_draft();
+    const bool is_gemma4_mtp_draft = _cfg.lm_cfg.is_gemma4_mtp_draft();
 
     // Draft post consumes the BF16 FC-fused hidden state. Target post consumes the same
     // embedding input as pre and therefore also needs its per-row scale.
-    const size_t pre_hidden_state_idx = 1 + static_cast<size_t>(pre_uses_embedding_scale);
-    std::vector<MLABufferSlice> post_ifms{
-        is_eagle3_draft ? pre_ifms[pre_hidden_state_idx] : pre_ifms[0]
-    };
+    std::vector<MLABufferSlice> post_ifms{residual};
     if (post_uses_embedding_scale) {
         post_ifms.emplace_back(
             MLABufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
@@ -267,7 +285,7 @@ void LanguageModel::_define_attn_models_iter(
         && layer_idx < _cfg.vm_cfg.value().deepstack_visual_indexes.size()
         && num_tokens > 1
     ) {
-        buf_name = fmt::format("deepstack_feature_l{}_active_cache", layer_idx);
+        const auto buf_name = fmt::format("deepstack_feature_l{}_active_cache", layer_idx);
         post_ifms.emplace_back(
             MLABufferSlice{
                 &get_buffer(buf_name),
@@ -359,7 +377,7 @@ void LanguageModel::_define_attn_models_iter(
     if (_cfg.lm_cfg.is_moe()) {
         _define_moe_post_models(num_tokens, layer_idx, post_ifms, post_ofms);
     } else {
-        _define_model(_workspace->post_model_map, pre_post_key, post_elf_path, post_ifms, post_ofms);
+        _define_model(_workspace->stages.post, key, post_elf_path, post_ifms, post_ofms);
     }
 }
 
@@ -386,7 +404,7 @@ void LanguageModel::_define_moe_post_models(
     };
     const LayerProgramKey model_key{num_tokens, layer_idx};
     _define_model(
-        _workspace->router_model_map, model_key, _get_elf_path_router(moe_nt, layer_idx), post_ifms, router_ofms
+        _workspace->stages.router, model_key, _get_elf_path_router(moe_nt, layer_idx), post_ifms, router_ofms
     );
 
     // Experts consume norm(h), scaled by their routing-weight column (runtime runs the top-k).
@@ -402,7 +420,7 @@ void LanguageModel::_define_moe_post_models(
         };
         ExpertProgramKey expert_key{num_tokens, layer_idx, e};
         _define_model(
-            _workspace->expert_model_map, expert_key, _get_elf_path_expert(moe_nt, layer_idx, e),
+            _workspace->stages.experts, expert_key, _get_elf_path_expert(moe_nt, layer_idx, e),
             expert_ifms, expert_ofms
         );
     }
@@ -416,7 +434,7 @@ void LanguageModel::_define_moe_post_models(
     ws_ifms.emplace_back(MLABufferSlice{&get_buffer(fmt::format("n{}_residual", moe_nt))});
 
     _define_model(
-        _workspace->weightedsum_model_map, model_key, _get_elf_path_weightedsum(moe_nt, layer_idx), ws_ifms, post_ofms
+        _workspace->stages.weightedsum, model_key, _get_elf_path_weightedsum(moe_nt, layer_idx), ws_ifms, post_ofms
     );
 }
 
@@ -469,7 +487,7 @@ void LanguageModel::_define_conv_models_iter(uint16_t num_tokens, uint8_t layer_
         )
     );
     _define_model(
-        _workspace->conv_model_map,
+        _workspace->stages.conv,
         model_key,
         _get_elf_path_conv(num_tokens, layer_idx),
         conv_ifms,
@@ -495,7 +513,7 @@ void LanguageModel::_define_conv_models_iter(uint16_t num_tokens, uint8_t layer_
         }
     }
     _define_model(
-        _workspace->conv_final_model_map,
+        _workspace->stages.conv_final,
         model_key,
         _get_elf_path_conv_final(layer_idx),
         conv_final_ifms,
@@ -599,7 +617,7 @@ void LanguageModel::_define_linear_models_iter(uint16_t num_tokens, uint8_t laye
         });
     }
     _define_model(
-        _workspace->linear_model_map,
+        _workspace->stages.linear,
         model_key,
         _get_elf_path_linear(num_tokens, layer_idx),
         linear_ifms,
@@ -700,7 +718,7 @@ void LanguageModel::_define_draft_fc_models() {
         std::vector<MLABufferSlice> ofms{
             MLABufferSlice{&get_buffer(fmt::format("fc_n{}_output", num_tokens))}
         };
-        _workspace->fc_model_map.emplace(
+        _workspace->stages.fc.emplace(
             num_tokens, MLAModelWithBuffer(elf_path, ifms, ofms)
         );
     }
@@ -724,7 +742,7 @@ void LanguageModel::_define_dflash_models() {
             if (_cfg.lm_cfg.layer_types[layer_idx] != LayerType::LinearAttention) {
                 continue;
             }
-            auto [model, inserted] = _workspace->dflash_state_resolver_model_map.emplace(
+            auto [model, inserted] = _workspace->stages.dflash_state_resolver.emplace(
                 LayerProgramKey{single_num_tokens, layer_idx},
                 MLAModelWithBuffer(
                     elf_path,
@@ -807,7 +825,7 @@ void LanguageModel::_define_dflash_models() {
                 });
             }
             const LayerProgramKey key_id{num_tokens, layer_idx};
-            auto [model, inserted] = _workspace->dflash_context_model_map.emplace(
+            auto [model, inserted] = _workspace->stages.dflash_context.emplace(
                 key_id,
                 MLAModelWithBuffer(
                     _files->reserve(fmt::format(
@@ -873,7 +891,7 @@ void LanguageModel::_define_per_layer_models() {
         std::vector<MLABufferSlice> ofms{
             MLABufferSlice{&get_buffer(fmt::format("n{}_per_layer_input", num_tokens))}
         };
-        _define_model(_workspace->per_layer_model_map, key, _get_elf_path_per_layer(num_tokens), ifms, ofms);
+        _define_model(_workspace->stages.per_layer, key, _get_elf_path_per_layer(num_tokens), ifms, ofms);
     }
 }
 

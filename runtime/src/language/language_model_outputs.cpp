@@ -31,24 +31,24 @@ uint32_t LanguageModel::_read_step_token(uint16_t num_tokens, uint16_t last_row)
 
     const auto window = LayerExecutor::logits_window(_cfg.lm_cfg, num_tokens, last_row);
     const uint16_t row = last_row - window.first;
-    uint32_t token;
-    if (_cfg.lm_cfg.lm_head_num_splits == 1 && !_cfg.pipeline_cfg.return_logits) {
-        auto& buffer = get_buffer(fmt::format("n{}_buffer4", window.width));
-        const auto row_bytes = buffer.get_buf_len(std::vector<uint32_t>{1, 1});
-        const auto offset = static_cast<size_t>(row) * row_bytes;
-        buffer.invalidate_cache(offset, row_bytes);
-        token = *reinterpret_cast<const uint32_t*>(
-            static_cast<const uint8_t*>(buffer.get_virtual_addr()) + offset);
-    } else {
-        std::vector<LMHeadLogitView> views;
-        _prepare_lm_head_logit_views(window.width, window.width, views);
-        for (const auto& view : views)
-            view.buffer->invalidate_cache(static_cast<size_t>(row) * view.row_bytes, view.row_bytes);
-        token = _argmax_lm_head_row(views, row);
-    }
+    const auto token = _read_token_row(window.width, row);
     if (_cfg.lm_cfg.is_gemma4_mtp_target())
         _capture_mtp_prefill_hidden_row(window.width, row);
     return token;
+}
+
+uint32_t LanguageModel::_read_token_row(uint16_t width, uint16_t row) {
+    if (_cfg.lm_cfg.lm_head_num_splits == 1 && !_cfg.pipeline_cfg.return_logits) {
+        auto& buffer = get_buffer(fmt::format("n{}_buffer4", width));
+        const auto row_bytes = buffer.get_buf_len(std::vector<uint32_t>{1, 1});
+        const auto offset = static_cast<size_t>(row) * row_bytes;
+        buffer.invalidate_cache(offset, row_bytes);
+        return *reinterpret_cast<const uint32_t*>(
+            static_cast<const uint8_t*>(buffer.get_virtual_addr()) + offset);
+    }
+    std::vector<LMHeadLogitView> views;
+    _prepare_lm_head_logit_views(width, width, views);
+    return _read_lm_head_logit_row(views, row);
 }
 
 void LanguageModel::_prepare_lm_head_logit_views(uint16_t num_tokens, uint16_t output_rows,
@@ -93,27 +93,30 @@ uint32_t LanguageModel::_argmax_lm_head_row(std::span<const LMHeadLogitView> vie
     return best_index;
 }
 
+uint32_t LanguageModel::_read_lm_head_logit_row(std::span<const LMHeadLogitView> views, uint16_t row) {
+    for (const auto& view : views)
+        view.buffer->invalidate_cache(static_cast<size_t>(row) * view.row_bytes, view.row_bytes);
+    return _argmax_lm_head_row(views, row);
+}
+
 std::vector<uint32_t>
 LanguageModel::_argmax_lm_head_rows(uint16_t num_tokens, uint16_t valid_tokens,
                                     std::span<const uint32_t> expected_draft_tokens) {
     if (valid_tokens == 0 || valid_tokens > num_tokens ||
-        expected_draft_tokens.size() + 1 != valid_tokens) {
+        (!expected_draft_tokens.empty() && expected_draft_tokens.size() + 1 != valid_tokens)) {
         throw std::runtime_error(
             fmt::format("Requested {} lm_head rows from n{} output", valid_tokens, num_tokens));
     }
 
     const uint16_t num_splits = _cfg.lm_cfg.lm_head_num_splits;
     if (num_splits == 1 && !_cfg.pipeline_cfg.return_logits) {
-        auto& buf = get_buffer(fmt::format("n{}_buffer4", num_tokens));
-        buf.invalidate_cache();
-        const auto* output = static_cast<const uint32_t*>(buf.get_virtual_addr());
         std::vector<uint32_t> token_ids;
         token_ids.reserve(valid_tokens);
         for (uint16_t row = 0; row < valid_tokens; ++row) {
-            token_ids.emplace_back(output[row]);
-            if (row < expected_draft_tokens.size() && output[row] != expected_draft_tokens[row]) {
+            const auto token = _read_token_row(num_tokens, row);
+            token_ids.emplace_back(token);
+            if (row < expected_draft_tokens.size() && token != expected_draft_tokens[row])
                 break;
-            }
         }
         return token_ids;
     }
@@ -124,11 +127,7 @@ LanguageModel::_argmax_lm_head_rows(uint16_t num_tokens, uint16_t valid_tokens,
     std::vector<uint32_t> best_indices;
     best_indices.reserve(valid_tokens);
     for (uint16_t row = 0; row < valid_tokens; ++row) {
-        for (const auto& view : views) {
-            view.buffer->invalidate_cache(static_cast<size_t>(row) * view.row_bytes,
-                                          view.row_bytes);
-        }
-        const uint32_t best_index = _argmax_lm_head_row(views, row);
+        const auto best_index = _read_lm_head_logit_row(views, row);
         best_indices.emplace_back(best_index);
         if (row < expected_draft_tokens.size() && best_index != expected_draft_tokens[row]) {
             break;

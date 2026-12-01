@@ -82,6 +82,13 @@ void LanguageAssets::load() {
   const bool draft_model = cfg.lm_cfg.is_speculative_draft();
   // Upload language embeddings (drafts use the target's embeddings, so skip).
   const bool is_eagle3_draft = cfg.lm_cfg.is_eagle3_draft();
+  if (is_eagle3_draft) {
+    const auto topk = cfg.lm_cfg.speculative_decoding_cfg->speculative_budget;
+    std::vector<std::vector<float>> identity(topk, std::vector<float>(topk, 0.0f));
+    for (size_t i = 0; i < topk; ++i)
+      identity[i][i] = 1.0f;
+    eagle3_initial_mask.data = {{std::move(identity)}};
+  }
   if (!draft_model) {
     if (!embedding_offload) {
       const auto embeddings_bin =
