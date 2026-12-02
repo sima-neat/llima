@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_READLINE_HELPER_
-#define _SIMA_LLIMA_READLINE_HELPER_
+#pragma once
 
 #include <cstdlib>
 #include <filesystem>
@@ -178,5 +177,3 @@ private:
 
 }
 }
-
-#endif // _SIMA_LLIMA_READLINE_HELPER_

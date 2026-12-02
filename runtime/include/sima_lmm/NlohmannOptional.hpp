@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_NLOHMANN_OPTIONAL_
-#define _SIMA_LLIMA_NLOHMANN_OPTIONAL_
+#pragma once
 
 #include <optional>
 
@@ -28,5 +27,3 @@ struct adl_serializer<std::optional<T>> {
 };
 
 } // namespace nlohmann
-
-#endif

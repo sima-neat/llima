@@ -1,6 +1,5 @@
 
-#ifndef _SIMA_LLIMA_WEB_
-#define _SIMA_LLIMA_WEB_
+#pragma once
 
 #include <csignal>
 #include <ctime>
@@ -157,5 +156,3 @@ class SIMA_LLIMA_EXPORT WEB {
 
 }
 }
-
-#endif

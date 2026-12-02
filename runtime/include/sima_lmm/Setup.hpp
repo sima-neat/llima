@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_SETUP_
-#define _SIMA_LLIMA_SETUP_
+#pragma once
 
 #include <filesystem>
 #include <optional>
@@ -29,5 +28,3 @@ SIMA_LLIMA_EXPORT void disconnect();
 
 }
 }
-
-#endif

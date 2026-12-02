@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_VISION_MODEL_
-#define _SIMA_LLIMA_VISION_MODEL_
+#pragma once
 
 #include <cstddef>
 #include <cstdint>
@@ -64,5 +63,3 @@ class VisionModel {
 
 }
 }
-
-#endif

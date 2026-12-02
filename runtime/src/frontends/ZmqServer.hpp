@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_ZMQ_SERVER_
-#define _SIMA_LLIMA_ZMQ_SERVER_
+#pragma once
 
 #include <atomic>
 #include <csignal>
@@ -102,6 +101,3 @@ class SIMA_LLIMA_EXPORT ZMQServer {
 
 }
 }
-
-
-#endif

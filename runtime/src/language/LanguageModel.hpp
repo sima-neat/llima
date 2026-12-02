@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_LANGUAGE_MODEL_
-#define _SIMA_LLIMA_LANGUAGE_MODEL_
+#pragma once
 
 #include <algorithm>
 #include <array>
@@ -540,5 +539,3 @@ class LanguageModel {
 
 }
 }
-
-#endif

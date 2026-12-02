@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_TOKENIZER_
-#define _SIMA_LLIMA_TOKENIZER_
+#pragma once
 
 #include <cstdint>
 #include <filesystem>
@@ -54,5 +53,3 @@ class Tokenizer {
 
 }
 }
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_VLM_HELPER_
-#define _SIMA_LLIMA_VLM_HELPER_
+#pragma once
 
 #include <filesystem>
 #include <memory>
@@ -100,4 +99,3 @@ class VlmHelper {
 
 }
 }
-#endif

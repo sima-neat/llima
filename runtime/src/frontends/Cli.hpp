@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_CLI_
-#define _SIMA_LLIMA_CLI_
+#pragma once
 
 #include <csignal>
 #include <filesystem>
@@ -52,6 +51,3 @@ class SIMA_LLIMA_EXPORT CLI {
 
 }
 }
-
-
-#endif

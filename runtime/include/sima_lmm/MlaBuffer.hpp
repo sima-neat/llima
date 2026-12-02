@@ -1,6 +1,5 @@
 
-#ifndef _SIMA_LLIMA_MLA_BUFFER_
-#define _SIMA_LLIMA_MLA_BUFFER_
+#pragma once
 
 #include <filesystem>
 #include <initializer_list>
@@ -154,5 +153,3 @@ inline std::ostream& operator<<(std::ostream& s, const MLABufferSlice& buf) {
 
 }
 }
-
-#endif

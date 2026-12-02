@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_CHAT_
-#define _SIMA_LLIMA_CHAT_
+#pragma once
 
 #include <filesystem>
 #include <iostream>
@@ -64,5 +63,3 @@ class Chat {
 
 }
 }
-
-#endif

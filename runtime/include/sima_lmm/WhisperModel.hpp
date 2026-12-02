@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_WHISPER_MODEL_
-#define _SIMA_LLIMA_WHISPER_MODEL_
+#pragma once
 
 #include <cstdint>
 #include <filesystem>
@@ -185,5 +184,3 @@ class WhisperModel {
 
 }
 }
-
-#endif

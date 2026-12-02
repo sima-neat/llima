@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_EIGEN_TYPES_
-#define _SIMA_LLIMA_EIGEN_TYPES_
+#pragma once
 
 #define EIGEN_USE_THREADS 1
 #include <Eigen/Dense>
@@ -32,5 +31,3 @@ inline Eigen::ThreadPoolDevice& get_eigen_device() {
     static Eigen::ThreadPoolDevice device(&pool, num_threads);
     return device;
 }
-
-#endif

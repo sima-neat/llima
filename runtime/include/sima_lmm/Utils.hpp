@@ -1,6 +1,5 @@
 
-#ifndef _SIMA_UTILS_
-#define _SIMA_UTILS_
+#pragma once
 
 #include <algorithm>
 #if defined(__aarch64__)
@@ -311,6 +310,3 @@ inline void warmup_omp() {
 
 }
 }
-
-
-#endif

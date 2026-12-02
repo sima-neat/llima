@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_WHISPER_CONFIG_
-#define _SIMA_LLIMA_WHISPER_CONFIG_
+#pragma once
 
 #include <string>
 #include <vector>
@@ -43,5 +42,3 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(
 
 }
 }
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_TEXT_STREAMER_
-#define _SIMA_LLIMA_TEXT_STREAMER_
+#pragma once
 
 #include <atomic>
 #include <condition_variable>
@@ -169,5 +168,3 @@ class TextStreamer {
 
 }
 }
-
-#endif

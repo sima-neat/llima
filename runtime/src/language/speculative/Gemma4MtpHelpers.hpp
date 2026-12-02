@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_GEMMA4_MTP_HELPERS_
-#define _SIMA_LLIMA_GEMMA4_MTP_HELPERS_
+#pragma once
 
 #include <cstddef>
 #include <cstdint>
@@ -51,5 +50,3 @@ std::vector<uint32_t> select_candidate_tokens(
 } // namespace gemma4_mtp_helpers
 } // namespace llima
 } // namespace simaai
-
-#endif

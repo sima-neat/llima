@@ -28,8 +28,7 @@
 //
 //**************************************************************************
 
-#ifndef _SIMA_LLIMA_EAGLE_HELPERS_
-#define _SIMA_LLIMA_EAGLE_HELPERS_
+#pragma once
 
 #include <algorithm>
 #include <cmath>
@@ -250,5 +249,3 @@ std::vector<size_t> searchsorted(
 }  // namespace eagle_helpers
 }  // namespace llima
 }  // namespace simaai
-
-#endif

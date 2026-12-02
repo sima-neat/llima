@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_IMAGE_PROCESSOR_
-#define _SIMA_LLIMA_IMAGE_PROCESSOR_
+#pragma once
 
 #include <filesystem>
 #include <vector>
@@ -65,5 +64,3 @@ class ImageProcessor {
 
 }
 }
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_VLM_CONFIG_
-#define _SIMA_LLIMA_VLM_CONFIG_
+#pragma once
 
 #include <algorithm>
 #include <array>
@@ -435,5 +434,3 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 }
 }
-
-#endif

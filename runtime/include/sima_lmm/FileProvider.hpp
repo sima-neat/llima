@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_FILE_PROVIDER_
-#define _SIMA_LLIMA_FILE_PROVIDER_
+#pragma once
 
 #include <filesystem>
 #include <istream>
@@ -55,5 +54,3 @@ class DiskFileProvider : public FileProvider {
 
 }  // namespace llima
 }  // namespace simaai
-
-#endif

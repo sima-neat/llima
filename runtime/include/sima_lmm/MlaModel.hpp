@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_MLA_MODEL_
-#define _SIMA_LLIMA_MLA_MODEL_
+#pragma once
 
 #include <cstdint>
 #include <filesystem>
@@ -121,5 +120,3 @@ class MLAModelWithBuffer {
 
 }
 }
-
-#endif

@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_VISION_LANGUAGE_MODEL_
-#define _SIMA_LLIMA_VISION_LANGUAGE_MODEL_
+#pragma once
 
 #include <filesystem>
 #include <cstddef>
@@ -161,5 +160,3 @@ class VisionLanguageModel {
 
 }
 }
-
-#endif
