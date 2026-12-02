@@ -82,9 +82,10 @@ void provision(runner::DirectMlaJob& job, std::size_t ports) {
         throw std::runtime_error(fmt::format("MLA job provisioning failed: {}", describe(error)));
 }
 
-// Raises every idle lane's device-reservation capacity to the model's port count.
+// Raises every idle lane's device-reservation capacity to the model's port count;
+// a job also reserves each allocation bound to the model's relocations.
 void provision_ring(RuntimeContext& state, const runner::DirectMlaModel& model) {
-    const auto ports = model.ifmLengths().size() + model.ofmLengths().size();
+    const auto ports = model.ifmLengths().size() + model.ofmLengths().size() + model.relocLengths().size();
     if (ports <= state.ring_ports) return;
     for (auto& slot : state.ring) {
         if (!slot.released) provision(slot.job, ports);
