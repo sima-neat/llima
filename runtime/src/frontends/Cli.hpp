@@ -1,6 +1,5 @@
 #pragma once
 
-#include <csignal>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -10,6 +9,7 @@
 #include "Utils.hpp"
 #include "VisionLanguageModel.hpp"
 #include "WhisperModel.hpp"
+#include "frontends/FrontendSupport.hpp"
 #include "frontends/ReadlineHelper.hpp"
 
 
@@ -38,17 +38,11 @@ namespace simaai::llima
 
     private:
 
-        std::unique_ptr<VisionLanguageModel> m_VisionLanguageModelPtr;
-        std::unique_ptr<WhisperModel>        m_WhisperModelPtr;
-        std::unique_ptr<VisionLanguageModel> m_VisionLanguageDraftModelPtr;
-
-        // Logging.
-        std::shared_ptr<spdlog::logger> m_Logger;
-
         static const std::string Commands;
 
-        inline static Cli*             s_SingletonPtr    = nullptr;
-        inline static struct sigaction s_OldSigintAction = {};
+        SingleInstance<Cli> m_Instance; // First: claimed before any model loads.
+        FrontendModels      m_Models;
+        SigintStop<Cli>     m_Sigint; // Last: see SigintStop.
     };
 
 

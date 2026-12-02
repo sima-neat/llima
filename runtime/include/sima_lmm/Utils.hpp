@@ -15,11 +15,13 @@
 #include <filesystem>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <omp.h>
 #include <optional>
 #include <ranges>
 #include <ratio>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -246,6 +248,14 @@ namespace simaai::llima
                       << std::flush;
         }
         return var;
+    }
+
+
+    // Clone of the "llima" logger named after a component, or the default logger without one.
+    inline std::shared_ptr<spdlog::logger> MakeComponentLogger(std::string name)
+    {
+        auto llima_logger = spdlog::get("llima");
+        return llima_logger ? llima_logger->clone(std::move(name)) : spdlog::default_logger();
     }
 
 

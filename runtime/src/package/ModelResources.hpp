@@ -4,6 +4,7 @@
 // separately.
 #include "FileProvider.hpp"
 #include "MlaBuffer.hpp"
+#include "Utils.hpp"
 #include "VlmConfig.hpp"
 #include "WhisperConfig.hpp"
 #include <filesystem>
@@ -74,8 +75,7 @@ namespace simaai::llima
                 language ? "devkit/vlm_config.json" : "devkit/whisper_config.json";
             Cfg =
                 nlohmann::json::parse(*Files->OpenStream(name)).template get<T_Config>();
-            auto runtime_logger = spdlog::get("llima");
-            Logger              = runtime_logger ? runtime_logger->clone(language ? "VLM" : "Whisper") : spdlog::default_logger();
+            Logger = MakeComponentLogger(language ? "VLM" : "Whisper");
             if constexpr (language)
             {
                 // Normalize legacy metadata once, before sharing the configuration.

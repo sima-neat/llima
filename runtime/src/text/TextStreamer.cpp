@@ -48,8 +48,7 @@ namespace simaai::llima
         },
         m_PopThread([this](const std::stop_token& token) { PopForever(token); })
     {
-        auto llima_logger = spdlog::get("llima");
-        m_Logger          = llima_logger ? llima_logger->clone("STREAM") : spdlog::default_logger();
+        m_Logger = MakeComponentLogger("STREAM");
         // Read the env var once per process — initialized on the first
         // TextStreamer construction, reused across subsequent instances (target
         // and draft) so the value isn't logged twice.

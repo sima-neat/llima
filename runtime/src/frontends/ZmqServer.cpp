@@ -52,7 +52,7 @@ namespace simaai::llima
         {
             return m_MultimodalIdentity.value();
         }
-        auto& model = *m_VisionLanguageModelPtr;
+        auto& model = *m_Models.Target;
         if (!model.SupportsImage())
         {
             throw std::invalid_argument("Image benchmarking requires a VLM");
@@ -68,12 +68,12 @@ namespace simaai::llima
             { "decoding", "greedy" },
             { "image_transport", "lossless-png" },
             { "multi_image", true },
-            { "speculative_decoding", m_VisionLanguageDraftModelPtr != nullptr },
+            { "speculative_decoding", m_Models.Draft != nullptr },
             { "speculative_method", config.lm_cfg.speculative_decoding_cfg ? nlohmann::ordered_json(config.lm_cfg.speculative_decoding_cfg->method) : nlohmann::ordered_json(nullptr) }
         };
-        if (m_VisionLanguageDraftModelPtr != nullptr)
+        if (m_Models.Draft != nullptr)
         {
-            info["draft_model_name"] = m_VisionLanguageDraftModelPtr->GetConfig().model_name;
+            info["draft_model_name"] = m_Models.Draft->GetConfig().model_name;
         }
         for (const auto& name : { "vlm_config.json", "preprocessor_config.json", "processor_config.json", "tokenizer_config.json" })
         {
@@ -96,7 +96,7 @@ namespace simaai::llima
         bool                      for_performance)
     {
         FormatMultimodalInfo(); // Validate capabilities before handling any images.
-        const bool speculative = m_VisionLanguageDraftModelPtr != nullptr;
+        const bool speculative = m_Models.Draft != nullptr;
         if (speculative && !for_performance)
         {
             throw std::invalid_argument("Image accuracy requires a non-speculative VLM");
@@ -160,7 +160,7 @@ namespace simaai::llima
         {
             throw std::invalid_argument("Image benchmarking requires at least one image");
         }
-        auto&       model              = *m_VisionLanguageModelPtr;
+        auto&       model              = *m_Models.Target;
         auto        chat               = model.CreateChat();
         auto        effective_messages = messages;
         const auto& defaults           = chat.GetMessages();
@@ -239,42 +239,10 @@ namespace simaai::llima
         const std::filesystem::path&         model_path,
         uint32_t                             port,
         std::optional<std::filesystem::path> draft_model_path) :
-        m_ModelPath(model_path), m_Port(port), m_ZmqCtx(1),
-        m_ZmqSocket(m_ZmqCtx, zmq::socket_type::rep), m_IsRunning(false)
+        m_Instance("ZMQServer"), m_ModelPath(model_path), m_Port(port), m_ZmqCtx(1),
+        m_ZmqSocket(m_ZmqCtx, zmq::socket_type::rep), m_Models(model_path, draft_model_path),
+        m_Logger(MakeComponentLogger("ZMQ")), m_IsRunning(false), m_Sigint(*this)
     {
-        if (s_SingletonPtr)
-        {
-            throw std::runtime_error("Only one ZMQServer instance can be created");
-        }
-        s_SingletonPtr = this;
-
-        // Create local logger.
-        auto llima_logger = spdlog::get("llima");
-        m_Logger          = llima_logger ? llima_logger->clone("ZMQ") : spdlog::default_logger();
-
-        // Create the vlm model.
-        m_VisionLanguageModelPtr = std::make_unique<VisionLanguageModel>(model_path);
-        if (draft_model_path.has_value())
-        {
-            m_VisionLanguageDraftModelPtr = std::make_unique<VisionLanguageModel>(
-                draft_model_path.value());
-            m_VisionLanguageModelPtr->SetDraftVlm(
-                m_VisionLanguageDraftModelPtr.get());
-        }
-
-        // Override the signal handler for ctrl-c.
-        struct sigaction new_sigint_action;
-        new_sigint_action.sa_handler = [](int sig) {
-            assert(sig == SIGINT);
-            if (s_SingletonPtr)
-            {
-                s_SingletonPtr->Stop();
-            }
-        };
-        sigemptyset(&new_sigint_action.sa_mask);
-        new_sigint_action.sa_flags = 0;
-        sigaction(SIGINT, &new_sigint_action, &s_OldSigintAction);
-
         // Start the zmq server.
         m_ZmqSocket.set(zmq::sockopt::curve_secretkey, "+ZyM3eTG#JY(P)U75QLd<jK&f>ZL0/4XSO.M(+]8");
         m_ZmqSocket.set(zmq::sockopt::curve_server, 1);
@@ -285,7 +253,6 @@ namespace simaai::llima
     {
         m_ZmqSocket.close();
         m_ZmqCtx.close();
-        sigaction(SIGINT, &s_OldSigintAction, nullptr);
         m_Logger->info("ZMQ server desctructed");
     }
 
@@ -371,7 +338,7 @@ namespace simaai::llima
                             request_metadata.continuation_token_ids.value_or(std::vector<uint32_t>()),
                             request_metadata.use_group_prefill);
 
-                        if (m_VisionLanguageDraftModelPtr != nullptr
+                        if (m_Models.Draft != nullptr
                             && (request_metadata.type == "generate"
                                 || request_metadata.type == "model_call"))
                         {
@@ -390,7 +357,7 @@ namespace simaai::llima
                         {
                             // Given a list of input token ids, return the list of generated token ids.
                             auto limits                    = MakeTimingOptions(request_metadata, input_token_ids.size());
-                            auto result                    = m_VisionLanguageModelPtr->RunModel(input_token_ids, { .MaxNewTokens = limits.MaxNewTokens, .StopTokenIds = std::move(limits.StopTokenIds) });
+                            auto result                    = m_Models.Target->RunModel(input_token_ids, { .MaxNewTokens = limits.MaxNewTokens, .StopTokenIds = std::move(limits.StopTokenIds) });
                             response_metadata.tensor_dtype = "uint32";
                             response_metadata.tensor_shape = { 1, result.size() };
                             response_messages[1]           = { result.data(), result.size() * sizeof(uint32_t) };
@@ -411,7 +378,7 @@ namespace simaai::llima
                                 }
                                 const auto continuation_start = request_metadata.continuation_start.value_or(
                                     input_token_ids.size() - continuation_token_ids.size());
-                                auto result = m_VisionLanguageModelPtr->RunModelForLoglikelihood(
+                                auto result = m_Models.Target->RunModelForLoglikelihood(
                                     input_token_ids,
                                     continuation_start,
                                     continuation_token_ids,
@@ -431,7 +398,7 @@ namespace simaai::llima
                             else
                             {
                                 // Given a list of input token ids, return the list of computed logits.
-                                auto result = m_VisionLanguageModelPtr->RunModelForLogits(
+                                auto result = m_Models.Target->RunModelForLogits(
                                     input_token_ids);
                                 response_metadata.tensor_dtype = "bfloat16";
                                 response_metadata.tensor_shape = {
@@ -448,7 +415,7 @@ namespace simaai::llima
                         else if (request_metadata.type == "generate_for_perf")
                         {
                             // The first duration is TTFT. Its token counts toward max_num_tokens.
-                            auto result = m_VisionLanguageModelPtr->RunModelForTtnt(
+                            auto result = m_Models.Target->RunModelForTtnt(
                                 input_token_ids,
                                 MakeTimingOptions(request_metadata, input_token_ids.size()));
                             response_metadata.result_type           = "token_durations";

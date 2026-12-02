@@ -1,7 +1,6 @@
 
 #pragma once
 
-#include <csignal>
 #include <ctime>
 #include <filesystem>
 #include <memory>
@@ -14,6 +13,7 @@
 #include "Utils.hpp"
 #include "VisionLanguageModel.hpp"
 #include "WhisperModel.hpp"
+#include "frontends/FrontendSupport.hpp"
 
 #include <httplib.h>
 
@@ -128,13 +128,12 @@ namespace simaai::llima
             httplib::Response& res,
             const std::string& language,
             const std::string& task);
-        std::unique_ptr<VisionLanguageModel> m_VisionLanguageModelPtr;
-        std::unique_ptr<VisionLanguageModel> m_VisionLanguageDraftModelPtr;
-        std::unique_ptr<WhisperModel>        m_WhisperModelPtr;
-        bool                                 m_EnableThinking;
-        std::mutex                           m_StopMutex;
-        std::stop_source                     m_ChatStop { std::nostopstate };
-        std::mutex                           m_GenerationMutex; // Serialize generation with HTTP adapter changes.
+        SingleInstance<Web> m_Instance; // First: claimed before any model loads.
+        FrontendModels      m_Models;
+        bool                m_EnableThinking;
+        std::mutex          m_StopMutex;
+        std::stop_source    m_ChatStop { std::nostopstate };
+        std::mutex          m_GenerationMutex; // Serialize generation with HTTP adapter changes.
 
         // HTTP server. For HTTPS, use SSLServer and define CPPHTTPLIB_OPENSSL_SUPPORT before
         // including the httplib.h header.
@@ -143,10 +142,10 @@ namespace simaai::llima
         // Logging.
         std::shared_ptr<spdlog::logger> m_Logger;
 
-        inline static const uint32_t    ServerPort        = 9998;
-        inline static const std::string AudioFileName     = "/tmp/audio.webm";
-        inline static Web*              s_SingletonPtr    = nullptr;
-        inline static struct sigaction  s_OldSigintAction = {};
+        inline static const uint32_t    ServerPort    = 9998;
+        inline static const std::string AudioFileName = "/tmp/audio.webm";
+
+        SigintStop<Web> m_Sigint; // Last: see SigintStop.
     };
 
 

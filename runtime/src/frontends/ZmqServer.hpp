@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <csignal>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -15,6 +14,7 @@
 
 #include "Utils.hpp"
 #include "VisionLanguageModel.hpp"
+#include "frontends/FrontendSupport.hpp"
 
 #include "Export.hpp"
 
@@ -105,20 +105,19 @@ namespace simaai::llima
             const std::string&        payload,
             ZmqResponseMetadata&      response,
             bool                      for_performance = false);
+        SingleInstance<ZmqServer>  m_Instance; // First: claimed before any model loads.
         std::filesystem::path      m_ModelPath;
         std::optional<std::string> m_MultimodalIdentity;
         uint32_t                   m_Port;
         zmq::context_t             m_ZmqCtx;
         zmq::socket_t              m_ZmqSocket;
 
-        std::unique_ptr<VisionLanguageModel> m_VisionLanguageModelPtr;
-        std::unique_ptr<VisionLanguageModel> m_VisionLanguageDraftModelPtr;
+        FrontendModels m_Models;
 
         std::shared_ptr<spdlog::logger> m_Logger;
         std::atomic<bool>               m_IsRunning;
 
-        inline static ZmqServer*       s_SingletonPtr    = nullptr;
-        inline static struct sigaction s_OldSigintAction = {};
+        SigintStop<ZmqServer> m_Sigint; // Last: see SigintStop.
     };
 
 } // namespace simaai::llima

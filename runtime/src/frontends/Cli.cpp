@@ -35,60 +35,31 @@ help               : print this page.
         std::optional<std::filesystem::path> draft_model_path,
         std::optional<std::string>           system_prompt,
         std::optional<std::string>           chat_template) :
-        m_VisionLanguageModelPtr(
-            std::make_unique<VisionLanguageModel>(vlm_model_path, ModelOptions { .SystemPrompt = system_prompt, .ChatTemplate = chat_template }))
+        m_Instance("CLI"),
+        m_Models(
+            vlm_model_path,
+            draft_model_path,
+            whisper_model_path,
+            ModelOptions { .SystemPrompt = std::move(system_prompt), .ChatTemplate = std::move(chat_template) }),
+        m_Sigint(*this)
     {
-        if (s_SingletonPtr)
+        if (m_Models.Whisper)
         {
-            throw std::runtime_error("Only one CLI instance can be created");
+            m_Models.Whisper->SetPerformanceSummaryEnabled(true);
         }
-        s_SingletonPtr = this;
-
-        if (whisper_model_path.has_value())
-        {
-            m_WhisperModelPtr = std::make_unique<WhisperModel>(whisper_model_path.value());
-            m_WhisperModelPtr->SetPerformanceSummaryEnabled(true);
-        }
-
-        if (draft_model_path.has_value())
-        {
-            m_VisionLanguageDraftModelPtr = std::make_unique<VisionLanguageModel>(
-                draft_model_path.value(),
-                ModelOptions { .SystemPrompt = std::move(system_prompt),
-                               .ChatTemplate = std::move(chat_template) });
-            // Hand the draft to the target so VLM::run_model dispatches to
-            // speculative decoding automatically.
-            m_VisionLanguageModelPtr->SetDraftVlm(m_VisionLanguageDraftModelPtr.get());
-        }
-
-        auto llima_logger = spdlog::get("llima");
-        m_Logger          = llima_logger ? llima_logger->clone("CLI") : spdlog::default_logger();
-
-        struct sigaction new_sigint_action;
-        new_sigint_action.sa_handler = [](int sig) {
-            assert(sig == SIGINT);
-            if (s_SingletonPtr)
-            {
-                s_SingletonPtr->Stop();
-            }
-        };
-        sigemptyset(&new_sigint_action.sa_mask);
-        new_sigint_action.sa_flags = 0;
-        sigaction(SIGINT, &new_sigint_action, &s_OldSigintAction);
     }
 
 
     Cli::~Cli()
     {
         Stop();
-        sigaction(SIGINT, &s_OldSigintAction, nullptr);
     }
 
 
     void Cli::Run()
     {
         std::string language        = "en";
-        auto        chat            = m_VisionLanguageModelPtr->CreateChat();
+        auto        chat            = m_Models.Target->CreateChat();
         const bool  highlight_draft = []() {
             const char* value = std::getenv("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT");
             return value != nullptr && (std::strcmp(value, "true") == 0 || std::strcmp(value, "1") == 0);
@@ -120,7 +91,7 @@ help               : print this page.
                 std::string    lora_name = command.substr(pos);
                 try
                 {
-                    m_VisionLanguageModelPtr->SetReloc(lora_name);
+                    m_Models.Target->SetReloc(lora_name);
                     chat.ClearHistory();
                     std::cout << "Set LoRA and cleared chat history" << '\n';
                 }
@@ -132,14 +103,14 @@ help               : print this page.
             }
             else if (command == "unset lora")
             {
-                m_VisionLanguageModelPtr->UnsetReloc();
+                m_Models.Target->UnsetReloc();
                 chat.ClearHistory();
                 std::cout << "Un-set LoRA and cleared chat history" << '\n';
                 continue;
             }
             else if (command == "enable-thinking")
             {
-                if (GetReasoningFormatForModel(m_VisionLanguageModelPtr->GetModelType())
+                if (GetReasoningFormatForModel(m_Models.Target->GetModelType())
                     == ReasoningFormat::None)
                 {
                     std::cout << "Thinking is not supported for this model." << '\n';
@@ -187,7 +158,7 @@ help               : print this page.
             {
                 constexpr auto        pos             = std::string("add image ").length();
                 std::filesystem::path image_file_name = command.substr(pos);
-                if (!m_VisionLanguageModelPtr->SupportsImage())
+                if (!m_Models.Target->SupportsImage())
                 {
                     std::cout << "Inference with image is not supported." << '\n';
                 }
@@ -235,7 +206,7 @@ help               : print this page.
             {
                 constexpr auto        pos             = std::string("set audio ").length();
                 std::filesystem::path audio_file_name = command.substr(pos);
-                if (!m_WhisperModelPtr)
+                if (!m_Models.Whisper)
                 {
                     std::cout << "Audio model not available." << '\n';
                     continue;
@@ -255,7 +226,7 @@ help               : print this page.
                         std::cout << '\n';
                     }
                 };
-                auto result = m_WhisperModelPtr->Transcribe(audio_file_name, options);
+                auto result = m_Models.Whisper->Transcribe(audio_file_name, options);
                 if (result.Finish == FinishReason::Cancelled)
                 {
                     std::cout << "Transcription interrupted." << '\n';
@@ -269,7 +240,7 @@ help               : print this page.
                 chat.AddQuery(command);
             }
             ReasoningStreamParser reasoning_parser(
-                GetReasoningFormatForModel(m_VisionLanguageModelPtr->GetModelType()),
+                GetReasoningFormatForModel(m_Models.Target->GetModelType()),
                 chat.IsThinkingEnabled());
             std::string final_response;
             bool        saw_reasoning = false;
@@ -320,7 +291,7 @@ help               : print this page.
                     std::cout << '\n';
                 }
             };
-            const auto response = m_VisionLanguageModelPtr->Generate(chat, options);
+            const auto response = m_Models.Target->Generate(chat, options);
             if (response.Finish != FinishReason::Cancelled)
             {
                 auto answer = Trim(std::move(final_response));
@@ -347,7 +318,7 @@ help               : print this page.
 
     void Cli::Stop()
     {
-        m_VisionLanguageModelPtr->StopModel();
+        m_Models.Target->StopModel();
     }
 
 } // namespace simaai::llima

@@ -42,44 +42,16 @@ namespace simaai::llima
         std::optional<std::string>           system_prompt,
         std::optional<std::string>           chat_template,
         bool                                 enable_thinking) :
-        m_VisionLanguageModelPtr(
-            std::make_unique<VisionLanguageModel>(vlm_model_path, ModelOptions { .SystemPrompt = system_prompt, .ChatTemplate = chat_template })),
-        m_EnableThinking(enable_thinking)
+        m_Instance("WEB"),
+        m_Models(
+            vlm_model_path,
+            draft_model_path,
+            whisper_model_path,
+            ModelOptions { .SystemPrompt = std::move(system_prompt), .ChatTemplate = std::move(chat_template) }),
+        m_EnableThinking(enable_thinking),
+        m_Logger(MakeComponentLogger("WEB")),
+        m_Sigint(*this)
     {
-        if (s_SingletonPtr)
-        {
-            throw std::runtime_error("Only one WEB instance can be created");
-        }
-        s_SingletonPtr = this;
-
-        if (whisper_model_path.has_value())
-        {
-            m_WhisperModelPtr = std::make_unique<WhisperModel>(whisper_model_path.value());
-        }
-
-        if (draft_model_path.has_value())
-        {
-            m_VisionLanguageDraftModelPtr = std::make_unique<VisionLanguageModel>(
-                draft_model_path.value(),
-                ModelOptions { .SystemPrompt = std::move(system_prompt),
-                               .ChatTemplate = std::move(chat_template) });
-            m_VisionLanguageModelPtr->SetDraftVlm(m_VisionLanguageDraftModelPtr.get());
-        }
-
-        auto llima_logger = spdlog::get("llima");
-        m_Logger          = llima_logger ? llima_logger->clone("WEB") : spdlog::default_logger();
-
-        struct sigaction new_sigint_action;
-        new_sigint_action.sa_handler = [](int sig) {
-            assert(sig == SIGINT);
-            if (s_SingletonPtr)
-            {
-                s_SingletonPtr->Stop();
-            }
-        };
-        sigemptyset(&new_sigint_action.sa_mask);
-        new_sigint_action.sa_flags = 0;
-        sigaction(SIGINT, &new_sigint_action, &s_OldSigintAction);
     }
 
 
@@ -90,7 +62,6 @@ namespace simaai::llima
         {
             std::filesystem::remove(AudioFileName);
         }
-        sigaction(SIGINT, &s_OldSigintAction, nullptr);
     }
 
 
@@ -200,7 +171,7 @@ namespace simaai::llima
     ChatResult Web::RunChat(const Chat& chat, const GenerationOptions& options)
     {
         std::lock_guard lock(m_GenerationMutex);
-        return m_VisionLanguageModelPtr->Generate(chat, options);
+        return m_Models.Target->Generate(chat, options);
     }
 
     void Web::HandleStop(const httplib::Request& req, httplib::Response& res)
@@ -620,7 +591,7 @@ namespace simaai::llima
                 }
             }
 
-            if (!m_WhisperModelPtr)
+            if (!m_Models.Whisper)
             {
                 res.status = 503;
                 res.set_content(R"({"error": "Whisper model not loaded"})", "application/json");
@@ -645,7 +616,7 @@ namespace simaai::llima
                 return;
             }
 
-            auto result = m_WhisperModelPtr->RunModel(AudioFileName, language, task);
+            auto result = m_Models.Whisper->RunModel(AudioFileName, language, task);
             if (result.Finish == FinishReason::Cancelled)
             {
                 res.status = 409;
@@ -720,7 +691,7 @@ namespace simaai::llima
                     TranscriptionOptions options { language, task };
                     options.Callbacks.Info = info_callback;
                     options.Callbacks.Text = text_callback;
-                    auto        result     = m_WhisperModelPtr->Transcribe(AudioFileName, options);
+                    auto        result     = m_Models.Whisper->Transcribe(AudioFileName, options);
                     std::string chunk      = FormatAudioSseChunk(
                                             "",
                                             task,
@@ -863,10 +834,10 @@ namespace simaai::llima
         model          = json_data.value("model", "default-model");
         stream         = json_data.value("stream", false);
 
-        Chat       chat             = m_VisionLanguageModelPtr->CreateChat();
+        Chat       chat             = m_Models.Target->CreateChat();
         const bool enable_thinking  = IsThinkingRequested(json_data, m_EnableThinking, protocol);
         const auto reasoning_format = GetReasoningFormatForModel(
-            m_VisionLanguageModelPtr->GetModelType());
+            m_Models.Target->GetModelType());
         if (enable_thinking && reasoning_format == ReasoningFormat::None)
         {
             res.status = 400;
@@ -1008,10 +979,10 @@ namespace simaai::llima
                 std::optional<double> ttft_value;
                 std::optional<double> tps_value;
                 ToolCallStreamParser  tool_parser(
-                    m_VisionLanguageModelPtr->GetToolCallFormat(),
+                    m_Models.Target->GetToolCallFormat(),
                     GetToolNames(chat.GetTools()));
                 const auto reasoning_format = GetReasoningFormatForModel(
-                    m_VisionLanguageModelPtr->GetModelType());
+                    m_Models.Target->GetModelType());
                 const auto&           messages               = chat.GetMessages();
                 const bool            prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 && !messages.empty() && messages.back().value("role", std::string {}) == "tool";
                 ReasoningStreamParser reasoning_parser(
@@ -1318,7 +1289,7 @@ namespace simaai::llima
         std::string reasoning_response;
         std::string full_response;
         const auto  reasoning_format = GetReasoningFormatForModel(
-            m_VisionLanguageModelPtr->GetModelType());
+            m_Models.Target->GetModelType());
         const auto&           messages               = chat.GetMessages();
         const bool            prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 && !messages.empty() && messages.back().value("role", std::string {}) == "tool";
         ReasoningStreamParser reasoning_parser(
@@ -1367,7 +1338,7 @@ namespace simaai::llima
         else if (chat.HasTools())
         {
             tool_calls = TryParseToolCalls(
-                m_VisionLanguageModelPtr->GetToolCallFormat(),
+                m_Models.Target->GetToolCallFormat(),
                 full_response,
                 GetToolNames(chat.GetTools()));
             if (!tool_calls.is_null())
@@ -1461,7 +1432,7 @@ namespace simaai::llima
         try
         {
             std::lock_guard lock(m_GenerationMutex);
-            m_VisionLanguageModelPtr->SetReloc(json_data["name"]);
+            m_Models.Target->SetReloc(json_data["name"]);
             res.status = 200;
             m_Logger->info("Set LoRA weights completed.");
         }
@@ -1481,7 +1452,7 @@ namespace simaai::llima
 
         StopChat();
         std::lock_guard lock(m_GenerationMutex);
-        m_VisionLanguageModelPtr->UnsetReloc();
+        m_Models.Target->UnsetReloc();
 
         // Send response immediately
         res.status = 200;

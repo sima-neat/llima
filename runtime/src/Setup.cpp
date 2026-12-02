@@ -9,6 +9,7 @@
 #include "ImageProcessor.hpp"
 #include "MlaModel.hpp"
 #include "Setup.hpp"
+#include "Utils.hpp"
 
 
 namespace simaai::llima
@@ -20,8 +21,7 @@ namespace simaai::llima
 
         void SetupLlamaCppLogger()
         {
-            auto llima_logger = spdlog::get("llima");
-            s_LlamaLogger     = llima_logger ? llima_logger->clone("llama") : spdlog::default_logger();
+            s_LlamaLogger = MakeComponentLogger("llama");
 
             llama_log_set(
                 [](enum ggml_log_level level, const char* text, void* user_data) {
