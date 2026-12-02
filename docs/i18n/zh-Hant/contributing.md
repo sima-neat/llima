@@ -31,6 +31,35 @@ LLiMa 包含主機端的 GenAI 編譯器，以及適用於 Modalix 的 C++ 執�
 
 僅編譯時所需的相依性不應納入 `runtime/` 或 Modalix 執行階段套件。
 
+## 執行階段架構
+
+假設 `model` 是已載入的 `VisionLanguageModel`，而且有可用的快取槽位。這個請求最多產生 16 個新權杖，並選擇 `geography` 上下文。
+
+```cpp
+auto chat = model.create_chat();
+chat.add_query("Where is Paris?");
+auto result = model.generate(chat, {
+    .max_new_tokens = 16,
+    .cache_id = "geography",
+});
+```
+
+1. **`Chat` 和 `VisionLanguageModel` 啟動請求。** `Chat` 保存對話。在 `generate()` 中，`ModelLock` 保持目標模型和已附加的草稿模型存活，並防止其他請求在這次呼叫期間使用這些模型。
+2. **`VlmHelper` 和 `Tokenizer` 準備提示。** 輔助程式套用模型的聊天範本，權杖化器再把格式化後的文字轉成權杖 ID。對外介面會先驗證準備好的提示，再分配快取槽位。
+3. **`RequestScope` 選擇 `SequenceCache`。** 呼叫會啟用 `geography` 的槽位。後續請求若使用同一個 ID，且提示的開頭相符，就可以重複使用已儲存的計算結果。不同的 ID 會選擇各自儲存的狀態。
+4. **`LanguageModel` 產生權杖。** 預填時會處理無法重複使用其狀態的提示權杖，解碼時則產生回答。如果已附加草稿模型，會選擇模型的推測式解碼方法。
+5. **`LayerExecutor` 和 `MlaModelWithBuffer` 執行已編譯的程式。** 執行器會連接各階段的輸入和輸出。`MlaModelWithBuffer` 將程式加入佇列，並在 Modalix 加速器上執行。
+6. **`TextStreamer` 呼叫回呼函式，`ChatResult` 則存放最終答案。** 指定文字回呼函式後，呼叫端可以在產生回答期間收到文字片段。請求會先完成回呼處理，`generate()` 才會傳回解碼後的文字、權杖 ID、指標和結束原因。
+
+| 擁有者 | 保存的資料 | 存續期間 |
+| --- | --- | --- |
+| `LanguageAssets` | 已載入的模型資料，例如嵌入向量和位置表 | 由相容的已載入模型共用 |
+| `SequenceCache` | 已儲存的提示權杖、注意力 KV 資料和循環狀態 | 每個已分配的快取槽位各有一份 |
+| `LanguageWorkspace` | 工作緩衝區和已編譯程式的繫結 | 同一個模型的多次請求可以重複使用 |
+| `RequestScope` | 作用中的請求狀態、取消檢查及回呼完成處理 | 一次呼叫 |
+
+如果輸入權杖有誤，請先檢查提示準備。如果切換 ID 時才發生問題，請先檢查快取選擇。如果已編譯的程式執行失敗，請先檢查模型層的執行。
+
 ## 開發環境
 
 ### 執行階段和封裝

@@ -37,6 +37,38 @@ playbooks.
 Compiler-only dependencies must not enter `runtime/` or the Modalix
 runtime packages.
 
+## Runtime Architecture
+
+Suppose `model` is a loaded `VisionLanguageModel` with a free cache slot. This
+request asks for up to 16 new tokens and selects the `geography` context.
+
+```cpp
+auto chat = model.create_chat();
+chat.add_query("Where is Paris?");
+auto result = model.generate(chat, {
+    .max_new_tokens = 16,
+    .cache_id = "geography",
+});
+```
+
+1. **`Chat` and `VisionLanguageModel` start the request.** `Chat` holds the conversation. Inside `generate()`, `ModelLock` keeps the target and any attached draft alive and prevents other requests from using them during this call.
+2. **`VlmHelper` and `Tokenizer` prepare the prompt.** The helper applies the model's chat template, and the tokenizer converts the formatted text to token IDs. The facade validates the prepared prompt before claiming a cache slot.
+3. **`RequestScope` selects a `SequenceCache`.** The call activates the slot for `geography`. A later request with the same ID and a matching prompt prefix can reuse the saved calculations. A different ID selects its own saved state.
+4. **`LanguageModel` generates tokens.** During prefill, it processes prompt tokens whose state it cannot reuse. During decoding, it generates the answer. With a draft attached, it selects the model's speculative decoding method.
+5. **`LayerExecutor` and `MlaModelWithBuffer` run the compiled programs.** The executor connects each stage to its inputs and outputs. `MlaModelWithBuffer` queues the programs and runs them on the Modalix accelerator.
+6. **`TextStreamer` delivers callbacks and `ChatResult` carries the final answer.** With a text callback, the caller can receive chunks during generation. The request finishes its callbacks before `generate()` returns the decoded text, token IDs, metrics, and finish reason.
+
+| Owner | What it holds | Lifetime |
+| --- | --- | --- |
+| `LanguageAssets` | Loaded model data, such as embeddings and position tables | Shared by compatible loaded models |
+| `SequenceCache` | Saved prompt tokens, attention KV data, and recurrent state | One per allocated cache slot |
+| `LanguageWorkspace` | Working buffers and compiled program bindings | Reused across requests on one model |
+| `RequestScope` | Active request state, cancellation checks, and callback completion | One call |
+
+Start at prompt preparation if the input tokens look wrong, at cache selection
+if the problem appears when switching IDs, or at layer execution if a compiled
+program fails.
+
 ## Development Environments
 
 ### Runtime and packaging
