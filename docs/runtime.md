@@ -99,6 +99,14 @@ After validating your model with `llima run`, see
 through common API endpoints or use it directly from a C++ or Python
 application.
 
+## C++ API names since LLiMa 0.7
+
+LLiMa 0.7 renames its installed C++ API to the conventions in "C++ style" in
+[Contributing](contributing.md): headers, types, functions, enum values and public fields are
+`PascalCase`, for example `#include <sima_lmm/VisionLanguageModel.hpp>`, `model.Generate(chat, options)`
+and `ModelOptions::MaxCacheSlots`. `ChatResult::Finish` was removed; use `FinishReason`. Command-line
+tools, the Python API, compiled models and their configuration files are unchanged.
+
 ## Reuse independent prompt contexts
 
 Standalone LLiMa CLI, web mode, and ZMQ use the unnamed context.

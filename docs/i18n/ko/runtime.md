@@ -84,6 +84,14 @@ CLI 모드에서 `llima run`을 실행하면 프롬프트에서 다음 명령어
 `llima run`을 사용하여 모델을 검증한 후,
 [GenAI 모델](/develop-apps/development-workflow/genai-model/)을 사용하여 일반적인 API 엔드포인트를 통해 서비스를 제공하거나, C++ 또는 Python 애플리케이션에서 직접 사용하십시오.
 
+## LLiMa 0.7 이후의 C++ API 이름
+
+LLiMa 0.7은 설치되는 C++ API의 이름을 [기여하기](contributing.md)의 "C++ 스타일"에 나온 규칙에 맞게
+변경합니다. 헤더, 형식, 함수, 열거형 값, 공개 필드는 `PascalCase`를 사용합니다. 예를 들면
+`#include <sima_lmm/VisionLanguageModel.hpp>`, `model.Generate(chat, options)`,
+`ModelOptions::MaxCacheSlots`와 같습니다. `ChatResult::Finish`는 제거되었으므로 `FinishReason`을 사용하세요.
+명령줄 도구, Python API, 컴파일된 모델과 그 구성 파일은 변경되지 않습니다.
+
 ## 독립적인 프롬프트 컨텍스트 재사용
 
 독립 실행형 LLiMa CLI, 웹 모드, ZMQ 서버는 이름 없는 컨텍스트를 사용합니다.

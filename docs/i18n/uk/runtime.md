@@ -84,6 +84,14 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 Після перевірки вашої моделі за допомогою `llima run`, перегляньте
 [GenAI Model](/develop-apps/development-workflow/genai-model/), щоб використовувати її через стандартні API-інтерфейси або безпосередньо з програми, написаної на C++ або Python.
 
+## Імена API C++ починаючи з LLiMa 0.7
+
+LLiMa 0.7 перейменовує встановлений API C++ відповідно до угод розділу «Стиль C++» у
+[посібнику для авторів](contributing.md): заголовні файли, типи, функції, значення перелічень і публічні поля записуються в стилі
+`PascalCase`, наприклад `#include <sima_lmm/VisionLanguageModel.hpp>`, `model.Generate(chat, options)`
+і `ModelOptions::MaxCacheSlots`. `ChatResult::Finish` вилучено; використовуйте `FinishReason`. Інструменти
+командного рядка, API Python, скомпільовані моделі та їхні конфігураційні файли не змінилися.
+
 ## Повторне використання незалежних контекстів підказок
 
 Окремі CLI LLiMa, вебрежим і сервер ZMQ використовують безіменний контекст.

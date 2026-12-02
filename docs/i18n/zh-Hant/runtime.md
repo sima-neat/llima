@@ -84,6 +84,14 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 在用 `llima run` 驗證您的模型後，請參閱
 [GenAI 模型 ](/develop-apps/development-workflow/genai-model/)，以便透過通用的 API 端點來部署它，或直接從 C++ 或 Python 應用程式中使用它。
 
+## 自 LLiMa 0.7 起的 C++ API 名稱
+
+LLiMa 0.7 將已安裝的 C++ API 重新命名，以符合
+[貢獻者指南](contributing.md)中「C++ 程式碼風格」的慣例：標頭檔、型別、函式、列舉值和公開欄位皆採用
+`PascalCase`，例如 `#include <sima_lmm/VisionLanguageModel.hpp>`、`model.Generate(chat, options)`
+和 `ModelOptions::MaxCacheSlots`。`ChatResult::Finish` 已移除，請改用 `FinishReason`。
+命令列工具、Python API、已編譯的模型及其設定檔皆維持不變。
+
 ## 重複使用獨立的提示詞上下文
 
 獨立執行的 LLiMa CLI、網頁模式和 ZMQ 伺服器使用未命名的上下文。

@@ -211,6 +211,86 @@ VLM の変更では、画像の内容に基づいて回答するプロンプト�
 
 ## コーディング規約
 
+### C++ スタイル
+
+ファーストパーティの C++ コード（`runtime/`、`tests/`）は、一つのスタイルに従います。`.clang-format` がレイアウトを定義し、
+`.clang-tidy` が以下の命名規則を検査します。どちらも Code Hygiene CI ジョブで、バージョン 18 の clang-format と
+clang-tidy によって実行されます。`third_party/` はアップストリームのスタイルを維持します。
+
+| 対象 | 規則 | 例 |
+| --- | --- | --- |
+| 型（class、struct、enum class、エイリアス） | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
+| メソッドと自由関数 | `PascalCase()`、通常は動詞で始まる | `Generate()`, `GetToolCallFormat()` |
+| パブリックなデータフィールド | `PascalCase` | `ChatResult::TokenIds` |
+| プライベートメンバーとプロテクテッドメンバー | `m_PascalCase` | `m_Workspace` |
+| 静的メンバー、その他の静的変数とグローバル変数 | `s_PascalCase` | `s_Instances` |
+| `static const` / `constexpr` の設定値 | `PascalCase` | `SampleRate` |
+| 引数とローカル変数 | `snake_case` | `input_token_ids` |
+| テンプレートパラメーター | `T_PascalCase` | `T_Value` |
+| 列挙値 | `PascalCase` | `FinishReason::Stop` |
+| ファイル | `PascalCase.cpp` / `PascalCase.hpp` | `LanguageModel.cpp` |
+| マクロ | `UPPER_CASE` | |
+| 名前空間とフォルダー | 小文字 | `simaai::llima`, `runtime/src/language/` |
+
+略語は単語として表記します：`MlaBuffer`、`KvCache`、`RopeConfig`、`VlmConfig`。
+
+関数名は通常、動詞で始めるか、真偽値を返す場合は問いとして読める名前にします。
+次の表は読みやすい名前の目安であり、規則ではありません。より明確な名前を優先します（`EndsWithChineseChar`、
+`SupportsImage`）。
+
+| 接頭辞 | 意味 |
+| --- | --- |
+| `Get` / `Set` | プロパティの読み取りまたは書き込み。値が存在しない場合があるときは、`Get` が `std::optional` を返すことがあります |
+| `Is` / `Has` / `Contains` / `Should` | 副作用のない真偽値の問い合わせ |
+| 動詞 / 過去分詞 | 動詞はオブジェクトをその場で変更します。過去分詞は変更したコピーを返し、`const` です |
+| `Create` / `Destroy` | リソース（バッファー、プログラム、コンテキスト）を所有するオブジェクトの作成または解放 |
+| `Make` | 解放するものを持たない単純な値型の静的ファクトリー |
+| `Allocate` / `Free` | プールまたはアロケーターからのスロットやメモリの確保または返却 |
+| `From` / `To` / `As` | 別の表現からの構築、別の表現への変換、または別の表現としての再解釈 |
+| `Find` | 何も見つからない可能性がある検索。`std::optional` または `std::expected` を返します |
+| `Try` | 実行されない可能性がある試行。失敗は通常の結果であり、どちらになったかを結果が示します |
+| `Compute` | 低コストな `Get` とは異なり、実際の処理を要する結果の導出 |
+| `Queue` | 後で実行する処理の記録 |
+| `Begin` / `End` | 対にする必要があるスコープの開始と終了 |
+| `On` | ランタイムが呼び出すコールバック。直接は呼び出しません |
+| `Load` | ファイルやその他のソースからのデータの読み込み |
+
+言語に関する規約：
+
+- ヘッダーは `#pragma once` で始めます。ネストした名前空間は `namespace simaai::llima` と記述します。
+- ソースファイル内でのみ使うヘルパーは、`static` ではなく無名名前空間に置きます。
+- オーバーライドするメソッドには `override` を付け、単一引数のコンストラクターは `explicit` にします。ゲッターには
+  `[[nodiscard]]` を付けます。
+- `if`、`else`、`for`、`while`、`do` の本体は、単一の文であっても必ず波かっこで囲みます。
+- 条件式は、対応する `if (`、`while (`、`for (`、`switch (` と同じ行で書き始めます。継続行は演算子で始め、
+  clang-format がそれらを最初のオペランドの下にそろえます。
+- 冗長にならずに型を記述できる場合は、`auto` よりも明示的な型を優先します。例えば、
+  `const float scale = static_cast<float>(value);` のように記述します。イテレーター、ラムダ、構造化束縛、
+  長いテンプレート型には、引き続き `auto` を使って構いません。
+- 制御ブロック（`if`/`else`、`for`、`while`、`switch`）の前後と、ひとまとまりの文のグループの間には、
+  空行を入れるようにします。そうすることで、関数を段階ごとに読めるようになります。これは推奨事項であり、
+  ツールではチェックしません。
+
+例外：
+
+- シリアライズされる構造体のデータメンバーは、キーをそのまま名前にします。JSON 構成（`vlm_config.hpp`、
+  `whisper_config.hpp`）では `// NOLINT(readability-identifier-naming): JSON key` を、
+  ZMQ メタデータ（`zmq_server.hpp`）では `// NOLINT(readability-identifier-naming): MessagePack key` を付けます。
+- C++ やライブラリが要求する名前は、その綴りを維持します：`to_json` と `from_json`（nlohmann）、
+  `sink_it_` と `flush_`（spdlog のシンク）、`main`、
+  nanobind の `NB_MODULE` と msgpack の `MSGPACK_DEFINE` が生成する名前です。範囲型であれば `begin`/`end` を維持しますが、現在の llima に範囲型はありません。
+- `runtime/devkit/Binding.cpp` で Python 向けに登録する名前は、Python の規約に従います。
+
+SDK コンテナー内で、変更をローカルで確認できます。`--changed-only` は `origin/develop` とのマージベース以降に変更されたファイルを、
+`--all` はすべてのファイルを検査します（別のベースには `--base <ref>` を指定します）。SDK イメージには clang ツールが含まれず、
+clang-tidy は SDK の構成処理で生成されるコンパイルデータベースを読み込むため、次のコマンドを実行します：
+
+```bash
+sudo apt-get install clang-format-18 clang-tidy-18 libomp-18-dev
+./build.sh --configure-only -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+tools/ci/run_code_hygiene.sh --changed-only
+```
+
 ### 互換性と範囲
 
 インストールされたC++ヘッダー、CLIコマンド、シリアライズされた構成、パッケージメタデータ、および生成されたアーティファクトのレイアウトを、互換性のためのインターフェースとして扱います。可能な限り、変更を段階的に追加していくことを推奨します。互換性を損なう変更を行う場合は、影響を受けるコンシューマー、移行方法、およびリリース意図をドキュメントに明記し、呼び出し元、テスト、サンプル、およびユーザー向けドキュメントを更新してください。

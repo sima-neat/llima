@@ -25,16 +25,16 @@ namespace llima {
 
 // MessagePack request header describing the payload, operation and token budget.
 struct ZMQRequestMetadata {
-    std::string type;
-    std::string tensor_dtype;
-    std::vector<size_t> tensor_shape;
-    std::optional<uint16_t> max_num_tokens;
-    std::optional<std::set<uint32_t>> stop_token_ids;
-    std::optional<size_t> continuation_start;
-    std::optional<std::vector<uint32_t>> continuation_token_ids;
-    bool use_group_prefill = true;
-    std::optional<uint16_t> max_new_tokens;
-    bool enable_thinking = false;
+    std::string type; // NOLINT(readability-identifier-naming): MessagePack key
+    std::string tensor_dtype; // NOLINT(readability-identifier-naming): MessagePack key
+    std::vector<size_t> tensor_shape; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<uint16_t> max_num_tokens; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::set<uint32_t>> stop_token_ids; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<size_t> continuation_start; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::vector<uint32_t>> continuation_token_ids; // NOLINT(readability-identifier-naming): MessagePack key
+    bool use_group_prefill = true; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<uint16_t> max_new_tokens; // NOLINT(readability-identifier-naming): MessagePack key
+    bool enable_thinking = false; // NOLINT(readability-identifier-naming): MessagePack key
 
     MSGPACK_DEFINE_MAP(
         type, tensor_dtype, tensor_shape, max_num_tokens, stop_token_ids, continuation_start,
@@ -45,18 +45,18 @@ struct ZMQRequestMetadata {
 
 // MessagePack response header describing the output payload, metrics or error.
 struct ZMQResponseMetadata {
-    std::string tensor_dtype;
-    std::vector<size_t> tensor_shape;
-    size_t infer_time_ns = 0;
-    std::optional<std::string> result_type;
-    std::optional<uint32_t> generated_tokens;
-    std::optional<uint32_t> accepted_draft_tokens;
-    std::optional<std::string> error;
-    std::optional<uint32_t> input_tokens;
-    std::optional<std::string> finish_reason;
-    std::optional<std::string> prompt_sha256;
-    std::optional<std::string> raw_answer;
-    std::optional<std::string> error_type;
+    std::string tensor_dtype; // NOLINT(readability-identifier-naming): MessagePack key
+    std::vector<size_t> tensor_shape; // NOLINT(readability-identifier-naming): MessagePack key
+    size_t infer_time_ns = 0; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::string> result_type; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<uint32_t> generated_tokens; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<uint32_t> accepted_draft_tokens; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::string> error; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<uint32_t> input_tokens; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::string> finish_reason; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::string> prompt_sha256; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::string> raw_answer; // NOLINT(readability-identifier-naming): MessagePack key
+    std::optional<std::string> error_type; // NOLINT(readability-identifier-naming): MessagePack key
 
     MSGPACK_DEFINE_MAP(
         tensor_dtype, tensor_shape, infer_time_ns, result_type, generated_tokens,
