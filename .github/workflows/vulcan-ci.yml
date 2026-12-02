@@ -588,9 +588,16 @@ jobs:
           -e SYSROOT_VERSION="${{ needs.resolve-sysroot.outputs.sysroot_version }}" \
           -e LLIMA_DISPOSABLE_CI=1 \
           -e SIMA_CLI_CHECK_FOR_UPDATE=0 \
+          -e GITHUB_HEAD_REF="${{ github.head_ref }}" \
+          -e GITHUB_REF_NAME="${{ github.ref_name }}" \
+          -e NEAT_VULCAN_ENV="${{ needs.resolve-vulcan-config.outputs.vulcan_env }}" \
           "${sdk_container}" \
           bash -lc '
             set -euo pipefail
+
+            export SIMA_CLI_CHECK_FOR_UPDATE=0
+            /workspace/scripts/ci/install_sima_cli_main.sh
+            export PATH="${HOME}/.sima-cli/.venv/bin:${PATH}"
             cd /workspace
 
             sysroot_version="${SYSROOT_VERSION:?Shared sysroot resolver output is required}"
