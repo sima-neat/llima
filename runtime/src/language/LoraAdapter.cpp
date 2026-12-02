@@ -137,7 +137,7 @@ namespace simaai::llima
             });
             // Compiler weight-map names identify the ELF before the relocation section.
             static const std::regex GraphPattern(
-                R"((_n(\d+)_(?:pre_layer\d+|post_layer\d+(?:_expert\d+|_conv_final)?|router_layer\d+|layer\d+_(?:conv|linear)))(?!_expert|_conv_final)(?=[_.]))");
+                R"(_(n(\d+)_(?:pre_layer\d+|post_layer\d+(?:_expert\d+|_conv_final)?|router_layer\d+|layer\d+_(?:conv|linear)))(?!_expert|_conv_final)(?=[_.]))");
             for (const auto& entry : std::filesystem::directory_iterator(directory))
             {
                 if (entry.path().extension() != ".npy")
@@ -150,15 +150,15 @@ namespace simaai::llima
                 {
                     throw std::invalid_argument("Invalid file name for relocation: " + filename);
                 }
-                const auto elf   = m_Cfg.language_model_name + match[1].str() + "_stage1_mla.elf";
-                const auto graph = active_graphs.find(elf);
+                const auto stage = match[1].str();
+                const auto graph = active_graphs.find(GetElfName(stage));
                 if (graph == active_graphs.end())
                 {
                     const auto width = std::stoul(match[2]);
                     // Packages may retain compiled group graphs which this configuration skips.
                     if (width > 1 && width != m_Cfg.lm_cfg.GetSingleNumTokens()
                         && (!m_UseGroupTokenModels || width == m_Cfg.pipeline_cfg.input_token_group_size)
-                        && m_Files->Exists("elf_files/" + elf))
+                        && HasElf(stage))
                     {
                         continue;
                     }

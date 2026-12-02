@@ -14,6 +14,12 @@
 namespace simaai::llima
 {
 
+    namespace
+    {
+        // Package directory holding the compiled stage programs.
+        constexpr const char* ElfFilesDir = "elf_files/";
+    } // namespace
+
 
     template <class T_Key>
     void LanguageModel::DefineModel(
@@ -183,7 +189,7 @@ namespace simaai::llima
             DefineModel(
                 m_Workspace->Stages.Pre,
                 key,
-                GetElfPathPre(num_tokens, layer_idx),
+                ReserveElf(fmt::format("n{}_pre_layer{}", num_tokens, layer_idx)),
                 pre_ifms,
                 pre_ofms);
         }
@@ -226,7 +232,7 @@ namespace simaai::llima
         DefineModel(
             m_Workspace->Stages.Cache,
             key,
-            GetElfPathCache(num_tokens, aligned_idx, sliding),
+            ReserveCacheElf(num_tokens, aligned_idx, sliding),
             inputs,
             { output });
     }
@@ -307,14 +313,14 @@ namespace simaai::llima
         {
             post_ofms.emplace_back(
                 &GetBuffer(fmt::format("n{}_buffer1", num_tokens)));
-            post_elf_path = GetElfPathPost(num_tokens, layer_idx);
+            post_elf_path = ReserveElf(fmt::format("n{}_post_layer{}", num_tokens, layer_idx));
         }
         else
         {
             // Speculative target prefill can reuse the narrower verification post
             // because only the final valid prompt row needs a prediction.
             const uint16_t post_num_tokens = use_single_post_for_target_group ? single_num_tokens : (m_Cfg.lm_cfg.IsSpecDecode() ? num_tokens : 1);
-            post_elf_path                  = GetElfPathPost(post_num_tokens, layer_idx);
+            post_elf_path                  = ReserveElf(fmt::format("n{}_post_layer{}", post_num_tokens, layer_idx));
 
             if (m_Cfg.lm_cfg.lm_head_num_splits == 1)
             {
@@ -417,7 +423,7 @@ namespace simaai::llima
         DefineModel(
             m_Workspace->Stages.Router,
             model_key,
-            GetElfPathRouter(moe_nt, layer_idx),
+            ReserveElf(fmt::format("n{}_router_layer{}", moe_nt, layer_idx)),
             post_ifms,
             router_ofms);
 
@@ -437,7 +443,7 @@ namespace simaai::llima
             DefineModel(
                 m_Workspace->Stages.Experts,
                 expert_key,
-                GetElfPathExpert(moe_nt, layer_idx, e),
+                ReserveElf(fmt::format("n{}_post_layer{}_expert{}", moe_nt, layer_idx, e)),
                 expert_ifms,
                 expert_ofms);
         }
@@ -454,7 +460,7 @@ namespace simaai::llima
         DefineModel(
             m_Workspace->Stages.Weightedsum,
             model_key,
-            GetElfPathWeightedsum(moe_nt, layer_idx),
+            ReserveElf(fmt::format("n{}_moe_weightedsum_layer{}", moe_nt, layer_idx)),
             ws_ifms,
             post_ofms);
     }
@@ -511,7 +517,7 @@ namespace simaai::llima
         DefineModel(
             m_Workspace->Stages.Conv,
             model_key,
-            GetElfPathConv(num_tokens, layer_idx),
+            ReserveElf(fmt::format("n{}_layer{}_conv", num_tokens, layer_idx)),
             conv_ifms,
             conv_ofms);
 
@@ -541,7 +547,7 @@ namespace simaai::llima
         DefineModel(
             m_Workspace->Stages.ConvFinal,
             model_key,
-            GetElfPathConvFinal(layer_idx),
+            ReserveElf(fmt::format("n1_post_layer{}_conv_final", layer_idx)),
             conv_final_ifms,
             conv_final_ofms);
     }
@@ -622,7 +628,7 @@ namespace simaai::llima
         DefineModel(
             m_Workspace->Stages.Linear,
             model_key,
-            GetElfPathLinear(num_tokens, layer_idx),
+            ReserveElf(fmt::format("n{}_layer{}_linear", num_tokens, layer_idx)),
             linear_ifms,
             linear_ofms);
     }
@@ -630,14 +636,8 @@ namespace simaai::llima
 
     void LanguageModel::DefineModels()
     {
-        const uint16_t        single_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
-        std::vector<uint16_t> num_tokens_vec    = { single_num_tokens };
-        if (m_UseGroupTokenModels
-            && m_Cfg.pipeline_cfg.input_token_group_size != single_num_tokens)
-        {
-            num_tokens_vec.emplace_back(m_Cfg.pipeline_cfg.input_token_group_size);
-        }
-        for (const auto& num_tokens : num_tokens_vec)
+        const uint16_t single_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
+        for (const auto& num_tokens : GetCompiledWidths())
         {
             const auto& max_num_tokens    = m_Cfg.pipeline_cfg.max_num_tokens;
             const auto& num_hidden_layers = m_Cfg.lm_cfg.num_hidden_layers;
@@ -698,20 +698,10 @@ namespace simaai::llima
 
     void LanguageModel::DefineDraftFcModels()
     {
-        const uint16_t        single_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
-        std::vector<uint16_t> num_tokens_vec    = { single_num_tokens };
-        if (m_UseGroupTokenModels
-            && m_Cfg.pipeline_cfg.input_token_group_size != single_num_tokens)
-        {
-            num_tokens_vec.emplace_back(m_Cfg.pipeline_cfg.input_token_group_size);
-        }
-        for (const auto& num_tokens : num_tokens_vec)
+        for (const auto& num_tokens : GetCompiledWidths())
         {
             // Reserve ELF paths now; deferred providers fetch them at MLA load time.
-            auto                        elf_path = m_Files->Reserve(fmt::format(
-                "elf_files/{}_n{}_draft_fc_stage1_mla.elf",
-                m_Cfg.language_model_name,
-                num_tokens));
+            auto                        elf_path = ReserveElf(fmt::format("n{}_draft_fc", num_tokens));
             std::vector<MlaBufferSlice> ifms;
             if (m_Cfg.lm_cfg.IsDflash())
             {
@@ -748,10 +738,7 @@ namespace simaai::llima
                 return;
             }
             const auto& linear_cfg = GetLinearAttnCfg();
-            const auto  elf_path   = m_Files->Reserve(fmt::format(
-                "elf_files/{}_n{}_dflash_state_resolver_stage1_mla.elf",
-                m_Cfg.language_model_name,
-                single_num_tokens));
+            const auto  elf_path   = ReserveElf(fmt::format("n{}_dflash_state_resolver", single_num_tokens));
             for (uint8_t layer_idx = 0;
                  layer_idx < m_Cfg.lm_cfg.num_hidden_layers;
                  ++layer_idx)
@@ -794,13 +781,7 @@ namespace simaai::llima
             return;
         }
 
-        std::vector<uint16_t> widths { single_num_tokens };
-        if (m_UseGroupTokenModels
-            && m_Cfg.pipeline_cfg.input_token_group_size != single_num_tokens)
-        {
-            widths.emplace_back(m_Cfg.pipeline_cfg.input_token_group_size);
-        }
-        for (const auto num_tokens : widths)
+        for (const auto num_tokens : GetCompiledWidths())
         {
             for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx)
             {
@@ -837,11 +818,7 @@ namespace simaai::llima
                 auto [model, inserted] = m_Workspace->Stages.DflashContext.emplace(
                     key_id,
                     MlaModelWithBuffer(
-                        m_Files->Reserve(fmt::format(
-                            "elf_files/{}_n{}_dflash_context_layer{}_stage1_mla.elf",
-                            m_Cfg.language_model_name,
-                            num_tokens,
-                            layer_idx)),
+                        ReserveElf(fmt::format("n{}_dflash_context_layer{}", num_tokens, layer_idx)),
                         {
                             MlaBufferSlice { &GetBuffer(fmt::format("fc_n{}_output", num_tokens)) },
                             MlaBufferSlice {
@@ -870,21 +847,7 @@ namespace simaai::llima
             return;
         }
 
-        const auto            speculative_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
-        std::vector<uint16_t> num_tokens_vec         = {
-            (m_Cfg.lm_cfg.IsGemma4MtpTarget() || m_Cfg.lm_cfg.IsDflash()) ? speculative_num_tokens : uint16_t { 1 }
-        };
-        if (m_UseGroupTokenModels)
-        {
-            const auto group_num_tokens = m_Cfg.pipeline_cfg.input_token_group_size;
-            if (std::find(num_tokens_vec.begin(), num_tokens_vec.end(), group_num_tokens)
-                == num_tokens_vec.end())
-            {
-                num_tokens_vec.emplace_back(group_num_tokens);
-            }
-        }
-
-        for (auto num_tokens : num_tokens_vec)
+        for (auto num_tokens : GetPerLayerWidths())
         {
             LayerProgramKey             key { num_tokens, 0 };
             std::vector<MlaBufferSlice> ifms {
@@ -907,140 +870,73 @@ namespace simaai::llima
             std::vector<MlaBufferSlice> ofms {
                 MlaBufferSlice { &GetBuffer(fmt::format("n{}_per_layer_input", num_tokens)) }
             };
-            DefineModel(m_Workspace->Stages.PerLayer, key, GetElfPathPerLayer(num_tokens), ifms, ofms);
+            DefineModel(m_Workspace->Stages.PerLayer, key, ReserveElf(fmt::format("n{}_per_layer", num_tokens)), ifms, ofms);
         }
     }
 
 
-    std::filesystem::path LanguageModel::GetElfPathPre(uint16_t num_tokens, uint8_t layer_idx)
+    std::string LanguageModel::GetElfName(std::string_view stage) const
     {
-        auto elf_file_name = fmt::format(
-            "{}_n{}_pre_layer{}_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            layer_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
+        return fmt::format("{}_{}_stage1_mla.elf", m_Cfg.language_model_name, stage);
     }
 
 
-    std::filesystem::path LanguageModel::GetElfPathCache(
+    bool LanguageModel::HasElf(std::string_view stage) const
+    {
+        return m_Files->Exists(ElfFilesDir + GetElfName(stage));
+    }
+
+
+    std::filesystem::path LanguageModel::ReserveElf(std::string_view stage)
+    {
+        return m_Files->Reserve(ElfFilesDir + GetElfName(stage));
+    }
+
+
+    std::filesystem::path LanguageModel::ReserveCacheElf(
         uint16_t num_tokens,
         uint16_t token_idx,
         bool     use_sliding_cache)
     {
-        const std::string cache_name    = use_sliding_cache ? "sliding_cache" : "cache";
-        auto              elf_file_name = fmt::format(
-            "{}_n{}_{}_token{}_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            cache_name,
-            token_idx);
+        const auto stage = fmt::format("n{}_{}_token{}", num_tokens, use_sliding_cache ? "sliding_cache" : "cache", token_idx);
         if (use_sliding_cache
             && (num_tokens != m_Cfg.lm_cfg.GetSingleNumTokens() || m_Cfg.lm_cfg.IsSpecDecode())
             && token_idx + num_tokens > m_Cfg.lm_cfg.attn_cfg.sliding_window.value()
-            && !m_Files->Exists("elf_files/" + elf_file_name))
+            && !HasElf(stage))
         {
             throw std::runtime_error(fmt::format(
                 "Incompatible compiled sliding-attention model. Recompile the affected "
                 "sliding-cache stages and redeploy. Missing: {}.",
-                elf_file_name));
+                GetElfName(stage)));
         }
-        return m_Files->Reserve("elf_files/" + elf_file_name);
+        return ReserveElf(stage);
     }
 
 
-    std::filesystem::path LanguageModel::GetElfPathPost(uint16_t num_tokens, uint8_t layer_idx)
+    std::vector<uint16_t> LanguageModel::GetCompiledWidths() const
     {
-        auto elf_file_name = fmt::format(
-            "{}_n{}_post_layer{}_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            layer_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
+        const uint16_t        single_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
+        const uint16_t        group_num_tokens  = m_Cfg.pipeline_cfg.input_token_group_size;
+        std::vector<uint16_t> widths { single_num_tokens };
+        if (m_UseGroupTokenModels && group_num_tokens != single_num_tokens)
+        {
+            widths.emplace_back(group_num_tokens);
+        }
+        return widths;
     }
 
 
-    std::filesystem::path LanguageModel::GetElfPathRouter(uint16_t num_tokens, uint8_t layer_idx)
+    std::vector<uint16_t> LanguageModel::GetPerLayerWidths() const
     {
-        auto elf_file_name = fmt::format(
-            "{}_n{}_router_layer{}_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            layer_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
-    }
-
-
-    std::filesystem::path LanguageModel::GetElfPathExpert(
-        uint16_t num_tokens,
-        uint8_t  layer_idx,
-        uint16_t expert_idx)
-    {
-        // Experts keep the factory post_layer..expert.. naming.
-        auto elf_file_name = fmt::format(
-            "{}_n{}_post_layer{}_expert{}_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            layer_idx,
-            expert_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
-    }
-
-
-    std::filesystem::path LanguageModel::GetElfPathWeightedsum(
-        uint16_t num_tokens,
-        uint8_t  layer_idx)
-    {
-        auto elf_file_name = fmt::format(
-            "{}_n{}_moe_weightedsum_layer{}_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            layer_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
-    }
-
-
-    std::filesystem::path LanguageModel::GetElfPathConv(uint16_t num_tokens, uint8_t layer_idx)
-    {
-        auto elf_file_name = fmt::format(
-            "{}_n{}_layer{}_conv_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            layer_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
-    }
-
-
-    std::filesystem::path LanguageModel::GetElfPathConvFinal(uint8_t layer_idx)
-    {
-        auto elf_file_name = fmt::format(
-            "{}_n1_post_layer{}_conv_final_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            layer_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
-    }
-
-
-    std::filesystem::path LanguageModel::GetElfPathPerLayer(uint16_t num_tokens)
-    {
-        auto elf_file_name = fmt::format(
-            "{}_n{}_per_layer_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
-    }
-
-
-    std::filesystem::path LanguageModel::GetElfPathLinear(
-        uint16_t num_tokens,
-        uint8_t  layer_idx)
-    {
-        auto elf_file_name = fmt::format(
-            "{}_n{}_layer{}_linear_stage1_mla.elf",
-            m_Cfg.language_model_name,
-            num_tokens,
-            layer_idx);
-        return m_Files->Reserve("elf_files/" + elf_file_name);
+        const bool            speculative_width = m_Cfg.lm_cfg.IsGemma4MtpTarget() || m_Cfg.lm_cfg.IsDflash();
+        const uint16_t        first_width       = speculative_width ? m_Cfg.lm_cfg.GetSingleNumTokens() : uint16_t { 1 };
+        const uint16_t        group_num_tokens  = m_Cfg.pipeline_cfg.input_token_group_size;
+        std::vector<uint16_t> widths { first_width };
+        if (m_UseGroupTokenModels && group_num_tokens != first_width)
+        {
+            widths.emplace_back(group_num_tokens);
+        }
+        return widths;
     }
 
 

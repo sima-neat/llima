@@ -292,14 +292,8 @@ namespace simaai::llima
             }
         }
 
-        // Select the compiled widths that need workspace buffers.
-        const uint16_t        single_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
-        std::vector<uint16_t> num_tokens_vec { single_num_tokens };
-        if (m_UseGroupTokenModels
-            && m_Cfg.pipeline_cfg.input_token_group_size != single_num_tokens)
-        {
-            num_tokens_vec.emplace_back(m_Cfg.pipeline_cfg.input_token_group_size);
-        }
+        // The compiled widths need workspace buffers.
+        const std::vector<uint16_t> num_tokens_vec = GetCompiledWidths();
         // Allocate masks for decode, speculative verification, and grouped prefill.
         const uint16_t max_future_token_mask_size = GetMaxFutureTokenMaskSize();
         if (max_future_token_mask_size > 1)
@@ -518,23 +512,7 @@ namespace simaai::llima
                 }
             }
             // MTP target verification consumes a native speculative-width projection.
-            const auto            speculative_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
-            std::vector<uint16_t> per_layer_num_tokens_vec {
-                (m_Cfg.lm_cfg.IsGemma4MtpTarget() || m_Cfg.lm_cfg.IsDflash()) ? speculative_num_tokens : uint16_t { 1 }
-            };
-            if (m_UseGroupTokenModels)
-            {
-                const auto group_num_tokens = m_Cfg.pipeline_cfg.input_token_group_size;
-                if (std::find(
-                        per_layer_num_tokens_vec.begin(),
-                        per_layer_num_tokens_vec.end(),
-                        group_num_tokens)
-                    == per_layer_num_tokens_vec.end())
-                {
-                    per_layer_num_tokens_vec.emplace_back(group_num_tokens);
-                }
-            }
-            for (const auto num_tokens : per_layer_num_tokens_vec)
+            for (const auto num_tokens : GetPerLayerWidths())
             {
                 DefineBuffer(
                     fmt::format("per_layer_emb_staging_n{}", num_tokens),

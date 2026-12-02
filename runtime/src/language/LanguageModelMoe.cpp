@@ -14,11 +14,7 @@ namespace simaai::llima
 
         // Same num_tokens set the MoE buffers were defined for, and the set of moe_nt values
         // _run_moe_post can ask for.
-        std::vector<uint16_t> num_tokens_vec { m_Cfg.lm_cfg.GetSingleNumTokens() };
-        if (m_UseGroupTokenModels)
-        {
-            num_tokens_vec.emplace_back(m_Cfg.pipeline_cfg.input_token_group_size);
-        }
+        const std::vector<uint16_t> num_tokens_vec = GetCompiledWidths();
 
         m_MoeHost.clear();
         m_MoeHost.reserve(num_tokens_vec.size());

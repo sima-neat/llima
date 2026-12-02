@@ -390,27 +390,24 @@ namespace simaai::llima
             uint16_t  num_tokens,
             uint16_t  token_idx,
             LayerType layer_type) const;
-        void                  DefineStateModelsIter(uint16_t num_tokens, uint8_t layer_idx);
-        void                  DefineConvModelsIter(uint16_t num_tokens, uint8_t layer_idx);
-        void                  DefineLinearModelsIter(uint16_t num_tokens, uint8_t layer_idx);
-        void                  DefineModels();
-        void                  DefinePerLayerModels();
-        std::filesystem::path GetElfPathPre(uint16_t num_tokens, uint8_t layer_idx);
-        std::filesystem::path GetElfPathCache(
-            uint16_t num_tokens,
-            uint16_t token_idx,
-            bool     use_sliding_cache);
-        std::filesystem::path GetElfPathPost(uint16_t num_tokens, uint8_t layer_idx);
-        std::filesystem::path GetElfPathRouter(uint16_t num_tokens, uint8_t layer_idx);
-        std::filesystem::path GetElfPathExpert(
-            uint16_t num_tokens,
-            uint8_t  layer_idx,
-            uint16_t expert_idx);
-        std::filesystem::path     GetElfPathWeightedsum(uint16_t num_tokens, uint8_t layer_idx);
-        std::filesystem::path     GetElfPathConv(uint16_t num_tokens, uint8_t layer_idx);
-        std::filesystem::path     GetElfPathConvFinal(uint8_t layer_idx);
-        std::filesystem::path     GetElfPathPerLayer(uint16_t num_tokens);
-        std::filesystem::path     GetElfPathLinear(uint16_t num_tokens, uint8_t layer_idx);
+        void DefineStateModelsIter(uint16_t num_tokens, uint8_t layer_idx);
+        void DefineConvModelsIter(uint16_t num_tokens, uint8_t layer_idx);
+        void DefineLinearModelsIter(uint16_t num_tokens, uint8_t layer_idx);
+        void DefineModels();
+        void DefinePerLayerModels();
+
+        // Stage programs are elf_files/<language_model_name>_<stage>_stage1_mla.elf.
+        [[nodiscard]] std::string GetElfName(std::string_view stage) const;
+        [[nodiscard]] bool        HasElf(std::string_view stage) const;
+        std::filesystem::path     ReserveElf(std::string_view stage);
+        std::filesystem::path     ReserveCacheElf(uint16_t num_tokens, uint16_t token_idx, bool use_sliding_cache);
+        // Widths with compiled stage programs: the single-step width, plus the group width when
+        // group models are in use and it differs.
+        [[nodiscard]] std::vector<uint16_t> GetCompiledWidths() const;
+        // Per-layer-input projection widths: the speculative width for MTP targets and DFlash,
+        // 1 otherwise, plus the group width when group models are in use.
+        [[nodiscard]] std::vector<uint16_t> GetPerLayerWidths() const;
+
         static constexpr uint16_t LongContextMinTokens  = 2048;
         static constexpr uint16_t MaxNumTokensAlignment = 1024;
         [[nodiscard]] uint16_t    GetCacheMaskSize(
