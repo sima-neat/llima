@@ -3,8 +3,8 @@
 
 The SDK build compiles with aarch64-linux-gnu-g++. Clang guesses an x86 target from that driver
 and rejects GCC-only flags, so clang-tidy gets entries with `clang++-18
---target=aarch64-linux-gnu`, narrowing as a warning like GCC, and without those flags. Only the
-listed sources are written; the ones the database lacks are printed to stderr.
+--target=aarch64-linux-gnu`, narrowing as a warning like GCC, and without those flags. Every
+requested source must have a compile entry.
 """
 
 from __future__ import annotations
@@ -69,8 +69,10 @@ def main() -> int:
     args = parser.parse_args()
     entries = json.loads(args.database.read_text(encoding="utf-8"))
     selected, missing = select_entries(entries, {source.resolve() for source in args.sources})
-    for source in sorted(missing):
-        print(f"not in the compile database, skipped: {source}", file=sys.stderr)
+    if missing:
+        for source in sorted(missing):
+            print(f"Source missing from compile database: {source}", file=sys.stderr)
+        return 1
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(selected, indent=1), encoding="utf-8")
     return 0

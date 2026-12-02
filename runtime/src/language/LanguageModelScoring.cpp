@@ -1,5 +1,4 @@
 #include "language/LayerExecutor.hpp"
-#include "language/RequestScope.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -40,18 +39,6 @@ namespace simaai::llima
         }
 
     } // namespace
-
-    LogLikelihoodResult LanguageModel::run_model_for_loglikelihood(std::span<const uint32_t> input_token_ids,
-                                                                   size_t continuation_start,
-                                                                   std::span<const uint32_t> continuation_token_ids,
-                                                                   bool use_group_prefill)
-    {
-        RequestScope request(*this);
-        request.start();
-        auto result = score(input_token_ids, continuation_start, continuation_token_ids, use_group_prefill);
-        request.finish();
-        return result;
-    }
 
     LogLikelihoodResult LanguageModel::score(std::span<const uint32_t> input_token_ids,
                                              size_t continuation_start,

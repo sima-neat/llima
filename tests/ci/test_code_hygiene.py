@@ -36,7 +36,7 @@ MISNAMED = CLEAN.replace("count_tokens", "CountTokens").replace("prompt_tokens",
 @unittest.skipUnless(all(shutil.which(tool) for tool in TOOLS),
                      "needs clang-format-18 and clang-tidy-18, as in the Palette SDK container")
 class CodeHygieneScriptTest(unittest.TestCase):
-    def run_hygiene(self, source):
+    def run_hygiene(self, source, *, has_compile_entry=True):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             for name in COPIED:
@@ -48,11 +48,12 @@ class CodeHygieneScriptTest(unittest.TestCase):
             fixture.write_text(source, encoding="utf-8")
             build = root / "build-deb"
             build.mkdir()
-            (build / "compile_commands.json").write_text(json.dumps([{
+            entries = [{
                 "directory": str(build),
                 "file": str(fixture),
                 "command": f"/usr/bin/aarch64-linux-gnu-g++ -mabi=lp64 -std=gnu++20 -o Fixture.o -c {fixture}",
-            }]), encoding="utf-8")
+            }] if has_compile_entry else []
+            (build / "compile_commands.json").write_text(json.dumps(entries), encoding="utf-8")
             env = {key: value for key, value in os.environ.items() if key != "LLIMA_DEB_BUILD_DIR"}
             return subprocess.run(["bash", str(root / "tools/ci/run_code_hygiene.sh"), "--all"],
                                   env=env, text=True, capture_output=True)
@@ -73,6 +74,12 @@ class CodeHygieneScriptTest(unittest.TestCase):
         self.assertIn("invalid case style for function 'CountTokens'", result.stdout)
         self.assertIn("invalid case style for public member 'PromptTokens'", result.stdout)
         self.assertIn("FAILED: clang-tidy\n", result.stderr)
+
+    def test_missing_compile_entry_fails(self):
+        result = self.run_hygiene(CLEAN, has_compile_entry=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("Source missing from compile database:", result.stderr)
+        self.assertIn("Fixture.cpp", result.stderr)
 
 
 class CodeHygieneJobTest(unittest.TestCase):
