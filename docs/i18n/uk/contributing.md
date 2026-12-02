@@ -23,7 +23,7 @@ LLiMa містить компілятор GenAI для хоста й серед�
 | Інструменти для хостингу. | `sima_lmm/host/` | Зберіть, розгорніть, LoRA, і проведіть тестування продуктивності основних точок входу. |
 | Оцінювання. | `sima_lmm/mole/` | MoLE робочі процеси |
 | Інтерфейс командного рядка для середовища виконання. | `runtime/devkit/` | Python Оркестрація за допомогою інтерфейсу командного рядка та керування моделлю. |
-| C++ середовище виконання | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/binding.cpp` | Моделі, токенізатор, MLA, реалізації CLI/HTTP/ZMQ та внутрішнє зв’язування CLI. |
+| C++ середовище виконання | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | Моделі, токенізатор, MLA, реалізації CLI/HTTP/ZMQ та внутрішнє зв’язування CLI. |
 | Тести | `tests/` | Тести компілятора та середовища виконання Modalix. |
 | Упаковка | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian, формат wheel та збірка артефактів. |
 | Кеші CI | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | Здійснює збірку, тестування та зберігає кеш моделі. |
@@ -274,8 +274,8 @@ llima run <model_dir> --mode cli
 Винятки:
 
 - Члени даних серіалізованих структур мають ті самі імена, що й їхні ключі: конфігурація JSON
-  (`vlm_config.hpp`, `whisper_config.hpp`) з `// NOLINT(readability-identifier-naming): JSON key`,
-  та метадані ZMQ (`zmq_server.hpp`) з `// NOLINT(readability-identifier-naming): MessagePack key`.
+  (`VlmConfig.hpp`, `WhisperConfig.hpp`) з `// NOLINT(readability-identifier-naming): JSON key`,
+  та метадані ZMQ (`ZmqServer.hpp`) з `// NOLINT(readability-identifier-naming): MessagePack key`.
 - Імена, яких вимагає C++ або бібліотека, зберігають своє написання: `to_json` і `from_json` (nlohmann),
   `sink_it_` і `flush_` (приймачі spdlog), `main`, а також імена, які генерують `NB_MODULE` з nanobind і
   `MSGPACK_DEFINE` з msgpack. Тип діапазону зберіг би `begin`/`end`; у llima таких типів наразі немає.

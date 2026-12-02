@@ -99,7 +99,7 @@ LLiMa 0.7 將已安裝的 C++ API 重新命名，以符合
 C++ 應用程式可透過 `ModelOptions.max_cache_slots`（預設為 1）載入有容量上限的集區，並以 `GenerationOptions.cache_id` 選擇上下文。
 
 ```cpp
-#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
 
 simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
 auto chat = model.create_chat();

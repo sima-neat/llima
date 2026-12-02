@@ -98,7 +98,7 @@ LLiMa 0.7 では、インストールされる C++ API の名前が、
 C++ アプリケーションは `ModelOptions.max_cache_slots`（既定値は 1）で上限付きプールを読み込み、`GenerationOptions.cache_id` でコンテキストを選択できます。
 
 ```cpp
-#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
 
 simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
 auto chat = model.create_chat();

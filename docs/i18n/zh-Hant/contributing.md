@@ -23,7 +23,7 @@ LLiMa 包含主機端的 GenAI 編譯器，以及適用於 Modalix 的 C++ 執�
 | 主機工具 | `sima_lmm/host/` | 編譯、部署、LoRA，以及進行基準測試，以評估程式的進入點。 |
 | 評估 | `sima_lmm/mole/` | MoLE 工作流程 |
 | 執行階段 CLI | `runtime/devkit/` | Python CLI 流程協調與模型管理 |
-| C++ 執行階段 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/binding.cpp` | 模型、權杖化器、MLA、CLI/HTTP/ZMQ 的實作，以及內部 CLI 繫結。 |
+| C++ 執行階段 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | 模型、權杖化器、MLA、CLI/HTTP/ZMQ 的實作，以及內部 CLI 繫結。 |
 | 測試 | `tests/` | 編譯器和 Modalix 執行階段測試 |
 | 包裝 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian、wheel 格式，以及成品組裝。 |
 | 持續整合/快取 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 建立、測試和快取模型。 |
@@ -271,8 +271,8 @@ clang-tidy 18 執行。`third_party/` 保留其上游風格。
 例外：
 
 - 序列化結構的資料成員沿用其鍵名作為名稱：JSON 設定
-  （`vlm_config.hpp`、`whisper_config.hpp`）的成員加上 `// NOLINT(readability-identifier-naming): JSON key`，
-  ZMQ 中繼資料（`zmq_server.hpp`）的成員加上 `// NOLINT(readability-identifier-naming): MessagePack key`。
+  （`VlmConfig.hpp`、`WhisperConfig.hpp`）的成員加上 `// NOLINT(readability-identifier-naming): JSON key`，
+  ZMQ 中繼資料（`ZmqServer.hpp`）的成員加上 `// NOLINT(readability-identifier-naming): MessagePack key`。
 - C++ 或程式庫要求的名稱保留原有拼寫：`to_json` 和 `from_json`（nlohmann）、
   `sink_it_` 和 `flush_`（spdlog 的 sink）、`main`，以及 nanobind 的 `NB_MODULE` 和 msgpack 的
   `MSGPACK_DEFINE` 所產生的名稱。範圍型別會保留 `begin`/`end`；llima 目前沒有這類型別。

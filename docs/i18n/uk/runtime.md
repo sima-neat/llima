@@ -99,7 +99,7 @@ LLiMa 0.7 перейменовує встановлений API C++ відпов
 Застосунки C++ можуть завантажити обмежений пул через `ModelOptions.max_cache_slots` (типово 1) і вибирати контекст через `GenerationOptions.cache_id`.
 
 ```cpp
-#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
 
 simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
 auto chat = model.create_chat();

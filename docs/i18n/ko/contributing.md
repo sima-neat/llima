@@ -23,7 +23,7 @@ LLiMa 체크아웃에서 기여자 스킬을 사용합니다. `AGENTS.md`는 각
 | 호스트 도구 | `sima_lmm/host/` | 컴파일하고, 배포하고, LoRA를 적용하고, 벤치마크 진입 지점을 설정합니다. |
 | 평가 | `sima_lmm/mole/` | MoLE 워크플로우 |
 | 런타임 CLI | `runtime/devkit/` | Python CLI를 사용한 오케스트레이션 및 모델 관리 |
-| C++ 런타임 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/binding.cpp` | 모델, 토크나이저, MLA, CLI/HTTP/ZMQ 구현, 그리고 내부 CLI 바인딩 |
+| C++ 런타임 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | 모델, 토크나이저, MLA, CLI/HTTP/ZMQ 구현, 그리고 내부 CLI 바인딩 |
 | 테스트 | `tests/` | 컴파일러 및 Modalix 런타임 테스트 |
 | 포장 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | 데비안, 휠, 그리고 아티팩트 패키징 |
 | 지속적 통합/캐시 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 빌드, 테스트, 모델 캐시 생성 |
@@ -272,8 +272,8 @@ Code Hygiene CI 작업에서 실행됩니다. `third_party/`는 업스트림 스
 예외:
 
 - 직렬화되는 구조체의 데이터 멤버는 키를 그대로 이름으로 사용합니다. JSON 구성
-  (`vlm_config.hpp`, `whisper_config.hpp`)에는 `// NOLINT(readability-identifier-naming): JSON key`를,
-  ZMQ 메타데이터(`zmq_server.hpp`)에는 `// NOLINT(readability-identifier-naming): MessagePack key`를 붙입니다.
+  (`VlmConfig.hpp`, `WhisperConfig.hpp`)에는 `// NOLINT(readability-identifier-naming): JSON key`를,
+  ZMQ 메타데이터(`ZmqServer.hpp`)에는 `// NOLINT(readability-identifier-naming): MessagePack key`를 붙입니다.
 - C++나 라이브러리가 요구하는 이름은 철자를 그대로 유지합니다. `to_json` 및 `from_json`(nlohmann),
   `sink_it_` 및 `flush_`(spdlog 싱크), `main`, 그리고 nanobind의 `NB_MODULE`과 msgpack의
   `MSGPACK_DEFINE`이 생성하는 이름이 이에 해당합니다. 범위 유형이라면 `begin`/`end`를 유지하겠지만, 현재 llima에는 없습니다.

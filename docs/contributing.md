@@ -28,7 +28,7 @@ playbooks.
 | Host tools | `sima_lmm/host/` | Compile, deploy, LoRA, and benchmark entry points |
 | Evaluation | `sima_lmm/mole/` | MoLE workflows |
 | Runtime CLI | `runtime/devkit/` | Python CLI orchestration and model management |
-| C++ runtime | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/binding.cpp` | Models, tokenizer, MLA, CLI/HTTP/ZMQ implementations, and the internal CLI binding |
+| C++ runtime | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | Models, tokenizer, MLA, CLI/HTTP/ZMQ implementations, and the internal CLI binding |
 | Tests | `tests/` | Compiler and Modalix runtime tests |
 | Packaging | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian, wheel, and artifact assembly |
 | CI/caches | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | Builds, tests, and model caches |
@@ -387,8 +387,8 @@ Language conventions:
 Exceptions:
 
 - Data members of serialized structs keep their key as their name: the JSON configuration
-  (`vlm_config.hpp`, `whisper_config.hpp`) with `// NOLINT(readability-identifier-naming): JSON key`,
-  and the ZMQ metadata (`zmq_server.hpp`) with `// NOLINT(readability-identifier-naming): MessagePack key`.
+  (`VlmConfig.hpp`, `WhisperConfig.hpp`) with `// NOLINT(readability-identifier-naming): JSON key`,
+  and the ZMQ metadata (`ZmqServer.hpp`) with `// NOLINT(readability-identifier-naming): MessagePack key`.
 - Names that C++ or a library requires keep their spelling: `to_json` and `from_json` (nlohmann),
   `sink_it_` and `flush_` (spdlog sinks), `main`, and the names nanobind's `NB_MODULE` and msgpack's
   `MSGPACK_DEFINE` generate. A range type would keep `begin`/`end`; llima has none today.

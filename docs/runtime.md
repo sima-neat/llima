@@ -115,7 +115,7 @@ C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
 (default one) and select a context with `GenerationOptions.cache_id`:
 
 ```cpp
-#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
 
 simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
 auto chat = model.create_chat();
