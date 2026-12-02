@@ -11,7 +11,7 @@ from unittest import mock
 from tools import resolve_dependencies as resolver
 
 ROOT = Path(__file__).resolve().parents[2]
-BASE = "https://artifacts.neat.sima.ai/runner/{branch}/0123456789ab/"
+BASE = "https://{host}/runner/{branch}/0123456789ab/"
 COMMIT = "0123456789ab" + "c" * 28
 
 
@@ -49,9 +49,9 @@ def tarball(*paths):
 class Publication:
     """Serves one published Runner artifact the way the artifact service lays it out."""
 
-    def __init__(self, directory, branch):
+    def __init__(self, directory, branch, host="artifacts.neat.sima.ai"):
         runner, kernels, firmware = runner_debs(directory)
-        self.base = BASE.format(branch=branch)
+        self.base = BASE.format(host=host, branch=branch)
         self.files = {"runner-package.tar.gz": tarball(runner),
                       "runner-dependencies.tar.gz": tarball(kernels, firmware)}
         checksums = {name: hashlib.sha256(data).hexdigest() for name, data in self.files.items()}
@@ -65,7 +65,7 @@ class Publication:
         self.spec = {"repository": "runner", "ref": branch, "resolved_spec": COMMIT[:12],
                      "metadata_url": self.base + "metadata.json"}
 
-    def fetch(self, url):
+    def fetch(self, url, environment=None):
         return self.files[url.removeprefix(self.base)]
 
 
@@ -184,13 +184,48 @@ class ResolveDependenciesTest(unittest.TestCase):
                 self.assertRaisesRegex(SystemExit, "incomplete: KeyError\\('metadata_url'\\)"):
             resolver.main(["--branch", "develop", "--output", str(self.root / "out")])
 
-    def test_environment_follows_neat_vulcan_env(self):
-        for environment, expected in (({}, "production"), ({"NEAT_VULCAN_ENV": "dev"}, "dev")):
-            with self.subTest(environment=environment), \
-                    mock.patch.dict(resolver.os.environ, environment, clear=True), \
-                    mock.patch.object(resolver, "resolve") as resolve:
-                resolver.main(["--output", str(self.root / "out")])
-                self.assertEqual(resolve.call_args.args[0].env, expected)
+    def resolve_from(self, variables, publication, name):
+        """Run the CLI entry point with sima-cli and the artifact service replaced by publication."""
+        requested = []
+
+        def resolve_spec(cli, branch, environment):
+            requested.append(environment)
+            return publication.spec
+
+        def urlopen(url, timeout):
+            return io.BytesIO(publication.fetch(url))
+
+        with mock.patch.dict(resolver.os.environ, variables, clear=True), \
+                mock.patch.object(resolver, "resolve_spec", side_effect=resolve_spec), \
+                mock.patch.object(resolver.urllib.request, "urlopen", side_effect=urlopen) as opened:
+            resolver.main(["--branch", "develop", "--output", str(self.root / name)])
+        return requested, opened.call_count
+
+    def test_artifact_host_follows_the_selected_environment(self):
+        for variables, environment, host in (
+                ({}, "production", "artifacts.neat.sima.ai"),
+                ({"NEAT_VULCAN_ENV": "stg"}, "staging", "artifacts.stg.neat.sima.ai"),
+                ({"NEAT_VULCAN_ENV": "dev"}, "dev", "artifacts.neat.paconsultings.com")):
+            with self.subTest(environment=environment):
+                publication = Publication(self.root / "fixtures" / environment, "develop", host)
+                requested, opened = self.resolve_from(variables, publication, environment)
+                self.assertEqual((requested, opened), ([environment], 4))
+                self.assertTrue((self.root / environment / resolver.LOCK).exists())
+
+    def test_artifact_urls_outside_the_environment_host_are_refused(self):
+        for variables, host in (({}, "artifacts.stg.neat.sima.ai"),
+                                ({"NEAT_VULCAN_ENV": "staging"}, "artifacts.neat.sima.ai"),
+                                ({"NEAT_VULCAN_ENV": "staging"}, "artifacts.example.com")):
+            with self.subTest(variables=variables, host=host):
+                publication = Publication(self.root / "fixtures" / host, "develop", host)
+                with self.assertRaisesRegex(SystemExit, "Runner artifact URL is outside https://"):
+                    self.resolve_from(variables, publication, host)
+                self.assertFalse((self.root / host / resolver.LOCK).exists())
+
+    def test_unknown_environment_is_refused(self):
+        with mock.patch.dict(resolver.os.environ, {"NEAT_VULCAN_ENV": "qa"}, clear=True), \
+                self.assertRaisesRegex(SystemExit, "Unknown artifact environment 'qa'"):
+            resolver.main(["--branch", "develop", "--output", str(self.root / "out")])
 
     def test_local_runner_without_its_pinned_dependency_fails(self):
         local = self.root / "local"

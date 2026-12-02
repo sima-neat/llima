@@ -21,9 +21,14 @@ import tarfile
 import tempfile
 import urllib.request
 from pathlib import Path
+from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parents[1]
-ARTIFACTS = "https://artifacts.neat.sima.ai/"
+# Artifact service host per environment, as sima-cli and Core's published_artifact.py map them.
+ENVIRONMENT_HOSTS = {"dev": "artifacts.neat.paconsultings.com",
+                     "staging": "artifacts.stg.neat.sima.ai",
+                     "production": "artifacts.neat.sima.ai"}
+ENVIRONMENT_ALIASES = {"prd": "production", "prod": "production", "stg": "staging"}
 LOCK = "resolved-dependencies.lock.json"
 RESOURCES = ("runner-package.tar.gz", "runner-dependencies.tar.gz")
 RUNNER = "simaai-runner"
@@ -60,9 +65,11 @@ def resolve_spec(cli, branch, environment):
     return json.loads(result.stdout[result.stdout.index("{"):])
 
 
-def fetch(url):
-    if not url.startswith(ARTIFACTS):
-        raise ValueError(f"Runner artifact URL is outside {ARTIFACTS}: {url}")
+def fetch(url, environment):
+    host = ENVIRONMENT_HOSTS[environment]
+    parts = urlparse(url)
+    if parts.scheme != "https" or parts.hostname != host:
+        raise ValueError(f"Runner artifact URL is outside https://{host}/: {url}")
     with urllib.request.urlopen(url, timeout=300) as response:
         return response.read()
 
@@ -88,14 +95,14 @@ def download(cli, branch, environment, directory):
             or not re.fullmatch(r"[0-9a-f]{12,40}", short)):
         raise ValueError(f"sima-cli resolved a different Runner artifact: {spec}")
     base = spec["metadata_url"].rsplit("/", 1)[0] + "/"
-    publication_bytes = fetch(base + "manifest.json")
+    publication_bytes = fetch(base + "manifest.json", environment)
     publication = json.loads(publication_bytes)
     commit = str(publication.get("commit", ""))
     if (publication.get("repository") != "sima-neat/runner" or publication.get("branch") != selected
             or not re.fullmatch(r"[0-9a-f]{40}", commit) or not commit.startswith(short)):
         raise ValueError("Runner publication identity differs from the selected artifact")
     published = {Path(entry["path"]).name: entry["sha256"] for entry in publication["artifacts"]}
-    metadata = fetch(base + "metadata.json")
+    metadata = fetch(base + "metadata.json", environment)
     if sha256(metadata) != published.get("metadata.json"):
         raise ValueError("Runner metadata.json differs from its publication")
     checksums = json.loads(metadata).get("resources-checksum", {})
@@ -103,7 +110,7 @@ def download(cli, branch, environment, directory):
         expected = checksums.get(name)
         if not expected or expected != published.get(name):
             raise ValueError(f"Runner publication does not list {name} with a checksum")
-        data = fetch(base + name)
+        data = fetch(base + name, environment)
         if sha256(data) != expected:
             raise ValueError(f"{name} checksum mismatch: expected {expected}, got {sha256(data)}")
         (directory / name).write_bytes(data)
@@ -180,6 +187,9 @@ def resolve(args):
     check_policy(json.loads((ROOT / "deps/manifest.json").read_text(encoding="utf-8")))
     if not valid_branch(args.branch):
         raise ValueError(f"Invalid branch name: {args.branch!r}")
+    args.env = ENVIRONMENT_ALIASES.get(args.env, args.env)
+    if args.env not in ENVIRONMENT_HOSTS:
+        raise ValueError(f"Unknown artifact environment {args.env!r}; use one of {sorted(ENVIRONMENT_HOSTS)}")
     output = args.output.resolve()
     requested = f"runner@{args.branch}:latest"
     if not args.runner_dir and reusable(output, requested):

@@ -151,34 +151,44 @@ std::vector<uint32_t> generate(simaai::llima::VisionLanguageModel& model) {
     return result.token_ids;
 }
 
-// Runs vision frames on one thread while LLiMa generates on another, until
-// both generations finish and at least two frames overlapped them.
+// Runs vision frames on one thread while LLiMa generates on another. LLiMa
+// generates at least twice, and until a vision frame was submitted during a generation.
 void run_concurrently(VisionProgram& vision, const Bytes& vision_solo, simaai::llima::VisionLanguageModel& language,
                       const std::vector<uint32_t>& tokens_solo) {
-    std::atomic<bool> generating = true;
+    constexpr int kMaxGenerations = 10;
+    std::atomic<bool> generating = true, in_generation = false;
+    std::atomic<std::size_t> overlapped = 0;
     std::exception_ptr vision_failure, language_failure;
     std::size_t frames = 0;
     std::thread frames_thread([&] {
         try {
             while (generating || frames < 2) {
+                const bool during_generation = in_generation;
                 require(vision.run() == vision_solo, "Concurrent vision output differs from its solo output");
                 ++frames;
+                if (during_generation) ++overlapped;
             }
         } catch (...) {
             vision_failure = std::current_exception();
         }
     });
     try {
-        for (int i = 0; i < 2; ++i)
-            require(generate(language) == tokens_solo, "Concurrent LLiMa tokens differ from its solo tokens");
+        for (int i = 0; i < kMaxGenerations && (i < 2 || overlapped == 0); ++i) {
+            in_generation = true;
+            const auto tokens = generate(language);
+            in_generation = false;
+            require(tokens == tokens_solo, "Concurrent LLiMa tokens differ from its solo tokens");
+        }
     } catch (...) {
         language_failure = std::current_exception();
     }
+    in_generation = false;
     generating = false;
     frames_thread.join();
     if (vision_failure) std::rethrow_exception(vision_failure);
     if (language_failure) std::rethrow_exception(language_failure);
-    std::cout << "SHARED_MLA concurrent vision frames=" << frames << '\n';
+    require(overlapped > 0, "No vision frame was submitted while LLiMa was generating");
+    std::cout << "SHARED_MLA concurrent vision frames=" << frames << " during_generation=" << overlapped << '\n';
 }
 
 }  // namespace
