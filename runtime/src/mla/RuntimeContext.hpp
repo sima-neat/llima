@@ -65,9 +65,9 @@ namespace simaai::llima
     public:
 
         // MLA-RT's per-connection job limit: a whole step is queued before the first wait.
-        static constexpr size_t kRunnerQueueDepth = 256;
+        static constexpr size_t RunnerQueueDepth = 256;
         // The largest timeout Runner accepts, so a job waits without a deadline.
-        static constexpr uint32_t kRunnerJobTimeoutMs = std::numeric_limits<uint32_t>::max();
+        static constexpr uint32_t RunnerJobTimeoutMs = std::numeric_limits<uint32_t>::max();
         static RuntimeContext& get_instance();
         std::shared_ptr<RuntimeProgram> reserve(std::filesystem::path path);
         // Serializes MLA calls and the program/import ownership registry.

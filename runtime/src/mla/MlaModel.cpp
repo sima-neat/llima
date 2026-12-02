@@ -33,7 +33,7 @@ namespace simaai::llima
             QueuedRun(QueuedRun&&) noexcept = default;
             ~QueuedRun()
             {
-                if (!program) return;
+                if (!program) { return; }
                 std::lock_guard lock(program->context->execution_mutex);
                 release_locked();
             }
@@ -44,7 +44,7 @@ namespace simaai::llima
                 if (context.lease && connection_generation == context.connection_generation)
                 {
                     --program->queued_runs;
-                    if (program->queued_runs == 0 && program->unload_requested) program->unload();
+                    if (program->queued_runs == 0 && program->unload_requested) { program->unload(); }
                 }
                 relocation.reset();
                 imports.clear();
@@ -76,23 +76,27 @@ namespace simaai::llima
 
         const char* connection_error(const RuntimeContext& state)
         {
-            if (!state.lease) return "MLA-RT is not connected; call connect() first";
+            if (!state.lease) { return "MLA-RT is not connected; call connect() first"; }
             if (state.retirement_unknown)
+            {
                 return "An MLA job's retirement is unknown; "
                        "the MLA connection is unusable until the process restarts";
+            }
             return nullptr;
         }
 
         void require_connection()
         {
-            if (const char* error = connection_error(get_runtime_state())) throw std::runtime_error(error);
+            if (const char* error = connection_error(get_runtime_state())) { throw std::runtime_error(error); }
         }
 
         void provision(runner::DirectMlaJob& job, std::size_t ports)
         {
             RunnerError error;
             if (!job.prepareMemoryAccessV1(ports, &error))
+            {
                 throw std::runtime_error(fmt::format("MLA job provisioning failed: {}", describe(error)));
+            }
         }
 
         // Raises every idle lane's device-reservation capacity to the model's port count;
@@ -100,10 +104,10 @@ namespace simaai::llima
         void provision_ring(RuntimeContext& state, const runner::DirectMlaModel& model)
         {
             const auto ports = model.ifmLengths().size() + model.ofmLengths().size() + model.relocLengths().size();
-            if (ports <= state.ring_ports) return;
+            if (ports <= state.ring_ports) { return; }
             for (auto& slot : state.ring)
             {
-                if (!slot.released) provision(slot.job, ports);
+                if (!slot.released) { provision(slot.job, ports); }
             }
             state.ring_ports = ports;
         }
@@ -122,7 +126,7 @@ namespace simaai::llima
         {
             slot.binding.reset();
             slot.imports.clear();
-            if (slot.released) return;
+            if (slot.released) { return; }
             if (slot.job.retirementUnknown()) { abandon(state, slot); }
             else
             {
@@ -133,7 +137,7 @@ namespace simaai::llima
 
         void release_ring(RuntimeContext& state) noexcept
         {
-            for (auto& slot : state.ring) release_slot(state, slot);
+            for (auto& slot : state.ring) { release_slot(state, slot); }
         }
 
         // Readies a lane and records the imports it is about to bind, so that freeing
@@ -146,7 +150,7 @@ namespace simaai::llima
             if (slot.released)
             {
                 slot.job = runner::DirectMlaJob(runner::DirectMlaCollection::Caller);
-                if (state.ring_ports) provision(slot.job, state.ring_ports);
+                if (state.ring_ports) { provision(slot.job, state.ring_ports); }
                 slot.released = false;
             }
             for (const auto* extents : { &ifms, &ofms })
@@ -154,7 +158,9 @@ namespace simaai::llima
                 for (const auto& extent : *extents)
                 {
                     if (std::ranges::find(slot.imports, extent.buffer) == slot.imports.end())
+                    {
                         slot.imports.push_back(extent.buffer);
+                    }
                 }
             }
         }
@@ -166,12 +172,12 @@ namespace simaai::llima
                                 RunnerError& error)
         {
             return model.prepareExtents(ifms, ofms, &slot.binding, &error)
-                   && model.submit(slot.binding, &slot.job, RuntimeContext::kRunnerJobTimeoutMs, &error);
+                   && model.submit(slot.binding, &slot.job, RuntimeContext::RunnerJobTimeoutMs, &error);
         }
 
         void free_model(RuntimeContext& state, std::size_t index) noexcept
         {
-            if (!state.models[index]) return;
+            if (!state.models[index]) { return; }
             release_ring(state);
             state.models[index].reset();
         }
@@ -181,7 +187,7 @@ namespace simaai::llima
             if (!slot.job.retirementUnknown())
             {
                 auto result = slot.job.wait(&error);
-                if (result || !slot.job.retirementUnknown()) return result;
+                if (result || !slot.job.retirementUnknown()) { return result; }
             }
             error = { slot.job.retirementError(), "MLA job retirement is unknown" };
             abandon(state, slot);
@@ -195,7 +201,7 @@ namespace simaai::llima
             if (generation == 0) { throw std::logic_error("cannot import an unallocated MLA buffer"); }
 
             const auto found = state.imported_buffers.find(generation);
-            if (found != state.imported_buffers.end()) return found->second;
+            if (found != state.imported_buffers.end()) { return found->second; }
 
             require_connection();
             RunnerError error;
@@ -213,7 +219,7 @@ namespace simaai::llima
         bool path_matches_family(const std::filesystem::path& model_path,
                                  const std::optional<std::filesystem::path>& selector)
         {
-            if (!selector) return true;
+            if (!selector) { return true; }
             const auto model  = std::filesystem::absolute(model_path).lexically_normal();
             const auto family = std::filesystem::absolute(*selector).lexically_normal();
 
@@ -235,7 +241,7 @@ namespace simaai::llima
                                        std::size_t count,
                                        const char* kind)
         {
-            if (!overrides) return;
+            if (!overrides) { return; }
             for (const auto& [index, unused] : *overrides)
             {
                 (void) unused;
@@ -254,7 +260,7 @@ namespace simaai::llima
             if (overrides)
             {
                 const auto override_it = overrides->find(static_cast<uint8_t>(index));
-                if (override_it != overrides->end()) return override_it->second;
+                if (override_it != overrides->end()) { return override_it->second; }
             }
             return defaults[index];
         }
@@ -264,7 +270,7 @@ namespace simaai::llima
                                         std::size_t index)
         {
             MlaBuffer* buffer = slice.get_buf_ptr();
-            if (!buffer) buffer = defaults[index].get_buf_ptr();
+            if (!buffer) { buffer = defaults[index].get_buf_ptr(); }
             if (!buffer) { throw std::invalid_argument(fmt::format("MLA binding {} has no backing buffer", index)); }
             return buffer;
         }
@@ -296,7 +302,7 @@ namespace simaai::llima
                 // bytes are touched, as strided KV-cache slices need.
                 const auto& lease = import_buffer(buffer);
                 bindings.push_back({ &lease->import, offset });
-                if (imports) imports->push_back(lease);
+                if (imports) { imports->push_back(lease); }
             }
         }
 
@@ -332,7 +338,7 @@ namespace simaai::llima
             auto& state = get_runtime_state();
             std::lock_guard execution_lock(state.execution_mutex);
             release_ring(state);
-            for (auto& model : state.models) model.reset();
+            for (auto& model : state.models) { model.reset(); }
             // At process exit the calling thread's queued runs were already destroyed.
             if (release_thread_queue)
             {
@@ -361,16 +367,18 @@ namespace simaai::llima
     // while the model is idle and retain the imports until a later binding takes over.
     void RuntimeProgram::activate_relocation(const std::shared_ptr<const RuntimeRelocation>& desired)
     {
-        if (active_reloc == desired) return;
+        if (active_reloc == desired) { return; }
         const auto& binding = desired ? desired : neutral_reloc;
         auto* model         = get_model_for(index);
-        if (!model) throw std::logic_error(fmt::format("MLA model is not loaded: {}", get_path_for(index)));
+        if (!model) { throw std::logic_error(fmt::format("MLA model is not loaded: {}", get_path_for(index))); }
         RunnerError error;
         if (!model->updateRelocation(binding->ports, &error))
+        {
             throw std::runtime_error(
                 fmt::format("MLA-RT relocation failed for {}: {}", get_path_for(index), describe(error)));
+        }
         active_reloc = desired;
-        if (desired) neutral_reloc = desired->neutral;
+        if (desired) { neutral_reloc = desired->neutral; }
     }
 
     RuntimeContext& RuntimeContext::get_instance()
@@ -391,7 +399,7 @@ namespace simaai::llima
             models.push_back(nullptr);
             programs.emplace_back();
         }
-        if (auto existing = programs[index].lock()) return existing;
+        if (auto existing = programs[index].lock()) { return existing; }
         // A last lease can expire before its destructor obtains execution_mutex.
         // Retire its native handle before publishing a replacement lease.
         free_model(*this, index);
@@ -404,7 +412,7 @@ namespace simaai::llima
     {
         std::lock_guard execution_lock(context->execution_mutex);
         // A replacement may have claimed this slot while this destructor waited.
-        if (!context->programs[index].expired()) return;
+        if (!context->programs[index].expired()) { return; }
         unload();
     }
 
@@ -427,13 +435,15 @@ namespace simaai::llima
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
         const auto found = state.imported_buffers.find(buffer->get_allocation_generation());
-        if (found == state.imported_buffers.end()) return;
+        if (found == state.imported_buffers.end()) { return; }
 
         // Queued submissions retain their imports until their final wait completes.
         for (auto& slot : state.ring)
         {
             if (std::ranges::find(slot.imports, &found->second->import) != slot.imports.end())
+            {
                 release_slot(state, slot);
+            }
         }
         state.imported_buffers.erase(found);
     }
@@ -442,7 +452,7 @@ namespace simaai::llima
     {
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
-        if (state.lease) return;
+        if (state.lease) { return; }
         if (!args.empty())
         {
             spdlog::warn("Ignoring MLA-RT connection arguments [{}]; Runner owns the process MLA-RT context",
@@ -454,8 +464,8 @@ namespace simaai::llima
         constexpr int group_priority = 10;
         RunnerError error;
         auto lease = runner::DirectMlaContext::acquire(group_priority, &error);
-        if (!lease) throw std::runtime_error(fmt::format("Failed to connect MLA-RT: {}", describe(error)));
-        std::vector<RuntimeSlot> ring(RuntimeContext::kRunnerQueueDepth);
+        if (!lease) { throw std::runtime_error(fmt::format("Failed to connect MLA-RT: {}", describe(error))); }
+        std::vector<RuntimeSlot> ring(RuntimeContext::RunnerQueueDepth);
         const int applied = lease->appliedGroupPriority();
         if (applied == group_priority) { spdlog::info("MLA-RT context group priority: {}", applied); }
         else
@@ -469,12 +479,14 @@ namespace simaai::llima
         state.lease      = std::move(lease);
         ++state.connection_generation;
         // Tear down before MLA-RT's own static destructors run at process exit.
-        static bool exit_registered = false;
-        if (!exit_registered)
+        static bool s_exit_registered = false;
+        if (!s_exit_registered)
         {
-            exit_registered = true;
+            s_exit_registered = true;
             if (std::atexit([] { teardown_mla_rt(false); }) != 0)
+            {
                 spdlog::warn("Could not register MLA-RT teardown at process exit");
+            }
         }
     }
 
@@ -495,7 +507,7 @@ namespace simaai::llima
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
         require_connection();
-        if (state.models[program_->index]) return;
+        if (state.models[program_->index]) { return; }
         RunnerError error;
         auto model = runner::DirectMlaModel::load(state.paths[program_->index].string(), &error);
         if (!model)
@@ -565,7 +577,7 @@ namespace simaai::llima
         load();
         refresh_reloc();
         const std::size_t slot = s_queued_run_count;
-        if (slot == s_queued_runs.size()) s_queued_runs.emplace_back();
+        if (slot == s_queued_runs.size()) { s_queued_runs.emplace_back(); }
         auto& queued = s_queued_runs[slot];
         try
         {
@@ -592,7 +604,7 @@ namespace simaai::llima
 
     void MlaModelWithBuffer::run_queue()
     {
-        if (!s_enable_queue || s_queued_run_count == 0) return;
+        if (!s_enable_queue || s_queued_run_count == 0) { return; }
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
         const std::size_t run_count = s_queued_run_count;
@@ -604,7 +616,7 @@ namespace simaai::llima
         std::size_t inflight        = 0;
         std::size_t next            = 0;
         std::string first_error;
-        if (const char* message = connection_error(state)) first_error = message;
+        if (const char* message = connection_error(state)) { first_error = message; }
         RunnerError error;
 
         // Submit ahead through the fixed lanes and reap in submission order, one
@@ -632,8 +644,10 @@ namespace simaai::llima
                     // jobs. Finish this batch before starting the next adapter.
                     bool busy = false;
                     for (std::size_t i = 0; i < inflight; ++i)
+                    {
                         busy |= state.ring[(head + i) % depth].model_index == queued.program->index;
-                    if (busy) break;
+                    }
+                    if (busy) { break; }
                     try
                     {
                         queued.program->activate_relocation(queued.relocation);
@@ -657,7 +671,7 @@ namespace simaai::llima
                 if (!prepare_and_submit(*model, slot, queued.ifms, queued.ofms, error))
                 {
                     // Another workload holds the shared job capacity: reap one of ours and retry.
-                    if (error.code == runner::kDirectMlaCapacityRejected && inflight > 0) break;
+                    if (error.code == runner::kDirectMlaCapacityRejected && inflight > 0) { break; }
                     first_error = fmt::format("MLA-RT queued submit failed for {}: {}",
                                               get_path_for(queued.program->index), describe(error));
                     break;
@@ -667,7 +681,7 @@ namespace simaai::llima
                 ++next;
             }
 
-            if (inflight == 0) break;
+            if (inflight == 0) { break; }
             auto& slot = state.ring[head];
             if (const auto result = reap(state, slot, error)) { total_tile_us += result->deviceLatencyUs; }
             else if (first_error.empty())
@@ -679,8 +693,8 @@ namespace simaai::llima
             --inflight;
         }
         // Every submitted job has been reaped; retain vector capacity, release ownership.
-        for (size_t i = 0; i < run_count; ++i) s_queued_runs[i].release_locked();
-        if (!first_error.empty()) throw std::runtime_error(first_error);
+        for (size_t i = 0; i < run_count; ++i) { s_queued_runs[i].release_locked(); }
+        if (!first_error.empty()) { throw std::runtime_error(first_error); }
         if (s_profile)
         {
             const auto wall_us =
@@ -693,12 +707,14 @@ namespace simaai::llima
     std::shared_ptr<const RuntimeRelocation>
     MlaModelWithBuffer::prepare_reloc(const std::map<std::string, MlaBuffer*>& buffers, bool complete_sections)
     {
-        if (buffers.empty()) return {};
+        if (buffers.empty()) { return {}; }
         load();
         const auto lengths = get_model_for(program_->index)->relocLengths();
         if (lengths.size() != buffers.size())
+        {
             throw std::invalid_argument(fmt::format("Relocation count for {} is {}, model expects {}",
                                                     get_path_for(program_->index), buffers.size(), lengths.size()));
+        }
         auto binding  = std::make_shared<RuntimeRelocation>();
         auto neutral  = program_->neutral_reloc ? nullptr : std::make_shared<RuntimeRelocation>();
         auto add_port = [&](RuntimeRelocation& reloc, MlaBuffer& buffer) {
@@ -710,11 +726,15 @@ namespace simaai::llima
         {
             const auto size = lengths[binding->ports.size()];
             if (!buffer || size <= 0 || buffer->get_allocation_size() < static_cast<size_t>(size))
+            {
                 throw std::invalid_argument(
                     fmt::format("Relocation {} for {} needs {} bytes", name, get_path_for(program_->index), size));
+            }
             if (complete_sections && buffer->get_num_elems() * buffer->get_elem_size() != static_cast<size_t>(size))
+            {
                 throw std::invalid_argument(fmt::format("LoRA tensor {} must contain exactly {} bytes for {}", name,
                                                         size, get_path_for(program_->index)));
+            }
             add_port(*binding, *buffer);
             if (neutral)
             {
@@ -732,12 +752,14 @@ namespace simaai::llima
     {
         if (relocation_
             && relocation_->imports.front()->connection_generation != get_runtime_state().connection_generation)
+        {
             relocation_ = prepare_reloc(reloc_buffers_);
+        }
     }
 
     void MlaModelWithBuffer::update_reloc(const std::map<std::string, MlaBuffer*>& buffers)
     {
-        if (buffers.empty()) return;
+        if (buffers.empty()) { return; }
         std::lock_guard lock(get_runtime_state().execution_mutex);
         auto desired = buffers;
         auto binding = prepare_reloc(desired);
@@ -789,7 +811,7 @@ namespace simaai::llima
                     throw std::runtime_error(
                         fmt::format("MLA-RT bulk load of {} models failed: {}", batch_paths.size(), describe(error)));
                 }
-                for (const auto& model : batch_models) provision_ring(state, *model);
+                for (const auto& model : batch_models) { provision_ring(state, *model); }
                 for (std::size_t i = 0; i < batch_models.size(); ++i)
                 {
                     state.models[batch_indices[i]] = std::move(batch_models[i]);
@@ -802,8 +824,13 @@ namespace simaai::llima
         for (const auto& [path, index] : state.path_to_index)
         {
             if (state.models[index] || state.programs[index].expired() || !path_matches_family(path, relative_dir))
+            {
                 continue;
-            if (files) files->fetch(path); // pull over PCIe (no-op on disk)
+            }
+            if (files)
+            {
+                files->fetch(path); // pull over PCIe (no-op on disk)
+            }
             auto model = runner::DirectMlaModel::load(path.string(), &error);
             if (!model)
             {
@@ -812,7 +839,10 @@ namespace simaai::llima
             }
             provision_ring(state, *model);
             state.models[index] = std::move(model);
-            if (files) files->evict(path); // delete disk copy (no-op on disk)
+            if (files)
+            {
+                files->evict(path); // delete disk copy (no-op on disk)
+            }
             spdlog::info("Loaded model: {}", path);
         }
     }
@@ -823,7 +853,7 @@ namespace simaai::llima
         std::lock_guard execution_lock(state.execution_mutex);
         for (std::size_t i = 0; i < state.models.size(); ++i)
         {
-            if (!state.models[i] || !path_matches_family(state.paths[i], relative_dir)) continue;
+            if (!state.models[i] || !path_matches_family(state.paths[i], relative_dir)) { continue; }
             if (auto program = state.programs[i].lock()) { program->unload(); }
             else
             {
@@ -839,9 +869,9 @@ namespace simaai::llima
         {
             for (auto& slice : *slices)
             {
-                if (!slice.buf_ptr_) continue;
+                if (!slice.buf_ptr_) { continue; }
                 const auto binding = bindings.find(slice.buf_ptr_->get_name());
-                if (binding != bindings.end()) binding->second.push_back(&slice.buf_ptr_);
+                if (binding != bindings.end()) { binding->second.push_back(&slice.buf_ptr_); }
             }
         }
     }
@@ -859,7 +889,7 @@ namespace simaai::llima
     void MlaModelWithBuffer::log_inputs_and_outputs(const std::string& name,
                                                     std::map<uint8_t, MlaBufferSlice>* fm_map_ptr)
     {
-        if (!s_print_inouts && !s_save_inouts) return;
+        if (!s_print_inouts && !s_save_inouts) { return; }
         auto& defaults = name == "ifm" ? ifms_ : ofms_;
         validate_override_indices(fm_map_ptr, defaults.size(), name.c_str());
         for (std::size_t i = 0; i < defaults.size(); ++i)
