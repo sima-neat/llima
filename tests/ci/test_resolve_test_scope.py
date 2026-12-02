@@ -29,6 +29,7 @@ class ScopeDecisionTests(unittest.TestCase):
             ),
             ("shared", ["deps/manifest.json"], (True, True)),
             ("test neutral", ["README.md", "docs/runtime.md"], (False, False)),
+            ("code hygiene", ['.clang-format', '.clang-format-ignore', '.clang-tidy', 'tests/ci/test_code_hygiene.py', 'tools/ci/clang_compile_db.py', 'tools/ci/run_code_hygiene.sh'], (False, False)),
             (
                 "contributor skill discovery",
                 [

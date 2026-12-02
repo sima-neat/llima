@@ -507,11 +507,91 @@ jobs:
 
         find dist -type f -printf '%p\n' | sort
 
+  code-hygiene:
+    name: Code Hygiene
+    needs: [resolve-vulcan-config, resolve-sysroot]
+    uses: sima-neat/.github/.github/workflows/vulcan-build.yml@main
+    with:
+      vulcan_env: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
+      sdk_cache: ${{ needs.resolve-vulcan-config.outputs.sdk_cache }}
+      capacity: ${{ needs.resolve-vulcan-config.outputs.capacity }}
+      fetch_depth: 0
+      checkout_submodules: recursive
+      ensure_sdk_container: false
+      pre_build_command: |
+        set -euo pipefail
+
+        mapfile -t sdk_images < <(
+          docker images --format '{{.Repository}}:{{.Tag}}' |
+            awk '/^ghcr[.]io\/sima-neat\/sdk/ && $0 !~ /:<none>$/ { print }'
+        )
+        if [[ "${#sdk_images[@]}" -ne 1 ]]; then
+          printf 'Expected exactly one tagged SDK image; found %d:\n' "${#sdk_images[@]}" >&2
+          printf '  %s\n' "${sdk_images[@]}" >&2
+          exit 1
+        fi
+        /mnt/vulcan/bin/sima-cli sdk setup -y -n --minimal \
+          --workspace /mnt/vulcan/workspace --no-model-sdk --no-insight \
+          --image "${sdk_images[0]}"
+
+      build_command: |
+        set -euo pipefail
+
+        sdk_container="$(docker ps --filter 'ancestor=ghcr.io/sima-neat/sdk:latest' --format '{{.Names}}' | head -n 1)"
+        if [[ -z "${sdk_container}" ]]; then
+          sdk_container="$(docker ps --filter 'name=sdk' --format '{{.Names}}' | head -n 1)"
+        fi
+        if [[ -z "${sdk_container}" ]]; then
+          docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+          echo "Could not find running SDK container." >&2
+          exit 1
+        fi
+
+        # Configure only the selected disposable SDK, never its target sysroot.
+        "${SDK_PACKAGE_HELPER:?Shared SDK package helper required}" "${sdk_container}" configure
+        "${SDK_PACKAGE_HELPER}" "${sdk_container}" update
+        "${SDK_PACKAGE_HELPER}" "${sdk_container}" install -y --no-install-recommends \
+          clang-format-18 clang-tidy-18 libomp-18-dev
+
+        # The SDK container's /workspace has no .git, so the changed files are listed here.
+        # Feature branches check the files changed since develop; other refs check all files.
+        hygiene_args=(--all)
+        if [[ "${GITHUB_REF_TYPE}" == "branch" &&
+              "${GITHUB_REF_NAME}" != "develop" &&
+              "${GITHUB_REF_NAME}" != "main" &&
+              "${GITHUB_REF_NAME}" != release* ]] &&
+           merge_base="$(git -C "${GITHUB_WORKSPACE}" merge-base HEAD refs/remotes/origin/develop)"; then
+          git -C "${GITHUB_WORKSPACE}" diff --name-only "${merge_base}" HEAD > code-hygiene-files.txt
+          hygiene_args=(--files code-hygiene-files.txt)
+        fi
+
+        docker exec \
+          -e SYSROOT_VERSION="${{ needs.resolve-sysroot.outputs.sysroot_version }}" \
+          -e LLIMA_DISPOSABLE_CI=1 \
+          -e SIMA_CLI_CHECK_FOR_UPDATE=0 \
+          "${sdk_container}" \
+          bash -lc '
+            set -euo pipefail
+            cd /workspace
+
+            sysroot_version="${SYSROOT_VERSION:?Shared sysroot resolver output is required}"
+            /workspace/scripts/ci/prepare_sysroot.sh "${sysroot_version}"
+
+            echo "::group::Configure for the compile database"
+            ./build.sh --install-deps-only
+            ./build.sh --configure-only -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            echo "::endgroup::"
+
+            python3 -m unittest -v tests.ci.test_code_hygiene
+            tools/ci/run_code_hygiene.sh "$@"
+          ' code-hygiene "${hygiene_args[@]}"
+
   publish-vulcan-artifacts:
     name: Publish to Vulcan
     needs:
       - resolve-vulcan-config
       - build
+      - code-hygiene
     uses: sima-neat/.github/.github/workflows/vulcan-publish-artifacts.yml@main
     with:
       aws_region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
