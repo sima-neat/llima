@@ -166,7 +166,7 @@ void test_open_stream_missing_file_throws() {
 void test_disk_does_not_pull_files() {
     TempModel model;
     DiskFileProvider provider(model.root);
-    expect(!provider.pulls_files(),
+    expect(!provider.PullsFiles(),
            "disk provider must report pulls_files() == false (parallel load allowed)");
 }
 

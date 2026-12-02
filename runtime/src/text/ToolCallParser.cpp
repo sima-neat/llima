@@ -155,7 +155,7 @@ size_t find_matching_brace(
     return std::string_view::npos;
 }
 
-std::string gemma4_bare_to_json(const std::string& text) {
+std::string ConvertGemma4BareToJson(const std::string& text) {
     static const std::regex quote_marker(R"(<\|"\|>)");
     static const std::regex unquoted_key(
         R"(([{,]\s*)([^{}\[\],:"]*?[^{}\[\],:\s"])\s*:)"
@@ -468,7 +468,7 @@ nlohmann::json parse_gemma_tool_calls(
         const auto name = trim_view(text.substr(pos, brace - pos));
         const auto close = find_matching_brace(text, brace, gemma_quote);
         if (close == std::string_view::npos) return nullptr;
-        const auto arguments = gemma4_bare_to_json(
+        const auto arguments = ConvertGemma4BareToJson(
             std::string(text.substr(brace, close - brace + 1)));
         auto entry = build_tool_call_entry(
             {{"name", std::string(name)}, {"arguments", arguments}}, id_counter,
@@ -696,7 +696,7 @@ nlohmann::json try_parse_tool_calls(
     return try_parse_tool_calls_impl(format, text, &allowed_tool_names);
 }
 
-ToolCallFormat tool_call_format_for_model(std::string_view model_type) {
+ToolCallFormat GetToolCallFormatForModel(std::string_view model_type) {
     if (model_type == "llm-lfm2" || model_type == "vlm-lfm2_vl") {
         return ToolCallFormat::Lfm;
     }
@@ -722,7 +722,7 @@ ToolCallFormat tool_call_format_for_model(std::string_view model_type) {
     return ToolCallFormat::GenericJson;
 }
 
-std::vector<std::string> tool_call_special_tokens(ToolCallFormat format) {
+std::vector<std::string> GetToolCallSpecialTokens(ToolCallFormat format) {
     switch (format) {
         case ToolCallFormat::Lfm:
             return {std::string(lfm_open), std::string(lfm_close)};
@@ -742,9 +742,9 @@ PreservedTokens resolve_tool_call_special_tokens(
     const Tokenizer& tokenizer
 ) {
     PreservedTokens resolved;
-    for (const auto& token : tool_call_special_tokens(format)) {
+    for (const auto& token : GetToolCallSpecialTokens(format)) {
         try {
-            resolved.emplace_back(tokenizer.token_to_id(token), token);
+            resolved.emplace_back(tokenizer.TokenToId(token), token);
         } catch (const std::exception&) {
             throw std::runtime_error(
                 "Tool calling protocol token '" + token + "' is missing from the loaded tokenizer"

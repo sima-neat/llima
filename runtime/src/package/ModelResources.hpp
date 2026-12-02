@@ -85,7 +85,7 @@ template <class Config> struct ModelResources {
   std::filesystem::path devkit_dir;
   std::shared_ptr<FileProvider> files;
   std::shared_ptr<spdlog::logger> logger;
-  std::map<std::string, MLABuffer> buffers;
+  std::map<std::string, MlaBuffer> buffers;
   bool ready = false;
 };
 

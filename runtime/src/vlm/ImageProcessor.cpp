@@ -60,7 +60,7 @@ std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::filesystem::p
         image = _convert_to_rgb(std::move(image));
 
         // Preprocess.
-        return _preprocess(std::move(image));
+        return PreprocessImage(std::move(image));
     }
 }
 
@@ -73,7 +73,7 @@ std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::vector<uint8_
     image = _convert_to_rgb(std::move(image));
 
     // Preprocess.
-    return _preprocess(std::move(image));
+    return PreprocessImage(std::move(image));
 }
 
 
@@ -82,11 +82,11 @@ std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const cv::Mat& rgb_image
         throw std::runtime_error("ImageProcessor::preprocess requires CV_8UC3 RGB input");
     }
 
-    return _preprocess(rgb_image.clone());
+    return PreprocessImage(rgb_image.clone());
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::_preprocess(cv::Mat image) {
+std::vector<Eigen::bfloat16> ImageProcessor::PreprocessImage(cv::Mat image) {
     if (_do_pad_to_square)
         image = _pad_to_square(image);
 

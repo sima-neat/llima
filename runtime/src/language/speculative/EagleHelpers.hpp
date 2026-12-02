@@ -230,10 +230,10 @@ inline EvaluatePosteriorResult evaluate_posterior(
 // For each query, returns the insertion index that would keep `sorted_arr`
 // sorted. `right=false` uses std::lower_bound semantics; `right=true` uses
 // std::upper_bound.
-template <typename T>
-std::vector<size_t> searchsorted(
-    const std::vector<T>& sorted_arr,
-    const std::vector<T>& queries,
+template <typename T_Type>
+std::vector<size_t> SearchSorted(
+    const std::vector<T_Type>& sorted_arr,
+    const std::vector<T_Type>& queries,
     bool right = false
 ) {
     std::vector<size_t> result(queries.size());

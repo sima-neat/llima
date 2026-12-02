@@ -8,7 +8,7 @@ namespace llima {
 
 
 Chat::Chat(VlmHelper& vlm_helper) : _is_multimodal(vlm_helper.is_multimodal()),
-    _enable_thinking(vlm_helper.get_enable_thinking()),
+    _enable_thinking(vlm_helper.IsThinkingEnabled()),
     _reasoning_effort(vlm_helper.get_reasoning_effort()) {
     auto system_prompt = vlm_helper.get_system_prompt().value_or("");
     if (!system_prompt.empty())

@@ -20,16 +20,16 @@ namespace llima {
 
 // Interactive frontend that owns its loaded models and conversation.
 // Translates terminal commands into generation, transcription and adapter operations.
-class SIMA_LLIMA_EXPORT CLI {
+class SIMA_LLIMA_EXPORT Cli {
     public:
-        CLI(
+        Cli(
             std::filesystem::path vlm_model_path,
             std::optional<std::filesystem::path> whisper_model_path,
             std::optional<std::filesystem::path> draft_model_path,
             std::optional<std::string> system_prompt,
             std::optional<std::string> chat_template
         );
-        ~CLI();
+        ~Cli();
 
         void run();
         void stop();
@@ -44,7 +44,7 @@ class SIMA_LLIMA_EXPORT CLI {
 
         static const std::string _COMMANDS;
 
-        inline static CLI* _singleton_ptr = nullptr;
+        inline static Cli* _singleton_ptr = nullptr;
         inline static struct sigaction _old_sigint_action = {};
 };
 

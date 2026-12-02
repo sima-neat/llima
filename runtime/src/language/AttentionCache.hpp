@@ -8,25 +8,25 @@
 
 namespace simaai::llima {
 
-class MLABuffer;
+class MlaBuffer;
 
 // Borrowed KV, scale and attention-sink buffers for one layer.
 // Resolves shared-KV layers to their source buffers.
 struct CacheLayerBuffers {
-    MLABuffer* key = nullptr;
-    MLABuffer* value = nullptr;
-    MLABuffer* key_scale = nullptr;
-    MLABuffer* value_scale = nullptr;
-    MLABuffer* sinks = nullptr;
+    MlaBuffer* key = nullptr;
+    MlaBuffer* value = nullptr;
+    MlaBuffer* key_scale = nullptr;
+    MlaBuffer* value_scale = nullptr;
+    MlaBuffer* sinks = nullptr;
 
     template<class Lookup>
-    static CacheLayerBuffers for_layer(const VlmConfig& cfg, uint8_t layer, Lookup lookup) {
+    static CacheLayerBuffers MakeForLayer(const VlmConfig& cfg, uint8_t layer, Lookup lookup) {
         CacheLayerBuffers buffers;
         const auto& model = cfg.lm_cfg;
         const auto type = model.layer_types.at(layer);
         if (type != LayerType::FullAttention && type != LayerType::SlidingAttention)
             return buffers;
-        if (model.uses_attention_sinks())
+        if (model.UsesAttentionSinks())
             buffers.sinks = lookup(fmt::format("sinks_l{}", layer));
         // Shared assistant inputs are supplied by the paired target at execution.
         if (model.is_gemma4_mtp_draft() && model.is_kv_shared_layer(layer))
@@ -76,13 +76,13 @@ struct CachePorts {
         uint8_t next = key + 1;
         if (config.pipeline_cfg.quantize_kv_cache) key_scale = next++;
         if (mask_kind != CacheMaskLayout::None) mask = next++;
-        if (language.uses_attention_sinks()) sinks = next++;
+        if (language.UsesAttentionSinks()) sinks = next++;
         value = next++;
         if (config.pipeline_cfg.quantize_kv_cache) value_scale = next++;
         count = next;
     }
 
-    uint32_t context_width(uint16_t aligned_index, uint16_t queries) const {
+    uint32_t GetContextWidth(uint16_t aligned_index, uint16_t queries) const {
         const bool single_mask = mask_kind == CacheMaskLayout::Single || mask_kind == CacheMaskLayout::Speculative;
         return static_cast<uint32_t>(aligned_index) + (single_mask ? 1u : queries);
     }
@@ -113,7 +113,7 @@ struct CachePorts {
     }
 
     template<class Bind>
-    void bind_mask(MLABuffer* buffer, CacheWindow window, uint32_t capacity,
+    void bind_mask(MlaBuffer* buffer, CacheWindow window, uint32_t capacity,
                    bool packed_rows, Bind bind) const {
         switch (mask_kind) {
         case CacheMaskLayout::None:

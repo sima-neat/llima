@@ -21,7 +21,7 @@ class FileProvider {
 
         // Probe optional assets. Deferred providers must distinguish missing
         // files from transfer errors; required reads must fail when unavailable.
-        virtual bool exists(std::string_view name) {
+        virtual bool Exists(std::string_view name) {
             return std::filesystem::exists(get_path(name));
         }
 
@@ -37,7 +37,7 @@ class FileProvider {
         virtual void evict(const std::filesystem::path& path) { (void)path; }
 
         // Deferred assets require serial fetch -> MLA load -> evict.
-        virtual bool pulls_files() const { return false; }
+        virtual bool PullsFiles() const { return false; }
 };
 
 // Local or NFS-backed assets; release(), fetch(), and evict() are no-ops.

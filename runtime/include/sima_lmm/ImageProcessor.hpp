@@ -33,15 +33,15 @@ class ImageProcessor {
 
         static void read_env_vars() {
             // Set the debug info from env variables.
-            _do_save_preprocessed_images = get_env_var(
+            _do_save_preprocessed_images = GetEnvFlag(
                 "SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES", _do_save_preprocessed_images
             );
             if (_do_save_preprocessed_images)
-                _save_image_dir = get_env_string("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", _save_image_dir);
+                _save_image_dir = GetEnvString("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", _save_image_dir);
         }
 
     private:
-        std::vector<Eigen::bfloat16> _preprocess(cv::Mat image);
+        std::vector<Eigen::bfloat16> PreprocessImage(cv::Mat image);
         cv::Mat _convert_to_rgb(cv::Mat image);
         cv::Mat _pad_to_square(cv::Mat image);
         std::vector<Eigen::bfloat16> _cast_and_patchify(cv::Mat image);

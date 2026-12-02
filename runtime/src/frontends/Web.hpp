@@ -30,9 +30,9 @@ enum class ChatProtocol {
 };
 
 // HTTP frontend that owns models and adapts OpenAI/Ollama requests and streaming responses.
-class SIMA_LLIMA_EXPORT WEB {
+class SIMA_LLIMA_EXPORT Web {
     public:
-        WEB(
+        Web(
             std::filesystem::path vlm_model_path,
             std::optional<std::filesystem::path> whisper_model_path,
             std::optional<std::filesystem::path> draft_model_path,
@@ -40,7 +40,7 @@ class SIMA_LLIMA_EXPORT WEB {
             std::optional<std::string> chat_template,
             bool enable_thinking = false
         );
-        ~WEB();
+        ~Web();
 
         void run();
         void stop();
@@ -148,7 +148,7 @@ class SIMA_LLIMA_EXPORT WEB {
 
         inline static const uint32_t _SERVER_PORT = 9998;
         inline static const std::string _AUDIO_FILE_NAME = "/tmp/audio.webm";
-        inline static WEB* _singleton_ptr = nullptr;
+        inline static Web* _singleton_ptr = nullptr;
         inline static struct sigaction _old_sigint_action = {};
 
 };

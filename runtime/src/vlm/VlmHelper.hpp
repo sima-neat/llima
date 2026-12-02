@@ -54,7 +54,7 @@ class VlmHelper {
         void set_system_prompt(const std::optional<std::string>& system_prompt);
         std::optional<std::string> get_system_prompt() const { return _system_prompt; }
         void set_enable_thinking(bool enable_thinking) { _enable_thinking = enable_thinking; }
-        bool get_enable_thinking() const { return _enable_thinking; }
+        bool IsThinkingEnabled() const { return _enable_thinking; }
         void set_reasoning_effort(std::string reasoning_effort) {
             _reasoning_effort = std::move(reasoning_effort);
         }
@@ -64,7 +64,7 @@ class VlmHelper {
         std::vector<Eigen::bfloat16> preprocess_image(const cv::Mat& image);
 
         bool is_multimodal() const { return _vlm_cfg.is_multimodal(); }
-        bool support_image() const { return _vlm_cfg.support_image(); }
+        bool SupportsImage() const { return _vlm_cfg.SupportsImage(); }
         Tokenizer* get_tokenizer() { return _tokenizer_ptr.get(); }
         std::set<uint32_t> get_stop_token_ids() const { return _stop_token_ids; }
         std::optional<uint32_t> get_image_token_id() const { return _image_token_id; }

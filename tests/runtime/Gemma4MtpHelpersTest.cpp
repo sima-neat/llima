@@ -9,8 +9,8 @@
 namespace {
 
 using simaai::llima::gemma4_mtp_helpers::build_causal_mask;
-using simaai::llima::gemma4_mtp_helpers::draft_query_position;
-using simaai::llima::gemma4_mtp_helpers::draft_visible_shared_kv_len;
+using simaai::llima::gemma4_mtp_helpers::GetDraftQueryPosition;
+using simaai::llima::gemma4_mtp_helpers::GetDraftVisibleSharedKvLen;
 using simaai::llima::gemma4_mtp_helpers::resolve_draft_tokens;
 using simaai::llima::gemma4_mtp_helpers::select_candidate_tokens;
 
@@ -136,22 +136,22 @@ void test_rejects_invalid_metadata() {
 
 void test_draft_query_position_follows_the_input_length() {
     expect(
-        draft_query_position(124, 2048) == 123,
+        GetDraftQueryPosition(124, 2048) == 123,
         "the draft query must use input_length minus one"
     );
     expect_runtime_error(
-        [] { draft_query_position(0, 2048); },
+        [] { GetDraftQueryPosition(0, 2048); },
         "an empty input must be rejected"
     );
     expect_runtime_error(
-        [] { draft_query_position(2049, 2048); },
+        [] { GetDraftQueryPosition(2049, 2048); },
         "a draft query outside cache capacity must be rejected"
     );
 }
 
 void test_partial_rejection_exposes_one_more_shared_kv_row_than_query_position() {
-    const uint16_t query_position = draft_query_position(124, 2048);
-    const uint16_t visible_shared_kv_len = draft_visible_shared_kv_len(
+    const uint16_t query_position = GetDraftQueryPosition(124, 2048);
+    const uint16_t visible_shared_kv_len = GetDraftVisibleSharedKvLen(
         124, 130, 2048
     );
     expect(query_position == 123, "partial rejection keeps the query on the last input");
@@ -167,15 +167,15 @@ void test_partial_rejection_exposes_one_more_shared_kv_row_than_query_position()
 
 void test_shared_kv_visibility_never_exceeds_computed_target_rows() {
     expect(
-        draft_visible_shared_kv_len(124, 123, 2048) == 123,
+        GetDraftVisibleSharedKvLen(124, 123, 2048) == 123,
         "the initial or full-match round must not expose an uncomputed bonus row"
     );
     expect_runtime_error(
-        [] { draft_visible_shared_kv_len(124, 0, 2048); },
+        [] { GetDraftVisibleSharedKvLen(124, 0, 2048); },
         "an empty target KV cache must be rejected"
     );
     expect_runtime_error(
-        [] { draft_visible_shared_kv_len(124, 2049, 2048); },
+        [] { GetDraftVisibleSharedKvLen(124, 2049, 2048); },
         "target KV availability outside cache capacity must be rejected"
     );
 }

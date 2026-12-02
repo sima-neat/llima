@@ -8,7 +8,7 @@
 
 namespace simaai::llima {
 
-std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffers(
+std::vector<std::map<uint8_t, MlaBufferSlice>> LanguageModel::create_input_buffers(
     std::span<const uint32_t> input_token_ids
 ) {
     // Log.
@@ -27,7 +27,7 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
     }
 
     // Allocate the input embeds with padding to the buffer.
-    if (_assets->embedding_offload) {
+    if (_assets->OffloadedEmbeddings) {
         _workspace->offload_chunk_staging = !_image_token_id.has_value()
             || std::find(input_token_ids.begin(), input_token_ids.end(), *_image_token_id) == input_token_ids.end();
         if (_workspace->offload_chunk_staging) {
@@ -42,7 +42,7 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
         {num_padded_input_tokens, _cfg.lm_cfg.hidden_size},
         _cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16"
     );
-    MLABuffer& input_embeds_buf = get_buffer("input_embeds");
+    MlaBuffer& input_embeds_buf = get_buffer("input_embeds");
     input_embeds_buf.allocate();
     input_embeds_buf.clear();
     if (_cfg.pipeline_cfg.quantize_embeddings) {
@@ -52,7 +52,7 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
         scale_buf.clear();
     }
 
-    std::vector<std::map<uint8_t, MLABufferSlice>> vision_ofm_maps;
+    std::vector<std::map<uint8_t, MlaBufferSlice>> vision_ofm_maps;
     if (_cfg.vm_cfg.has_value()) {
         // Allocate the deepstack feature caches for qwen3 with the same size as input embeds.
         for (size_t i = 0; i < _cfg.vm_cfg.value().deepstack_visual_indexes.size(); ++i) {
@@ -74,7 +74,7 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
             token_idx = std::distance(input_token_ids.begin(), it);
 
             // Fill the ofm map.
-            std::map<uint8_t, MLABufferSlice> ofm_map;
+            std::map<uint8_t, MlaBufferSlice> ofm_map;
             ofm_map.emplace(
                 std::piecewise_construct,
                 std::forward_as_tuple(0),
@@ -152,9 +152,9 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
     _logger->info("Cached token ids: [{}]", fmt::join(_active_cache->cached_token_ids, ", "));
 
     const uint16_t num_input_tokens = input_token_ids.size();
-    if (_assets->embedding_offload) _workspace->offload_prompt_ids.assign(input_token_ids.begin(), input_token_ids.end());
-    MLABuffer& buf = get_buffer("input_embeds");
-    MLABuffer* scales_buf = _cfg.pipeline_cfg.quantize_embeddings
+    if (_assets->OffloadedEmbeddings) _workspace->offload_prompt_ids.assign(input_token_ids.begin(), input_token_ids.end());
+    MlaBuffer& buf = get_buffer("input_embeds");
+    MlaBuffer* scales_buf = _cfg.pipeline_cfg.quantize_embeddings
         ? &get_buffer("input_embedding_scales") : nullptr;
     uint32_t token_idx = 0;
     uint32_t num_images = 0;
@@ -173,7 +173,7 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
                     || input_token_ids[next_token_idx] != *_image_token_id)
             )
                 ++next_token_idx;
-            if (!_assets->embedding_offload)
+            if (!_assets->OffloadedEmbeddings)
                 _gather_embedding_rows(
                     input_token_ids.subspan(token_idx, next_token_idx - token_idx),
                     buf, scales_buf, token_idx
@@ -235,7 +235,7 @@ void LanguageModel::_upload_per_layer_embedding_rows(
     std::span<const uint32_t> token_ids, uint16_t num_tokens,
     uint16_t valid_tokens
 ) {
-    if (!_uses_per_layer_inputs())
+    if (!UsesPerLayerInputs())
         return;
     if (valid_tokens == 0)
         valid_tokens = num_tokens;
@@ -244,7 +244,7 @@ void LanguageModel::_upload_per_layer_embedding_rows(
     auto& staging = get_buffer(fmt::format("per_layer_emb_staging_n{}", num_tokens));
     const size_t row_size = staging.get_shape().back() * staging.get_elem_size();
     auto* dst = reinterpret_cast<uint8_t*>(staging.get_virtual_addr());
-    MLABuffer* scale_staging = nullptr;
+    MlaBuffer* scale_staging = nullptr;
     const uint8_t* scale_src_base = nullptr;
     size_t scale_row_size = 0;
     uint8_t* scale_dst = nullptr;
@@ -258,13 +258,13 @@ void LanguageModel::_upload_per_layer_embedding_rows(
             get_buffer("per_layer_embedding_scales").get_virtual_addr()
         );
     }
-    if (_assets->embedding_offload) {
-        _assets->embedding_offload->per_layer->gather(
+    if (_assets->OffloadedEmbeddings) {
+        _assets->OffloadedEmbeddings->per_layer->gather(
             token_ids.first(valid_tokens), dst, row_size
         );
     }
     for (uint16_t i = 0; i < valid_tokens; ++i) {
-        if (!_assets->embedding_offload) {
+        if (!_assets->OffloadedEmbeddings) {
             const size_t shard_idx = token_ids[i] / _assets->per_layer_embedding_rows_per_shard;
             const size_t row_in_shard = token_ids[i] % _assets->per_layer_embedding_rows_per_shard;
             const auto* src = reinterpret_cast<const uint8_t*>(
@@ -297,7 +297,7 @@ void LanguageModel::_compute_and_upload_per_layer_inputs_prefill(
 }
 
 void LanguageModel::_upload_rope_rows(const RopeTable& host, std::span<const int32_t> positions,
-                                      uint16_t width, MLABuffer& real, MLABuffer& imag) {
+                                      uint16_t width, MlaBuffer& real, MlaBuffer& imag) {
     if (positions.size() > width)
         throw std::invalid_argument("RoPE row count exceeds the compiled width");
     const auto dim = real.get_shape().back();
@@ -317,7 +317,7 @@ void LanguageModel::_upload_rope_rows(const RopeTable& host, std::span<const int
 }
 
 LanguageModel::StepInput LanguageModel::_decode_embedding(uint32_t token_id) {
-    const bool offloaded = static_cast<bool>(_assets->embedding_offload);
+    const bool offloaded = static_cast<bool>(_assets->OffloadedEmbeddings);
     auto& values = get_buffer(offloaded ? "offload_decode_embeds" : "embeddings");
     auto* scales = _cfg.pipeline_cfg.quantize_embeddings
         ? &get_buffer(offloaded ? "offload_decode_scales" : "embedding_scales") : nullptr;
@@ -367,8 +367,8 @@ std::vector<Eigen::bfloat16> LanguageModel::_read_embedding_row_bf16(uint32_t to
     return row;
 }
 
-void LanguageModel::_gather_embedding_rows(std::span<const uint32_t> ids, MLABuffer& destination,
-                                           MLABuffer* scales, size_t row_begin) {
+void LanguageModel::_gather_embedding_rows(std::span<const uint32_t> ids, MlaBuffer& destination,
+                                           MlaBuffer* scales, size_t row_begin) {
     const auto& shape = destination.get_shape();
     const auto dtype = _cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16";
     if (shape.size() != 2 || shape.back() != _cfg.lm_cfg.hidden_size || row_begin > shape.front() ||
@@ -378,8 +378,8 @@ void LanguageModel::_gather_embedding_rows(std::span<const uint32_t> ids, MLABuf
     const size_t stride =
         destination.get_buf_len(std::vector<uint32_t>{1, _cfg.lm_cfg.hidden_size});
     auto* dst = static_cast<uint8_t*>(destination.get_virtual_addr()) + row_begin * stride;
-    if (_assets->embedding_offload) {
-        _assets->embedding_offload->normal->gather(ids, dst, stride);
+    if (_assets->OffloadedEmbeddings) {
+        _assets->OffloadedEmbeddings->normal->gather(ids, dst, stride);
     } else {
         const auto& source = get_buffer("embeddings");
         if (source.get_shape().size() != 2 || source.get_shape().back() != shape.back() ||
@@ -418,7 +418,7 @@ void LanguageModel::_gather_embedding_rows(std::span<const uint32_t> ids, MLABuf
 
 void LanguageModel::_stage_embedding_rows(LanguageModel& source_model,
                                           std::span<const uint32_t> token_ids,
-                                          MLABuffer& destination, MLABuffer* destination_scales) {
+                                          MlaBuffer& destination, MlaBuffer* destination_scales) {
     const bool fills_destination =
         (destination.get_shape().size() == 2 &&
          token_ids.size() == destination.get_shape().front() &&

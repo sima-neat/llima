@@ -83,7 +83,7 @@ struct TimingOptions {
 struct ModelOptions {
     std::optional<std::string> system_prompt;
     std::optional<std::string> chat_template;
-    std::shared_ptr<FileProvider> file_provider; // Empty loads from disk.
+    std::shared_ptr<FileProvider> Files; // Empty loads from disk.
     size_t max_cache_slots = 1;
 };
 
@@ -114,11 +114,11 @@ class VisionLanguageModel {
 
         std::vector<EncodedImage> encode_images(std::span<const cv::Mat> images);
         // These size and cache queries are available during generation.
-        size_t shared_resource_bytes() const;
-        size_t workspace_memory_bytes() const;
-        size_t cache_count() const;
-        size_t cache_bytes_per_slot() const;
-        bool remove_cache(const std::string& cache_id);
+        size_t GetSharedResourceBytes() const;
+        size_t GetWorkspaceMemoryBytes() const;
+        size_t GetCacheCount() const;
+        size_t GetCacheBytesPerSlot() const;
+        bool RemoveCache(const std::string& cache_id);
         void clear_caches();
 
         void stop_model();
@@ -128,9 +128,9 @@ class VisionLanguageModel {
         void set_draft_vlm(VisionLanguageModel* draft_vlm);
 
         Chat create_chat();
-        bool support_image() const;
-        std::string_view model_type() const;
-        ToolCallFormat tool_call_format() const;
+        bool SupportsImage() const;
+        std::string_view GetModelType() const;
+        ToolCallFormat GetToolCallFormat() const;
 
         void set_reloc(const std::string& reloc_name);
         void unset_reloc();
@@ -139,7 +139,7 @@ class VisionLanguageModel {
         std::shared_ptr<LanguageRuntime> _language;
         std::unique_ptr<VisionModel> _vision_model;
         // ZMQ also uses the model configuration and chat benchmark metadata.
-        friend class ZMQServer;
+        friend class ZmqServer;
 
         // Settings and prompt details for an internal benchmark that starts without cached tokens.
         struct ChatBenchmark {
@@ -147,7 +147,7 @@ class VisionLanguageModel {
             size_t input_tokens = 0;
             std::string formatted_prompt;
         };
-        const VlmConfig& config() const;
+        const VlmConfig& GetConfig() const;
         ChatResult generate_chat(
             const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark);
         struct PreparedChatInputs;

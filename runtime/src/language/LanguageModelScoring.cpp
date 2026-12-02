@@ -76,12 +76,12 @@ LogLikelihoodResult LanguageModel::_score(
     if (input_token_ids.empty()) {
         throw std::runtime_error("Loglikelihood request must include at least one input token");
     }
-    if (input_token_ids.size() > _request_control->limits().max_num_tokens) {
+    if (input_token_ids.size() > _request_control->GetLimits().max_num_tokens) {
         throw std::runtime_error(
             fmt::format(
                 "Loglikelihood input length {} exceeds max_num_tokens {}",
                 input_token_ids.size(),
-                _request_control->limits().max_num_tokens
+                _request_control->GetLimits().max_num_tokens
             )
         );
     }
@@ -114,7 +114,7 @@ LogLikelihoodResult LanguageModel::_score(
     size_t token_idx_begin = 0;
 
     auto score_current_logits = [this](uint32_t target_token_id) -> LogLikelihoodResult {
-        MLABuffer* buf_ptr = &get_buffer("n1_buffer4");
+        MlaBuffer* buf_ptr = &get_buffer("n1_buffer4");
         buf_ptr->invalidate_cache(
             0, static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) *
                 sizeof(Eigen::bfloat16)
@@ -155,7 +155,7 @@ LogLikelihoodResult LanguageModel::_score(
             num_cached_tokens = static_cast<uint16_t>(prefill_token_count - 1);
         }
         _prefill(prefill_input_tokens, num_cached_tokens, std::nullopt, nullptr);
-        if (_request_control->cancelled()) {
+        if (_request_control->IsCancelled()) {
             throw RequestCancelledError("Loglikelihood group prefill was interrupted");
         }
         const auto first_token_score = score_current_logits(continuation_token_ids[0]);
@@ -165,7 +165,7 @@ LogLikelihoodResult LanguageModel::_score(
     }
 
     for (size_t token_idx = token_idx_begin; token_idx < input_token_ids.size(); ++token_idx) {
-        if (_request_control->cancelled())
+        if (_request_control->IsCancelled())
             throw RequestCancelledError("Loglikelihood request was interrupted");
         if (token_idx >= continuation_start && token_idx < continuation_end) {
             const auto token_score = _run_model_once_for_loglikelihood(
@@ -198,8 +198,8 @@ void LanguageModel::_run_model_once_for_loglikelihood_logits(
     // Keep this separate from run_model_once(), which is shared by normal generation.
     const auto input = _decode_embedding(input_token_id);
 
-    if (_uses_per_layer_inputs()) {
-        auto inputs = LayerExecutor::per_layer_inputs(*this, input.values,
+    if (UsesPerLayerInputs()) {
+        auto inputs = LayerExecutor::MakePerLayerInputs(*this, input.values,
             input.scales, input.row, 1, input_token_id);
         _workspace->stages.per_layer.at({num_tokens, 0}).add_to_queue(&inputs);
     }
@@ -207,7 +207,7 @@ void LanguageModel::_run_model_once_for_loglikelihood_logits(
     for (uint8_t layer = 0; layer < _cfg.lm_cfg.num_hidden_layers; ++layer) {
         LayerExecutor::Overrides inputs;
         if (layer == 0) {
-            inputs.emplace(0, MLABufferSlice{input.values, {input.row, 0},
+            inputs.emplace(0, MlaBufferSlice{input.values, {input.row, 0},
                                              {1, _cfg.lm_cfg.hidden_size}});
         }
         const auto output = layer + 1 == _cfg.lm_cfg.num_hidden_layers
@@ -216,7 +216,7 @@ void LanguageModel::_run_model_once_for_loglikelihood_logits(
                                       input.row, {.input = &inputs, .post_input = &inputs}, output);
     }
 
-    MLAModelWithBuffer::run_queue();
+    MlaModelWithBuffer::run_queue();
     for (uint8_t layer_idx = 0; layer_idx < _cfg.lm_cfg.num_hidden_layers; ++layer_idx) {
         if (_cfg.lm_cfg.layer_types[layer_idx] == LayerType::LinearAttention) {
             get_buffer(fmt::format("linear_delta_state_history_l{}", layer_idx)).swap_storage(
@@ -240,7 +240,7 @@ LogLikelihoodResult LanguageModel::_run_model_once_for_loglikelihood(
 
     _run_model_once_for_loglikelihood_logits(token_idx, input_token_id);
 
-    MLABuffer* buf_ptr = &get_buffer("n1_buffer4");
+    MlaBuffer* buf_ptr = &get_buffer("n1_buffer4");
     buf_ptr->invalidate_cache(
         0, static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) *
             sizeof(Eigen::bfloat16)

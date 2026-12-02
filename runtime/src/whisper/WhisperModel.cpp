@@ -37,15 +37,15 @@ namespace llima {
 struct WhisperWorkspace {
     WhisperWorkspace(std::shared_ptr<FileProvider> files, const std::filesystem::path& identity)
         : preprocessor(std::move(files), identity), is_running(false) {}
-    std::map<std::string, MLABuffer> buffers;
+    std::map<std::string, MlaBuffer> buffers;
     std::mutex mutex;
     WhisperPreprocessor preprocessor;
     std::unique_ptr<Tokenizer> tokenizer_ptr;
-    std::unique_ptr<TextStreamer> text_streamer;
+    std::unique_ptr<TextStreamer> Streamer;
     std::atomic<bool> is_running;
-    std::map<uint8_t, MLAModelWithBuffer> encoder_layer_model_map;
-    std::unique_ptr<MLAModelWithBuffer> decoder_language_detect_model_ptr;
-    std::map<uint8_t, MLAModelWithBuffer> decoder_init_model_map;
+    std::map<uint8_t, MlaModelWithBuffer> encoder_layer_model_map;
+    std::unique_ptr<MlaModelWithBuffer> decoder_language_detect_model_ptr;
+    std::map<uint8_t, MlaModelWithBuffer> decoder_init_model_map;
     WhisperDecoderModelMap decoder_pre_model_map;
     WhisperDecoderModelMap decoder_cache_model_map;
     WhisperDecoderModelMap decoder_post_model_map;
@@ -54,7 +54,7 @@ struct WhisperWorkspace {
 };
 
 namespace {
-std::mutex& fftw_planner_mutex() { static std::mutex mutex; return mutex; }
+std::mutex& GetFftwPlannerMutex() { static std::mutex mutex; return mutex; }
 }
 
 // Shared mel filters and window coefficients used by Whisper preprocessors.
@@ -106,7 +106,7 @@ WhisperPreprocessor::WhisperPreprocessor(std::shared_ptr<const WhisperPreprocess
     if (!_fft_in) throw std::bad_alloc();
     _fft_out = fftw_alloc_complex(N_FRAMES * (N_FFT / 2 + 1));
     if (!_fft_out) { fftw_free(_fft_in); throw std::bad_alloc(); }
-    std::lock_guard planner_lock(fftw_planner_mutex());
+    std::lock_guard planner_lock(GetFftwPlannerMutex());
     _fft_plan = fftw_plan_dft_r2c_1d(N_FFT, _fft_in, _fft_out, FFTW_PATIENT);
     if (!_fft_plan) {
         fftw_free(_fft_in);
@@ -117,7 +117,7 @@ WhisperPreprocessor::WhisperPreprocessor(std::shared_ptr<const WhisperPreprocess
 
 
 WhisperPreprocessor::~WhisperPreprocessor() {
-    std::lock_guard planner_lock(fftw_planner_mutex());
+    std::lock_guard planner_lock(GetFftwPlannerMutex());
     fftw_free(_fft_in);
     fftw_free(_fft_out);
     fftw_destroy_plan(_fft_plan);
@@ -156,7 +156,7 @@ struct FFmpegDeleter {
     void operator()(AVPacket* p) { av_packet_free(&p); }
     void operator()(AVFrame* p) { av_frame_free(&p); }
 };
-template<typename T> using ScopedPtr = std::unique_ptr<T, FFmpegDeleter>;
+template<typename T_Type> using ScopedPtr = std::unique_ptr<T_Type, FFmpegDeleter>;
 } 
 
 ArrayXf WhisperPreprocessor::_load_audio_ffmpeg(
@@ -317,7 +317,7 @@ void WhisperModel::define_buffer(const std::string& name, const std::vector<size
 void WhisperModel::_define_resource_buffer(const std::string& name, const std::vector<size_t>& shape) {
     _resources->buffers.try_emplace(name, name, shape, "bfloat16", true);
 }
-MLABuffer& WhisperModel::get_buffer(const std::string& name) {
+MlaBuffer& WhisperModel::get_buffer(const std::string& name) {
     if (auto it = _workspace->buffers.find(name); it != _workspace->buffers.end()) return it->second;
     return _resources->buffers.at(name);
 }
@@ -325,23 +325,23 @@ MLABuffer& WhisperModel::get_buffer(const std::string& name) {
 void WhisperModel::set_info_callback(InfoCallback callback) {
     std::unique_lock lock(_workspace->mutex, std::try_to_lock);
     if (!lock.owns_lock()) throw std::logic_error("ASR defaults cannot change during a request");
-    _workspace->text_streamer->set_info_callback(callback);
+    _workspace->Streamer->set_info_callback(callback);
 }
 
 void WhisperModel::set_text_callback(TextCallback callback) {
     std::unique_lock lock(_workspace->mutex, std::try_to_lock);
     if (!lock.owns_lock()) throw std::logic_error("ASR defaults cannot change during a request");
-    _workspace->text_streamer->set_text_callback(callback);
+    _workspace->Streamer->set_text_callback(callback);
 }
 
 void WhisperModel::set_performance_summary_enabled(bool enabled) {
     std::unique_lock lock(_workspace->mutex, std::try_to_lock);
     if (!lock.owns_lock()) throw std::logic_error("ASR defaults cannot change during a request");
-    _workspace->text_streamer->set_performance_summary_enabled(enabled);
+    _workspace->Streamer->set_performance_summary_enabled(enabled);
 }
 
 void WhisperModel::wait_for_streamer_completion() {
-    _workspace->text_streamer->wait_streaming();
+    _workspace->Streamer->wait_streaming();
 }
 
 WhisperModel::WhisperModel(std::filesystem::path model_path)
@@ -358,18 +358,18 @@ WhisperModel::WhisperModel(std::filesystem::path model_path, std::shared_ptr<Fil
 {
     _workspace->tokenizer_ptr = Tokenizer::from_hf_json(_files->get_path("devkit/tokenizer.json"));
     _files->release("devkit/tokenizer.json");
-    _workspace->text_streamer = std::make_unique<TextStreamer>(
+    _workspace->Streamer = std::make_unique<TextStreamer>(
         _workspace->tokenizer_ptr.get(),
         [](const std::string&, double) {},
         [](const std::string&, bool, bool) {}
     );
-    _workspace->text_streamer->set_performance_summary_enabled(false);
+    _workspace->Streamer->set_performance_summary_enabled(false);
     _initialize();
 
     // Run one dummy query to cache the system prompt and warm up other libraries.
-    _workspace->text_streamer->disable();
+    _workspace->Streamer->disable();
     run_model(sample_audio_file_name.value(), "en");
-    _workspace->text_streamer->enable();
+    _workspace->Streamer->enable();
 }
 
 
@@ -392,7 +392,7 @@ public:
           _stop(options.stop), _exceptions(std::uncaught_exceptions()) {
         _workspace.is_running.store(true, std::memory_order_relaxed);
         try {
-            _workspace.text_streamer->begin(options.callbacks);
+            _workspace.Streamer->begin(options.callbacks);
         } catch (...) {
             _workspace.is_running.store(false, std::memory_order_relaxed);
             throw;
@@ -400,7 +400,7 @@ public:
     }
     WhisperModel::TranscriptionResult complete(WhisperDecodeResult result) {
         // The worker and final transcript share the tokenizer's mutable decode buffer.
-        _workspace.text_streamer->finish();
+        _workspace.Streamer->finish();
         auto text = result.tokens.empty() ? std::string{} : _workspace.tokenizer_ptr->decode(result.tokens, true);
         const bool cancelled = _stop.stop_requested() ||
             !_workspace.is_running.load(std::memory_order_relaxed);
@@ -410,8 +410,8 @@ public:
     }
     ~WhisperRequest() {
         if (std::uncaught_exceptions() > _exceptions) {
-            MLAModelWithBuffer::discard_queue();
-            try { _workspace.text_streamer->finish(); } catch (...) {}
+            MlaModelWithBuffer::discard_queue();
+            try { _workspace.Streamer->finish(); } catch (...) {}
         }
         _workspace.is_running.store(false, std::memory_order_relaxed);
     }
@@ -446,7 +446,7 @@ WhisperModel::TranscriptionResult WhisperModel::transcribe(
         return request.complete({{}, options.language, options.task, 0.0f, std::nullopt});
     _logger->info("Audio file: {}", audio_file);
     auto mel = _workspace->preprocessor.preprocess(audio_file);
-    return request.complete(_run_model(mel, options.language, options.task, options.stop));
+    return request.complete(TranscribeMel(mel, options.language, options.task, options.stop));
 }
 
 WhisperModel::TranscriptionResult WhisperModel::transcribe_from_pcm(
@@ -458,11 +458,11 @@ WhisperModel::TranscriptionResult WhisperModel::transcribe_from_pcm(
     if (options.stop.stop_requested())
         return request.complete({{}, options.language, options.task, 0.0f, std::nullopt});
     auto mel = _workspace->preprocessor.preprocess_pcm(pcm, sample_rate);
-    return request.complete(_run_model(mel, options.language, options.task, options.stop));
+    return request.complete(TranscribeMel(mel, options.language, options.task, options.stop));
 }
 
 
-WhisperDecodeResult WhisperModel::_run_model(
+WhisperDecodeResult WhisperModel::TranscribeMel(
     const ArrayXXbf& mel,
     const std::string& language,
     const std::string& task,
@@ -472,7 +472,7 @@ WhisperDecodeResult WhisperModel::_run_model(
         return stop.stop_requested() || !_workspace->is_running.load(std::memory_order_relaxed);
     };
     // Keep CPU preprocessing and callback completion outside the MLA transaction.
-    std::lock_guard execution_lock(RuntimeContext::instance().execution_mutex);
+    std::lock_guard execution_lock(RuntimeContext::GetInstance().execution_mutex);
     if (cancelled())
         return {{}, language, task, 0.0f, std::nullopt};
 
@@ -493,9 +493,9 @@ WhisperDecodeResult WhisperModel::_run_model(
     std::string resolved_language;
     if (_is_auto_language(language)) {
         auto detected_language_index = language_detect_result.language_index;
-        auto detected_language_token = _language_token_from_index(detected_language_index);
+        auto detected_language_token = GetLanguageToken(detected_language_index);
         _set_language_token(detected_language_token);
-        resolved_language = _language_code_from_token(detected_language_token);
+        resolved_language = GetLanguageCode(detected_language_token);
         _logger->info(
             "Detected language: {} token={} index={}",
             resolved_language,
@@ -531,7 +531,7 @@ WhisperDecodeResult WhisperModel::_run_model(
     for (uint8_t layer_idx = 0; layer_idx < _cfg.decoder_layers; ++layer_idx) {
         _workspace->decoder_init_model_map.at(layer_idx).add_to_queue();
     }
-    MLAModelWithBuffer::run_queue();
+    MlaModelWithBuffer::run_queue();
     if (cancelled())
         return {{}, std::move(resolved_language), std::move(resolved_task),
                 language_detect_result.no_speech_prob, std::nullopt};
@@ -545,7 +545,7 @@ WhisperDecodeResult WhisperModel::_run_model(
     }
     const double ttft = timer_ttft.stop();
     _logger->info("Time to the first token: {:d} in {:.5f}s", new_tokens.back(), ttft);
-    _workspace->text_streamer->push(DecodeCallbackType::TTFT, new_tokens.back(), ttft);
+    _workspace->Streamer->push(DecodeCallbackType::Ttft, new_tokens.back(), ttft);
     // Run decoder pre/cache/post models to generate other tokens.
     ChronoTimer timer_tps(true);
     for (
@@ -559,7 +559,7 @@ WhisperDecodeResult WhisperModel::_run_model(
         for (uint8_t layer_idx = 0; layer_idx < _cfg.decoder_layers; ++layer_idx) {
             WhisperDecoderModelMapKey model_key{layer_idx, token_idx};
 
-            std::map<uint8_t, MLABufferSlice> ifm_map;
+            std::map<uint8_t, MlaBufferSlice> ifm_map;
             if (layer_idx == 0) {
                 ifm_map.emplace(
                     std::piecewise_construct,
@@ -576,7 +576,7 @@ WhisperDecodeResult WhisperModel::_run_model(
             _workspace->decoder_post_model_map.at(model_key).add_to_queue();
         }
 
-        MLAModelWithBuffer::run_queue();
+        MlaModelWithBuffer::run_queue();
         if (cancelled())
             break;
         new_token_buf.invalidate_cache();
@@ -594,7 +594,7 @@ WhisperDecodeResult WhisperModel::_run_model(
         if (new_tokens.back() == _workspace->stop_token_id)
             break;
 
-        _workspace->text_streamer->push(DecodeCallbackType::TPS, new_tokens.back(), ttnt);
+        _workspace->Streamer->push(DecodeCallbackType::Tps, new_tokens.back(), ttnt);
     }
     std::optional<float> avg_logprob = std::nullopt;
     if (_cfg.log_probe_enabled)
@@ -619,14 +619,14 @@ void WhisperModel::_initialize() {
     // Find the input token ids. This is a constant because we are only using this model to perform
     // transcription. Default to transcribe to English.
     _workspace->input_token_ids = {
-        _workspace->tokenizer_ptr->token_to_id("<|startoftranscript|>"),
-        _workspace->tokenizer_ptr->token_to_id("<|en|>"),
-        _workspace->tokenizer_ptr->token_to_id("<|transcribe|>"),
-        _workspace->tokenizer_ptr->token_to_id("<|notimestamps|>")
+        _workspace->tokenizer_ptr->TokenToId("<|startoftranscript|>"),
+        _workspace->tokenizer_ptr->TokenToId("<|en|>"),
+        _workspace->tokenizer_ptr->TokenToId("<|transcribe|>"),
+        _workspace->tokenizer_ptr->TokenToId("<|notimestamps|>")
     };
-    _workspace->stop_token_id = _workspace->tokenizer_ptr->token_to_id("<|endoftext|>");
+    _workspace->stop_token_id = _workspace->tokenizer_ptr->TokenToId("<|endoftext|>");
 
-    std::lock_guard execution_lock(RuntimeContext::instance().execution_mutex);
+    std::lock_guard execution_lock(RuntimeContext::GetInstance().execution_mutex);
     _define_buffers();
     for (auto* buffers : {&_resources->buffers, &_workspace->buffers}) {
         for (auto& [name, buffer] : *buffers) buffer.try_allocate();
@@ -634,7 +634,7 @@ void WhisperModel::_initialize() {
 
     // Define and load the models in parallel.
     _define_models();
-    MLAModelWithBuffer::load_all_models(_elf_dir, _files.get());
+    MlaModelWithBuffer::load_all_models(_elf_dir, _files.get());
 
     if (!_resources->ready) {
         // Upload token and position embeddings.
@@ -726,8 +726,8 @@ void WhisperModel::_define_model(
     const std::string& model_type,
     std::variant<std::monostate, uint8_t, WhisperDecoderModelMapKey> key,
     const std::filesystem::path& model_path,
-    const std::vector<MLABufferSlice>& ifms,
-    const std::vector<MLABufferSlice>& ofms
+    const std::vector<MlaBufferSlice>& ifms,
+    const std::vector<MlaBufferSlice>& ofms
 ) {
     if (model_type == "encoder_layer") {
         _workspace->encoder_layer_model_map.emplace(
@@ -736,7 +736,7 @@ void WhisperModel::_define_model(
             std::forward_as_tuple(model_path, ifms, ofms)
         );
     } else if (model_type == "decoder_language_detect") {
-        _workspace->decoder_language_detect_model_ptr = std::make_unique<MLAModelWithBuffer>(
+        _workspace->decoder_language_detect_model_ptr = std::make_unique<MlaModelWithBuffer>(
             model_path, ifms, ofms
         );
     } else if (model_type == "decoder_init") {
@@ -776,7 +776,7 @@ void WhisperModel::_define_models() {
     for (uint8_t layer_idx = 0; layer_idx < _cfg.encoder_layers; ++layer_idx) {
         // Deferred providers validate each ELF at serial load time, without
         // fetching all encoder weights merely to check their presence.
-        if (!_files->pulls_files() &&
+        if (!_files->PullsFiles() &&
             !std::filesystem::is_regular_file(_get_elf_path_encoder_layer(layer_idx)))
             missing_encoder_layers.emplace_back(layer_idx);
     }
@@ -820,8 +820,8 @@ void WhisperModel::_define_models() {
             "encoder_layer",
             layer_idx,
             _get_elf_path_encoder_layer(layer_idx),
-            std::vector<MLABufferSlice>{{&ifm}},
-            std::vector<MLABufferSlice>{{&get_buffer("encoder_ofm")}}
+            std::vector<MlaBufferSlice>{{&ifm}},
+            std::vector<MlaBufferSlice>{{&get_buffer("encoder_ofm")}}
         );
     }
 
@@ -829,8 +829,8 @@ void WhisperModel::_define_models() {
         "decoder_language_detect",
         {},
         _get_elf_path_decoder_language_detect(),
-        std::vector<MLABufferSlice>{{&get_buffer("encoder_ofm")}},
-        std::vector<MLABufferSlice>{
+        std::vector<MlaBufferSlice>{{&get_buffer("encoder_ofm")}},
+        std::vector<MlaBufferSlice>{
             {&get_buffer("new_token")},
             {&get_buffer("language_detect_logits")}
         }
@@ -839,10 +839,10 @@ void WhisperModel::_define_models() {
     // Decoder init model.
     uint32_t num_input_tokens = _workspace->input_token_ids.size();
     for (uint8_t layer_idx = 0; layer_idx < _cfg.decoder_layers; ++layer_idx) {
-        std::vector<MLABufferSlice> ifms = {&get_buffer("decoder_init")};
+        std::vector<MlaBufferSlice> ifms = {&get_buffer("decoder_init")};
         ifms.emplace_back(&get_buffer("encoder_ofm"));
 
-        std::vector<MLABufferSlice> ofms;
+        std::vector<MlaBufferSlice> ofms;
         if (layer_idx < _cfg.decoder_layers - 1)
             ofms.emplace_back(&get_buffer("decoder_init"));
         else {
@@ -889,8 +889,8 @@ void WhisperModel::_define_models() {
     ) {
         for (uint8_t layer_idx = 0; layer_idx < _cfg.decoder_layers; ++layer_idx) {
             WhisperDecoderModelMapKey model_key{layer_idx, token_idx};
-            std::vector<MLABufferSlice> pre_ifms;
-            std::vector<MLABufferSlice> pre_ofms;
+            std::vector<MlaBufferSlice> pre_ifms;
+            std::vector<MlaBufferSlice> pre_ofms;
             if (layer_idx == 0) {
                 pre_ifms.emplace_back(&get_buffer("token_embeddings"));
                 pre_ifms.emplace_back(
@@ -918,9 +918,9 @@ void WhisperModel::_define_models() {
                 "decoder_pre", model_key, _get_elf_path_decoder_pre(layer_idx), pre_ifms, pre_ofms
             );
 
-            std::vector<MLABufferSlice> cache_ofms{&get_buffer("decoder_n1_buffer3")};
+            std::vector<MlaBufferSlice> cache_ofms{&get_buffer("decoder_n1_buffer3")};
             if (_cfg.decoder_use_future_token_mask) {
-                std::vector<MLABufferSlice> cache_ifms{
+                std::vector<MlaBufferSlice> cache_ifms{
                     pre_ofms[0],
                     {
                         &get_buffer(fmt::format("decoder_cache_key{}", layer_idx)),
@@ -946,7 +946,7 @@ void WhisperModel::_define_models() {
                     cache_ofms
                 );
             } else {
-                std::vector<MLABufferSlice> cache_ifms{
+                std::vector<MlaBufferSlice> cache_ifms{
                     pre_ofms[0],
                     {
                         &get_buffer(fmt::format("decoder_cache_key{}", layer_idx)),
@@ -968,7 +968,7 @@ void WhisperModel::_define_models() {
                 );
             }
 
-            std::vector<MLABufferSlice> post_ifms{
+            std::vector<MlaBufferSlice> post_ifms{
                 layer_idx == 0
                     ? pre_ofms.at(positioned_residual_output_idx)
                     : pre_ifms[0],
@@ -976,7 +976,7 @@ void WhisperModel::_define_models() {
                 {&get_buffer(fmt::format("encoder_cache_key{}", layer_idx))},
                 {&get_buffer(fmt::format("encoder_cache_val{}", layer_idx))},
             };
-            std::vector<MLABufferSlice> post_ofms;
+            std::vector<MlaBufferSlice> post_ofms;
             if (layer_idx < _cfg.decoder_layers - 1) {
                 post_ofms.emplace_back(&get_buffer("decoder_n1_buffer1"));
             } else {
@@ -1052,7 +1052,7 @@ void WhisperModel::_run_encoder() {
         _logger->debug("Queueing Whisper encoder layer {}", layer_idx);
         encoder_layer_model.add_to_queue();
     }
-    MLAModelWithBuffer::run_queue();
+    MlaModelWithBuffer::run_queue();
 }
 
 
@@ -1063,7 +1063,7 @@ WhisperModel::LanguageDetectResult WhisperModel::_run_language_detect() {
     auto* token_ptr = reinterpret_cast<uint32_t*>(new_token_buf.get_virtual_addr());
     // HF tokenizers name this token <|nocaptions|>; Whisper generation treats it as
     // the no-speech token at the id immediately before <|notimestamps|>.
-    auto no_speech_token_id = _workspace->tokenizer_ptr->token_to_id("<|notimestamps|>") - 1;
+    auto no_speech_token_id = _workspace->tokenizer_ptr->TokenToId("<|notimestamps|>") - 1;
     auto& logits_buf = get_buffer("language_detect_logits");
     logits_buf.invalidate_cache();
     return {
@@ -1073,7 +1073,7 @@ WhisperModel::LanguageDetectResult WhisperModel::_run_language_detect() {
 }
 
 
-float WhisperModel::_compute_token_logprob(MLABuffer& logits_buf, uint32_t token_id) {
+float WhisperModel::_compute_token_logprob(MlaBuffer& logits_buf, uint32_t token_id) {
     if (token_id >= _cfg.vocab_size)
         throw std::runtime_error(fmt::format("Invalid token id for logprob: {}", token_id));
 
@@ -1092,12 +1092,12 @@ float WhisperModel::_compute_token_logprob(MLABuffer& logits_buf, uint32_t token
 }
 
 
-float WhisperModel::_compute_token_prob(MLABuffer& logits_buf, uint32_t token_id) {
+float WhisperModel::_compute_token_prob(MlaBuffer& logits_buf, uint32_t token_id) {
     return expf(_compute_token_logprob(logits_buf, token_id));
 }
 
 
-uint32_t WhisperModel::_language_token_from_index(uint32_t language_idx) const {
+uint32_t WhisperModel::GetLanguageToken(uint32_t language_idx) const {
     if (language_idx >= _cfg.language_token_ids.size()) {
         throw std::runtime_error(
             fmt::format("Invalid detected language index: {}", language_idx)
@@ -1112,7 +1112,7 @@ void WhisperModel::_set_language_token(uint32_t token_id) {
 }
 
 
-std::string WhisperModel::_language_code_from_token(uint32_t token_id) const {
+std::string WhisperModel::GetLanguageCode(uint32_t token_id) const {
     auto it = std::find(
         _cfg.language_token_ids.begin(), _cfg.language_token_ids.end(), token_id
     );
@@ -1145,11 +1145,11 @@ std::string WhisperModel::_update_language(const std::string& language) {
 
 std::string WhisperModel::_update_task(const std::string& task) {
     if (task == "transcribe") {
-        _workspace->input_token_ids[2] = _workspace->tokenizer_ptr->token_to_id("<|transcribe|>");
+        _workspace->input_token_ids[2] = _workspace->tokenizer_ptr->TokenToId("<|transcribe|>");
         return task;
     }
     if (task == "translate") {
-        _workspace->input_token_ids[2] = _workspace->tokenizer_ptr->token_to_id("<|translate|>");
+        _workspace->input_token_ids[2] = _workspace->tokenizer_ptr->TokenToId("<|translate|>");
         return task;
     }
     throw std::runtime_error("Invalid Whisper task: " + task);

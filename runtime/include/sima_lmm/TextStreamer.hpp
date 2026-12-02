@@ -28,10 +28,10 @@ namespace llima {
 
 
 enum class DecodeCallbackType : uint32_t {
-    TTFT = 1,
-    TPS = 2,
+    Ttft = 1,
+    Tps = 2,
     CACHE_FULL = 3,
-    STOP = 4
+    Stop = 4
 };
 
 
@@ -51,7 +51,7 @@ class TextStreamer {
         // Per-request overrides for callbacks, preserved markers, reporting and streaming.
         struct RequestOptions {
             StreamCallbacks callbacks;
-            std::optional<PreservedTokens> preserved_tokens;
+            std::optional<PreservedTokens> PreservedMarkers;
             std::optional<bool> performance_summary;
             bool streaming = true;
         };
@@ -78,7 +78,7 @@ class TextStreamer {
             push({type, token_id, duration, from_draft});
         }
         
-        std::pair<InfoCallback, TextCallback> callbacks() {
+        std::pair<InfoCallback, TextCallback> GetCallbacks() {
             std::lock_guard<std::mutex> lock(_mutex);
             return {_defaults.info, _defaults.text};
         }
@@ -104,7 +104,7 @@ class TextStreamer {
         void put(uint32_t token_id, bool from_draft = false);
         void end();
 
-        bool enabled() const { return _is_enabled; }
+        bool IsEnabled() const { return _is_enabled; }
         void enable() { _is_enabled = true; }
         void disable() { _is_enabled = false; }
         void wait_streaming();
@@ -115,7 +115,7 @@ class TextStreamer {
         struct Settings {
             InfoCallback info;
             TextCallback text;
-            std::vector<std::pair<uint32_t, std::string>> preserved_tokens;
+            std::vector<std::pair<uint32_t, std::string>> PreservedMarkers;
             bool performance_summary = true;
         };
         // Tracks who owns completion, including explicit requests with streaming disabled.
@@ -123,10 +123,10 @@ class TextStreamer {
         void _begin_locked(RequestOptions options, RequestMode mode);
         void _wait_for_completion(bool owner);
         // Direct put/end callers are synchronous and use the current defaults.
-        const Settings& _settings() const { return _is_streaming ? _request : _defaults; }
+        const Settings& GetSettings() const { return _is_streaming ? _request : _defaults; }
         void _on_finalized_text(const std::string& text, bool stream_end = false);
         void _flush_cached_text(bool stream_end = false);
-        bool _ends_with_chinese_char(const std::string& text);
+        bool EndsWithChineseChar(const std::string& text);
 
         Tokenizer* _tokenizer_ptr;
         std::vector<uint32_t> _cached_token_ids;

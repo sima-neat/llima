@@ -48,12 +48,12 @@ class ChronoTimer {
         };
         void start() { _begin = std::chrono::high_resolution_clock::now(); };
 
-        template <typename T = std::ratio<1, 1>>
+        template <typename T_Type = std::ratio<1, 1>>
         double stop(bool restart = false) {
             auto end = std::chrono::high_resolution_clock::now();
-            double duration = std::chrono::duration<double, T>(end - _begin).count();
+            double duration = std::chrono::duration<double, T_Type>(end - _begin).count();
             if (SIMA_PERF_PROFILE)
-                if constexpr (std::is_same_v<T, std::ratio<1, 1>>)
+                if constexpr (std::is_same_v<T_Type, std::ratio<1, 1>>)
                     spdlog::info("[PERF PROFILE] Duration: {:.5f}s", duration);
             if (restart)
                 _begin = end;
@@ -68,17 +68,17 @@ class ChronoTimer {
 // Useful size/dimension calculation functions.
 #define MLA_ROW_SIZE 16
 
-template <typename T>
-concept C = std::is_integral_v<T>;
+template <typename T_Type>
+concept C = std::is_integral_v<T_Type>;
 
-inline auto ceil_div(C auto x, C auto y) { return (x + y - 1) / y; }
-inline auto round_up_to(C auto x, C auto y) { return ceil_div(x, y) * y; }
+inline auto CeilDiv(C auto x, C auto y) { return (x + y - 1) / y; }
+inline auto round_up_to(C auto x, C auto y) { return CeilDiv(x, y) * y; }
 inline auto round_up_to_row(C auto x) { return round_up_to(x, MLA_ROW_SIZE); }
 
 
 // Return {maximum value, lowest index containing it}. Modalix always takes the
 // AArch64 path; the scalar fallback keeps host-side builds usable.
-inline std::pair<float, uint32_t> argmax_bf16(
+inline std::pair<float, uint32_t> ArgmaxBf16(
     const Eigen::bfloat16* values, uint32_t size
 ) {
     if (size == 0) {
@@ -165,7 +165,7 @@ inline std::string trim(std::string in) {
 }
 
 
-std::vector<uint8_t> base64_decode(std::string_view base64_data);
+std::vector<uint8_t> DecodeBase64(std::string_view base64_data);
 
 
 inline size_t count_regular_files(const std::filesystem::path& dir_path) {
@@ -176,7 +176,7 @@ inline size_t count_regular_files(const std::filesystem::path& dir_path) {
 }
 
 
-inline bool get_env_var(const std::string& name, bool default_value = false) {
+inline bool GetEnvFlag(const std::string& name, bool default_value = false) {
     auto var_ptr = std::getenv(name.c_str());
     if (var_ptr == nullptr)
         return default_value;
@@ -191,7 +191,7 @@ inline bool get_env_var(const std::string& name, bool default_value = false) {
 }
 
 
-inline std::string get_env_string(const std::string& name, std::string default_value = "") {
+inline std::string GetEnvString(const std::string& name, std::string default_value = "") {
     auto var_ptr = std::getenv(name.c_str());
     if (var_ptr == nullptr)
         return default_value;
@@ -213,30 +213,30 @@ void set_sample_audio_file_name(std::filesystem::path file_name);
 
 
 // Top values and their original column indices, grouped by input row.
-template <typename T>
+template <typename T_Type>
 struct TopKResult {
-    std::vector<std::vector<T>> values;
+    std::vector<std::vector<T_Type>> values;
     std::vector<std::vector<int32_t>> indices;
 };
 
 // Portable batched top-K. Heap-based single-row body + OMP across rows. Returns
 // (indices, values) per row, sorted descending. k must be in [1, 32].
-template <typename T>
-TopKResult<T> topk(const T* input, size_t rows, size_t cols, int k) {
+template <typename T_Type>
+TopKResult<T_Type> TopK(const T_Type* input, size_t rows, size_t cols, int k) {
     if (k < 1 || k > 32) {
         throw std::runtime_error(
             "topk: k out of supported range [1, 32]"
         );
     }
-    TopKResult<T> result;
+    TopKResult<T_Type> result;
     result.values.resize(rows);
     result.indices.resize(rows);
 
     #pragma omp parallel for schedule(static)
     for (size_t i = 0; i < rows; ++i) {
-        const T* row = input + i * cols;
+        const T_Type* row = input + i * cols;
 
-        T heap_vals[32];
+        T_Type heap_vals[32];
         int32_t heap_idx[32];
 
         for (int j = 0; j < k; ++j) {
@@ -249,7 +249,7 @@ TopKResult<T> topk(const T* input, size_t rows, size_t cols, int k) {
                 int child = 2 * root + 1;
                 if (child + 1 < k && heap_vals[child] > heap_vals[child + 1]) child++;
                 if (!(heap_vals[root] > heap_vals[child])) return;
-                T tv = heap_vals[root]; heap_vals[root] = heap_vals[child]; heap_vals[child] = tv;
+                T_Type tv = heap_vals[root]; heap_vals[root] = heap_vals[child]; heap_vals[child] = tv;
                 int32_t ti = heap_idx[root]; heap_idx[root] = heap_idx[child]; heap_idx[child] = ti;
                 root = child;
             }
@@ -282,8 +282,8 @@ TopKResult<T> topk(const T* input, size_t rows, size_t cols, int k) {
 
 // Log-softmax over `n` values (converted to float). Returns a fresh vector of length n.
 // Numerically stable via the standard max-subtraction trick.
-template <typename T>
-inline std::vector<float> logsoftmax(const T* values, size_t n) {
+template <typename T_Type>
+inline std::vector<float> LogSoftmax(const T_Type* values, size_t n) {
     float max_v = -std::numeric_limits<float>::infinity();
     for (size_t i = 0; i < n; ++i) {
         max_v = std::max(max_v, static_cast<float>(values[i]));
@@ -304,7 +304,7 @@ inline std::vector<float> logsoftmax(const T* values, size_t n) {
 // times — only the first call pays the libgomp init cost.
 inline void warmup_omp() {
     float dummy[8] = {0, 0, 0, 0, 0, 0, 0, 0};
-    (void)topk<float>(dummy, 1, 8, 1);
+    (void)TopK<float>(dummy, 1, 8, 1);
 }
 
 

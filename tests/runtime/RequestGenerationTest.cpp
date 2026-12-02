@@ -22,7 +22,7 @@ void interrupt(int) { if (active_model) active_model->stop_model(); }
 void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
 }
-template<class F> void rejected(F&& action, const char* message) {
+template<class T_Function> void ExpectRejected(T_Function&& action, const char* message) {
     try { action(); } catch (const std::exception&) { return; }
     throw std::runtime_error(message);
 }
@@ -79,9 +79,9 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
     require(generate(a) == gold_a && generate(b) == gold_b,
             "Direct speculative output or draft acceptance changed after prompt reuse");
     const std::vector<uint32_t> invalid{cfg.lm_cfg.token_cfg.vocab_size};
-    rejected([&] { generate(invalid); }, "Direct speculative request accepted an invalid token");
-    require(LanguageModelTestAccess::kv_cache_len(*draft) == 0 &&
-                LanguageModelTestAccess::kv_cache_len(target) == 0,
+    ExpectRejected([&] { generate(invalid); }, "Direct speculative request accepted an invalid token");
+    require(LanguageModelTestAccess::GetKvCacheLen(*draft) == 0 &&
+                LanguageModelTestAccess::GetKvCacheLen(target) == 0,
             "A failed direct request retained target or draft cache state");
     require(generate(b) == gold_b, "Direct speculative error recovery changed output or draft acceptance");
     std::stop_source stop_at_first_token;
@@ -90,20 +90,20 @@ void check_direct_pair(const std::filesystem::path& target_root, const std::file
         .max_total_tokens = limit_for(a), .stop = stop_at_first_token.get_token()}, draft.get());
     require(stop_at_first_token.stop_requested(), "The direct speculative request never reached its first token");
     require(!interrupted, "Direct speculative generation returned tokens after cancellation");
-    require(LanguageModelTestAccess::kv_cache_len(*draft) == 0, "Cancellation retained the draft cache");
-    require(LanguageModelTestAccess::kv_cache_len(target) == 0, "Cancellation retained the target cache");
+    require(LanguageModelTestAccess::GetKvCacheLen(*draft) == 0, "Cancellation retained the draft cache");
+    require(LanguageModelTestAccess::GetKvCacheLen(target) == 0, "Cancellation retained the target cache");
     require(generate(b) == gold_b, "Cancellation changed direct speculative output or draft acceptance");
-    require(LanguageModelTestAccess::kv_cache_len(target) > 0, "Recovery did not populate the target cache");
-    const auto previous_length = LanguageModelTestAccess::kv_cache_len(target);
-    const auto previous_draft_length = LanguageModelTestAccess::kv_cache_len(*draft);
-    rejected([&] { target.run_model(a, {.max_total_tokens = limit_for(a)}, &target); },
+    require(LanguageModelTestAccess::GetKvCacheLen(target) > 0, "Recovery did not populate the target cache");
+    const auto previous_length = LanguageModelTestAccess::GetKvCacheLen(target);
+    const auto previous_draft_length = LanguageModelTestAccess::GetKvCacheLen(*draft);
+    ExpectRejected([&] { target.run_model(a, {.max_total_tokens = limit_for(a)}, &target); },
              "Direct speculative generation accepted the target as its own draft");
-    require(LanguageModelTestAccess::kv_cache_len(target) == previous_length &&
-                LanguageModelTestAccess::kv_cache_len(*draft) == previous_draft_length,
+    require(LanguageModelTestAccess::GetKvCacheLen(target) == previous_length &&
+                LanguageModelTestAccess::GetKvCacheLen(*draft) == previous_draft_length,
             "Rejecting an incompatible draft changed a model cache");
     auto replacement = make_draft();
     target.attach_draft(*replacement);
-    require(LanguageModelTestAccess::kv_cache_len(target) == 0,
+    require(LanguageModelTestAccess::GetKvCacheLen(target) == 0,
             "Replacing a draft runner over the same package retained the old pair's cache");
     draft = std::move(replacement);
     require(generate(a) == gold_a, "Replacing the draft runner changed output or draft acceptance");
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
             return 0;
         }
         const auto root = argc > 1 ? std::filesystem::path(argv[1]) : test::resolve_model_dir(
-            "SIMA_TEST_LLIMA_TEXT_MODEL", test::kDefaultTextModelName, "generation text", "devkit/vlm_config.json");
+            "SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName, "generation text", "devkit/vlm_config.json");
         const auto cfg = json::parse(std::ifstream(root / "devkit/vlm_config.json")).get<VlmConfig>();
         connect({}, "/tmp/llima-request-generation.log", spdlog::level::warn);
         connected = true;
@@ -142,7 +142,7 @@ int main(int argc, char** argv) {
             auto files = std::make_shared<DiskFileProvider>(draft_root);
             draft_files = files;
             draft = std::make_unique<VisionLanguageModel>(
-                draft_root, ModelOptions{.file_provider = std::move(files)});
+                draft_root, ModelOptions{.Files = std::move(files)});
             first->set_draft_vlm(draft.get());
         }
         VlmHelper helper(cfg, root / "devkit", std::string(""), std::nullopt);
@@ -175,14 +175,14 @@ int main(int argc, char** argv) {
             const auto output = direct.run_model(a,
                 {.max_total_tokens = static_cast<uint16_t>(a.size() + 64)});
             require(output && *output == gold_a, "Automatic token staging changed ordinary output");
-            const auto cached = LanguageModelTestAccess::kv_cache_len(direct);
+            const auto cached = LanguageModelTestAccess::GetKvCacheLen(direct);
             std::stop_source stopped;
             stopped.request_stop();
             require(!direct.run_model(b, {.stop = stopped.get_token()}) &&
-                        LanguageModelTestAccess::kv_cache_len(direct) == cached,
+                        LanguageModelTestAccess::GetKvCacheLen(direct) == cached,
                     "A pre-cancelled token request changed the cache");
         }
-        const auto workspace = first->workspace_memory_bytes();
+        const auto workspace = first->GetWorkspaceMemoryBytes();
 
         std::atomic<bool> busy_rejected = false;
         GenerationOptions cancel_options{.max_new_tokens = 512};
@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
             };
             busy_rejected = busy([&] { first->unset_reloc(); })
                          && busy([&] { first->set_reloc("unused"); })
-                         && first->workspace_memory_bytes() == workspace;
+                         && first->GetWorkspaceMemoryBytes() == workspace;
             first->stop_model();
         };
         auto cancel_chat = first->create_chat();
@@ -206,7 +206,7 @@ int main(int argc, char** argv) {
         require(cancelled.finish == FinishReason::Cancelled, "Cancelled request returned a completed response");
         require(generate(a) == gold_a, "Cancellation recovery differs from fresh reference");
         const std::vector<uint32_t> invalid{cfg.lm_cfg.token_cfg.vocab_size};
-        rejected([&] { first->run_model(invalid, {.max_new_tokens = 64}); }, "Out-of-vocabulary token was accepted");
+        ExpectRejected([&] { first->run_model(invalid, {.max_new_tokens = 64}); }, "Out-of-vocabulary token was accepted");
         require(generate(b) == gold_b, "Exception recovery differs from fresh reference");
         std::cout << json{{"case", "cancel_exception_recovery"}, {"runtime_ok", true}}.dump() << '\n';
 
@@ -236,13 +236,13 @@ int main(int argc, char** argv) {
             require(interrupted.finish == FinishReason::Cancelled && streamed_first_token &&
                         !streamed_verified_token && !signalled_full,
                     "DFlash published verification output or completed after cancellation");
-            require(first->cache_count() == 1, "Cancelled DFlash request retained a new slot");
+            require(first->GetCacheCount() == 1, "Cancelled DFlash request retained a new slot");
             const auto resumed = first->generate(primes, surviving_options);
             require(resumed.performance.cached_prompt_tokens > 0 &&
                         resumed.token_ids == reference.token_ids &&
                         resumed.performance.accepted_draft_tokens == reference.performance.accepted_draft_tokens,
                     "DFlash verification cancellation changed the other slot");
-            require(first->remove_cache("verify-survivor"), "DFlash survivor slot was lost");
+            require(first->RemoveCache("verify-survivor"), "DFlash survivor slot was lost");
             require(generate(a) == gold_a, "DFlash block cancellation left stale state");
         }
 
@@ -272,7 +272,7 @@ int main(int argc, char** argv) {
         options.callbacks.info = [](const std::string& key, double) {
             if (key == "ttft") throw std::runtime_error("Intentional request callback failure");
         };
-        rejected([&] { first->generate(option_chat, options); }, "Callback exception was swallowed");
+        ExpectRejected([&] { first->generate(option_chat, options); }, "Callback exception was swallowed");
         require(generate(a) == gold_a, "Callback exception left the next request corrupted");
 
         unsigned completions = 0;
@@ -342,7 +342,7 @@ int main(int argc, char** argv) {
         require(generate(a) == gold_a, "Warming the timing prompt changed generated tokens");
         trace->reset();
         const auto timing = first->run_model_for_ttnt(a);
-        const auto prefill_positions = trace->positions();
+        const auto prefill_positions = trace->GetPositions();
         require(!prefill_positions.empty() && prefill_positions.front() == 0,
                 "Timing reused a preceding text request instead of starting cold");
         require(timing.generated_tokens > 1, "Nested prefill leaked its output limit into decode");
@@ -390,7 +390,7 @@ int main(int argc, char** argv) {
             const auto suffix = std::span<const uint32_t>(b).last(2);
             first->clear_caches();
             first->run_model_for_loglikelihood(b, b.size() - 2, suffix);
-            require(first->cache_count() == 0, "Grouped scoring retained the unnamed context");
+            require(first->GetCacheCount() == 0, "Grouped scoring retained the unnamed context");
             require(generate(a) == gold_a, "Scoring left stale generation history");
         }
         std::cout << json{{"case", "metrics_scoring_recovery"}, {"runtime_ok", true}}.dump() << '\n';

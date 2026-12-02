@@ -17,13 +17,13 @@ namespace llima {
 
 template<class Key>
 void LanguageModel::_define_model(
-    std::map<Key, MLAModelWithBuffer>& models,
+    std::map<Key, MlaModelWithBuffer>& models,
     const Key& key,
     const std::filesystem::path& model_path,
-    const std::vector<MLABufferSlice>& ifms,
-    const std::vector<MLABufferSlice>& ofms
+    const std::vector<MlaBufferSlice>& ifms,
+    const std::vector<MlaBufferSlice>& ofms
 ) {
-    const auto [model, inserted] = models.emplace(key, MLAModelWithBuffer(model_path, ifms, ofms));
+    const auto [model, inserted] = models.emplace(key, MlaModelWithBuffer(model_path, ifms, ofms));
     if (inserted)
         model->second._record_cache_bindings(_workspace->cache_bindings);
 }
@@ -46,7 +46,7 @@ void LanguageModel::_define_attn_models_iter(
 
     const auto pre = _define_attention_pre(pre_post_key, token_idx, define_pre);
     const auto layer_type = _cfg.lm_cfg.layer_types[layer_idx];
-    const MLABufferSlice cache_output{&get_buffer(fmt::format("n{}_buffer3", num_tokens)),
+    const MlaBufferSlice cache_output{&get_buffer(fmt::format("n{}_buffer3", num_tokens)),
                                       {0, 0}, {num_tokens, _cfg.lm_cfg.attn_cfg.get_q_size(layer_type)}};
     if (define_cache) {
         _define_attention_cache(cache_key, layer_idx, token_idx, pre.query, cache_output);
@@ -85,31 +85,31 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
         _cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0 && !is_gemma4_mtp_draft
     );
 
-    std::vector<MLABufferSlice> pre_ifms;
-    std::vector<MLABufferSlice> pre_ofms;
+    std::vector<MlaBufferSlice> pre_ifms;
+    std::vector<MlaBufferSlice> pre_ofms;
     if (layer_idx) {
         pre_ifms.emplace_back(
-            MLABufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
         );
         if (is_eagle3_draft) {
             pre_ifms.emplace_back(
-                MLABufferSlice{&get_buffer(fmt::format("n{}_buffer1a", num_tokens))}
+                MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer1a", num_tokens))}
             );
         }
     } else {
-        pre_ifms.emplace_back(MLABufferSlice{});
+        pre_ifms.emplace_back(MlaBufferSlice{});
         if (pre_uses_embedding_scale) {
             pre_ifms.emplace_back(
-                MLABufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
+                MlaBufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
             );
         }
         if (is_eagle3_draft) {
-            pre_ifms.emplace_back(MLABufferSlice{});
+            pre_ifms.emplace_back(MlaBufferSlice{});
         }
     }
     auto buf_name = fmt::format("{}_freq_real", freq_prefix);
     pre_ifms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(buf_name),
             {token_idx, 0},
             {num_tokens, (uint32_t)get_buffer(buf_name).get_shape().back()}
@@ -117,14 +117,14 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
     );
     buf_name = fmt::format("{}_freq_imag", freq_prefix);
     pre_ifms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(buf_name),
             {token_idx, 0},
             {num_tokens, (uint32_t)get_buffer(buf_name).get_shape().back()}
         }
     );
     pre_ofms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(fmt::format("n{}_buffer2", num_tokens)),
             {0, 0, 0},
             {
@@ -136,7 +136,7 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
     );
     if (!_cfg.lm_cfg.is_kv_shared_layer(layer_idx)) {
         pre_ofms.emplace_back(
-            MLABufferSlice(
+            MlaBufferSlice(
                 &get_buffer(fmt::format("cache_key_l{}", layer_idx)),
                 pre_kv_cache_offset,
                 pre_kv_cache_shape
@@ -144,7 +144,7 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
         );
         if (_cfg.pipeline_cfg.quantize_kv_cache) {
             pre_ofms.emplace_back(
-                MLABufferSlice(
+                MlaBufferSlice(
                     &get_buffer(fmt::format("cache_key_scale_l{}", layer_idx)),
                     {0, token_idx, 0},
                     {_cfg.lm_cfg.attn_cfg.num_key_value_heads, _cfg.pipeline_cfg.max_num_tokens, 1}
@@ -152,7 +152,7 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
             );
         }
         pre_ofms.emplace_back(
-            MLABufferSlice(
+            MlaBufferSlice(
                 &get_buffer(fmt::format("cache_val_l{}", layer_idx)),
                 pre_kv_cache_offset,
                 pre_kv_cache_shape
@@ -160,7 +160,7 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
         );
         if (_cfg.pipeline_cfg.quantize_kv_cache) {
             pre_ofms.emplace_back(
-                MLABufferSlice(
+                MlaBufferSlice(
                     &get_buffer(fmt::format("cache_val_scale_l{}", layer_idx)),
                     {0, token_idx, 0},
                     {_cfg.lm_cfg.attn_cfg.num_key_value_heads, _cfg.pipeline_cfg.max_num_tokens, 1}
@@ -170,7 +170,7 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
     }
     if (_cfg.lm_cfg.attn_cfg.attn_output_gate) {
         pre_ofms.emplace_back(
-            MLABufferSlice{&get_buffer(fmt::format("n{}_buffer_gate", num_tokens))}
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer_gate", num_tokens))}
         );
     }
     if (define_pre) {
@@ -187,7 +187,7 @@ LanguageModel::AttentionPreOutput LanguageModel::_define_attention_pre(
 }
 
 void LanguageModel::_define_attention_cache(CacheProgramKey key, uint8_t layer_idx, uint16_t token_idx,
-                                            const MLABufferSlice& query, const MLABufferSlice& output) {
+                                            const MlaBufferSlice& query, const MlaBufferSlice& output) {
     const auto num_tokens = key.width;
     const auto layer_type = _cfg.lm_cfg.layer_types[layer_idx];
     const uint16_t cache_token_idx_begin = _get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
@@ -196,16 +196,16 @@ void LanguageModel::_define_attention_cache(CacheProgramKey key, uint8_t layer_i
     const LayerType cache_type = sliding ? LayerType::SlidingAttention : LayerType::FullAttention;
     const uint16_t effective_length = token_idx + num_tokens - cache_token_idx_begin;
     const auto mask_size = _get_cache_mask_size(cache_type, effective_length, !single);
-    const auto& ports = _workspace->stages.cache_ports.try_emplace(key, _cfg, num_tokens, mask_size).first->second;
+    const auto& ports = _workspace->stages.CachePortsByKey.try_emplace(key, _cfg, num_tokens, mask_size).first->second;
     const uint16_t aligned_idx = key.aligned_position;
-    const CacheWindow window{cache_token_idx_begin, ports.context_width(aligned_idx, num_tokens),
+    const CacheWindow window{cache_token_idx_begin, ports.GetContextWidth(aligned_idx, num_tokens),
                              effective_length, num_tokens};
-    std::vector<MLABufferSlice> inputs(ports.count);
+    std::vector<MlaBufferSlice> inputs(ports.count);
     // The cache consumes the query slice produced by the pre stage.
     inputs[ports.query] = query;
-    auto bind = [&](uint8_t port, MLABuffer* buffer, CachePorts::Dimensions begin,
+    auto bind = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin,
                     CachePorts::Dimensions shape) {
-        if (buffer) inputs[port] = MLABufferSlice{buffer, begin, shape};
+        if (buffer) inputs[port] = MlaBufferSlice{buffer, begin, shape};
     };
     ports.bind_layer(_workspace->attention_binding_buffers.at(layer_idx), _cfg, layer_type, window, bind);
     if (ports.mask) {
@@ -221,7 +221,7 @@ void LanguageModel::_define_attention_cache(CacheProgramKey key, uint8_t layer_i
 }
 
 void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_idx,
-                                           const MLABufferSlice& residual, const MLABufferSlice& cache_output,
+                                           const MlaBufferSlice& residual, const MlaBufferSlice& cache_output,
                                            bool post_uses_embedding_scale) {
     const auto [num_tokens, layer_idx] = key;
     const auto layer_type = _cfg.lm_cfg.layer_types[layer_idx];
@@ -232,10 +232,10 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
 
     // Draft post consumes the BF16 FC-fused hidden state. Target post consumes the same
     // embedding input as pre and therefore also needs its per-row scale.
-    std::vector<MLABufferSlice> post_ifms{residual};
+    std::vector<MlaBufferSlice> post_ifms{residual};
     if (post_uses_embedding_scale) {
         post_ifms.emplace_back(
-            MLABufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
+            MlaBufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
         );
     }
     const size_t post_self_attn_idx = post_ifms.size();
@@ -252,21 +252,21 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
         && layer_idx == _cfg.lm_cfg.num_hidden_layers - 1
     );
     if (use_single_post_for_target_group) {
-        post_ifms[0] = MLABufferSlice{
+        post_ifms[0] = MlaBufferSlice{
             post_ifms[0].get_buf_ptr(),
             {0, 0},
             {single_num_tokens, _cfg.lm_cfg.hidden_size}
         };
-        post_ifms[post_self_attn_idx] = MLABufferSlice{
+        post_ifms[post_self_attn_idx] = MlaBufferSlice{
             post_ifms[post_self_attn_idx].get_buf_ptr(),
             {0, 0},
             {single_num_tokens, _cfg.lm_cfg.attn_cfg.get_q_size(layer_type)}
         };
     }
     // Append optional inputs in ELF port order.
-    if (_uses_per_layer_inputs()) {
+    if (UsesPerLayerInputs()) {
         post_ifms.emplace_back(
-            MLABufferSlice{
+            MlaBufferSlice{
                 &get_buffer(fmt::format("n{}_per_layer_input", num_tokens)),
                 std::vector<uint32_t>{static_cast<uint32_t>(layer_idx) * num_tokens, 0},
                 std::vector<uint32_t>{
@@ -278,7 +278,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
     }
     if (_cfg.lm_cfg.attn_cfg.attn_output_gate) {
         post_ifms.emplace_back(
-            MLABufferSlice{&get_buffer(fmt::format("n{}_buffer_gate", num_tokens))}
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer_gate", num_tokens))}
         );
     }
     if (
@@ -288,7 +288,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
     ) {
         const auto buf_name = fmt::format("deepstack_feature_l{}_active_cache", layer_idx);
         post_ifms.emplace_back(
-            MLABufferSlice{
+            MlaBufferSlice{
                 &get_buffer(buf_name),
                 {token_idx, 0},
                 {
@@ -299,11 +299,11 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
         );
     }
     // Bind the residual output or the final layer's prediction outputs.
-    std::vector<MLABufferSlice> post_ofms;
+    std::vector<MlaBufferSlice> post_ofms;
     std::string post_elf_path;
     if (layer_idx < _cfg.lm_cfg.num_hidden_layers - 1) {
         post_ofms.emplace_back(
-            MLABufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
         );
         post_elf_path = _get_elf_path_post(num_tokens, layer_idx);
     } else {
@@ -318,7 +318,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
             const std::string buf_name = _cfg.lm_cfg.is_spec_decode()
                 ? fmt::format("n{}_buffer4", post_num_tokens)
                 : std::string("n1_buffer4");
-            post_ofms.emplace_back(MLABufferSlice{&get_buffer(buf_name)});
+            post_ofms.emplace_back(MlaBufferSlice{&get_buffer(buf_name)});
         } else {
             const auto lm_head_output_size = _cfg.lm_cfg.get_lm_head_output_size();
             const auto& split_dim = _cfg.lm_cfg.lm_head_split_dim;
@@ -330,7 +330,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
                      split_begin += split_dim, ++i)
                 {
                     post_ofms.emplace_back(
-                        MLABufferSlice{
+                        MlaBufferSlice{
                             &get_buffer(fmt::format("n{}_lm_split{}", post_num_tokens, i))
                         }
                     );
@@ -342,7 +342,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
                 {
                     auto split_size = std::min(lm_head_output_size, split_begin + split_dim) - split_begin;
                     post_ofms.emplace_back(
-                        MLABufferSlice{&get_buffer("n1_buffer4"), {split_begin}, {split_size}}
+                        MlaBufferSlice{&get_buffer("n1_buffer4"), {split_begin}, {split_size}}
                     );
                 }
             }
@@ -353,7 +353,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
             && _cfg.lm_cfg.speculative_decoding_cfg->use_ordered_embeddings
         ) {
             post_ofms.emplace_back(
-                MLABufferSlice{
+                MlaBufferSlice{
                     &get_buffer(fmt::format(
                         "n{}_gemma4_mtp_centroid_logits", post_num_tokens
                     ))
@@ -363,7 +363,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
 
         if (_cfg.lm_cfg.is_gemma4_mtp_target()) {
             post_ofms.emplace_back(
-                MLABufferSlice{
+                MlaBufferSlice{
                     &get_buffer(fmt::format("n{}_target_hidden_states", post_num_tokens))
                 }
             );
@@ -372,7 +372,7 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
         // Draft post produces an additional output: hidden states for next iteration.
         if (is_eagle3_draft || is_gemma4_mtp_draft) {
             post_ofms.emplace_back(
-                MLABufferSlice{&get_buffer(fmt::format("n{}_buffer5", num_tokens))}
+                MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer5", num_tokens))}
             );
         }
     }
@@ -386,8 +386,8 @@ void LanguageModel::_define_attention_post(LayerProgramKey key, uint16_t token_i
 
 void LanguageModel::_define_moe_post_models(
     uint16_t num_tokens, uint8_t layer_idx,
-    const std::vector<MLABufferSlice>& post_ifms,
-    const std::vector<MLABufferSlice>& post_ofms
+    const std::vector<MlaBufferSlice>& post_ifms,
+    const std::vector<MlaBufferSlice>& post_ofms
 ) {
     const auto& moe = _cfg.lm_cfg.moe_cfg.value();
     const uint16_t num_experts = moe.num_experts;
@@ -398,11 +398,11 @@ void LanguageModel::_define_moe_post_models(
     const uint16_t moe_nt = (is_last && !_cfg.lm_cfg.is_spec_decode()) ? 1 : num_tokens;
 
     // The router consumes the same residual, embedding scales and attention as dense post.
-    std::vector<MLABufferSlice> router_ofms{
-        MLABufferSlice{&get_buffer(fmt::format("n{}_router_values", moe_nt))},
-        MLABufferSlice{&get_buffer(fmt::format("n{}_router_indices", moe_nt))},
-        MLABufferSlice{&get_buffer(fmt::format("n{}_residual", moe_nt))},
-        MLABufferSlice{&get_buffer(fmt::format("n{}_norm_hidden", moe_nt))},
+    std::vector<MlaBufferSlice> router_ofms{
+        MlaBufferSlice{&get_buffer(fmt::format("n{}_router_values", moe_nt))},
+        MlaBufferSlice{&get_buffer(fmt::format("n{}_router_indices", moe_nt))},
+        MlaBufferSlice{&get_buffer(fmt::format("n{}_residual", moe_nt))},
+        MlaBufferSlice{&get_buffer(fmt::format("n{}_norm_hidden", moe_nt))},
     };
     const LayerProgramKey model_key{num_tokens, layer_idx};
     _define_model(
@@ -411,14 +411,14 @@ void LanguageModel::_define_moe_post_models(
 
     // Experts consume norm(h), scaled by their routing-weight column (runtime runs the top-k).
     for (uint16_t e = 0; e < num_experts; ++e) {
-        std::vector<MLABufferSlice> expert_ifms{
-            MLABufferSlice{&get_buffer(fmt::format("n{}_norm_hidden", moe_nt))},
-            MLABufferSlice{&get_buffer(fmt::format("n{}_router_weights", moe_nt))},
+        std::vector<MlaBufferSlice> expert_ifms{
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_norm_hidden", moe_nt))},
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_router_weights", moe_nt))},
         };
         // Decode always overrides OFM 0 with the selected combine slot when queuing.
         const uint16_t output_slot = moe_nt == 1 ? 0 : e;
-        std::vector<MLABufferSlice> expert_ofms{
-            MLABufferSlice{&get_buffer(fmt::format("n{}_expert{}", moe_nt, output_slot))},
+        std::vector<MlaBufferSlice> expert_ofms{
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_expert{}", moe_nt, output_slot))},
         };
         ExpertProgramKey expert_key{num_tokens, layer_idx, e};
         _define_model(
@@ -429,11 +429,11 @@ void LanguageModel::_define_moe_post_models(
 
     // Weighted sum of the routing-weighted expert outputs + residual (decode sums the top-k).
     const uint16_t n_combine = (moe_nt == 1) ? top_k : num_experts;
-    std::vector<MLABufferSlice> ws_ifms;
+    std::vector<MlaBufferSlice> ws_ifms;
     for (uint16_t e = 0; e < n_combine; ++e) {
-        ws_ifms.emplace_back(MLABufferSlice{&get_buffer(fmt::format("n{}_expert{}", moe_nt, e))});
+        ws_ifms.emplace_back(MlaBufferSlice{&get_buffer(fmt::format("n{}_expert{}", moe_nt, e))});
     }
-    ws_ifms.emplace_back(MLABufferSlice{&get_buffer(fmt::format("n{}_residual", moe_nt))});
+    ws_ifms.emplace_back(MlaBufferSlice{&get_buffer(fmt::format("n{}_residual", moe_nt))});
 
     _define_model(
         _workspace->stages.weightedsum, model_key, _get_elf_path_weightedsum(moe_nt, layer_idx), ws_ifms, post_ofms
@@ -456,30 +456,30 @@ void LanguageModel::_define_conv_models_iter(uint16_t num_tokens, uint8_t layer_
     const uint16_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
 
     // Conv model.
-    std::vector<MLABufferSlice> conv_ifms;
-    std::vector<MLABufferSlice> conv_ofms;
+    std::vector<MlaBufferSlice> conv_ifms;
+    std::vector<MlaBufferSlice> conv_ofms;
     if (layer_idx) {
         conv_ifms.emplace_back(
-            MLABufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
         );
     } else {
-        conv_ifms.emplace_back(MLABufferSlice{});
+        conv_ifms.emplace_back(MlaBufferSlice{});
         if (_cfg.pipeline_cfg.quantize_embeddings) {
             conv_ifms.emplace_back(
-                MLABufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
+                MlaBufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
             );
         }
     }
     conv_ifms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(fmt::format("conv_cache_history_l{}", layer_idx)),
             {tail_begin, 0},
             {tail_size, _cfg.lm_cfg.hidden_size}
         }
     );
-    conv_ofms.emplace_back(MLABufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))});
+    conv_ofms.emplace_back(MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))});
     conv_ofms.emplace_back(
-        MLABufferSlice(
+        MlaBufferSlice(
             &get_buffer(fmt::format("conv_cache_history_l{}", layer_idx)),
             {num_tokens > 1 ? 0 : tail_begin, 0},
             {
@@ -497,20 +497,20 @@ void LanguageModel::_define_conv_models_iter(uint16_t num_tokens, uint8_t layer_
     );
 
     // Conv final model.
-    std::vector<MLABufferSlice> conv_final_ifms{conv_ofms[0]};
-    std::vector<MLABufferSlice> conv_final_ofms;
+    std::vector<MlaBufferSlice> conv_final_ifms{conv_ofms[0]};
+    std::vector<MlaBufferSlice> conv_final_ofms;
     std::string post_elf_path;
     if (layer_idx < _cfg.lm_cfg.num_hidden_layers - 1) {
         return;
     } else if (_cfg.lm_cfg.lm_head_num_splits == 1) {
-        conv_final_ofms.emplace_back(MLABufferSlice{&get_buffer("n1_buffer4")});
+        conv_final_ofms.emplace_back(MlaBufferSlice{&get_buffer("n1_buffer4")});
     } else {
         const auto& vocab_size = _cfg.lm_cfg.token_cfg.vocab_size;
         const auto& split_dim = _cfg.lm_cfg.lm_head_split_dim;
         for (uint32_t split_begin = 0; split_begin < vocab_size; split_begin += split_dim) {
             auto split_size = std::min(vocab_size, split_begin + split_dim) - split_begin;
             conv_final_ofms.emplace_back(
-                MLABufferSlice{&get_buffer("n1_buffer4"), {split_begin}, {split_size}}
+                MlaBufferSlice{&get_buffer("n1_buffer4"), {split_begin}, {split_size}}
             );
         }
     }
@@ -525,7 +525,7 @@ void LanguageModel::_define_conv_models_iter(uint16_t num_tokens, uint8_t layer_
 
 
 void LanguageModel::_define_linear_models_iter(uint16_t num_tokens, uint8_t layer_idx) {
-    const auto& linear_cfg = _linear_attn_cfg();
+    const auto& linear_cfg = GetLinearAttnCfg();
     LayerProgramKey model_key{num_tokens, layer_idx};
     const uint16_t conv_tail_size = static_cast<uint16_t>(linear_cfg.conv_kernel_dim - 1);
     const uint16_t tail_begin = _cfg.pipeline_cfg.input_token_group_size - 1;
@@ -539,34 +539,34 @@ void LanguageModel::_define_linear_models_iter(uint16_t num_tokens, uint8_t laye
         && !is_dflash_target_verify
     );
 
-    std::vector<MLABufferSlice> linear_ifms;
-    std::vector<MLABufferSlice> linear_ofms;
+    std::vector<MlaBufferSlice> linear_ifms;
+    std::vector<MlaBufferSlice> linear_ofms;
     if (layer_idx) {
         linear_ifms.emplace_back(
-            MLABufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
         );
     } else {
-        linear_ifms.emplace_back(MLABufferSlice{});
+        linear_ifms.emplace_back(MlaBufferSlice{});
         if (_cfg.pipeline_cfg.quantize_embeddings) {
             linear_ifms.emplace_back(
-                MLABufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
+                MlaBufferSlice{nullptr, {0, 0}, {num_tokens, 1}}
             );
         }
     }
     linear_ifms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(fmt::format("linear_conv_cache_history_l{}", layer_idx)),
             {tail_begin, 0},
             {conv_tail_size, linear_cfg.get_conv_dim()}
         }
     );
     if (uses_linear_valid_mask) {
-        linear_ifms.emplace_back(MLABufferSlice{
+        linear_ifms.emplace_back(MlaBufferSlice{
             &get_buffer("linear_valid_mask"), {0, 0}, {num_tokens, 1}
         });
     }
     linear_ifms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(fmt::format("linear_delta_state_history_l{}", layer_idx)),
             {0, 0},
             {1, linear_cfg.get_recurrent_state_size()}
@@ -574,10 +574,10 @@ void LanguageModel::_define_linear_models_iter(uint16_t num_tokens, uint8_t laye
     );
 
     linear_ofms.emplace_back(
-        MLABufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
+        MlaBufferSlice{&get_buffer(fmt::format("n{}_buffer1", num_tokens))}
     );
     linear_ofms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(
                 is_dflash_target_verify
                     ? fmt::format("linear_conv_prefix_states_l{}", layer_idx)
@@ -596,7 +596,7 @@ void LanguageModel::_define_linear_models_iter(uint16_t num_tokens, uint8_t laye
         }
     );
     linear_ofms.emplace_back(
-        MLABufferSlice{
+        MlaBufferSlice{
             &get_buffer(fmt::format("linear_delta_state_history_alt_l{}", layer_idx)),
             {0, 0},
             {
@@ -606,13 +606,13 @@ void LanguageModel::_define_linear_models_iter(uint16_t num_tokens, uint8_t laye
         }
     );
     if (is_dflash_target_verify) {
-        linear_ofms.emplace_back(MLABufferSlice{
+        linear_ofms.emplace_back(MlaBufferSlice{
             &get_buffer(fmt::format("linear_delta_resolver_key_l{}", layer_idx))
         });
-        linear_ofms.emplace_back(MLABufferSlice{
+        linear_ofms.emplace_back(MlaBufferSlice{
             &get_buffer(fmt::format("linear_delta_resolver_value_l{}", layer_idx))
         });
-        linear_ofms.emplace_back(MLABufferSlice{
+        linear_ofms.emplace_back(MlaBufferSlice{
             &get_buffer(fmt::format(
                 "linear_delta_resolver_decay_mask_l{}", layer_idx
             ))
@@ -705,23 +705,23 @@ void LanguageModel::_define_draft_fc_models() {
             "elf_files/{}_n{}_draft_fc_stage1_mla.elf",
             _cfg.language_model_name, num_tokens
         ));
-        std::vector<MLABufferSlice> ifms;
+        std::vector<MlaBufferSlice> ifms;
         if (_cfg.lm_cfg.is_dflash()) {
             for (size_t index = 0;
                  index < _cfg.lm_cfg.speculative_decoding_cfg.value().target_layer_ids.size();
                  ++index) {
-                ifms.emplace_back(MLABufferSlice{});
+                ifms.emplace_back(MlaBufferSlice{});
             }
         } else {
-            ifms.emplace_back(MLABufferSlice{
+            ifms.emplace_back(MlaBufferSlice{
                 &get_buffer(fmt::format("fc_n{}_input", num_tokens))
             });
         }
-        std::vector<MLABufferSlice> ofms{
-            MLABufferSlice{&get_buffer(fmt::format("fc_n{}_output", num_tokens))}
+        std::vector<MlaBufferSlice> ofms{
+            MlaBufferSlice{&get_buffer(fmt::format("fc_n{}_output", num_tokens))}
         };
         _workspace->stages.fc.emplace(
-            num_tokens, MLAModelWithBuffer(elf_path, ifms, ofms)
+            num_tokens, MlaModelWithBuffer(elf_path, ifms, ofms)
         );
     }
 }
@@ -734,7 +734,7 @@ void LanguageModel::_define_dflash_models() {
         if (!_has_linear_attention_layers()) {
             return;
         }
-        const auto& linear_cfg = _linear_attn_cfg();
+        const auto& linear_cfg = GetLinearAttnCfg();
         const auto elf_path = _files->reserve(fmt::format(
             "elf_files/{}_n{}_dflash_state_resolver_stage1_mla.elf",
             _cfg.language_model_name, single_num_tokens
@@ -746,19 +746,19 @@ void LanguageModel::_define_dflash_models() {
             }
             auto [model, inserted] = _workspace->stages.dflash_state_resolver.emplace(
                 LayerProgramKey{single_num_tokens, layer_idx},
-                MLAModelWithBuffer(
+                MlaModelWithBuffer(
                     elf_path,
                     {
-                        MLABufferSlice{&get_buffer(fmt::format(
+                        MlaBufferSlice{&get_buffer(fmt::format(
                             "linear_delta_state_history_alt_l{}", layer_idx
                         ))},
-                        MLABufferSlice{&get_buffer(fmt::format(
+                        MlaBufferSlice{&get_buffer(fmt::format(
                             "linear_delta_resolver_key_l{}", layer_idx
                         ))},
-                        MLABufferSlice{&get_buffer(fmt::format(
+                        MlaBufferSlice{&get_buffer(fmt::format(
                             "linear_delta_resolver_value_l{}", layer_idx
                         ))},
-                        MLABufferSlice{
+                        MlaBufferSlice{
                             &get_buffer(fmt::format(
                                 "linear_delta_resolver_decay_mask_l{}", layer_idx
                             )),
@@ -771,7 +771,7 @@ void LanguageModel::_define_dflash_models() {
                         },
                     },
                     {
-                        MLABufferSlice{&get_buffer(fmt::format(
+                        MlaBufferSlice{&get_buffer(fmt::format(
                             "linear_delta_resolver_output_l{}", layer_idx
                         ))}
                     }
@@ -795,7 +795,7 @@ void LanguageModel::_define_dflash_models() {
             const auto& layer_type = _cfg.lm_cfg.layer_types[layer_idx];
             const char* freq_prefix = layer_type == LayerType::SlidingAttention ? "local" : "global";
             const auto freq_dim = _cfg.lm_cfg.rope_cfg.get_rope_dimension_count(layer_type) / 2;
-            std::vector<MLABufferSlice> outputs;
+            std::vector<MlaBufferSlice> outputs;
             auto& key = get_buffer(fmt::format("cache_key_l{}", layer_idx));
             auto& value = get_buffer(fmt::format("cache_val_l{}", layer_idx));
             const std::vector<uint32_t> kv_begin = _cfg.pipeline_cfg.use_strided_kv_cache
@@ -810,17 +810,17 @@ void LanguageModel::_define_dflash_models() {
                 : std::vector<uint32_t>{
                     num_tokens, _cfg.lm_cfg.attn_cfg.get_kv_size(layer_type)
                 };
-            outputs.emplace_back(MLABufferSlice{&key, kv_begin, kv_shape});
+            outputs.emplace_back(MlaBufferSlice{&key, kv_begin, kv_shape});
             if (_cfg.pipeline_cfg.quantize_kv_cache) {
-                outputs.emplace_back(MLABufferSlice{
+                outputs.emplace_back(MlaBufferSlice{
                     &get_buffer(fmt::format("cache_key_scale_l{}", layer_idx)),
                     {0, 0, 0},
                     {_cfg.lm_cfg.attn_cfg.num_key_value_heads, num_tokens, 1}
                 });
             }
-            outputs.emplace_back(MLABufferSlice{&value, kv_begin, kv_shape});
+            outputs.emplace_back(MlaBufferSlice{&value, kv_begin, kv_shape});
             if (_cfg.pipeline_cfg.quantize_kv_cache) {
-                outputs.emplace_back(MLABufferSlice{
+                outputs.emplace_back(MlaBufferSlice{
                     &get_buffer(fmt::format("cache_val_scale_l{}", layer_idx)),
                     {0, 0, 0},
                     {_cfg.lm_cfg.attn_cfg.num_key_value_heads, num_tokens, 1}
@@ -829,18 +829,18 @@ void LanguageModel::_define_dflash_models() {
             const LayerProgramKey key_id{num_tokens, layer_idx};
             auto [model, inserted] = _workspace->stages.dflash_context.emplace(
                 key_id,
-                MLAModelWithBuffer(
+                MlaModelWithBuffer(
                     _files->reserve(fmt::format(
                         "elf_files/{}_n{}_dflash_context_layer{}_stage1_mla.elf",
                         _cfg.language_model_name, num_tokens, layer_idx
                     )),
                     {
-                        MLABufferSlice{&get_buffer(fmt::format("fc_n{}_output", num_tokens))},
-                        MLABufferSlice{
+                        MlaBufferSlice{&get_buffer(fmt::format("fc_n{}_output", num_tokens))},
+                        MlaBufferSlice{
                             &get_buffer(fmt::format("{}_freq_real", freq_prefix)),
                             {0, 0}, {num_tokens, freq_dim}
                         },
-                        MLABufferSlice{
+                        MlaBufferSlice{
                             &get_buffer(fmt::format("{}_freq_imag", freq_prefix)),
                             {0, 0}, {num_tokens, freq_dim}
                         },
@@ -856,7 +856,7 @@ void LanguageModel::_define_dflash_models() {
 
 
 void LanguageModel::_define_per_layer_models() {
-    if (!_uses_per_layer_inputs())
+    if (!UsesPerLayerInputs())
         return;
 
     const auto speculative_num_tokens = _cfg.lm_cfg.get_single_num_tokens();
@@ -874,24 +874,24 @@ void LanguageModel::_define_per_layer_models() {
 
     for (auto num_tokens : num_tokens_vec) {
         LayerProgramKey key{num_tokens, 0};
-        std::vector<MLABufferSlice> ifms{
-            MLABufferSlice{&get_buffer(fmt::format("per_layer_emb_staging_n{}", num_tokens))}
+        std::vector<MlaBufferSlice> ifms{
+            MlaBufferSlice{&get_buffer(fmt::format("per_layer_emb_staging_n{}", num_tokens))}
         };
         if (_cfg.pipeline_cfg.quantize_embeddings) {
             ifms.emplace_back(
-                MLABufferSlice{
+                MlaBufferSlice{
                     &get_buffer(
                         fmt::format("per_layer_emb_staging_scale_n{}", num_tokens)
                     )
                 }
             );
         }
-        ifms.emplace_back(MLABufferSlice{});
+        ifms.emplace_back(MlaBufferSlice{});
         if (_cfg.pipeline_cfg.quantize_embeddings) {
-            ifms.emplace_back(MLABufferSlice{});
+            ifms.emplace_back(MlaBufferSlice{});
         }
-        std::vector<MLABufferSlice> ofms{
-            MLABufferSlice{&get_buffer(fmt::format("n{}_per_layer_input", num_tokens))}
+        std::vector<MlaBufferSlice> ofms{
+            MlaBufferSlice{&get_buffer(fmt::format("n{}_per_layer_input", num_tokens))}
         };
         _define_model(_workspace->stages.per_layer, key, _get_elf_path_per_layer(num_tokens), ifms, ofms);
     }
@@ -922,7 +922,7 @@ std::filesystem::path LanguageModel::_get_elf_path_cache(
     if (use_sliding_cache
         && (num_tokens != _cfg.lm_cfg.get_single_num_tokens() || _cfg.lm_cfg.is_spec_decode())
         && token_idx + num_tokens > _cfg.lm_cfg.attn_cfg.sliding_window.value()
-        && !_files->exists("elf_files/" + elf_file_name)) {
+        && !_files->Exists("elf_files/" + elf_file_name)) {
         throw std::runtime_error(fmt::format(
             "Incompatible compiled sliding-attention model. Recompile the affected "
             "sliding-cache stages and redeploy. Missing: {}.",

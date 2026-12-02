@@ -28,7 +28,7 @@ public:
     explicit ReadlineSupport (size_t max_entries = DEFAULT_MAX_ENTRIES)
         : _max_entries(max_entries) {
         _instance = this;
-        _path = history_path();
+        _path = GetHistoryPath();
 
         _grammar = {
             {"add",    {{"image",    {}, true}}},
@@ -49,7 +49,7 @@ public:
             read_history(_path.c_str());
         }
 
-        rl_attempted_completion_function = completion_callback;
+        rl_attempted_completion_function = OnCompletion;
         rl_attempted_completion_over = 1;
     }
 
@@ -88,13 +88,13 @@ private:
     // Singleton pointer so the static readline callback can reach us.
     static inline ReadlineSupport* _instance = nullptr;
 
-    static inline std::filesystem::path history_path() {
+    static inline std::filesystem::path GetHistoryPath() {
         const char * home = std::getenv("HOME");
         if (!home || !*home) home = "."; // Chose the current-dir
         return std::filesystem::path(home) / HISTORY_FILENAME;
     }
 
-    static char** completion_callback(const char* text, int start, int end) {
+    static char** OnCompletion(const char* text, int start, int end) {
         (void) end;
         if (!_instance) return nullptr;
         return _instance->generate_completions(text, start);

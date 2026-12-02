@@ -4,8 +4,8 @@
 
 #include "MlaModel.hpp"
 
-template<typename T>
-void expect(T condition, const char* message) {
+template<typename T_Type>
+void expect(T_Type condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
@@ -17,7 +17,7 @@ void test_ctor_tolerates_absent_path() {
     const std::filesystem::path absent = "/tmp/does_not_exist_llima/elf_files/x.elf";
     bool threw = false;
     try {
-        simaai::llima::MLAModelWithBuffer m(absent, {}, {});
+        simaai::llima::MlaModelWithBuffer m(absent, {}, {});
     } catch (const std::exception&) {
         threw = true;
     }

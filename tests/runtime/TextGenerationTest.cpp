@@ -11,8 +11,8 @@
 
 namespace {
 
-constexpr const char* kModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
-constexpr const char* kExpectedText = "The capital of Germany is Berlin.";
+constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
+constexpr const char* ExpectedText = "The capital of Germany is Berlin.";
 
 }  // namespace
 
@@ -21,8 +21,8 @@ int main() {
     try {
         const std::filesystem::path model_dir =
             simaai::llima::test::resolve_model_dir(
-                kModelEnv,
-                simaai::llima::test::kDefaultTextModelName,
+                ModelEnv,
+                simaai::llima::test::DefaultTextModelName,
                 "LLiMa text",
                 "devkit/vlm_config.json"
             );
@@ -38,7 +38,7 @@ int main() {
         std::string response;
         {
             simaai::llima::VisionLanguageModel model(model_dir);
-            if (model.support_image()) {
+            if (model.SupportsImage()) {
                 throw std::runtime_error("Text-only model unexpectedly supports images");
             }
 
@@ -56,7 +56,7 @@ int main() {
         connected = false;
 
         std::cout << "LLIMA_LLM text=" << response << '\n';
-        if (response != kExpectedText) {
+        if (response != ExpectedText) {
             throw std::runtime_error(
                 "Unexpected generated text: " + response
             );

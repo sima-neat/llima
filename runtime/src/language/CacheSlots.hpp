@@ -21,7 +21,7 @@ public:
         size_t index;
         bool assigned_new_id;
     };
-    explicit CacheSlots(size_t capacity) : used_(checked_capacity(capacity), false) {}
+    explicit CacheSlots(size_t capacity) : used_(ValidateCapacity(capacity), false) {}
 
     void check_available(const std::optional<std::string>& id) const {
         validate(id);
@@ -56,10 +56,10 @@ public:
         count_.store(0, std::memory_order_relaxed);
     }
     size_t count() const { return count_.load(std::memory_order_relaxed); }
-    size_t capacity() const { return used_.size(); }
+    size_t GetCapacity() const { return used_.size(); }
 
 private:
-    static size_t checked_capacity(size_t capacity) {
+    static size_t ValidateCapacity(size_t capacity) {
         if (!capacity) throw std::invalid_argument("max_cache_slots must be positive");
         return capacity;
     }

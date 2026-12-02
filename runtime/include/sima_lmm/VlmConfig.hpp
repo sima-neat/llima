@@ -27,7 +27,7 @@ inline constexpr std::array<std::string_view, 4> layer_type_names{
     "full_attention", "sliding_attention", "linear_attention", "conv"
 };
 
-inline std::string_view layer_type_name(LayerType type) {
+inline std::string_view GetLayerTypeName(LayerType type) {
     return layer_type_names.at(static_cast<size_t>(type));
 }
 
@@ -37,7 +37,7 @@ struct LayerTypes : std::vector<LayerType> { using std::vector<LayerType>::vecto
 inline void to_json(nlohmann::json& j, const LayerTypes& layers) {
     j = nlohmann::json::array();
     for (auto type : layers)
-        j.push_back(layer_type_name(type));
+        j.push_back(GetLayerTypeName(type));
 }
 
 inline void from_json(const nlohmann::json& j, LayerTypes& layers) {
@@ -118,10 +118,10 @@ inline void from_json(const nlohmann::json& j, VisionModelConfig& v) {
 
 
 // Number of language-model token positions occupied by each encoded image.
-struct MMConnectionConfig {
+struct MmConnectionConfig {
     uint16_t mm_tokens_per_image; // NOLINT(readability-identifier-naming): JSON key
 };
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MMConnectionConfig, mm_tokens_per_image)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MmConnectionConfig, mm_tokens_per_image)
 
 
 // Vocabulary size used to locate token embedding rows.
@@ -156,7 +156,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 
 
 // Rotary frequencies and dimensions for full and sliding attention layers.
-struct RoPEConfig {
+struct RopeConfig {
     double rope_theta; // NOLINT(readability-identifier-naming): JSON key
     double rope_local_base_freq; // NOLINT(readability-identifier-naming): JSON key
     uint32_t rope_dimension_count = 0; // NOLINT(readability-identifier-naming): JSON key
@@ -171,7 +171,7 @@ struct RoPEConfig {
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    RoPEConfig, rope_theta, rope_local_base_freq, rope_dimension_count,
+    RopeConfig, rope_theta, rope_local_base_freq, rope_dimension_count,
     sliding_rope_dimension_count, rope_scaling
 )
 
@@ -263,7 +263,7 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 // Compiled language architecture and layer layout used to choose programs and buffers.
 struct LanguageModelConfig {
     TokenEmbedConfig token_cfg; // NOLINT(readability-identifier-naming): JSON key
-    RoPEConfig rope_cfg; // NOLINT(readability-identifier-naming): JSON key
+    RopeConfig rope_cfg; // NOLINT(readability-identifier-naming): JSON key
     AttentionBlockConfig attn_cfg; // NOLINT(readability-identifier-naming): JSON key
     std::optional<LinearAttentionConfig> linear_attn_cfg; // NOLINT(readability-identifier-naming): JSON key
     uint32_t hidden_size; // NOLINT(readability-identifier-naming): JSON key
@@ -285,7 +285,7 @@ struct LanguageModelConfig {
     bool is_moe() const { return moe_cfg.has_value(); }
     // gpt_oss feeds a per-head "sink" logit into the attention softmax as an extra
     // per-layer input to the (shared) cache model.
-    bool uses_attention_sinks() const { return arch == "gpt_oss"; }
+    bool UsesAttentionSinks() const { return arch == "gpt_oss"; }
 
     bool is_kv_shared_layer(uint8_t layer_idx) const {
         uint8_t first_shared_layer = num_hidden_layers - num_kv_shared_layers;
@@ -410,7 +410,7 @@ struct VlmConfig {
     std::string model_name; // NOLINT(readability-identifier-naming): JSON key
     std::string model_type; // NOLINT(readability-identifier-naming): JSON key
     std::optional<VisionModelConfig> vm_cfg; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<MMConnectionConfig> mm_cfg; // NOLINT(readability-identifier-naming): JSON key
+    std::optional<MmConnectionConfig> mm_cfg; // NOLINT(readability-identifier-naming): JSON key
     LanguageModelConfig lm_cfg; // NOLINT(readability-identifier-naming): JSON key
     PipelineConfig pipeline_cfg; // NOLINT(readability-identifier-naming): JSON key
     VisionModelNames vision_model_name = {}; // NOLINT(readability-identifier-naming): JSON key
@@ -418,8 +418,8 @@ struct VlmConfig {
     std::string gguf_file_name = ""; // NOLINT(readability-identifier-naming): JSON key
 
     bool is_multimodal() const { return vm_cfg.has_value(); }
-    bool support_image() const {
-        static bool disable_vision = get_env_var("SIMA_LLIMA_RUN_DISABLE_VISION", false);
+    bool SupportsImage() const {
+        static bool disable_vision = GetEnvFlag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
         return (
             is_multimodal()
             && !(model_type == "vlm-gemma3" && vm_cfg.value().image_sizes[0] > 448)

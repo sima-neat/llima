@@ -25,8 +25,8 @@ class Tokenizer {
         virtual std::string decode(
             const std::vector<uint32_t>& ids, bool skip_special_tokens
         ) const = 0;
-        virtual std::string id_to_token(uint32_t id) const = 0;
-        virtual uint32_t token_to_id(const std::string& token) const = 0;
+        virtual std::string IdToToken(uint32_t id) const = 0;
+        virtual uint32_t TokenToId(const std::string& token) const = 0;
         virtual std::string get_chat_template() const { return ""; }
         virtual std::string get_bos_token() const { return ""; }
         virtual uint32_t get_bos_token_id() const {

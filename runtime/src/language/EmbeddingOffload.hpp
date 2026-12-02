@@ -11,9 +11,9 @@
 namespace simaai::llima {
 
 enum class EmbeddingOffloadMode { Auto, Off, On };
-EmbeddingOffloadMode embedding_offload_mode();
-bool embedding_file_on_nvme(const std::filesystem::path& path);
-bool embedding_device_on_nvme(const std::filesystem::path& device);
+EmbeddingOffloadMode GetEmbeddingOffloadMode();
+bool IsEmbeddingFileOnNvme(const std::filesystem::path& path);
+bool IsEmbeddingDeviceOnNvme(const std::filesystem::path& device);
 
 // Owns an open embedding file and gathers requested rows into caller-provided memory.
 class DiskEmbeddingTable {

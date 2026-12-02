@@ -17,9 +17,9 @@ namespace gemma4_mtp_helpers {
 // Source layer in the target for each assistant layer, in execution order.
 std::vector<uint8_t> resolve_target_kv_layers(const VlmConfig& target, const VlmConfig& assistant);
 
-uint16_t draft_query_position(size_t input_length, size_t max_num_tokens);
+uint16_t GetDraftQueryPosition(size_t input_length, size_t max_num_tokens);
 
-uint16_t draft_visible_shared_kv_len(
+uint16_t GetDraftVisibleSharedKvLen(
     size_t input_length,
     size_t available_shared_kv_len,
     size_t max_num_tokens

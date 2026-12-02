@@ -42,14 +42,14 @@ void LanguageModel::_define_cache_buffer(const std::string& name,
                                            const std::string& dtype) {
     if (!_cache_layout->buffers.try_emplace(name, CacheLayout::BufferSpec{shape, dtype}).second)
         return;
-    const auto bytes = MLABuffer(name, shape, dtype, true).get_allocation_size();
+    const auto bytes = MlaBuffer(name, shape, dtype, true).get_allocation_size();
     if (bytes > std::numeric_limits<size_t>::max() - _cache_layout->bytes_per_slot)
         throw std::overflow_error("KV cache slot allocation size overflows size_t");
     _cache_layout->bytes_per_slot += bytes;
     _workspace->cache_bindings.try_emplace(name);
 }
 
-MLABuffer& LanguageModel::get_buffer(const std::string& name) {
+MlaBuffer& LanguageModel::get_buffer(const std::string& name) {
     if (auto it = _workspace->buffers.find(name); it != _workspace->buffers.end())
         return it->second;
     if (auto it = _active_cache->buffers.find(name); it != _active_cache->buffers.end())
@@ -84,12 +84,12 @@ void LanguageModel::_define_embedding_and_position_buffers() {
     // Embedding table. Drafts use the target's embeddings, so skip.
     const bool is_draft = _cfg.lm_cfg.is_speculative_draft();
     if (!is_draft) {
-        if (!_assets->embedding_offload) _define_resource_buffer(
+        if (!_assets->OffloadedEmbeddings) _define_resource_buffer(
             "embeddings",
             {_cfg.lm_cfg.token_cfg.vocab_size, _cfg.lm_cfg.hidden_size},
             (_cfg.pipeline_cfg.quantize_embeddings)? "int8" : "bfloat16"
         );
-        if (_assets->embedding_offload) {
+        if (_assets->OffloadedEmbeddings) {
             define_buffer("offload_decode_embeds", {1, _cfg.lm_cfg.hidden_size},
                 _cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16");
             if (_cfg.pipeline_cfg.quantize_embeddings) define_buffer("offload_decode_scales", {1, 1});
@@ -159,7 +159,7 @@ void LanguageModel::_define_sequence_buffers() {
         if (_cfg.lm_cfg.layer_types[i] == LayerType::Conv) {
             _define_cache_buffer(fmt::format("conv_cache_history_l{}", i), conv_cache_shape);
         } else if (_cfg.lm_cfg.layer_types[i] == LayerType::LinearAttention) {
-            const auto& linear_cfg = _linear_attn_cfg();
+            const auto& linear_cfg = GetLinearAttnCfg();
             const uint16_t linear_conv_working_len = static_cast<uint16_t>(
                 _cfg.pipeline_cfg.input_token_group_size + linear_cfg.conv_kernel_dim - 2
             );
@@ -252,7 +252,7 @@ void LanguageModel::_define_workspace_buffers() {
     const bool is_gemma4_mtp_draft = _cfg.lm_cfg.is_gemma4_mtp_draft();
     // gpt_oss attention sinks: per-head logit for the (shared) cache model, one buffer per
     // layer broadcast across tokens; the cache model slices num_tokens rows.
-    if (_cfg.lm_cfg.uses_attention_sinks()) {
+    if (_cfg.lm_cfg.UsesAttentionSinks()) {
         uint16_t max_sink_tokens = _cfg.lm_cfg.get_single_num_tokens();
         if (_use_group_token_models) {
             max_sink_tokens = std::max(max_sink_tokens, _cfg.pipeline_cfg.input_token_group_size);
@@ -374,7 +374,7 @@ void LanguageModel::_define_workspace_buffers() {
             {num_tokens, _cfg.lm_cfg.attn_cfg.get_q_size(LayerType::FullAttention)}
         );
 
-        if (_uses_per_layer_inputs()) {
+        if (UsesPerLayerInputs()) {
             // Output of the standalone per-layer model, consumed by each post layer.
             define_buffer(
                 fmt::format("n{}_per_layer_input", num_tokens),
@@ -464,7 +464,7 @@ void LanguageModel::_define_workspace_buffers() {
     }
 
     // Set up per-layer embedding tables and staging buffers.
-    if (_uses_per_layer_inputs()) {
+    if (UsesPerLayerInputs()) {
         const std::string dtype = _cfg.pipeline_cfg.quantize_embeddings
             ? "int8" : "bfloat16";
         // Vocabulary sharding keeps every token's complete L*H row contiguous.
@@ -488,7 +488,7 @@ void LanguageModel::_define_workspace_buffers() {
         if (_cfg.pipeline_cfg.quantize_embeddings) {
             _define_resource_buffer("per_layer_embedding_scales", {vocab_size, 1});
         }
-        for (size_t shard_idx = 0; !_assets->embedding_offload && shard_idx < num_shards; ++shard_idx) {
+        for (size_t shard_idx = 0; !_assets->OffloadedEmbeddings && shard_idx < num_shards; ++shard_idx) {
             const size_t row_begin = shard_idx * _assets->per_layer_embedding_rows_per_shard;
             const size_t num_rows = std::min(
                 _assets->per_layer_embedding_rows_per_shard, vocab_size - row_begin
@@ -597,7 +597,7 @@ void LanguageModel::_init_attention_bindings() {
     auto& layers = _workspace->attention_binding_buffers;
     layers.reserve(_cfg.lm_cfg.num_hidden_layers);
     for (uint8_t layer = 0; layer < _cfg.lm_cfg.num_hidden_layers; ++layer) {
-        layers.push_back(CacheLayerBuffers::for_layer(_cfg, layer, [&](const std::string& name) {
+        layers.push_back(CacheLayerBuffers::MakeForLayer(_cfg, layer, [&](const std::string& name) {
             return &get_buffer(name);
         }));
     }

@@ -50,12 +50,12 @@ void LanguageModel::_validate_dflash_pair(const LanguageModel& other) const {
         throw std::invalid_argument("DFlash target and draft mask token IDs do not match");
 }
 
-bool LanguageModel::_captures_dflash_prefill(uint16_t num_tokens) const {
+bool LanguageModel::CapturesDflashPrefill(uint16_t num_tokens) const {
     return _cfg.lm_cfg.is_dflash() && !_cfg.lm_cfg.speculative_decoding_cfg->is_draft
         && num_tokens == _cfg.pipeline_cfg.input_token_group_size;
 }
 
-MLABuffer* LanguageModel::_get_dflash_hidden_buffer(uint16_t num_tokens, uint8_t layer_idx) {
+MlaBuffer* LanguageModel::_get_dflash_hidden_buffer(uint16_t num_tokens, uint8_t layer_idx) {
   const auto& layers = _cfg.lm_cfg.speculative_decoding_cfg->target_layer_ids;
   const auto layer = std::find(layers.begin(), layers.end(), layer_idx);
   return layer == layers.end() ? nullptr : &get_buffer(fmt::format(
@@ -92,7 +92,7 @@ void LanguageModel::_resolve_dflash_linear_state(uint16_t prefix_tokens) {
         {0, decay_row, 0});
     model.add_to_queue();
   }
-  MLAModelWithBuffer::run_queue();
+  MlaModelWithBuffer::run_queue();
   _workspace->dflash.resolved_prefix = prefix_tokens;
 }
 
@@ -263,13 +263,13 @@ void LanguageModel::_append_dflash_context(LanguageModel &target_lm,
     }
     model.add_to_queue();
   }
-  MLAModelWithBuffer::run_queue();
+  MlaModelWithBuffer::run_queue();
   _active_cache->kv_cache_len = token_idx + valid_tokens;
 }
 
 const std::vector<uint32_t> &LanguageModel::_run_dflash_draft(
     LanguageModel &target_lm, uint32_t anchor_token, uint16_t token_idx,
-    DFlashScratch &scratch) {
+    DflashScratch &scratch) {
   auto execution = LayerExecutor::lock_execution();
   const uint16_t num_tokens = _cfg.lm_cfg.get_single_num_tokens();
   const uint32_t hidden_size = _cfg.lm_cfg.hidden_size;
@@ -289,19 +289,19 @@ const std::vector<uint32_t> &LanguageModel::_run_dflash_draft(
     const auto &layer_type = _cfg.lm_cfg.layer_types[layer_idx];
     const bool bidirectional = layer_type == LayerType::FullAttention;
     if (!active_mask_type.has_value() || *active_mask_type != layer_type) {
-      MLAModelWithBuffer::run_queue();
+      MlaModelWithBuffer::run_queue();
       _upload_dflash_attention_mask(num_tokens, token_idx, layer_idx,
                                     bidirectional, scratch.attention_mask);
       active_mask_type = layer_type;
     }
-    std::map<uint8_t, MLABufferSlice> pre_inputs;
+    std::map<uint8_t, MlaBufferSlice> pre_inputs;
     if (layer_idx == 0) {
-      pre_inputs.emplace(0, MLABufferSlice{&input, {0, 0}, {num_tokens, hidden_size}});
+      pre_inputs.emplace(0, MlaBufferSlice{&input, {0, 0}, {num_tokens, hidden_size}});
     }
     LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer_idx, input_scale, 0,
         {.input = &pre_inputs, .post_input = layer_idx == 0 ? &pre_inputs : nullptr});
   }
-  MLAModelWithBuffer::run_queue();
+  MlaModelWithBuffer::run_queue();
 
   auto &proposals = scratch.proposals;
   proposals.resize(num_tokens - 1);
@@ -313,7 +313,7 @@ const std::vector<uint32_t> &LanguageModel::_run_dflash_draft(
 
 #pragma omp parallel for schedule(static)
   for (int row = 0; row < static_cast<int>(proposals.size()); ++row) {
-    proposals[row] = _argmax_lm_head_row(views, row);
+    proposals[row] = ArgmaxLmHeadRow(views, row);
   }
 
   // Drop the noisy block. The next accepted target context overwrites its rows.
@@ -325,7 +325,7 @@ std::pair<uint16_t, uint32_t>
 LanguageModel::_run_dflash_target_verify(std::span<const uint32_t> input_ids,
                                          uint16_t token_idx,
                                          uint16_t conv_prefix_tokens,
-                                         DFlashScratch &scratch) {
+                                         DflashScratch &scratch) {
   auto execution = LayerExecutor::lock_execution();
   const uint16_t num_tokens = _cfg.lm_cfg.get_single_num_tokens();
   if (input_ids.size() != num_tokens) {
@@ -337,32 +337,32 @@ LanguageModel::_run_dflash_target_verify(std::span<const uint32_t> input_ids,
   auto& input = *embedding.values;
   auto* input_scale = embedding.scales;
 
-  MLABuffer *layer_input = nullptr;
+  MlaBuffer *layer_input = nullptr;
   std::optional<LayerType> active_mask_type;
   for (uint8_t layer_idx = 0; layer_idx < _cfg.lm_cfg.num_hidden_layers;
        ++layer_idx) {
-    std::map<uint8_t, MLABufferSlice> inputs;
+    std::map<uint8_t, MlaBufferSlice> inputs;
     if (layer_idx == 0) {
-      inputs.emplace(0, MLABufferSlice{&input,
+      inputs.emplace(0, MlaBufferSlice{&input,
                                        {0, 0},
                                        {num_tokens, _cfg.lm_cfg.hidden_size}});
     } else if (layer_input != nullptr) {
-      inputs.emplace(0, MLABufferSlice{layer_input,
+      inputs.emplace(0, MlaBufferSlice{layer_input,
                                        {0, 0},
                                        {num_tokens, _cfg.lm_cfg.hidden_size}});
     }
-    MLABuffer *capture_buffer = _get_dflash_hidden_buffer(num_tokens, layer_idx);
-    std::map<uint8_t, MLABufferSlice> outputs;
+    MlaBuffer *capture_buffer = _get_dflash_hidden_buffer(num_tokens, layer_idx);
+    std::map<uint8_t, MlaBufferSlice> outputs;
     if (capture_buffer != nullptr) {
-      outputs.emplace(0, MLABufferSlice{capture_buffer,
+      outputs.emplace(0, MlaBufferSlice{capture_buffer,
                                         {0, 0},
                                         {num_tokens, _cfg.lm_cfg.hidden_size}});
     }
     const auto &layer_type = _cfg.lm_cfg.layer_types[layer_idx];
     if (layer_type == LayerType::LinearAttention && conv_prefix_tokens != 0) {
-      const auto &linear = _linear_attn_cfg();
+      const auto &linear = GetLinearAttnCfg();
       const uint8_t port = 1 + (_cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0);
-      inputs.emplace(port, MLABufferSlice{
+      inputs.emplace(port, MlaBufferSlice{
           &get_buffer(fmt::format("linear_conv_prefix_states_l{}", layer_idx)),
           {static_cast<uint32_t>(conv_prefix_tokens - 1), 0},
           {linear.conv_kernel_dim - 1u, linear.get_conv_dim()}});
@@ -371,23 +371,23 @@ LanguageModel::_run_dflash_target_verify(std::span<const uint32_t> input_ids,
     auto *output_overrides = outputs.empty() ? nullptr : &outputs;
     if (is_attention(layer_type)) {
       if (!active_mask_type.has_value() || *active_mask_type != layer_type) {
-        MLAModelWithBuffer::run_queue();
+        MlaModelWithBuffer::run_queue();
         _upload_dflash_attention_mask(num_tokens, token_idx, layer_idx, false,
                                       scratch.attention_mask);
         active_mask_type = layer_type;
       }
     }
     if (!is_attention(layer_type) && layer_type != LayerType::LinearAttention) {
-      throw std::runtime_error(fmt::format("Unsupported DFlash target layer type: {}", layer_type_name(layer_type)));
+      throw std::runtime_error(fmt::format("Unsupported DFlash target layer type: {}", GetLayerTypeName(layer_type)));
     }
     LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer_idx, input_scale, 0,
         {.input = input_overrides, .post_input = input_overrides, .output = output_overrides});
 
     layer_input = capture_buffer;
   }
-  MLAModelWithBuffer::run_queue();
+  MlaModelWithBuffer::run_queue();
 
-  const auto token_ids = _argmax_lm_head_rows(num_tokens, num_tokens, input_ids.subspan(1));
+  const auto token_ids = ArgmaxLmHeadRows(num_tokens, num_tokens, input_ids.subspan(1));
   return {static_cast<uint16_t>(token_ids.size() - 1), token_ids.back()};
 }
 
@@ -405,7 +405,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     return std::nullopt;
   }
 
-  const auto cancelled = [this] { return _request_control->cancelled(); };
+  const auto cancelled = [this] { return _request_control->IsCancelled(); };
 
   // Find the shared reusable prefix and prefill the remaining prompt.
   _init_state_checkpoint_capture(input_token_ids.size(), stable_prefix_token_count);
@@ -472,7 +472,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     performance_result->token_durations.push_back(first_duration);
     performance_result->generated_tokens = 1;
   }
-  bool stopped = _request_control->limits().stop_token_ids.contains(anchor);
+  bool stopped = _request_control->GetLimits().stop_token_ids.contains(anchor);
   bool cache_full = false;
   auto& scratch = _workspace->dflash;
   scratch.verify_input.resize(block_size);
@@ -510,7 +510,7 @@ LanguageModel::_run_model_dflash_speculative_decoding(
     size_t produced = std::min<size_t>(
         emitted.size(), max_length - prompt_len - output.size());
     for (size_t index = 0; index < produced; ++index) {
-      if (_request_control->limits().stop_token_ids.contains(emitted[index])) {
+      if (_request_control->GetLimits().stop_token_ids.contains(emitted[index])) {
         produced = index + 1;
         stopped = true;
         break;

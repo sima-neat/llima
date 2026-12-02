@@ -37,7 +37,7 @@ class Chat {
         bool has_tools() const { return _tools.is_array() && !_tools.empty(); }
 
         void set_enable_thinking(bool enable_thinking) { _enable_thinking = enable_thinking; }
-        bool get_enable_thinking() const { return _enable_thinking; }
+        bool IsThinkingEnabled() const { return _enable_thinking; }
 
         void set_reasoning_effort(std::string reasoning_effort) {
             _reasoning_effort = std::move(reasoning_effort);

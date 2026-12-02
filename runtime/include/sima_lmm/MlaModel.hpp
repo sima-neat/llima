@@ -26,29 +26,29 @@ void disconnect_mla_rt();
 
 // Binds a compiled ELF program to input/output buffer slices and relocation data.
 // Shares the native program with other bindings. Queued runs keep its native resources alive.
-class MLAModelWithBuffer {
+class MlaModelWithBuffer {
     friend class LanguageModel;
     friend class LayerExecutor;
 
     public:
-        MLAModelWithBuffer(
+        MlaModelWithBuffer(
             std::filesystem::path model_path,
-            std::vector<MLABufferSlice> ifms,
-            std::vector<MLABufferSlice> ofms
+            std::vector<MlaBufferSlice> ifms,
+            std::vector<MlaBufferSlice> ofms
         );
-        ~MLAModelWithBuffer() = default;
+        ~MlaModelWithBuffer() = default;
 
         void load();
         void free();
         void run(
-            std::map<uint8_t, MLABufferSlice>* ifm_map_ptr = nullptr,
-            std::map<uint8_t, MLABufferSlice>* ofm_map_ptr = nullptr
+            std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr,
+            std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr = nullptr
         );
         void add_to_queue(
-            std::map<uint8_t, MLABufferSlice>* ifm_map_ptr = nullptr,
-            std::map<uint8_t, MLABufferSlice>* ofm_map_ptr = nullptr
+            std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr,
+            std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr = nullptr
         );
-        void update_reloc(const std::map<std::string, MLABuffer*>& reloc_buffers);
+        void update_reloc(const std::map<std::string, MlaBuffer*>& reloc_buffers);
         void reset_reloc();
 
         static void discard_queue();
@@ -67,47 +67,47 @@ class MLAModelWithBuffer {
         );
 
         static void read_env_vars() {
-            _profile = get_env_var("SIMA_LLIMA_RUN_PROFILE", _profile);
-            _print_inouts = get_env_var("SIMA_LLIMA_RUN_PRINT_INOUTS", _print_inouts);
-            _save_inouts = get_env_var("SIMA_LLIMA_RUN_SAVE_INOUTS", _save_inouts);
+            _profile = GetEnvFlag("SIMA_LLIMA_RUN_PROFILE", _profile);
+            _print_inouts = GetEnvFlag("SIMA_LLIMA_RUN_PRINT_INOUTS", _print_inouts);
+            _save_inouts = GetEnvFlag("SIMA_LLIMA_RUN_SAVE_INOUTS", _save_inouts);
             if (_save_inouts) {
-                _save_inout_dir = get_env_string(
+                _save_inout_dir = GetEnvString(
                     "SIMA_LLIMA_RUN_SAVE_INOUT_DIR", _save_inout_dir
                 );
             }
-            _enable_queue = !get_env_var(
+            _enable_queue = !GetEnvFlag(
                 "SIMA_LLIMA_RUN_DISABLE_QUEUE", !_enable_queue
             );
-            _disable_parallel_load = get_env_var(
+            _disable_parallel_load = GetEnvFlag(
                 "SIMA_LLIMA_RUN_DISABLE_PARALLEL_LOAD", _disable_parallel_load
             );
         }
 
     private:
         void _record_cache_bindings(
-            std::map<std::string, std::vector<MLABuffer**>>& bindings);
+            std::map<std::string, std::vector<MlaBuffer**>>& bindings);
         std::shared_ptr<const RuntimeRelocation> _prepare_reloc(
-            const std::map<std::string, MLABuffer*>& buffers, bool complete_sections = false);
+            const std::map<std::string, MlaBuffer*>& buffers, bool complete_sections = false);
         void _refresh_reloc();
-        void _debug_inouts(
+        void LogInputsAndOutputs(
             const std::string& name,
-            std::map<uint8_t, MLABufferSlice>* fm_map_ptr
+            std::map<uint8_t, MlaBufferSlice>* fm_map_ptr
         );
         void _bind_ifm(
             uint8_t index,
-            MLABuffer* buffer,
+            MlaBuffer* buffer,
             std::initializer_list<uint32_t> begins
         );
         void _bind_ofm(
             uint8_t index,
-            MLABuffer* buffer,
+            MlaBuffer* buffer,
             std::initializer_list<uint32_t> begins
         );
 
         std::shared_ptr<RuntimeProgram> _program;
-        std::vector<MLABufferSlice> _ifms;
-        std::vector<MLABufferSlice> _ofms;
-        std::map<std::string, MLABuffer*> _reloc_buffers;
+        std::vector<MlaBufferSlice> _ifms;
+        std::vector<MlaBufferSlice> _ofms;
+        std::map<std::string, MlaBuffer*> _reloc_buffers;
         std::shared_ptr<const RuntimeRelocation> _relocation;
 
         static inline bool _profile = false;

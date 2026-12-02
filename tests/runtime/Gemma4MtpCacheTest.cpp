@@ -110,10 +110,10 @@ int main(int argc, char** argv) {
                     require(!performance.token_durations.empty(), "Missing TTFT metric");
                     std::cout << "prompt=" << prompt.size()
                               << " cached=" << performance.cached_prompt_tokens
-                              << " prefill_calls=" << trace->positions().size()
+                              << " prefill_calls=" << trace->GetPositions().size()
                               << " ttft=" << performance.token_durations.front() << '\n';
                 }
-                return Result{std::move(tokens), std::move(performance), trace->positions()};
+                return Result{std::move(tokens), std::move(performance), trace->GetPositions()};
             };
             auto reset_cache = [&] {
                 LanguageModelTestAccess::reset_cache(target);
@@ -157,7 +157,7 @@ int main(int argc, char** argv) {
             // physical buffer still contains extra verification rows.
             auto continuation = prompt_a;
             continuation.insert(continuation.end(), a1.tokens->begin(), a1.tokens->end());
-            const auto committed = LanguageModelTestAccess::kv_cache_len(target);
+            const auto committed = LanguageModelTestAccess::GetKvCacheLen(target);
             const auto continuation_warm = run(continuation);
             const auto continuation_cold = cold_reference(continuation);
             require(continuation_warm.tokens == continuation_cold.tokens,
@@ -194,7 +194,7 @@ int main(int argc, char** argv) {
             reset_cache();
             const auto interrupted = run(prompt_a, 16, true);
             require(!interrupted.tokens.has_value(), "Prefill ignored cancellation");
-            require(LanguageModelTestAccess::kv_cache_len(target) == 0, "Interrupted target KV remains valid");
+            require(LanguageModelTestAccess::GetKvCacheLen(target) == 0, "Interrupted target KV remains valid");
             const auto recovered = run(prompt_a);
             require(recovered.performance.cached_prompt_tokens == 0,
                 "Recovery must recompute from an empty cache");

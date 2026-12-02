@@ -17,8 +17,8 @@ enum class ReasoningFormat {
     GptOss,
 };
 
-ReasoningFormat reasoning_format_for_model(std::string_view model_type);
-std::array<std::string_view, 2> reasoning_special_tokens(ReasoningFormat format);
+ReasoningFormat GetReasoningFormatForModel(std::string_view model_type);
+std::array<std::string_view, 2> GetReasoningSpecialTokens(ReasoningFormat format);
 
 // Tracks model-specific reasoning markers across streamed chunks.
 // Separates reasoning from answer text and records whether each chunk came from the draft model.
@@ -59,7 +59,7 @@ class ReasoningStreamParser {
             bool reasoning,
             bool from_draft
         );
-        size_t partial_marker_size(std::string_view marker) const;
+        size_t GetPartialMarkerSize(std::string_view marker) const;
 
         std::string_view _start_marker;
         std::string_view _end_marker;

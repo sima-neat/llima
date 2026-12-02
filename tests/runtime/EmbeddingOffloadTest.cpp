@@ -11,7 +11,7 @@ namespace {
 void require(bool condition, const char* message) {
     if (!condition) throw std::runtime_error(message);
 }
-template<class F> void rejects(F function) {
+template<class T_Function> void ExpectRejected(T_Function function) {
     bool rejected = false;
     try { function(); } catch (const std::exception&) { rejected = true; }
     require(rejected, "Expected invalid input to fail");
@@ -46,53 +46,53 @@ int main(int argc, char** argv) {
             }
             table.gather({}, nullptr, stride);
             const uint32_t invalid = rows;
-            rejects([&] { table.gather({&invalid, 1}, output.data(), stride); });
-            rejects([&] { table.gather(ids, output.data(), bytes - 1); });
-            rejects([&] { DiskEmbeddingTable wrong(file, rows + 1, bytes); });
+            ExpectRejected([&] { table.gather({&invalid, 1}, output.data(), stride); });
+            ExpectRejected([&] { table.gather(ids, output.data(), bytes - 1); });
+            ExpectRejected([&] { DiskEmbeddingTable wrong(file, rows + 1, bytes); });
             std::filesystem::resize_file(file, 0);
-            rejects([&] { table.gather(std::span<const uint32_t>(ids).first(1), output.data(), stride); });
-            rejects([&] { table.gather(ids, output.data(), stride); });
+            ExpectRejected([&] { table.gather(std::span<const uint32_t>(ids).first(1), output.data(), stride); });
+            ExpectRejected([&] { table.gather(ids, output.data(), stride); });
         }
         unsetenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD");
-        require(embedding_offload_mode() == EmbeddingOffloadMode::Auto, "default auto mode");
+        require(GetEmbeddingOffloadMode() == EmbeddingOffloadMode::Auto, "default auto mode");
         setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "auto", 1);
-        require(embedding_offload_mode() == EmbeddingOffloadMode::Auto, "auto mode");
+        require(GetEmbeddingOffloadMode() == EmbeddingOffloadMode::Auto, "auto mode");
         setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "off", 1);
-        require(embedding_offload_mode() == EmbeddingOffloadMode::Off, "off mode");
+        require(GetEmbeddingOffloadMode() == EmbeddingOffloadMode::Off, "off mode");
         setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "on", 1);
-        require(embedding_offload_mode() == EmbeddingOffloadMode::On, "on mode");
+        require(GetEmbeddingOffloadMode() == EmbeddingOffloadMode::On, "on mode");
         setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "typo", 1);
-        rejects([] { embedding_offload_mode(); });
+        ExpectRejected([] { GetEmbeddingOffloadMode(); });
         const auto disk = root / "nvme0n1";
         std::filesystem::create_directories(disk / "device");
         std::filesystem::create_directories(root / "nvme");
         std::filesystem::create_directory_symlink(root / "nvme", disk / "device/subsystem");
         std::ofstream(disk / "device/transport") << "pcie\n";
-        require(embedding_device_on_nvme(disk), "NVMe disk detection");
+        require(IsEmbeddingDeviceOnNvme(disk), "NVMe disk detection");
         const auto part = disk / "nvme0n1p1";
         std::filesystem::create_directory(part);
         std::ofstream(part / "partition") << "1";
         std::filesystem::create_directory_symlink(part, root / "partition-link");
-        require(embedding_device_on_nvme(root / "partition-link"), "NVMe partition detection");
+        require(IsEmbeddingDeviceOnNvme(root / "partition-link"), "NVMe partition detection");
         const auto dm = root / "dm-0";
         std::filesystem::create_directories(dm / "slaves");
         std::filesystem::create_directory_symlink(part, dm / "slaves/nvme0n1p1");
-        require(!embedding_device_on_nvme(dm), "Device mapper is not a directly attached NVMe disk");
+        require(!IsEmbeddingDeviceOnNvme(dm), "Device mapper is not a directly attached NVMe disk");
         const auto mmc = root / "mmcblk0";
         std::filesystem::create_directories(mmc / "device");
         std::filesystem::create_directory(root / "mmc");
         std::filesystem::create_directory_symlink(root / "mmc", mmc / "device/subsystem");
-        require(!embedding_device_on_nvme(mmc), "eMMC detection");
+        require(!IsEmbeddingDeviceOnNvme(mmc), "eMMC detection");
         std::ofstream(disk / "device/transport") << "tcp\n";
-        require(!embedding_device_on_nvme(disk), "Network NVMe is not local PCIe NVMe");
+        require(!IsEmbeddingDeviceOnNvme(disk), "Network NVMe is not local PCIe NVMe");
         std::filesystem::remove(disk / "device/subsystem");
-        require(!embedding_device_on_nvme(disk), "NVMe-looking name is insufficient");
-        require(!embedding_device_on_nvme(root / "absent"), "Unknown storage is not verified NVMe");
-        require(!embedding_file_on_nvme(root / "absent"), "Missing file detection");
+        require(!IsEmbeddingDeviceOnNvme(disk), "NVMe-looking name is insufficient");
+        require(!IsEmbeddingDeviceOnNvme(root / "absent"), "Unknown storage is not verified NVMe");
+        require(!IsEmbeddingFileOnNvme(root / "absent"), "Missing file detection");
         // Optional DevKit checks: one NVMe file followed by non-NVMe files.
-        if (argc > 1) require(embedding_file_on_nvme(argv[1]), "Expected real NVMe file");
+        if (argc > 1) require(IsEmbeddingFileOnNvme(argv[1]), "Expected real NVMe file");
         for (int i = 2; i < argc; ++i)
-            require(!embedding_file_on_nvme(argv[i]), "Unexpected NVMe detection on non-NVMe file");
+            require(!IsEmbeddingFileOnNvme(argv[i]), "Unexpected NVMe detection on non-NVMe file");
         std::filesystem::remove_all(root);
         std::cout << "Embedding offload unit tests passed\n";
     } catch (const std::exception& error) {

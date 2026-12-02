@@ -10,7 +10,7 @@ namespace simaai {
 namespace llima {
 
 
-const std::string CLI::_COMMANDS = R"(
+const std::string Cli::_COMMANDS = R"(
 add image <fn>     : add an image.
 set system <prompt>: set system prompt.
 clear system       : clear system prompt, chat history and images.
@@ -28,7 +28,7 @@ help               : print this page.
 )";
 
 
-CLI::CLI(
+Cli::Cli(
     std::filesystem::path vlm_model_path,
     std::optional<std::filesystem::path> whisper_model_path,
     std::optional<std::filesystem::path> draft_model_path,
@@ -74,13 +74,13 @@ CLI::CLI(
 }
 
 
-CLI::~CLI() {
+Cli::~Cli() {
     stop();
     sigaction(SIGINT, &_old_sigint_action, nullptr);
 }
 
 
-void CLI::run() {
+void Cli::run() {
     std::string language = "en";
     auto chat = _vision_language_model_ptr->create_chat();
     const bool highlight_draft = []() {
@@ -119,7 +119,7 @@ void CLI::run() {
             std::cout << "Un-set LoRA and cleared chat history" << std::endl;
             continue;
         } else if (command == "enable-thinking") {
-            if (reasoning_format_for_model(_vision_language_model_ptr->model_type())
+            if (GetReasoningFormatForModel(_vision_language_model_ptr->GetModelType())
                 == ReasoningFormat::None) {
                 std::cout << "Thinking is not supported for this model." << std::endl;
                 continue;
@@ -155,7 +155,7 @@ void CLI::run() {
         } else if (command.starts_with("add image ")) {
             constexpr auto pos = std::string("add image ").length();
             std::filesystem::path image_file_name = command.substr(pos);
-            if (!_vision_language_model_ptr->support_image()) {
+            if (!_vision_language_model_ptr->SupportsImage()) {
                 std::cout << "Inference with image is not supported." << std::endl;
             } else if (!std::filesystem::is_regular_file(image_file_name)) {
                 std::cout << "Image file not found: " << image_file_name << std::endl;
@@ -211,8 +211,8 @@ void CLI::run() {
             chat.add_query(command);
         }
         ReasoningStreamParser reasoning_parser(
-            reasoning_format_for_model(_vision_language_model_ptr->model_type()),
-            chat.get_enable_thinking()
+            GetReasoningFormatForModel(_vision_language_model_ptr->GetModelType()),
+            chat.IsThinkingEnabled()
         );
         std::string final_response;
         bool saw_reasoning = false;
@@ -271,7 +271,7 @@ void CLI::run() {
 }
 
 
-void CLI::stop() {
+void Cli::stop() {
     _vision_language_model_ptr->stop_model();
 }
 

@@ -71,7 +71,7 @@ class WhisperPreprocessor {
 
 // Key to access the whisper decoder model map: (layer_idx, token_idx).
 using WhisperDecoderModelMapKey = std::tuple<uint8_t, uint16_t>;
-using WhisperDecoderModelMap = std::map<WhisperDecoderModelMapKey, MLAModelWithBuffer>;
+using WhisperDecoderModelMap = std::map<WhisperDecoderModelMapKey, MlaModelWithBuffer>;
 
 template<class Config> struct ModelResources;
 
@@ -133,10 +133,10 @@ class WhisperModel {
         void define_buffer(const std::string& name, const std::vector<size_t>& shape,
                            const std::string& dtype = "bfloat16", bool align_last_dim = true);
         void _define_resource_buffer(const std::string& name, const std::vector<size_t>& shape);
-        MLABuffer& get_buffer(const std::string& name);
+        MlaBuffer& get_buffer(const std::string& name);
 
         void _initialize();
-        WhisperDecodeResult _run_model(
+        WhisperDecodeResult TranscribeMel(
             const ArrayXXbf& mel,
             const std::string& language,
             const std::string& task,
@@ -148,8 +148,8 @@ class WhisperModel {
             const std::string& model_type,
             std::variant<std::monostate, uint8_t, WhisperDecoderModelMapKey> key,
             const std::filesystem::path& model_path,
-            const std::vector<MLABufferSlice>& ifms,
-            const std::vector<MLABufferSlice>& ofms
+            const std::vector<MlaBufferSlice>& ifms,
+            const std::vector<MlaBufferSlice>& ofms
         );
         void _define_models();
 
@@ -167,11 +167,11 @@ class WhisperModel {
             float no_speech_prob;
         };
         LanguageDetectResult _run_language_detect();
-        float _compute_token_logprob(MLABuffer& logits_buf, uint32_t token_id);
-        float _compute_token_prob(MLABuffer& logits_buf, uint32_t token_id);
-        uint32_t _language_token_from_index(uint32_t language_idx) const;
+        float _compute_token_logprob(MlaBuffer& logits_buf, uint32_t token_id);
+        float _compute_token_prob(MlaBuffer& logits_buf, uint32_t token_id);
+        uint32_t GetLanguageToken(uint32_t language_idx) const;
         void _set_language_token(uint32_t token_id);
-        std::string _language_code_from_token(uint32_t token_id) const;
+        std::string GetLanguageCode(uint32_t token_id) const;
         std::string _update_language(const std::string& language);
         std::string _update_task(const std::string& task);
         

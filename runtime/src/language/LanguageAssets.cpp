@@ -7,7 +7,7 @@
 namespace simaai::llima {
 namespace {
 // Reject trailing bytes as well as truncated embedding tables.
-void load_whole_file(MLABuffer &buffer, std::istream &stream,
+void load_whole_file(MlaBuffer &buffer, std::istream &stream,
                      const std::string &name) {
   buffer.load_stream(stream);
   if (stream.peek() != std::char_traits<char>::eof()) {
@@ -27,7 +27,7 @@ LanguageAssets::acquire(const std::filesystem::path &path,
                   std::weak_ptr<LanguageAssets>>
       resources;
   std::lock_guard lock(mutex);
-  auto &weak = resources[{package.get(), embedding_offload_mode()}];
+  auto &weak = resources[{package.get(), GetEmbeddingOffloadMode()}];
   if (auto shared = weak.lock())
     return shared;
   auto shared = std::make_shared<LanguageAssets>(std::move(package));
@@ -35,18 +35,18 @@ LanguageAssets::acquire(const std::filesystem::path &path,
   return shared;
 }
 
-size_t LanguageModel::shared_resource_bytes() const {
+size_t LanguageModel::GetSharedResourceBytes() const {
   return _assets->buffer_bytes;
 }
 
-size_t LanguageModel::workspace_memory_bytes() const {
+size_t LanguageModel::GetWorkspaceMemoryBytes() const {
   return _workspace->buffer_bytes.load(std::memory_order_relaxed);
 }
 
 void LanguageAssets::prepare_embeddings() {
   if (ready || cfg.lm_cfg.is_speculative_draft())
     return;
-  const auto mode = embedding_offload_mode();
+  const auto mode = GetEmbeddingOffloadMode();
   if (mode == EmbeddingOffloadMode::Off) {
     package->logger->info("Embedding offload disabled: resident DRAM");
     return;
@@ -68,9 +68,9 @@ void LanguageAssets::prepare_embeddings() {
     offload->per_layer = std::make_unique<DiskEmbeddingTable>(
         per_layer, vocab, static_cast<size_t>(cfg.lm_cfg.num_hidden_layers) *
                               cfg.lm_cfg.hidden_size_per_layer_input * elem);
-  embedding_offload = std::move(offload);
+  OffloadedEmbeddings = std::move(offload);
   package->logger->info("Embedding offload enabled (scales remain in DRAM)");
-  if (!embedding_file_on_nvme(normal) || (has_per_layer && !embedding_file_on_nvme(per_layer))) {
+  if (!IsEmbeddingFileOnNvme(normal) || (has_per_layer && !IsEmbeddingFileOnNvme(per_layer))) {
     package->logger->warn("Embedding offload is enabled on non-NVMe storage; performance may be reduced. "
                           "Set SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD=off to keep embeddings in DRAM.");
   }
@@ -90,7 +90,7 @@ void LanguageAssets::load() {
     eagle3_initial_mask.data = {{std::move(identity)}};
   }
   if (!draft_model) {
-    if (!embedding_offload) {
+    if (!OffloadedEmbeddings) {
       const auto embeddings_bin =
           "devkit/" + cfg.language_model_name + "_embeddings.bin";
       // The .bin file is optional. Use exists() to check softly: if it
@@ -100,7 +100,7 @@ void LanguageAssets::load() {
       // through package->files, so PCIe and disk take the same path. Do NOT use
       // get_path() for the optional check — it throws when the file is
       // missing.
-      if (package->files->exists(embeddings_bin)) {
+      if (package->files->Exists(embeddings_bin)) {
         load_whole_file(buffers.at("embeddings"),
                         *package->files->open_stream(embeddings_bin),
                         embeddings_bin);
@@ -176,7 +176,7 @@ void LanguageAssets::load() {
 
   // Upload attention sinks (gpt_oss): broadcast each layer's per-head vector
   // across its buffer rows. Raw bf16, shape (num_layers, num_heads).
-  if (cfg.lm_cfg.uses_attention_sinks()) {
+  if (cfg.lm_cfg.UsesAttentionSinks()) {
     const auto sinks_asset = "devkit/" + cfg.language_model_name + "_sinks.bin";
     const auto sinks_file_name = package->files->get_path(sinks_asset);
     std::ifstream sinks_file(sinks_file_name, std::ios::binary);
@@ -283,7 +283,7 @@ void LanguageAssets::load_per_layer_embeddings() {
 
   // Resident mode streams complete tables; offload mode has no table shards.
   std::unique_ptr<std::istream> stream;
-  if (!embedding_offload)
+  if (!OffloadedEmbeddings)
     stream = package->files->open_stream(file_rel);
   for (auto *shard : per_layer_embedding_shards) {
     if (shard->get_buf_len() != shard->get_shape()[0] * token_row_size) {

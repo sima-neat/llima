@@ -43,7 +43,7 @@
 
 namespace {
 
-constexpr const char* kModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
+constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
 
 int failures = 0;
 
@@ -80,12 +80,12 @@ class SpyFileProvider : public simaai::llima::FileProvider {
             return _disk.reserve(name);
         }
 
-        const std::vector<std::string>& names() const { return _names; }
+        const std::vector<std::string>& GetNames() const { return _names; }
 
-        const std::vector<std::string>& reserved() const { return _reserved; }
+        const std::vector<std::string>& GetReserved() const { return _reserved; }
 
         // True if any requested name contains the given substring.
-        bool requested(std::string_view needle) const {
+        bool WasRequested(std::string_view needle) const {
             return std::any_of(
                 _names.begin(), _names.end(),
                 [&](const std::string& n) {
@@ -112,8 +112,8 @@ int main() {
     try {
         const std::filesystem::path model_dir =
             simaai::llima::test::resolve_model_dir(
-                kModelEnv,
-                simaai::llima::test::kDefaultTextModelName,
+                ModelEnv,
+                simaai::llima::test::DefaultTextModelName,
                 "LLiMa text",
                 "devkit/vlm_config.json"
             );
@@ -135,30 +135,30 @@ int main() {
             // Constructing the model runs every load-time read site (config,
             // tokenizer, ELF definitions, embeddings, scales) plus a warmup.
             simaai::llima::VisionLanguageModel model(
-                model_dir, {.file_provider = spy}
+                model_dir, {.Files = spy}
             );
         }
 
         simaai::llima::disconnect();
         connected = false;
 
-        std::cout << "SPY recorded " << spy->names().size()
+        std::cout << "SPY recorded " << spy->GetNames().size()
                   << " file request(s)\n";
 
         // Always-present sites for a plain text model. If any of these were
         // reverted to a direct disk read, the spy would not have seen them.
-        expect(spy->requested("devkit/vlm_config.json"),
+        expect(spy->WasRequested("devkit/vlm_config.json"),
                "vlm_config.json must be read through the provider (site 1)");
         // ELFs (site 9) are not get_path'd: they are reserve()d at define time
         // and fetched at load time (a deferred pull), checked below.
-        expect(spy->requested("tokenizer.json") || spy->requested(".gguf"),
+        expect(spy->WasRequested("tokenizer.json") || spy->WasRequested(".gguf"),
                "the tokenizer source (tokenizer.json or GGUF) must go through "
                "the provider (sites 2/4)");
-        expect(spy->requested("_embeddings.bin") || spy->requested("_embeddings.npy"),
+        expect(spy->WasRequested("_embeddings.bin") || spy->WasRequested("_embeddings.npy"),
                "the token embeddings must be read through the provider "
                "(sites 10/11)");
 
-        const auto& reserved = spy->reserved();
+        const auto& reserved = spy->GetReserved();
         const bool any_elf_reserved = std::any_of(
             reserved.begin(), reserved.end(),
             [](const std::string& n) { return n.find("elf_files/") != std::string::npos; });
@@ -168,7 +168,7 @@ int main() {
 
         // Guard against a silent no-op provider: a real load asks for many
         // files, so an almost-empty manifest means routing collapsed.
-        expect(spy->names().size() >= 4,
+        expect(spy->GetNames().size() >= 4,
                "expected several file requests through the provider");
 
     } catch (const std::exception& error) {

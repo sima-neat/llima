@@ -20,19 +20,19 @@ namespace llima {
 
 // Owns a DMA allocation with tensor shape, type and MLA row-padding information.
 // Handles host transfers and cache maintenance for the allocation.
-class MLABuffer {
+class MlaBuffer {
     public:
-        MLABuffer(
+        MlaBuffer(
             std::string name,
             std::vector<size_t> shape,
             std::string dtype,
             bool align_last_dim
         );
-        ~MLABuffer();
-        MLABuffer(const MLABuffer&) = delete;
-        MLABuffer& operator=(const MLABuffer&) = delete;
-        MLABuffer(MLABuffer&&) = delete;
-        MLABuffer& operator=(MLABuffer&&) = delete;
+        ~MlaBuffer();
+        MlaBuffer(const MlaBuffer&) = delete;
+        MlaBuffer& operator=(const MlaBuffer&) = delete;
+        MlaBuffer(MlaBuffer&&) = delete;
+        MlaBuffer& operator=(MlaBuffer&&) = delete;
         void allocate();
         void try_allocate() { if (!_simaai_dmabuf_ptr) allocate(); }
         void free();
@@ -62,7 +62,7 @@ class MLABuffer {
         void flush_cache(size_t offset, size_t size) const;
         void invalidate_cache() const;
         void invalidate_cache(size_t offset, size_t size) const;
-        void swap_storage(MLABuffer& other);
+        void swap_storage(MlaBuffer& other);
 
         const std::string& get_name() const { return _name; }
         const std::string& get_dtype() const { return _dtype; }
@@ -81,9 +81,9 @@ class MLABuffer {
         ) const;
 
     private:
-        template<typename T>
+        template<typename T_Type>
         void print_content(
-            std::ostream& s, uint32_t level, const T* curr_ptr, const std::vector<uint32_t>& begin,
+            std::ostream& s, uint32_t level, const T_Type* curr_ptr, const std::vector<uint32_t>& begin,
             const std::vector<uint32_t>& shape
         ) const;
 
@@ -105,7 +105,7 @@ class MLABuffer {
 };
 
 
-inline std::ostream& operator<<(std::ostream& s, const MLABuffer& buf) {
+inline std::ostream& operator<<(std::ostream& s, const MlaBuffer& buf) {
     buf.print(s);
     return s;
 }
@@ -113,39 +113,39 @@ inline std::ostream& operator<<(std::ostream& s, const MLABuffer& buf) {
 
 // Non-owning tensor region used to bind part of an MLABuffer to a program port.
 // The backing buffer must remain alive while the slice is used.
-class MLABufferSlice {
-    friend class MLAModelWithBuffer;
+class MlaBufferSlice {
+    friend class MlaModelWithBuffer;
 
     public:
-        MLABufferSlice(MLABuffer* buf_ptr = nullptr);
-        MLABufferSlice(MLABuffer* buf_ptr, std::vector<uint32_t> begins);
-        MLABufferSlice(
-            MLABuffer* buf_ptr, std::vector<uint32_t> begins, std::vector<uint32_t> shapes
+        MlaBufferSlice(MlaBuffer* buf_ptr = nullptr);
+        MlaBufferSlice(MlaBuffer* buf_ptr, std::vector<uint32_t> begins);
+        MlaBufferSlice(
+            MlaBuffer* buf_ptr, std::vector<uint32_t> begins, std::vector<uint32_t> shapes
         );
-        ~MLABufferSlice() {}
+        ~MlaBufferSlice() {}
 
-        MLABuffer* get_buf_ptr() const { return _buf_ptr; }
+        MlaBuffer* get_buf_ptr() const { return _buf_ptr; }
         uint64_t get_buf_addr() const;
         uint64_t get_buf_addr(const std::optional<std::vector<uint32_t>>& begins) const;
         const auto& get_buf_begins() const { return _begins; }
         const auto& get_buf_shapes() const { return _shapes; }
         uint64_t get_byte_offset() const;
 
-        void to_file(const std::filesystem::path& file_name) const;
+        void WriteToFile(const std::filesystem::path& file_name) const;
 
     private:
         void _bind(
-            MLABuffer* buf_ptr,
+            MlaBuffer* buf_ptr,
             std::initializer_list<uint32_t> begins
         );
 
-        MLABuffer* _buf_ptr;
+        MlaBuffer* _buf_ptr;
         std::optional<std::vector<uint32_t>> _begins;
         std::optional<std::vector<uint32_t>> _shapes;
 };
 
 
-inline std::ostream& operator<<(std::ostream& s, const MLABufferSlice& buf) {
+inline std::ostream& operator<<(std::ostream& s, const MlaBufferSlice& buf) {
     buf.get_buf_ptr()->print(s, buf.get_buf_begins(), buf.get_buf_shapes());
     return s;
 }

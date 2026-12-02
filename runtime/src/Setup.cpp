@@ -77,7 +77,7 @@ void connect(
     connect_mla_rt(mla_rt_args);
 
     // Read environment variables.
-    MLAModelWithBuffer::read_env_vars();
+    MlaModelWithBuffer::read_env_vars();
     ImageProcessor::read_env_vars();
 
     // Setup eigen device.

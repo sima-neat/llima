@@ -17,7 +17,7 @@ constexpr std::string_view gptoss_message = "<|message|>";
 
 // The generation prompt already supplies "assistant"; later messages have a start marker.
 // Hold the whole header so a recipient preceding the channel is not emitted as reasoning.
-bool gptoss_header_prefix(std::string_view text) {
+bool IsGptossHeaderPrefix(std::string_view text) {
     for (const auto prefix : {gptoss_start, gptoss_channel, std::string_view("assistant"),
                               std::string_view("to=")}) {
         if (prefix.starts_with(text) || text.starts_with(prefix)) return true;
@@ -25,7 +25,7 @@ bool gptoss_header_prefix(std::string_view text) {
     return false;
 }
 
-bool gptoss_channel_is_visible(std::string_view header) {
+bool IsGptossChannelVisible(std::string_view header) {
     const auto pos = header.find(gptoss_channel);
     if (pos == std::string_view::npos) return false;
     auto channel = header.substr(pos + gptoss_channel.size());
@@ -36,14 +36,14 @@ bool gptoss_channel_is_visible(std::string_view header) {
 }
 
 // Compatibility with decoded streams that omit the message start token.
-size_t gptoss_role_suffix_size(std::string_view text) {
+size_t GetGptossRoleSuffixSize(std::string_view text) {
     constexpr std::string_view role = "assistant";
     return text.ends_with(role) ? role.size() : 0;
 }
 
 } // namespace
 
-ReasoningFormat reasoning_format_for_model(std::string_view model_type) {
+ReasoningFormat GetReasoningFormatForModel(std::string_view model_type) {
     if (model_type.starts_with("llm-qwen3") || model_type.starts_with("vlm-qwen3")) {
         return ReasoningFormat::Qwen;
     }
@@ -59,7 +59,7 @@ ReasoningFormat reasoning_format_for_model(std::string_view model_type) {
     return ReasoningFormat::None;
 }
 
-std::array<std::string_view, 2> reasoning_special_tokens(ReasoningFormat format) {
+std::array<std::string_view, 2> GetReasoningSpecialTokens(ReasoningFormat format) {
     switch (format) {
         case ReasoningFormat::Qwen:
         case ReasoningFormat::Lfm2:
@@ -134,7 +134,7 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::add(
 
         if (_mode == Mode::AwaitingStart || _mode == Mode::AwaitingHiddenStart) {
             const bool hide_reasoning = _mode == Mode::AwaitingHiddenStart;
-            if (_channel_headers && gptoss_header_prefix(_pending)) {
+            if (_channel_headers && IsGptossHeaderPrefix(_pending)) {
                 const auto message_pos = _pending.find(gptoss_message);
                 if (message_pos == std::string::npos) {
                     if (done) {
@@ -144,7 +144,7 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::add(
                     break;
                 }
                 const std::string_view header(_pending.data(), message_pos);
-                _mode = gptoss_channel_is_visible(header) ? Mode::Content
+                _mode = IsGptossChannelVisible(header) ? Mode::Content
                     : hide_reasoning ? Mode::HiddenReasoning : Mode::Reasoning;
                 if (_mode == Mode::Content && header.find("to=") != std::string_view::npos) {
                     // The tool parser needs the recipient as well as the JSON arguments.
@@ -194,7 +194,7 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::add(
             const std::string_view before(_pending.data(), close_pos);
             const size_t body_size = close_pos -
                 (_pending.compare(close_pos, gptoss_start.size(), gptoss_start) == 0
-                    ? 0 : gptoss_role_suffix_size(before));
+                    ? 0 : GetGptossRoleSuffixSize(before));
             if (_mode == Mode::Reasoning) {
                 emit(events, _pending.substr(0, body_size), true, _pending_from_draft);
             }
@@ -213,12 +213,12 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::add(
             continue;
         }
 
-        size_t retained = partial_marker_size(_end_marker);
+        size_t retained = GetPartialMarkerSize(_end_marker);
         if (_channel_headers) {
             // The role name reaches us before the header it belongs to, so hold it
             // back until the next chunk shows whether a header follows.
-            retained = std::max({retained, partial_marker_size(gptoss_start),
-                                 gptoss_role_suffix_size(_pending)});
+            retained = std::max({retained, GetPartialMarkerSize(gptoss_start),
+                                 GetGptossRoleSuffixSize(_pending)});
         }
         if (_mode == Mode::Reasoning) {
             emit(
@@ -250,7 +250,7 @@ void ReasoningStreamParser::emit(
     events.push_back({std::move(text), reasoning, from_draft});
 }
 
-size_t ReasoningStreamParser::partial_marker_size(std::string_view marker) const {
+size_t ReasoningStreamParser::GetPartialMarkerSize(std::string_view marker) const {
     const size_t max_size = std::min(
         _pending.size(), marker.empty() ? size_t{0} : marker.size() - 1
     );

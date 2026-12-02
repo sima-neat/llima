@@ -66,7 +66,7 @@ LanguageModel::MoeHostCache& LanguageModel::_get_moe_host(uint16_t moe_nt) {
 
 
 void LanguageModel::_run_moe_post(
-    std::map<uint8_t, MLABufferSlice>* ifm_map,
+    std::map<uint8_t, MlaBufferSlice>* ifm_map,
     uint16_t num_tokens, uint8_t layer_idx
 ) {
     const auto& moe = _cfg.lm_cfg.moe_cfg.value();
@@ -82,7 +82,7 @@ void LanguageModel::_run_moe_post(
     _workspace->stages.router.at(model_key).add_to_queue(ifm_map);
 
     // Flush this layer's pre+cache+router (+ prev layer's experts+ws) so indices are ready.
-    MLAModelWithBuffer::run_queue();
+    MlaModelWithBuffer::run_queue();
 
     // Host: scatter the k weights into dense router_weights (indices are int32 from the MLA).
     MoeHostCache& mh = _get_moe_host(moe_nt);

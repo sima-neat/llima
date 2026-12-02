@@ -16,7 +16,7 @@ namespace simaai {
 namespace llima {
 
 namespace {
-nlohmann::json cancellation_error() {
+nlohmann::json MakeCancellationError() {
     return {{"error", {{"message", "Request was interrupted"}, {"type", "request_cancelled"}}}};
 }
 } // namespace
@@ -27,7 +27,7 @@ static std::string get_iso_timestamp() {
     return fmt::format("{:%FT%T%z}", now);
 }
 
-WEB::WEB(
+Web::Web(
     std::filesystem::path vlm_model_path,
     std::optional<std::filesystem::path> whisper_model_path,
     std::optional<std::filesystem::path> draft_model_path,
@@ -72,7 +72,7 @@ WEB::WEB(
 }
 
 
-WEB::~WEB() {
+Web::~Web() {
     stop();
     if (std::filesystem::is_regular_file(_AUDIO_FILE_NAME)) {
         std::filesystem::remove(_AUDIO_FILE_NAME);
@@ -81,7 +81,7 @@ WEB::~WEB() {
 }
 
 
-void WEB::run() {
+void Web::run() {
     _http_server.Post(
         "/stop",
         [this](const httplib::Request& req, httplib::Response& res) {
@@ -156,13 +156,13 @@ void WEB::run() {
 }
 
 
-void WEB::stop() {
+void Web::stop() {
     _logger->info("User interrupt received. Stopping the HTTP server.");
     _http_server.stop();
 }
 
 
-std::stop_token WEB::_begin_chat() {
+std::stop_token Web::_begin_chat() {
     std::stop_source next;
     auto token = next.get_token();
     {
@@ -173,7 +173,7 @@ std::stop_token WEB::_begin_chat() {
     return token;
 }
 
-void WEB::_stop_chat() {
+void Web::_stop_chat() {
     std::stop_source current{std::nostopstate};
     {
         std::lock_guard lock(_stop_mutex);
@@ -182,12 +182,12 @@ void WEB::_stop_chat() {
     current.request_stop();
 }
 
-ChatResult WEB::_run_chat(const Chat& chat, const GenerationOptions& options) {
+ChatResult Web::_run_chat(const Chat& chat, const GenerationOptions& options) {
     std::lock_guard lock(_generation_mutex);
     return _vision_language_model_ptr->generate(chat, options);
 }
 
-void WEB::_handle_stop(const httplib::Request& req, httplib::Response& res) {
+void Web::_handle_stop(const httplib::Request& req, httplib::Response& res) {
     _set_cors_headers(res);
 
     _stop_chat();
@@ -197,13 +197,13 @@ void WEB::_handle_stop(const httplib::Request& req, httplib::Response& res) {
     _logger->info("Chat stop requested.");
 }
 
-void WEB::_set_cors_headers(httplib::Response& res) {
+void Web::_set_cors_headers(httplib::Response& res) {
     res.set_header("Access-Control-Allow-Origin", "*");
     res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.set_header("Access-Control-Allow-Headers", "Content-Type");
 }
 
-nlohmann::ordered_json WEB::_parse_endpoint_messages(const nlohmann::json& messages) {
+nlohmann::ordered_json Web::_parse_endpoint_messages(const nlohmann::json& messages) {
     nlohmann::ordered_json internal_messages = nlohmann::ordered_json::array();
 
     for (const auto& msg : messages) {
@@ -310,7 +310,7 @@ nlohmann::ordered_json WEB::_parse_endpoint_messages(const nlohmann::json& messa
     return internal_messages;
 }
 
-std::string WEB::_format_openai_sse_chunk(
+std::string Web::_format_openai_sse_chunk(
     const std::string& content,
     const std::string& model,
     const std::string& completion_id,
@@ -358,7 +358,7 @@ std::string WEB::_format_openai_sse_chunk(
     return "data: " + chunk.dump() + "\n\n";
 }
 
-std::string WEB::_format_ollama_ndjson_chunk(
+std::string Web::_format_ollama_ndjson_chunk(
     const std::string& content,
     const std::string& model,
     ChatProtocol protocol,
@@ -409,7 +409,7 @@ std::string WEB::_format_ollama_ndjson_chunk(
     return chunk.dump() + "\n";
 }
 
-std::string WEB::_format_audio_sse_chunk(
+std::string Web::_format_audio_sse_chunk(
     const std::string& text,
     const std::string& event_task,
     bool finished,
@@ -452,7 +452,7 @@ std::string WEB::_format_audio_sse_chunk(
 }
 
 
-void WEB::_handle_chat_completions(
+void Web::_handle_chat_completions(
     const httplib::Request& req,
     httplib::Response& res,
     ChatProtocol protocol
@@ -494,7 +494,7 @@ void WEB::_handle_chat_completions(
     }
 }
 
-void WEB::_handle_audio_transcriptions(
+void Web::_handle_audio_transcriptions(
     const httplib::Request& req,
     httplib::Response& res,
     const std::string& task
@@ -551,7 +551,7 @@ void WEB::_handle_audio_transcriptions(
         auto result = _whisper_model_ptr->run_model(_AUDIO_FILE_NAME, language, task);
         if (result.finish == FinishReason::Cancelled) {
             res.status = 409;
-            res.set_content(cancellation_error().dump(), "application/json");
+            res.set_content(MakeCancellationError().dump(), "application/json");
             return;
         }
         nlohmann::json response = {
@@ -571,7 +571,7 @@ void WEB::_handle_audio_transcriptions(
     }
 }
 
-void WEB::_execute_streaming_audio_transcription(
+void Web::_execute_streaming_audio_transcription(
     httplib::Response& res,
     const std::string& language,
     const std::string& task
@@ -639,7 +639,7 @@ void WEB::_execute_streaming_audio_transcription(
 
 namespace {
 
-bool json_bool_or_default(
+bool GetJsonBool(
     const nlohmann::json& json_data, const char* key, bool default_value
 ) {
     if (!json_data.contains(key))
@@ -654,20 +654,20 @@ bool json_bool_or_default(
     return default_value;
 }
 
-bool request_enable_thinking(
+bool IsThinkingRequested(
     const nlohmann::json& json_data, bool default_value, ChatProtocol protocol
 ) {
     if (protocol != ChatProtocol::OpenAI)
-        return json_bool_or_default(json_data, "think", default_value);
+        return GetJsonBool(json_data, "think", default_value);
 
-    bool enable_thinking = json_bool_or_default(
+    bool enable_thinking = GetJsonBool(
         json_data, "enable_thinking", default_value
     );
     if (
         json_data.contains("chat_template_kwargs")
         && json_data.at("chat_template_kwargs").is_object()
     ) {
-        enable_thinking = json_bool_or_default(
+        enable_thinking = GetJsonBool(
             json_data.at("chat_template_kwargs"), "enable_thinking", enable_thinking
         );
     }
@@ -677,7 +677,7 @@ bool request_enable_thinking(
 // Overwrites value when the key holds a string; leaves it alone when the key is absent or null.
 // Returns false when the key is present with any other type, so the caller can reject the request
 // instead of silently falling back to the default.
-bool json_read_string(
+bool TryReadJsonString(
     const nlohmann::json& json_data, const std::string& key, std::string& value
 ) {
     if (!json_data.contains(key))
@@ -693,17 +693,17 @@ bool json_read_string(
 
 // OpenAI exposes reasoning_effort at the top level; also honor chat_template_kwargs.
 // Returns nullopt when either location holds a non-string value.
-std::optional<std::string> request_reasoning_effort(
+std::optional<std::string> FindReasoningEffort(
     const nlohmann::json& json_data, const std::string& default_value
 ) {
     std::string reasoning_effort = default_value;
-    if (!json_read_string(json_data, "reasoning_effort", reasoning_effort))
+    if (!TryReadJsonString(json_data, "reasoning_effort", reasoning_effort))
         return std::nullopt;
     if (
         json_data.contains("chat_template_kwargs")
         && json_data.at("chat_template_kwargs").is_object()
     ) {
-        if (!json_read_string(
+        if (!TryReadJsonString(
             json_data.at("chat_template_kwargs"), "reasoning_effort", reasoning_effort
         ))
             return std::nullopt;
@@ -713,7 +713,7 @@ std::optional<std::string> request_reasoning_effort(
 
 }
 
-std::optional<Chat> WEB::_prepare_chat_context(
+std::optional<Chat> Web::_prepare_chat_context(
     const httplib::Request& req,
     httplib::Response& res,
     std::string& model,
@@ -725,9 +725,9 @@ std::optional<Chat> WEB::_prepare_chat_context(
     stream = json_data.value("stream", false);
 
     Chat chat = _vision_language_model_ptr->create_chat();
-    const bool enable_thinking = request_enable_thinking(json_data, _enable_thinking, protocol);
-    const auto reasoning_format = reasoning_format_for_model(
-        _vision_language_model_ptr->model_type()
+    const bool enable_thinking = IsThinkingRequested(json_data, _enable_thinking, protocol);
+    const auto reasoning_format = GetReasoningFormatForModel(
+        _vision_language_model_ptr->GetModelType()
     );
     if (enable_thinking && reasoning_format == ReasoningFormat::None) {
         res.status = 400;
@@ -738,7 +738,7 @@ std::optional<Chat> WEB::_prepare_chat_context(
         return std::nullopt;
     }
     chat.set_enable_thinking(enable_thinking);
-    const auto reasoning_effort = request_reasoning_effort(
+    const auto reasoning_effort = FindReasoningEffort(
         json_data, chat.get_reasoning_effort()
     );
     if (!reasoning_effort.has_value()) {
@@ -814,9 +814,9 @@ std::optional<Chat> WEB::_prepare_chat_context(
     return chat;
 }
 
-static nlohmann::json openai_tool_calls_to_ollama(const nlohmann::json& openai_tool_calls);
+static nlohmann::json ConvertOpenaiToolCallsToOllama(const nlohmann::json& openai_tool_calls);
 
-static std::vector<std::string> tool_names_from_definitions(
+static std::vector<std::string> GetToolNames(
     const nlohmann::ordered_json& tools
 ) {
     std::vector<std::string> names;
@@ -831,7 +831,7 @@ static std::vector<std::string> tool_names_from_definitions(
     return names;
 }
 
-void WEB::_execute_streaming_chat(
+void Web::_execute_streaming_chat(
     httplib::Response& res,
     Chat& chat,
     const std::string& model,
@@ -855,16 +855,16 @@ void WEB::_execute_streaming_chat(
             std::optional<double> ttft_value;
             std::optional<double> tps_value;
             ToolCallStreamParser tool_parser(
-                _vision_language_model_ptr->tool_call_format(),
-                tool_names_from_definitions(chat.get_tools()));
-            const auto reasoning_format = reasoning_format_for_model(
-                _vision_language_model_ptr->model_type()
+                _vision_language_model_ptr->GetToolCallFormat(),
+                GetToolNames(chat.get_tools()));
+            const auto reasoning_format = GetReasoningFormatForModel(
+                _vision_language_model_ptr->GetModelType()
             );
             const auto& messages = chat.get_messages();
             const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 &&
                 !messages.empty() && messages.back().value("role", std::string{}) == "tool";
             ReasoningStreamParser reasoning_parser(
-                reasoning_format, chat.get_enable_thinking(), prompt_opens_reasoning
+                reasoning_format, chat.IsThinkingEnabled(), prompt_opens_reasoning
             );
             nlohmann::json pending_ollama_tool_calls = nullptr;
 
@@ -967,7 +967,7 @@ void WEB::_execute_streaming_chat(
             auto send_completion = [&](FinishReason finish) {
                 const bool interrupted = finish == FinishReason::Cancelled;
                 if (interrupted && is_openai) {
-                    const auto error = "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n";
+                    const auto error = "data: " + MakeCancellationError().dump() + "\n\ndata: [DONE]\n\n";
                     sink.write(error.data(), error.size());
                     return;
                 }
@@ -995,7 +995,7 @@ void WEB::_execute_streaming_chat(
                         };
                         if (!pending_ollama_tool_calls.is_null()) {
                             message["tool_calls"] =
-                                openai_tool_calls_to_ollama(pending_ollama_tool_calls);
+                                ConvertOpenaiToolCallsToOllama(pending_ollama_tool_calls);
                         }
                         final_obj["message"] = std::move(message);
                     } else {
@@ -1041,7 +1041,7 @@ void WEB::_execute_streaming_chat(
     );
 }
 
-static nlohmann::json openai_tool_calls_to_ollama(const nlohmann::json& openai_tool_calls) {
+static nlohmann::json ConvertOpenaiToolCallsToOllama(const nlohmann::json& openai_tool_calls) {
     nlohmann::json out = nlohmann::json::array();
     if (!openai_tool_calls.is_array()) {
         return out;
@@ -1074,7 +1074,7 @@ static nlohmann::json openai_tool_calls_to_ollama(const nlohmann::json& openai_t
 }
 
 
-void WEB::_execute_normal_chat(
+void Web::_execute_normal_chat(
     httplib::Response& res,
     Chat& chat,
     const std::string& model,
@@ -1082,14 +1082,14 @@ void WEB::_execute_normal_chat(
 ) {
     std::string reasoning_response;
     std::string full_response;
-    const auto reasoning_format = reasoning_format_for_model(
-        _vision_language_model_ptr->model_type()
+    const auto reasoning_format = GetReasoningFormatForModel(
+        _vision_language_model_ptr->GetModelType()
     );
     const auto& messages = chat.get_messages();
     const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 &&
         !messages.empty() && messages.back().value("role", std::string{}) == "tool";
     ReasoningStreamParser reasoning_parser(
-        reasoning_format, chat.get_enable_thinking(), prompt_opens_reasoning
+        reasoning_format, chat.IsThinkingEnabled(), prompt_opens_reasoning
     );
 
     auto info_callback = [](const std::string&, double) {};
@@ -1112,7 +1112,7 @@ void WEB::_execute_normal_chat(
     const bool interrupted = finish == FinishReason::Cancelled;
     if (interrupted && protocol == ChatProtocol::OpenAI) {
         res.status = 409;
-        res.set_content(cancellation_error().dump(), "application/json");
+        res.set_content(MakeCancellationError().dump(), "application/json");
         return;
     }
 
@@ -1124,8 +1124,8 @@ void WEB::_execute_normal_chat(
         reasoning_response.clear();
     } else if (chat.has_tools()) {
         tool_calls = try_parse_tool_calls(
-            _vision_language_model_ptr->tool_call_format(), full_response,
-            tool_names_from_definitions(chat.get_tools()));
+            _vision_language_model_ptr->GetToolCallFormat(), full_response,
+            GetToolNames(chat.get_tools()));
         if (!tool_calls.is_null()) {
             full_response.clear();
             finish_reason = "tool_calls";
@@ -1159,7 +1159,7 @@ void WEB::_execute_normal_chat(
         nlohmann::json message = {{"role", "assistant"}};
         if (!tool_calls.is_null()) {
             message["content"] = "";
-            message["tool_calls"] = openai_tool_calls_to_ollama(tool_calls);
+            message["tool_calls"] = ConvertOpenaiToolCallsToOllama(tool_calls);
         } else {
             message["content"] = full_response;
         }
@@ -1185,7 +1185,7 @@ void WEB::_execute_normal_chat(
 }
 
 
-void WEB::_handle_set_lora(const httplib::Request& req, httplib::Response& res) {
+void Web::_handle_set_lora(const httplib::Request& req, httplib::Response& res) {
     _set_cors_headers(res);
 
     auto json_data = nlohmann::json::parse(req.body);
@@ -1211,7 +1211,7 @@ void WEB::_handle_set_lora(const httplib::Request& req, httplib::Response& res) 
 }
 
 
-void WEB::_handle_unset_lora(const httplib::Request& req, httplib::Response& res) {
+void Web::_handle_unset_lora(const httplib::Request& req, httplib::Response& res) {
     _set_cors_headers(res);
 
     _stop_chat();

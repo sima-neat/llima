@@ -7,7 +7,7 @@
 
 using simaai::llima::ReasoningFormat;
 using simaai::llima::ReasoningStreamParser;
-using simaai::llima::reasoning_format_for_model;
+using simaai::llima::GetReasoningFormatForModel;
 
 namespace {
 
@@ -44,12 +44,12 @@ void assert_no_markers(const ParsedText& parsed) {
 }
 
 void test_model_mapping() {
-    assert(reasoning_format_for_model("llm-qwen3") == ReasoningFormat::Qwen);
-    assert(reasoning_format_for_model("vlm-qwen3_vl") == ReasoningFormat::Qwen);
-    assert(reasoning_format_for_model("llm-qwen3_5") == ReasoningFormat::Qwen);
-    assert(reasoning_format_for_model("vlm-qwen3_5_vl") == ReasoningFormat::Qwen);
-    assert(reasoning_format_for_model("vlm-gemma4") == ReasoningFormat::Gemma4);
-    assert(reasoning_format_for_model("llm-qwen2") == ReasoningFormat::None);
+    assert(GetReasoningFormatForModel("llm-qwen3") == ReasoningFormat::Qwen);
+    assert(GetReasoningFormatForModel("vlm-qwen3_vl") == ReasoningFormat::Qwen);
+    assert(GetReasoningFormatForModel("llm-qwen3_5") == ReasoningFormat::Qwen);
+    assert(GetReasoningFormatForModel("vlm-qwen3_5_vl") == ReasoningFormat::Qwen);
+    assert(GetReasoningFormatForModel("vlm-gemma4") == ReasoningFormat::Gemma4);
+    assert(GetReasoningFormatForModel("llm-qwen2") == ReasoningFormat::None);
 }
 
 void test_qwen_generated_open_and_split_close() {

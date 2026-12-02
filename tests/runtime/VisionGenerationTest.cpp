@@ -13,7 +13,7 @@
 
 namespace {
 
-constexpr const char* kModelEnv = "SIMA_TEST_LLIMA_VLM_MODEL";
+constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_VLM_MODEL";
 
 }  // namespace
 
@@ -22,8 +22,8 @@ int main() {
     try {
         const std::filesystem::path model_dir =
             simaai::llima::test::resolve_model_dir(
-                kModelEnv,
-                simaai::llima::test::kDefaultVlmModelName,
+                ModelEnv,
+                simaai::llima::test::DefaultVlmModelName,
                 "LLiMa VLM",
                 "devkit/vlm_config.json"
             );
@@ -42,7 +42,7 @@ int main() {
         std::string response;
         {
             simaai::llima::VisionLanguageModel model(model_dir);
-            if (!model.support_image()) {
+            if (!model.SupportsImage()) {
                 throw std::runtime_error("VLM model does not support images");
             }
 
@@ -72,7 +72,7 @@ int main() {
             pair_chat.add_image(image);
             pair_chat.add_query("Describe these images in a short phrase.");
             const std::vector<cv::Mat> originals{rgb, red};
-            const auto workspace_bytes = model.workspace_memory_bytes();
+            const auto workspace_bytes = model.GetWorkspaceMemoryBytes();
             auto invalid_options = options;
             invalid_options.cache_id = "mismatched-images";
             bool rejected_count = false;
@@ -81,11 +81,11 @@ int main() {
             } catch (const std::invalid_argument&) {
                 rejected_count = true;
             }
-            if (!rejected_count || model.workspace_memory_bytes() != workspace_bytes ||
-                model.cache_count() != 1)
+            if (!rejected_count || model.GetWorkspaceMemoryBytes() != workspace_bytes ||
+                model.GetCacheCount() != 1)
                 throw std::runtime_error("Mismatched image count changed request state");
             const auto pair = model.encode_images(originals);
-            if (pair.size() != originals.size() || model.workspace_memory_bytes() != workspace_bytes)
+            if (pair.size() != originals.size() || model.GetWorkspaceMemoryBytes() != workspace_bytes)
                 throw std::runtime_error("Encoding images changed the language workspace");
             simaai::llima::GenerationOptions pair_options;
             pair_options.max_new_tokens = 8;

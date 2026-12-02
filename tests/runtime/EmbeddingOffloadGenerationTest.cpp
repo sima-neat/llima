@@ -11,7 +11,7 @@
 #include "VisionLanguageModel.hpp"
 
 namespace {
-uint64_t allocated_bytes() {
+uint64_t GetAllocatedBytes() {
     uint64_t total = 0;
     std::unordered_set<uint64_t> seen;
     for (const auto& entry : std::filesystem::directory_iterator("/proc/self/fdinfo")) {
@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
         connect({}, "/tmp/llima-embedding-generation.log", spdlog::level::warn);
         connected = true;
         nlohmann::json baseline;
-        const auto memory_baseline = allocated_bytes();
+        const auto memory_baseline = GetAllocatedBytes();
         uint64_t resident_bytes = 0;
         for (const char* mode : {"off", "auto"}) {
             setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", mode, 1);
@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
             };
             {
                 VisionLanguageModel model(dir);
-                const auto loaded_bytes = allocated_bytes();
+                const auto loaded_bytes = GetAllocatedBytes();
                 if (resident) resident_bytes = loaded_bytes;
                 else {
                     // Allow allocator accounting granularity, but fail if auto stayed resident.
@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
                     const auto recovered = model.run_model(seed, eight_tokens);
                     if (recovered.empty()) throw std::runtime_error("Generation failed after cancellation");
                     compare("after_cancel", recovered);
-                    if (model.support_image()) {
+                    if (model.SupportsImage()) {
                         auto chat = model.create_chat();
                         chat.add_image(test::resolve_asset("sjc.jpg"));
                         chat.add_query("Describe the image briefly.");
@@ -141,7 +141,7 @@ int main(int argc, char** argv) {
                     model.set_draft_vlm(nullptr);
                 }
             }
-            if (allocated_bytes() != memory_baseline)
+            if (GetAllocatedBytes() != memory_baseline)
                 throw std::runtime_error("SiMa allocation leak after model teardown");
         }
         disconnect();

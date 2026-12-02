@@ -29,7 +29,7 @@ uint32_t LanguageModel::_read_step_token(uint16_t num_tokens, uint16_t last_row)
                                        : *static_cast<const uint32_t*>(buffer.get_virtual_addr());
     }
 
-    const auto window = LayerExecutor::logits_window(_cfg.lm_cfg, num_tokens, last_row);
+    const auto window = LayerExecutor::MakeLogitsWindow(_cfg.lm_cfg, num_tokens, last_row);
     const uint16_t row = last_row - window.first;
     const auto token = _read_token_row(window.width, row);
     if (_cfg.lm_cfg.is_gemma4_mtp_target())
@@ -46,13 +46,13 @@ uint32_t LanguageModel::_read_token_row(uint16_t width, uint16_t row) {
         return *reinterpret_cast<const uint32_t*>(
             static_cast<const uint8_t*>(buffer.get_virtual_addr()) + offset);
     }
-    std::vector<LMHeadLogitView> views;
+    std::vector<LmHeadLogitView> views;
     _prepare_lm_head_logit_views(width, width, views);
     return _read_lm_head_logit_row(views, row);
 }
 
 void LanguageModel::_prepare_lm_head_logit_views(uint16_t num_tokens, uint16_t output_rows,
-                                                 std::vector<LMHeadLogitView>& views) {
+                                                 std::vector<LmHeadLogitView>& views) {
     const uint32_t output_size = _cfg.lm_cfg.get_lm_head_output_size();
     const uint16_t num_splits = _cfg.lm_cfg.lm_head_num_splits;
     views.clear();
@@ -71,19 +71,19 @@ void LanguageModel::_prepare_lm_head_logit_views(uint16_t num_tokens, uint16_t o
             buf.get_shape().front() != output_rows || buf.get_shape().back() != split_size) {
             throw std::runtime_error("Invalid lm_head logit buffer");
         }
-        views.emplace_back(LMHeadLogitView{
+        views.emplace_back(LmHeadLogitView{
             &buf, static_cast<const uint8_t*>(buf.get_virtual_addr()),
             buf.get_buf_len(std::vector<uint32_t>{1, split_size}), split_begin, split_size});
     }
 }
 
-uint32_t LanguageModel::_argmax_lm_head_row(std::span<const LMHeadLogitView> views, uint16_t row) {
+uint32_t LanguageModel::ArgmaxLmHeadRow(std::span<const LmHeadLogitView> views, uint16_t row) {
     uint32_t best_index = 0;
     float best_value = -std::numeric_limits<float>::infinity();
     for (const auto& view : views) {
         const auto* row_ptr = reinterpret_cast<const Eigen::bfloat16*>(
             view.data + static_cast<size_t>(row) * view.row_bytes);
-        const auto [value, offset] = argmax_bf16(row_ptr, view.width);
+        const auto [value, offset] = ArgmaxBf16(row_ptr, view.width);
         const uint32_t index = view.vocab_begin + offset;
         if (value > best_value || (value == best_value && index < best_index)) {
             best_value = value;
@@ -93,14 +93,14 @@ uint32_t LanguageModel::_argmax_lm_head_row(std::span<const LMHeadLogitView> vie
     return best_index;
 }
 
-uint32_t LanguageModel::_read_lm_head_logit_row(std::span<const LMHeadLogitView> views, uint16_t row) {
+uint32_t LanguageModel::_read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row) {
     for (const auto& view : views)
         view.buffer->invalidate_cache(static_cast<size_t>(row) * view.row_bytes, view.row_bytes);
-    return _argmax_lm_head_row(views, row);
+    return ArgmaxLmHeadRow(views, row);
 }
 
 std::vector<uint32_t>
-LanguageModel::_argmax_lm_head_rows(uint16_t num_tokens, uint16_t valid_tokens,
+LanguageModel::ArgmaxLmHeadRows(uint16_t num_tokens, uint16_t valid_tokens,
                                     std::span<const uint32_t> expected_draft_tokens) {
     if (valid_tokens == 0 || valid_tokens > num_tokens ||
         (!expected_draft_tokens.empty() && expected_draft_tokens.size() + 1 != valid_tokens)) {
@@ -120,7 +120,7 @@ LanguageModel::_argmax_lm_head_rows(uint16_t num_tokens, uint16_t valid_tokens,
         return token_ids;
     }
 
-    std::vector<LMHeadLogitView> views;
+    std::vector<LmHeadLogitView> views;
     _prepare_lm_head_logit_views(num_tokens, num_tokens, views);
 
     std::vector<uint32_t> best_indices;

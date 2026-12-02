@@ -20,8 +20,8 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
         VisionLanguageModel draft(draft_path);
         model.set_draft_vlm(&draft);
     }
-    require(model.cache_count() == 0, "construction retained a warmup context");
-    require(model.cache_bytes_per_slot() > 0, "missing per-slot memory accounting");
+    require(model.GetCacheCount() == 0, "construction retained a warmup context");
+    require(model.GetCacheBytesPerSlot() > 0, "missing per-slot memory accounting");
     auto chat = model.create_chat();
     std::string system_prompt = "You are concise.";
     for (int i = 0; i < 80; ++i) system_prompt += " Use precise words.";
@@ -35,7 +35,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     bool rejected = false;
     try { model.generate(chat, oversized); }
     catch (const std::length_error&) { rejected = true; }
-    require(rejected && model.cache_count() == 0, "Invalid first use claimed a slot");
+    require(rejected && model.GetCacheCount() == 0, "Invalid first use claimed a slot");
     auto run = [&](const Chat& prompt, std::optional<std::string> id, bool created,
                    bool warm) {
         GenerationOptions options;
@@ -75,13 +75,13 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     require_full([&] { model.run_model_for_ttnt(a.first, {.max_new_tokens = 1}); });
     require(run(chat, "a", false, true) == a, "Rejected scoring changed A");
     require(run(other, "b", false, true) == b, "Rejected timing changed B");
-    require(model.cache_count() == 2, "capacity failure changed assignments");
-    require(!model.remove_cache("missing"), "missing cache was removed");
-    require(model.remove_cache("a"), "failed to remove A");
+    require(model.GetCacheCount() == 2, "capacity failure changed assignments");
+    require(!model.RemoveCache("missing"), "missing cache was removed");
+    require(model.RemoveCache("a"), "failed to remove A");
     require(run(chat, std::nullopt, true, false) == a, "unnamed context changed output");
     require(run(other, "b", false, true) == b, "removing A invalidated B");
     model.clear_caches();
-    require(model.cache_count() == 0, "clear did not release assignments");
+    require(model.GetCacheCount() == 0, "clear did not release assignments");
     require(run(chat, "a", true, false) == a, "recreated A changed output");
     require(run(other, "b", true, false) == b, "recreated B changed output");
 
@@ -103,8 +103,8 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     size_t workspace_bytes = 0;
     active_cancel.callbacks.info = [&](const std::string& key, double) {
         if (key != "ttft") return;
-        require(model.cache_count() == 2, "cache count is unavailable during generation");
-        workspace_bytes = model.workspace_memory_bytes();
+        require(model.GetCacheCount() == 2, "cache count is unavailable during generation");
+        workspace_bytes = model.GetWorkspaceMemoryBytes();
         try { model.clear_caches(); }
         catch (const std::logic_error&) { busy_rejected = true; }
         model.stop_model();
@@ -114,15 +114,15 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     require(model.generate(story, active_cancel).finish == FinishReason::Cancelled,
             "active cancellation failed");
     require(busy_rejected, "cache control from a callback did not reject the busy model");
-    require(workspace_bytes > 0 && workspace_bytes == model.workspace_memory_bytes(),
+    require(workspace_bytes > 0 && workspace_bytes == model.GetWorkspaceMemoryBytes(),
             "workspace memory snapshot changed after cancellation");
     require(run(other, "b", false, true) == b, "active cancellation of A invalidated B");
     require(run(chat, "a", false, false) == a, "cancelled A was not safely rebuilt");
-    require(model.remove_cache("a"), "failed to remove A before first-use cancellation");
+    require(model.RemoveCache("a"), "failed to remove A before first-use cancellation");
     active_cancel.cache_id = "cancelled-first-use";
     require(model.generate(story, active_cancel).finish == FinishReason::Cancelled,
             "first-use cancellation failed");
-    require(model.cache_count() == 1, "cancelled first use claimed a slot");
+    require(model.GetCacheCount() == 1, "cancelled first use claimed a slot");
     require(run(other, "b", false, true) == b, "first-use cancellation invalidated B");
     std::stop_source stop_at_end;
     GenerationOptions terminal_cancel{.max_new_tokens = 24, .stop = stop_at_end.get_token(),
@@ -132,7 +132,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     };
     require(model.generate(chat, terminal_cancel).finish == FinishReason::Cancelled,
             "terminal callback cancelled too late to affect the result");
-    require(model.cache_count() == 1, "cancellation from the terminal callback retained a new slot");
+    require(model.GetCacheCount() == 1, "cancellation from the terminal callback retained a new slot");
     require(run(chat, "a", true, false) == a, "cancelled first use left the slot unusable");
     bool invalid = false;
     try { run(chat, "", false, false); }
@@ -146,7 +146,7 @@ int main(int argc, char** argv) {
     try {
         const auto path = argc > 1 ? std::filesystem::path(argv[1]) :
             test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL",
-                test::kDefaultTextModelName, "text", "devkit/vlm_config.json");
+                test::DefaultTextModelName, "text", "devkit/vlm_config.json");
         connect({}, "/tmp/sima_lmm_cache_contexts_test.log", spdlog::level::info);
         try { exercise(path, argc > 2 ? argv[2] : nullptr); }
         catch (...) { disconnect(); throw; }

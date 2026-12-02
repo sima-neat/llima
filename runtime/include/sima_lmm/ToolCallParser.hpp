@@ -28,8 +28,8 @@ enum class ToolCallFormat {
     GptOss,
 };
 
-ToolCallFormat tool_call_format_for_model(std::string_view model_type);
-std::vector<std::string> tool_call_special_tokens(ToolCallFormat format);
+ToolCallFormat GetToolCallFormatForModel(std::string_view model_type);
+std::vector<std::string> GetToolCallSpecialTokens(ToolCallFormat format);
 PreservedTokens resolve_tool_call_special_tokens(
     ToolCallFormat format,
     const Tokenizer& tokenizer

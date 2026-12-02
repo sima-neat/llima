@@ -15,7 +15,7 @@
 
 namespace simaai::llima {
 
-EmbeddingOffloadMode embedding_offload_mode() {
+EmbeddingOffloadMode GetEmbeddingOffloadMode() {
     const char* value = std::getenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD");
     const std::string mode = value ? value : "auto";
     if (mode == "auto") return EmbeddingOffloadMode::Auto;
@@ -24,7 +24,7 @@ EmbeddingOffloadMode embedding_offload_mode() {
     throw std::runtime_error("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD must be auto, off or on");
 }
 
-bool embedding_device_on_nvme(const std::filesystem::path& device) {
+bool IsEmbeddingDeviceOnNvme(const std::filesystem::path& device) {
     std::error_code ec;
     auto disk = std::filesystem::canonical(device, ec);
     if (ec) return false;
@@ -37,10 +37,10 @@ bool embedding_device_on_nvme(const std::filesystem::path& device) {
     return transport == "pcie";
 }
 
-bool embedding_file_on_nvme(const std::filesystem::path& path) {
+bool IsEmbeddingFileOnNvme(const std::filesystem::path& path) {
     struct stat st {};
     if (stat(path.c_str(), &st) || !S_ISREG(st.st_mode)) return false;
-    return embedding_device_on_nvme(
+    return IsEmbeddingDeviceOnNvme(
         std::filesystem::path("/sys/dev/block") /
         (std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev)))
     );

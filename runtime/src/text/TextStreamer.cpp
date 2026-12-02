@@ -47,7 +47,7 @@ TextStreamer::TextStreamer(
     // Read the env var once per process — initialized on the first
     // TextStreamer construction, reused across subsequent instances (target
     // and draft) so the value isn't logged twice.
-    static const bool highlight = get_env_var("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT", false);
+    static const bool highlight = GetEnvFlag("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT", false);
     _highlight_draft_tokens = highlight;
 }
 
@@ -63,7 +63,7 @@ void TextStreamer::_begin_locked(RequestOptions options, RequestMode mode) {
     _request = {
         cb.info ? std::move(*cb.info) : _defaults.info,
         cb.text ? std::move(*cb.text) : _defaults.text,
-        options.preserved_tokens ? std::move(*options.preserved_tokens) : _defaults.preserved_tokens,
+        options.PreservedMarkers ? std::move(*options.PreservedMarkers) : _defaults.PreservedMarkers,
         options.performance_summary.value_or(_defaults.performance_summary)
     };
     const bool streaming = options.streaming && _is_enabled;
@@ -91,7 +91,7 @@ void TextStreamer::finish() {
     {
         std::lock_guard lock(_mutex);
         if (!_completion_queued) {
-            _queue.push({DecodeCallbackType::STOP, 0, 0});
+            _queue.push({DecodeCallbackType::Stop, 0, 0});
             _completion_queued = true;
             _cv.notify_one();
         }
@@ -127,9 +127,9 @@ void TextStreamer::push(DecodeCallbackData data) {
         // Legacy standalone callers can push without beginning a request.
         _begin_locked({}, RequestMode::Implicit);
     }
-    if (data.type == DecodeCallbackType::STOP || data.type == DecodeCallbackType::CACHE_FULL) {
+    if (data.type == DecodeCallbackType::Stop || data.type == DecodeCallbackType::CACHE_FULL) {
         _completion_queued = true;
-    } else if (data.type == DecodeCallbackType::TTFT) {
+    } else if (data.type == DecodeCallbackType::Ttft) {
         _completion_queued = false;
     }
     _queue.push(std::move(data));
@@ -150,16 +150,16 @@ void TextStreamer::pop_forever(std::stop_token thread_stop_token) {
         lock.unlock();
 
         std::exception_ptr error;
-        const bool completed = data.type == DecodeCallbackType::STOP
+        const bool completed = data.type == DecodeCallbackType::Stop
                             || data.type == DecodeCallbackType::CACHE_FULL;
         try {
             switch (data.type) {
-                case DecodeCallbackType::TTFT:
+                case DecodeCallbackType::Ttft:
                     put(data.token_id, data.from_draft);
                     _time_to_first_token = data.duration;
                     _request.info("ttft", data.duration);
                     break;
-                case DecodeCallbackType::TPS:
+                case DecodeCallbackType::Tps:
                     put(data.token_id, data.from_draft);
                     _time_to_next_token_vec.emplace_back(data.duration);
                     _request.info("tps", 1.0 / data.duration);
@@ -169,7 +169,7 @@ void TextStreamer::pop_forever(std::stop_token thread_stop_token) {
                     _request.info("FULL", 0.0);
                     _logger->info("Cache full. Please clear history.");
                     break;
-                case DecodeCallbackType::STOP:
+                case DecodeCallbackType::Stop:
                     end();
                     _request.info("END", 0.0);
                     break;
@@ -202,14 +202,14 @@ void TextStreamer::pop_forever(std::stop_token thread_stop_token) {
 
 
 void TextStreamer::put(uint32_t token_id, bool from_draft) {
-    const auto& settings = _settings();
+    const auto& settings = GetSettings();
     // Preserve structural markers only while the current request needs them.
-    if (!settings.preserved_tokens.empty()) {
+    if (!settings.PreservedMarkers.empty()) {
         const auto preserved = std::find_if(
-            settings.preserved_tokens.begin(), settings.preserved_tokens.end(),
+            settings.PreservedMarkers.begin(), settings.PreservedMarkers.end(),
             [token_id](const auto& token) { return token.first == token_id; }
         );
-        if (preserved != settings.preserved_tokens.end()) {
+        if (preserved != settings.PreservedMarkers.end()) {
             _flush_cached_text();
             if (from_draft) {
                 ++_draft_token_count;
@@ -253,7 +253,7 @@ void TextStreamer::put(uint32_t token_id, bool from_draft) {
         printable_text = text.substr(_print_len);
         _cached_token_ids.clear();
         _print_len = 0;
-    } else if (_ends_with_chinese_char(text)) {
+    } else if (EndsWithChineseChar(text)) {
         // CJK charactor or other emoji charactors. Print now.
         printable_text = text.substr(_print_len);
         _print_len += printable_text.length();
@@ -321,7 +321,7 @@ void TextStreamer::end() {
 
     for (const auto& message: messages) {
         _logger->info(message);
-        if (_settings().performance_summary) {
+        if (GetSettings().performance_summary) {
             std::cout << message << std::endl;
         }
     }
@@ -336,14 +336,14 @@ void TextStreamer::set_preserved_token_ids(
     std::vector<std::pair<uint32_t, std::string>> tokens
 ) {
     std::lock_guard<std::mutex> lock(_mutex);
-    _defaults.preserved_tokens = std::move(tokens);
+    _defaults.PreservedMarkers = std::move(tokens);
 }
 
 void TextStreamer::_on_finalized_text(const std::string& text, bool stream_end) {
     _logger->info("Finalized text: '{}'", text);
     // Pass the chunk-from-draft flag through; sinks decide how to render
     // (ANSI in the CLI default, HTML/metadata in web, ignored elsewhere).
-    _settings().text(text, stream_end, _chunk_from_draft);
+    GetSettings().text(text, stream_end, _chunk_from_draft);
 }
 
 void TextStreamer::_flush_cached_text(bool stream_end) {
@@ -360,7 +360,7 @@ void TextStreamer::_flush_cached_text(bool stream_end) {
 }
 
 
-bool TextStreamer::_ends_with_chinese_char(const std::string& text) {
+bool TextStreamer::EndsWithChineseChar(const std::string& text) {
     // Empty string is not expected.
     assert(!text.empty());
 

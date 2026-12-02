@@ -23,7 +23,7 @@ namespace llima {
 
 
 // MessagePack request header describing the payload, operation and token budget.
-struct ZMQRequestMetadata {
+struct ZmqRequestMetadata {
     std::string type; // NOLINT(readability-identifier-naming): MessagePack key
     std::string tensor_dtype; // NOLINT(readability-identifier-naming): MessagePack key
     std::vector<size_t> tensor_shape; // NOLINT(readability-identifier-naming): MessagePack key
@@ -43,7 +43,7 @@ struct ZMQRequestMetadata {
 
 
 // MessagePack response header describing the output payload, metrics or error.
-struct ZMQResponseMetadata {
+struct ZmqResponseMetadata {
     std::string tensor_dtype; // NOLINT(readability-identifier-naming): MessagePack key
     std::vector<size_t> tensor_shape; // NOLINT(readability-identifier-naming): MessagePack key
     size_t infer_time_ns = 0; // NOLINT(readability-identifier-naming): MessagePack key
@@ -65,23 +65,23 @@ struct ZMQResponseMetadata {
 
 
 // Owns the ZMQ socket and loaded models for token, scoring and benchmark requests.
-class SIMA_LLIMA_EXPORT ZMQServer {
+class SIMA_LLIMA_EXPORT ZmqServer {
     public:
-        ZMQServer(
+        ZmqServer(
             const std::filesystem::path& model_path,
             uint32_t port,
             std::optional<std::filesystem::path> draft_model_path = std::nullopt
         );
-        ~ZMQServer();
+        ~ZmqServer();
 
         void run();
         void stop();
 
     private:
-        std::string _multimodal_info();
+        std::string FormatMultimodalInfo();
         std::string _generate_multimodal(
-            const ZMQRequestMetadata& metadata, const std::string& payload,
-            ZMQResponseMetadata& response, bool for_performance = false
+            const ZmqRequestMetadata& metadata, const std::string& payload,
+            ZmqResponseMetadata& response, bool for_performance = false
         );
         std::filesystem::path _model_path;
         std::optional<std::string> _multimodal_identity;
@@ -95,7 +95,7 @@ class SIMA_LLIMA_EXPORT ZMQServer {
         std::shared_ptr<spdlog::logger> _logger;
         std::atomic<bool> _is_running;
 
-        inline static ZMQServer* _singleton_ptr = nullptr;
+        inline static ZmqServer* _singleton_ptr = nullptr;
         inline static struct sigaction _old_sigint_action = {};
 };
 

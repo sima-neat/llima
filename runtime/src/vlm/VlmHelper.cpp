@@ -141,7 +141,7 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat, bool load_images) {
     minja::chat_template_inputs inputs;
     inputs.messages = chat.get_messages();
     inputs.tools = chat.get_tools();
-    inputs.extra_context["enable_thinking"] = chat.get_enable_thinking();
+    inputs.extra_context["enable_thinking"] = chat.IsThinkingEnabled();
     // gpt-oss (harmony) renders this into the system block as "Reasoning: <effort>".
     // Leave it unset when empty so the template keeps its own default.
     if (!chat.get_reasoning_effort().empty())
@@ -152,7 +152,7 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat, bool load_images) {
     // is no known automatic way.
     std::vector<std::vector<Eigen::bfloat16>> image_tensors;
     uint32_t num_images = 0;
-    if (_vlm_cfg.support_image()) {
+    if (_vlm_cfg.SupportsImage()) {
         if (_vlm_cfg.model_type == "vlm-llava") {
             std::string search = "<image>";
             std::string replace = "";
@@ -224,7 +224,7 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat, bool load_images) {
                             || (header != "data:image/jpeg;base64"
                                 && header != "data:image/png;base64"))
                             throw std::invalid_argument("Expected a base64 PNG or JPEG image");
-                        auto image_bytes = base64_decode(image_str.substr(comma + 1));
+                        auto image_bytes = DecodeBase64(image_str.substr(comma + 1));
                         image_tensors.emplace_back(_image_processor_ptr->preprocess(image_bytes));
                     } else {
                         // Assume regular file.
@@ -309,13 +309,13 @@ void VlmHelper::_init_chat_template(
     } else if (_vlm_cfg.pipeline_cfg.chat_template.has_value()) {
         // Use custom chat template if specified by user.
         chat_template_str = _vlm_cfg.pipeline_cfg.chat_template.value();
-    } else if (files.exists("devkit/chat_template.jinja")) {
+    } else if (files.Exists("devkit/chat_template.jinja")) {
         // Try the chat_template.jinja.
         auto stream = files.open_stream("devkit/chat_template.jinja");
         chat_template_str.assign(
             std::istreambuf_iterator<char>(*stream), std::istreambuf_iterator<char>()
         );
-    } else if (files.exists("devkit/chat_template.json")) {
+    } else if (files.Exists("devkit/chat_template.json")) {
         // Try the chat_template.json.
         auto chat_template_json = nlohmann::json::parse(
             *files.open_stream("devkit/chat_template.json")
@@ -378,7 +378,7 @@ void VlmHelper::_init_stop_token_ids(
     // generation_config.json is OPTIONAL — fall back to tokenizer_config when
     // absent, so probe with exists() rather than get_path() (which throws on a
     // missing file) and skip the pull entirely when it is not present.
-    if (files.exists("devkit/generation_config.json")) {
+    if (files.Exists("devkit/generation_config.json")) {
         auto json = nlohmann::json::parse(*files.open_stream("devkit/generation_config.json"));
         auto eos_token_id = json.at("eos_token_id");
         if (eos_token_id.is_number_integer() || eos_token_id.is_number_unsigned()) {
@@ -396,7 +396,7 @@ void VlmHelper::_init_stop_token_ids(
         } else {
             throw std::runtime_error("Failed to determine the eos token from tokenizer_config.json");
         }
-        _stop_token_ids.emplace(_tokenizer_ptr->token_to_id(eos_token));
+        _stop_token_ids.emplace(_tokenizer_ptr->TokenToId(eos_token));
     } else if (!_vlm_cfg.gguf_file_name.empty()) {
         auto eos_token_id = _tokenizer_ptr->get_eos_token_id();
         _stop_token_ids.emplace(eos_token_id);
@@ -405,7 +405,7 @@ void VlmHelper::_init_stop_token_ids(
     }
 
     if (_vlm_cfg.model_type == "vlm-qwen3_5" && tokenizer_config_json != nullptr) {
-        _stop_token_ids.emplace(_tokenizer_ptr->token_to_id(
+        _stop_token_ids.emplace(_tokenizer_ptr->TokenToId(
             tokenizer_config_json->at("eos_token").get<std::string>()
         ));
     }
@@ -422,14 +422,14 @@ void VlmHelper::_init_image_token_id(const nlohmann::json& tokenizer_config_json
     } else {
         throw std::runtime_error("Failed to find image token");
     }
-    _image_token_id = _tokenizer_ptr->token_to_id(image_token);
+    _image_token_id = _tokenizer_ptr->TokenToId(image_token);
 }
 
 
 void VlmHelper::_init_pad_token_id(const nlohmann::json& tokenizer_config_json) {
     if (!tokenizer_config_json.contains("pad_token") || tokenizer_config_json["pad_token"].is_null())
         return;
-    _pad_token_id = _tokenizer_ptr->token_to_id(tokenizer_config_json["pad_token"].get<std::string>());
+    _pad_token_id = _tokenizer_ptr->TokenToId(tokenizer_config_json["pad_token"].get<std::string>());
 }
 
 
@@ -438,7 +438,7 @@ void VlmHelper::_init_image_processor(FileProvider& files) {
     // preprocessor_config.json is OPTIONAL — models without it use
     // processor_config.json instead. Probe with exists() (get_path() would
     // throw on the missing file) so the choice does not pull the wrong file.
-    const bool use_preprocessor = files.exists("devkit/preprocessor_config.json");
+    const bool use_preprocessor = files.Exists("devkit/preprocessor_config.json");
     auto json_root = nlohmann::json::parse(*files.open_stream(
         use_preprocessor ? "devkit/preprocessor_config.json" : "devkit/processor_config.json"
     ));

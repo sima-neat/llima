@@ -12,10 +12,10 @@ namespace simaai::llima {
 
 // Loaded adapter buffers and their per-program relocation bindings.
 // Retained by a workspace while bound to its programs.
-struct LoRAAdapter {
+struct LoraAdapter {
     std::string name;
-    std::map<std::string, MLABuffer> buffers;
-    std::map<size_t, std::map<std::string, MLABuffer*>> bindings; // Runtime program index -> sections.
+    std::map<std::string, MlaBuffer> buffers;
+    std::map<size_t, std::map<std::string, MlaBuffer*>> bindings; // Runtime program index -> sections.
 };
 
 // Shared loaded language-model data, including embeddings and original position tables.
@@ -32,14 +32,14 @@ struct LanguageAssets {
     void load_per_layer_embeddings();
     bool ready = false;
     size_t buffer_bytes = 0;
-    std::map<std::string, std::weak_ptr<LoRAAdapter>> adapters;
-    std::map<std::string, MLABuffer> buffers;
-    std::shared_ptr<EmbeddingOffload> embedding_offload;
+    std::map<std::string, std::weak_ptr<LoraAdapter>> adapters;
+    std::map<std::string, MlaBuffer> buffers;
+    std::shared_ptr<EmbeddingOffload> OffloadedEmbeddings;
     RopeTable master_rope_table;
     RopeTable global_freq_host; // pristine CPU copy;
     RopeTable local_freq_host;
     size_t per_layer_embedding_rows_per_shard = 0;
-    std::vector<MLABuffer*> per_layer_embedding_shards;
+    std::vector<MlaBuffer*> per_layer_embedding_shards;
     std::vector<int32_t> d2t;
     std::vector<uint32_t> gemma4_token_ordering;
     eagle_helpers::EagleTreeMask eagle3_initial_mask;
@@ -104,7 +104,7 @@ struct SequenceCache {
     void invalidate_reuse();
     void reset();
     bool allocated = false;
-    std::map<std::string, MLABuffer> buffers;
+    std::map<std::string, MlaBuffer> buffers;
     std::vector<uint32_t> cached_token_ids;
     uint32_t cached_first_generated_token = 0;
     // Restore the prior EAGLE3 tree only when the complete prompt matches.
@@ -118,8 +118,8 @@ struct SequenceCache {
 };
 
 // References one LM-head output buffer and records which vocabulary entries it covers.
-struct LanguageModel::LMHeadLogitView {
-    MLABuffer* buffer;
+struct LanguageModel::LmHeadLogitView {
+    MlaBuffer* buffer;
     const uint8_t* data;
     size_t row_bytes;
     uint32_t vocab_begin;
@@ -129,12 +129,12 @@ struct LanguageModel::LMHeadLogitView {
 // Reuses router/expert buffer references and CPU working arrays for one compiled token count.
 struct LanguageModel::MoeHostCache {
     uint16_t num_tokens = 0;             // the moe_nt this entry serves
-    MLABuffer* values = nullptr;         // n{nt}_router_values
-    MLABuffer* indices = nullptr;        // n{nt}_router_indices
-    MLABuffer* weights = nullptr;        // n{nt}_router_weights
-    std::vector<MLABuffer*> expert_out;  // top_k decode slots or num_experts prefill outputs
+    MlaBuffer* values = nullptr;         // n{nt}_router_values
+    MlaBuffer* indices = nullptr;        // n{nt}_router_indices
+    MlaBuffer* weights = nullptr;        // n{nt}_router_weights
+    std::vector<MlaBuffer*> expert_out;  // top_k decode slots or num_experts prefill outputs
     // Decode only: top_k OFM overrides routing each expert into its combine slot.
-    std::vector<std::map<uint8_t, MLABufferSlice>> slot_ofm;
+    std::vector<std::map<uint8_t, MlaBufferSlice>> slot_ofm;
     // Host staging, sized once; never reallocated on the critical path.
     std::vector<Eigen::bfloat16> values_scratch;   // nt * top_k
     std::vector<int32_t> indices_scratch;          // nt * top_k
@@ -143,12 +143,12 @@ struct LanguageModel::MoeHostCache {
 };
 
 // Reusable proposal, verification, mask and logit-view storage for DFlash decoding.
-struct LanguageModel::DFlashScratch {
+struct LanguageModel::DflashScratch {
     std::vector<uint32_t> draft_input_ids;
     std::vector<uint32_t> proposals;
     std::vector<uint32_t> verify_input;
     std::vector<uint32_t> emitted;
-    std::vector<LMHeadLogitView> logit_views;
+    std::vector<LmHeadLogitView> logit_views;
     std::vector<Eigen::bfloat16> attention_mask;
     uint16_t resolved_prefix = 0;
 };
@@ -166,15 +166,15 @@ struct LanguageWorkspace {
         eagle3.tree_mask.reset();
     }
 
-    std::shared_ptr<LoRAAdapter> bound_adapter;
+    std::shared_ptr<LoraAdapter> bound_adapter;
     // A target and its current draft share this identity. Reusing either runner with a
     // different partner requires a cold prefill on both sides.
-    struct SpeculativePair {};
-    std::shared_ptr<SpeculativePair> speculative_pair;
+    struct SpeculativePairTag {};
+    std::shared_ptr<SpeculativePairTag> speculative_pair;
     std::vector<uint32_t> offload_prompt_ids;
     bool offload_chunk_staging = false;
     std::vector<uint32_t> prompt_per_layer_token_ids;
-    LanguageModel::DFlashScratch dflash;
+    LanguageModel::DflashScratch dflash;
 
     // EAGLE3 hidden-state captures and the mask shared during a proposal round.
     struct Eagle3Scratch {
@@ -190,10 +190,10 @@ struct LanguageWorkspace {
 
     // Active frequency buffers and the state of the most recently uploaded table.
     struct RotaryBuffers {
-        MLABuffer* global_real = nullptr;
-        MLABuffer* global_imag = nullptr;
-        MLABuffer* local_real = nullptr;
-        MLABuffer* local_imag = nullptr;
+        MlaBuffer* global_real = nullptr;
+        MlaBuffer* global_imag = nullptr;
+        MlaBuffer* local_real = nullptr;
+        MlaBuffer* local_imag = nullptr;
         bool has_image_positions = false;
     } rope;
 
@@ -205,30 +205,30 @@ struct LanguageWorkspace {
         size_t rolling_slot = 0;
     } checkpoints;
 
-    std::map<std::string, MLABuffer> buffers;
+    std::map<std::string, MlaBuffer> buffers;
     std::vector<CacheLayerBuffers> attention_binding_buffers;
 
     // Programs bind pointers into the buffers above. Declare them after the
     // buffers so reverse member destruction releases the bindings first.
     struct StagePrograms {
         LayerPrograms pre;
-        std::map<CacheProgramKey, MLAModelWithBuffer> cache;
-        std::map<CacheProgramKey, CachePorts> cache_ports;
+        std::map<CacheProgramKey, MlaModelWithBuffer> cache;
+        std::map<CacheProgramKey, CachePorts> CachePortsByKey;
         LayerPrograms post;
         LayerPrograms conv;
         LayerPrograms conv_final;
         LayerPrograms per_layer;
         LayerPrograms linear;
         LayerPrograms router;
-        std::map<ExpertProgramKey, MLAModelWithBuffer> experts;
+        std::map<ExpertProgramKey, MlaModelWithBuffer> experts;
         LayerPrograms weightedsum;
-        std::map<uint16_t, MLAModelWithBuffer> fc;
+        std::map<uint16_t, MlaModelWithBuffer> fc;
         LayerPrograms dflash_context;
         LayerPrograms dflash_state_resolver;
     } stages;
 
     // Addresses of buffer pointers in bindings stay stable for the workspace lifetime.
-    std::map<std::string, std::vector<MLABuffer**>> cache_bindings;
+    std::map<std::string, std::vector<MlaBuffer**>> cache_bindings;
 };
 
 // Stop-token IDs and total token limit, including the prompt.
@@ -249,7 +249,7 @@ struct RequestState {
     struct Interrupt {
         explicit Interrupt(const InterruptCounter& counter)
             : counter(counter), initial(counter.load(std::memory_order_relaxed)) {}
-        bool fired() const { return counter.load(std::memory_order_relaxed) != initial; }
+        bool HasFired() const { return counter.load(std::memory_order_relaxed) != initial; }
         const InterruptCounter& counter;
         uint64_t initial;
     };
@@ -260,9 +260,9 @@ struct RequestState {
     std::optional<Interrupt> draft_interrupt;
     bool length_limit_reached = false;
 
-    bool cancelled() const {
-        return stop.stop_requested() || target_interrupt.fired() ||
-               (draft_interrupt && draft_interrupt->fired());
+    bool IsCancelled() const {
+        return stop.stop_requested() || target_interrupt.HasFired() ||
+               (draft_interrupt && draft_interrupt->HasFired());
     }
 };
 
@@ -270,17 +270,17 @@ struct RequestState {
 // RequestScope owns the request state. The interrupt counter belongs to this model.
 struct RequestControl {
     RequestControl(std::set<uint32_t> stops, uint16_t limit, TextStreamer& streamer)
-        : defaults{std::move(stops), limit}, text_streamer(streamer) {}
+        : defaults{std::move(stops), limit}, Streamer(streamer) {}
 
     RequestState& require_active_request() const {
         if (!active) throw std::logic_error("Model execution requires an active request");
         return *active;
     }
-    TokenLimits& limits() { return require_active_request().limits; }
-    bool cancelled() const { return require_active_request().cancelled(); }
+    TokenLimits& GetLimits() { return require_active_request().limits; }
+    bool IsCancelled() const { return require_active_request().IsCancelled(); }
 
     TokenLimits defaults;
-    TextStreamer& text_streamer;
+    TextStreamer& Streamer;
     InterruptCounter interrupts{0};
     // Only the serialized execution thread uses this pointer. stop_model() touches only interrupts.
     RequestState* active = nullptr;

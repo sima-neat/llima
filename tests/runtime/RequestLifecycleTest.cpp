@@ -20,14 +20,14 @@ void check_cancellation() {
     auto a = request(first.get_token());
     auto b = request(second.get_token());
     first.request_stop();
-    require(a.cancelled() && !b.cancelled(), "A late stop reached the next request");
-    require(request(first.get_token()).cancelled(), "A stop issued before admission was lost");
+    require(a.IsCancelled() && !b.IsCancelled(), "A late stop reached the next request");
+    require(request(first.get_token()).IsCancelled(), "A stop issued before admission was lost");
     ++draft;
-    require(b.cancelled(), "Stopping the draft did not interrupt its request");
+    require(b.IsCancelled(), "Stopping the draft did not interrupt its request");
     auto next = request({});
-    require(!next.cancelled(), "A legacy interrupt carried over to a new request");
+    require(!next.IsCancelled(), "A legacy interrupt carried over to a new request");
     ++target;
-    require(next.cancelled(), "Stopping the target did not interrupt its request");
+    require(next.IsCancelled(), "Stopping the target did not interrupt its request");
 
     TextStreamer stream(nullptr);
     RequestControl control({}, 32, stream);
@@ -36,10 +36,10 @@ void check_cancellation() {
         try { operation(); } catch (const std::logic_error&) { rejected = true; }
         require(rejected, "Execution without a request was accepted");
     };
-    without_request([&] { control.limits(); });
-    without_request([&] { control.cancelled(); });
+    without_request([&] { control.GetLimits(); });
+    without_request([&] { control.IsCancelled(); });
     control.active = &next;
-    require(&control.limits() == &next.limits && control.cancelled(),
+    require(&control.GetLimits() == &next.limits && control.IsCancelled(),
             "Execution did not use its active request");
 }
 
@@ -50,19 +50,19 @@ void check_streamer() {
     std::string text;
     bool ended = false;
     TextStreamer::RequestOptions options;
-    options.preserved_tokens = PreservedTokens{{42, "<tool>"}};
+    options.PreservedMarkers = PreservedTokens{{42, "<tool>"}};
     options.callbacks.text = [&](const std::string& chunk, bool end, bool) {
         text += chunk;
         ended = end;
     };
     stream.begin_request(std::move(options));
     stream.set_text_callback([](const std::string&, bool, bool) { throw std::runtime_error("last callback"); });
-    stream.push(DecodeCallbackType::TTFT, 42, 0.1);
+    stream.push(DecodeCallbackType::Ttft, 42, 0.1);
     stream.finish();
     require(ended && text == "<tool>", "A default override changed a running stream");
 
     stream.begin();
-    stream.push(DecodeCallbackType::STOP, 0, 0);
+    stream.push(DecodeCallbackType::Stop, 0, 0);
     stream.wait_streaming();
     bool reported = false;
     try {
@@ -79,7 +79,7 @@ void check_streamer() {
     TextStreamer::RequestOptions muted;
     muted.streaming = false;
     stream.begin_request(std::move(muted));
-    stream.push(DecodeCallbackType::STOP, 0, 0);
+    stream.push(DecodeCallbackType::Stop, 0, 0);
     stream.finish();
     require(completions == 0, "A muted request emitted callbacks");
     stream.begin();

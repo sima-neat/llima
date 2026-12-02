@@ -10,7 +10,7 @@ namespace simaai {
 namespace llima {
 namespace gemma4_mtp_helpers {
 
-static uint8_t target_kv_layer(const LanguageModelConfig& model, LayerType layer_type) {
+static uint8_t GetTargetKvLayer(const LanguageModelConfig& model, LayerType layer_type) {
     for (int idx = static_cast<int>(model.num_hidden_layers) - 1; idx >= 0; --idx) {
         const auto layer_idx = static_cast<uint8_t>(idx);
         if (
@@ -21,7 +21,7 @@ static uint8_t target_kv_layer(const LanguageModelConfig& model, LayerType layer
         }
     }
     throw std::runtime_error(fmt::format(
-        "No target KV layer found for Gemma4 MTP layer type {}", layer_type_name(layer_type)
+        "No target KV layer found for Gemma4 MTP layer type {}", GetLayerTypeName(layer_type)
     ));
 }
 
@@ -49,13 +49,13 @@ std::vector<uint8_t> resolve_target_kv_layers(
         if (layer_type != LayerType::FullAttention && layer_type != LayerType::SlidingAttention) {
             throw std::runtime_error("Gemma4 MTP draft supports attention-only assistant layers");
         }
-        const uint8_t source_layer = target_kv_layer(target.lm_cfg, layer_type);
+        const uint8_t source_layer = GetTargetKvLayer(target.lm_cfg, layer_type);
         const uint32_t source_head_dim = target.lm_cfg.attn_cfg.get_head_dim(layer_type);
         const uint32_t consumer_head_dim = assistant.lm_cfg.attn_cfg.get_head_dim(layer_type);
         if (source_head_dim != consumer_head_dim || source_kv_heads != consumer_kv_heads) {
             throw std::runtime_error(fmt::format(
                 "Gemma4 MTP shared KV shape mismatch for {}: target {}x{}, draft {}x{}",
-                layer_type_name(layer_type), source_kv_heads, source_head_dim,
+                GetLayerTypeName(layer_type), source_kv_heads, source_head_dim,
                 consumer_kv_heads, consumer_head_dim
             ));
         }
@@ -64,7 +64,7 @@ std::vector<uint8_t> resolve_target_kv_layers(
     return sources;
 }
 
-uint16_t draft_query_position(size_t input_length, size_t max_num_tokens) {
+uint16_t GetDraftQueryPosition(size_t input_length, size_t max_num_tokens) {
     if (input_length == 0) {
         throw std::runtime_error("Gemma4 MTP draft requires at least one input token");
     }
@@ -78,7 +78,7 @@ uint16_t draft_query_position(size_t input_length, size_t max_num_tokens) {
     return static_cast<uint16_t>(position_id);
 }
 
-uint16_t draft_visible_shared_kv_len(
+uint16_t GetDraftVisibleSharedKvLen(
     size_t input_length,
     size_t available_shared_kv_len,
     size_t max_num_tokens

@@ -32,7 +32,7 @@ class VisionModel {
 
         void run_model(
             const std::vector<Eigen::bfloat16>& ifm_tensor,
-            std::map<uint8_t, MLABufferSlice>* ofm_map_ptr
+            std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr
         );
 
     private:
@@ -43,14 +43,14 @@ class VisionModel {
         const std::shared_ptr<FileProvider>& _files;
         std::shared_ptr<spdlog::logger> _logger;
         // Programs borrow these buffers and are destroyed first.
-        std::map<std::string, MLABuffer> _buffers;
-        std::vector<std::unique_ptr<MLAModelWithBuffer>> _models;
+        std::map<std::string, MlaBuffer> _buffers;
+        std::vector<std::unique_ptr<MlaModelWithBuffer>> _models;
         std::vector<std::vector<std::byte>> encode(const std::vector<Eigen::bfloat16>& tensor);
         void _run_encoder(const std::vector<Eigen::bfloat16>& tensor,
-                         std::map<uint8_t, MLABufferSlice>* outputs);
+                         std::map<uint8_t, MlaBufferSlice>* outputs);
         void define_buffer(const std::string& name, const std::vector<size_t>& shape,
                            const std::string& dtype = "bfloat16", bool align_last_dim = true);
-        MLABuffer& get_buffer(const std::string& name);
+        MlaBuffer& get_buffer(const std::string& name);
         void _initialize();
 
         void _define_buffers();
@@ -58,7 +58,7 @@ class VisionModel {
         void _validate_model_names() const;
 
         const VisionModelConfig& _vm_cfg;
-        const MMConnectionConfig& _mm_cfg;
+        const MmConnectionConfig& _mm_cfg;
 };
 
 }

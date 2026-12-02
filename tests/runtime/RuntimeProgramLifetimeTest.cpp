@@ -13,7 +13,7 @@ int main() {
     bool connected = false;
     try {
         const auto root = test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL",
-            test::kDefaultTextModelName, "program lifetime", "devkit/vlm_config.json");
+            test::DefaultTextModelName, "program lifetime", "devkit/vlm_config.json");
         const auto cfg = nlohmann::json::parse(std::ifstream(root / "devkit/vlm_config.json"));
         const auto directory = root / "elf_files";
         const auto prefix = cfg.at("language_model_name").get<std::string>() + "_";
@@ -26,13 +26,13 @@ int main() {
         if (path.empty()) throw std::runtime_error("No compiled language program found in " + directory.string());
         connect({}, "/tmp/llima-program-lifetime.log", spdlog::level::warn);
         connected = true;
-        auto& context = RuntimeContext::instance();
-        auto owner = std::make_unique<MLAModelWithBuffer>(path, std::vector<MLABufferSlice>{},
-                                                         std::vector<MLABufferSlice>{});
+        auto& context = RuntimeContext::GetInstance();
+        auto owner = std::make_unique<MlaModelWithBuffer>(path, std::vector<MlaBufferSlice>{},
+                                                         std::vector<MlaBufferSlice>{});
         owner->load();
         auto old_lease = context.reserve(path);
         const auto index = old_lease->index;
-        MLAModelWithBuffer::free_all_models(path);
+        MlaModelWithBuffer::free_all_models(path);
         if (context.models.at(index)) throw std::runtime_error("Bulk unload retained an idle wrapper's program");
         owner->load();
         std::weak_ptr<RuntimeProgram> expired = old_lease;
@@ -42,10 +42,10 @@ int main() {
         std::unique_lock lock(context.execution_mutex);
         std::jthread retiring([instance = std::move(owner)]() mutable { instance.reset(); });
         while (!expired.expired()) std::this_thread::yield();
-        std::unique_ptr<MLAModelWithBuffer> survivor;
+        std::unique_ptr<MlaModelWithBuffer> survivor;
         try {
-            survivor = std::make_unique<MLAModelWithBuffer>(path, std::vector<MLABufferSlice>{},
-                                                           std::vector<MLABufferSlice>{});
+            survivor = std::make_unique<MlaModelWithBuffer>(path, std::vector<MlaBufferSlice>{},
+                                                           std::vector<MlaBufferSlice>{});
             survivor->load();
         } catch (...) {
             lock.unlock();

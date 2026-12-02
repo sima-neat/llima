@@ -12,7 +12,7 @@ namespace {
 
 using simaai::llima::ToolCallFormat;
 using simaai::llima::ToolCallStreamParser;
-using simaai::llima::tool_call_format_for_model;
+using simaai::llima::GetToolCallFormatForModel;
 using simaai::llima::try_parse_tool_calls;
 
 int failures = 0;
@@ -23,7 +23,7 @@ void expect(bool condition, const std::string& message) {
     ++failures;
 }
 
-nlohmann::json arguments_from(const nlohmann::json& calls, size_t index = 0) {
+nlohmann::json ExtractArguments(const nlohmann::json& calls, size_t index = 0) {
     return nlohmann::json::parse(
         calls.at(index).at("function").at("arguments").get<std::string>()
     );
@@ -31,7 +31,7 @@ nlohmann::json arguments_from(const nlohmann::json& calls, size_t index = 0) {
 
 void test_parses_qwen35_xml_tool_calls() {
     expect(
-        tool_call_format_for_model("vlm-qwen3_5") == ToolCallFormat::Qwen35,
+        GetToolCallFormatForModel("vlm-qwen3_5") == ToolCallFormat::Qwen35,
         "Qwen3.5 models must select the XML tool-call parser"
     );
 
@@ -67,17 +67,17 @@ what is the temperature outside?
     expect(calls.size() == 3, "all Qwen3.5 XML calls must be preserved");
     expect(
         calls.at(0).at("function").at("name") == "set_ac" &&
-            arguments_from(calls).at("enabled") == true,
+            ExtractArguments(calls).at("enabled") == true,
         "Qwen3.5 boolean arguments must be decoded"
     );
     expect(
         calls.at(1).at("function").at("name") == "set_ac_temperature" &&
-            arguments_from(calls, 1).at("temperature_celsius") == 25,
+            ExtractArguments(calls, 1).at("temperature_celsius") == 25,
         "Qwen3.5 numeric arguments must be decoded"
     );
     expect(
         calls.at(2).at("function").at("name") == "not_supported_delegate" &&
-            arguments_from(calls, 2).at("user_command") ==
+            ExtractArguments(calls, 2).at("user_command") ==
                 "what is the temperature outside?",
         "Qwen3.5 unquoted text arguments must remain strings"
     );
@@ -176,7 +176,7 @@ void test_streams_qwen35_xml_tool_calls() {
         const auto* calls = std::get_if<ToolCallStreamParser::ToolCalls>(&events[0]);
         expect(
             calls != nullptr && calls->calls.size() == 1 &&
-                arguments_from(calls->calls).at("enabled") == true,
+                ExtractArguments(calls->calls).at("enabled") == true,
             "streamed Qwen3.5 XML must emit structured calls"
         );
     }
@@ -215,7 +215,7 @@ void test_rejects_premature_lfm_string_close() {
     expect(!escaped.is_null(), "escaped LFM quotes must remain valid");
     if (!escaped.is_null()) {
         expect(
-            arguments_from(escaped).at("message") == "a'b",
+            ExtractArguments(escaped).at("message") == "a'b",
             "escaped LFM quotes must be decoded"
         );
     }
@@ -230,7 +230,7 @@ void test_quotes_complete_gemma_keys() {
     expect(!calls.is_null(), "Gemma keys containing hyphens must parse");
     if (calls.is_null()) return;
 
-    const auto arguments = arguments_from(calls);
+    const auto arguments = ExtractArguments(calls);
     expect(arguments.at("user-id") == "123", "the complete Gemma key must be preserved");
     expect(
         arguments.at("endpoint-url") == "https://example.com/a:b",
@@ -255,7 +255,7 @@ void test_parses_gemma_json_tool_call_envelope() {
     expect(calls.size() == 2, "all Gemma JSON envelope calls must be preserved");
     expect(
         calls.at(0).at("function").at("name") == "set_fan_speed" &&
-            arguments_from(calls).at("level") == 3,
+            ExtractArguments(calls).at("level") == 3,
         "the first Gemma JSON envelope call must preserve its arguments"
     );
     expect(
@@ -405,7 +405,7 @@ void test_streams_non_tool_gemma_json_without_waiting_for_end() {
 void test_gptoss_harmony_pipeline() {
     using simaai::llima::ReasoningFormat;
     using simaai::llima::ReasoningStreamParser;
-    const auto format = tool_call_format_for_model("llm-gpt_oss");
+    const auto format = GetToolCallFormatForModel("llm-gpt_oss");
     expect(format == ToolCallFormat::GptOss, "GPT-OSS must select Harmony tool parsing");
     const std::string arguments = R"({"a":1,"nested":{"text":"quoted \" braces {}"}})";
     const std::vector<std::string> messages{
@@ -449,7 +449,7 @@ void test_gptoss_harmony_pipeline() {
                 expect(event != nullptr, "Harmony recipient must reach streaming tool parsing");
                 if (!calls.is_null() && event) {
                     expect(calls[0]["function"]["name"] == "get" &&
-                               arguments_from(calls) == nlohmann::json::parse(arguments),
+                               ExtractArguments(calls) == nlohmann::json::parse(arguments),
                            "Harmony names and nested arguments must be preserved");
                     expect(event->calls[0]["function"] == calls[0]["function"],
                            "streaming and non-streaming Harmony calls must agree");

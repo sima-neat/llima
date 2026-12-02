@@ -17,7 +17,7 @@
 
 namespace {
 
-constexpr const char* kModelEnv = "SIMA_TEST_LLIMA_ASR_MODEL";
+constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_ASR_MODEL";
 
 static_assert(requires(simaai::llima::WhisperModel& model, const std::filesystem::path& audio,
                        std::span<const float> pcm) {
@@ -49,8 +49,8 @@ int main() {
     try {
         const std::filesystem::path model_dir =
             simaai::llima::test::resolve_model_dir(
-                kModelEnv,
-                simaai::llima::test::kDefaultAsrModelName,
+                ModelEnv,
+                simaai::llima::test::DefaultAsrModelName,
                 "LLiMa ASR",
                 "devkit/whisper_config.json"
             );

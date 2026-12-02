@@ -16,25 +16,25 @@ namespace {
 // Hugging Face tokenizer backed by tokenizers-cpp; owns its native tokenizer handle.
 // Supports explicit special-token handling; based on
 // https://github.com/mlc-ai/tokenizers-cpp/blob/main/src/huggingface_tokenizer.cc
-class HFTokenizer : public Tokenizer {
+class HfTokenizer : public Tokenizer {
     public:
-        explicit HFTokenizer(const std::filesystem::path tokenizer_json_file_name) {
+        explicit HfTokenizer(const std::filesystem::path tokenizer_json_file_name) {
             auto size = std::filesystem::file_size(tokenizer_json_file_name);
             std::string blob(size, '\0');
             std::ifstream file(tokenizer_json_file_name, std::ios::binary);
             file.read(blob.data(), size);
             _handle = tokenizers_new_from_str(blob.data(), blob.length());
         }
-        explicit HFTokenizer(std::istream& tokenizer_json_stream) {
+        explicit HfTokenizer(std::istream& tokenizer_json_stream) {
             std::string blob(
                 (std::istreambuf_iterator<char>(tokenizer_json_stream)),
                 std::istreambuf_iterator<char>()
             );
             _handle = tokenizers_new_from_str(blob.data(), blob.length());
         }
-        HFTokenizer(const HFTokenizer& other) = delete;
-        HFTokenizer(HFTokenizer&& other) = delete;
-        virtual ~HFTokenizer() {
+        HfTokenizer(const HfTokenizer& other) = delete;
+        HfTokenizer(HfTokenizer&& other) = delete;
+        virtual ~HfTokenizer() {
             if (_handle != nullptr)
                 tokenizers_free(_handle);
         }
@@ -63,14 +63,14 @@ class HFTokenizer : public Tokenizer {
             return std::string(data, len);
         }
 
-        virtual std::string id_to_token(uint32_t id) const override {
+        virtual std::string IdToToken(uint32_t id) const override {
             const char* data;
             size_t len;
             tokenizers_id_to_token(_handle, static_cast<uint32_t>(id), &data, &len);
             return std::string(data, len);
         }
 
-        virtual uint32_t token_to_id(const std::string& token) const override {
+        virtual uint32_t TokenToId(const std::string& token) const override {
             int32_t id;
             tokenizers_token_to_id(_handle, token.data(), token.length(), &id);
             if (id < 0) {
@@ -85,18 +85,18 @@ class HFTokenizer : public Tokenizer {
 
 
 // Uses a vocabulary-only llama.cpp model for GGUF tokenization and owns that model.
-class GGUFTokenizer : public Tokenizer {
+class GgufTokenizer : public Tokenizer {
     public:
-        explicit GGUFTokenizer(const std::filesystem::path gguf_file_name) {
+        explicit GgufTokenizer(const std::filesystem::path gguf_file_name) {
             llama_backend_init();
             auto params = llama_model_default_params();
             params.vocab_only = true;
             _model = llama_model_load_from_file(gguf_file_name.c_str(), params);
             _vocab = llama_model_get_vocab(_model);
         }
-        GGUFTokenizer(const GGUFTokenizer& other) = delete;
-        GGUFTokenizer(GGUFTokenizer&& other) = delete;
-        virtual ~GGUFTokenizer() {
+        GgufTokenizer(const GgufTokenizer& other) = delete;
+        GgufTokenizer(GgufTokenizer&& other) = delete;
+        virtual ~GgufTokenizer() {
             llama_model_free(_model);
             llama_backend_free();
         }
@@ -136,7 +136,7 @@ class GGUFTokenizer : public Tokenizer {
             return text;
         }
 
-        virtual std::string id_to_token(uint32_t id) const override {
+        virtual std::string IdToToken(uint32_t id) const override {
             char buf[128];
             int n = llama_token_to_piece(_vocab, id, buf, sizeof(buf), 0, true);
             if (n < 0) {
@@ -145,7 +145,7 @@ class GGUFTokenizer : public Tokenizer {
             return std::string(buf, n);
         }
 
-        virtual uint32_t token_to_id(const std::string& token) const override {
+        virtual uint32_t TokenToId(const std::string& token) const override {
             int n = llama_tokenize(_vocab, token.c_str(), token.size(), nullptr, 0, false, true);
             if (n != -1) {
                 throw std::runtime_error("Failed to convert " + token + " to an id");
@@ -167,7 +167,7 @@ class GGUFTokenizer : public Tokenizer {
         }
 
         std::string get_bos_token() const {
-            return id_to_token(get_bos_token_id());
+            return IdToToken(get_bos_token_id());
         }
 
         uint32_t get_bos_token_id() const {
@@ -175,7 +175,7 @@ class GGUFTokenizer : public Tokenizer {
         }
 
         std::string get_eos_token() const {
-            return id_to_token(get_eos_token_id());
+            return IdToToken(get_eos_token_id());
         }
 
         uint32_t get_eos_token_id() const {
@@ -192,15 +192,15 @@ class GGUFTokenizer : public Tokenizer {
 std::unique_ptr<Tokenizer> Tokenizer::from_hf_json(
     const std::filesystem::path tokenizer_json_file_name
 ) {
-    return std::make_unique<HFTokenizer>(tokenizer_json_file_name);
+    return std::make_unique<HfTokenizer>(tokenizer_json_file_name);
 }
 
 std::unique_ptr<Tokenizer> Tokenizer::from_hf_json(std::istream& tokenizer_json_stream) {
-    return std::make_unique<HFTokenizer>(tokenizer_json_stream);
+    return std::make_unique<HfTokenizer>(tokenizer_json_stream);
 }
 
 std::unique_ptr<Tokenizer> Tokenizer::from_gguf(const std::filesystem::path gguf_file_name) {
-    return std::make_unique<GGUFTokenizer>(gguf_file_name);
+    return std::make_unique<GgufTokenizer>(gguf_file_name);
 }
 
 }

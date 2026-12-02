@@ -9,7 +9,7 @@
 
 // The planner only passes buffer identities to its caller. This executable has no MLA dependency.
 namespace simaai::llima {
-class MLABuffer {
+class MlaBuffer {
 public:
     std::string name;
 };
@@ -23,7 +23,7 @@ void require(bool passed, const std::string& message) {
     if (!passed) throw std::runtime_error(message);
 }
 
-void layer_config() {
+void TestLayerConfig() {
     const nlohmann::json names = {"full_attention", "sliding_attention", "linear_attention", "conv"};
     const auto model = nlohmann::json{{"layer_types", names}}.get<LanguageModelConfig>();
     require(model.layer_types == LayerTypes{FullAttention, SlidingAttention, LinearAttention, Conv},
@@ -47,7 +47,7 @@ void layer_config() {
     }
 }
 
-VlmConfig config(LayerTypes types) {
+VlmConfig MakeConfig(LayerTypes types) {
     VlmConfig cfg{};
     cfg.lm_cfg.layer_types = std::move(types);
     cfg.lm_cfg.num_hidden_layers = cfg.lm_cfg.layer_types.size();
@@ -61,9 +61,9 @@ VlmConfig config(LayerTypes types) {
 }
 
 struct NamedBuffers {
-    std::map<std::string, MLABuffer> buffers;
-    MLABuffer* operator()(const std::string& name) {
-        return &buffers.try_emplace(name, MLABuffer{name}).first->second;
+    std::map<std::string, MlaBuffer> buffers;
+    MlaBuffer* operator()(const std::string& name) {
+        return &buffers.try_emplace(name, MlaBuffer{name}).first->second;
     }
 };
 
@@ -79,13 +79,13 @@ void check_bindings(const char* name, const CachePorts& ports, const CacheLayerB
                     const VlmConfig& cfg, LayerType type, CacheWindow window, bool packed,
                     const Slots& expected) {
     Slots actual;
-    auto record = [&](uint8_t port, MLABuffer* buffer, CachePorts::Dimensions begin,
+    auto record = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin,
                       CachePorts::Dimensions shape) {
         require(buffer != nullptr, fmt::format("{}: null buffer at port {}", name, port));
         require(actual.emplace(port, Slice{buffer->name, begin, shape}).second,
                 fmt::format("{}: port {} bound twice", name, port));
     };
-    MLABuffer mask{"mask"};
+    MlaBuffer mask{"mask"};
     ports.bind_layer(buffers, cfg, type, window, record);
     ports.bind_mask(&mask, window, cfg.pipeline_cfg.max_num_tokens, packed, record);
     require(ports.query == 0 && ports.count == expected.size() + 1, fmt::format("{}: query or port count", name));
@@ -96,13 +96,13 @@ void check_bindings(const char* name, const CachePorts& ports, const CacheLayerB
     }
 }
 
-void ordinary_cache() {
+void TestOrdinaryCache() {
     NamedBuffers names;
-    auto cfg = config({FullAttention, SlidingAttention});
+    auto cfg = MakeConfig({FullAttention, SlidingAttention});
     const CacheWindow single{37, 64, 57, 1};
     auto check = [&](const char* name, uint8_t layer, CacheWindow window, uint16_t mask_size,
                      const Slots& expected) {
-        const auto buffers = CacheLayerBuffers::for_layer(cfg, layer, std::ref(names));
+        const auto buffers = CacheLayerBuffers::MakeForLayer(cfg, layer, std::ref(names));
         const CachePorts ports(cfg, window.queries, mask_size);
         check_bindings(name, ports, buffers, cfg, cfg.lm_cfg.layer_types[layer], window, false, expected);
     };
@@ -145,7 +145,7 @@ void ordinary_cache() {
     cfg.pipeline_cfg.use_strided_kv_cache = false;
     cfg.lm_cfg.speculative_decoding_cfg = SpeculativeDecodingConfig{.speculative_budget = 4};
     const CachePorts spec_ports(cfg, 4, 64);
-    require(spec_ports.context_width(63, 4) == 64, "speculative verification uses the aligned context width");
+    require(spec_ports.GetContextWidth(63, 4) == 64, "speculative verification uses the aligned context width");
     check("speculative mask with absolute KV columns", 1, {37, 64, 57, 4}, 64, {
         {1, {"cache_key_l1", {37, 0}, {64, 32}}},
         {2, {"mask", {0, 37}, {4, 64}}},
@@ -153,9 +153,9 @@ void ordinary_cache() {
     });
 }
 
-void mtp_shared_cache() {
+void TestMtpSharedCache() {
     NamedBuffers names;
-    auto target = config({FullAttention, SlidingAttention, SlidingAttention, FullAttention,
+    auto target = MakeConfig({FullAttention, SlidingAttention, SlidingAttention, FullAttention,
                           SlidingAttention, FullAttention});
     target.lm_cfg.num_kv_shared_layers = 2;
     target.pipeline_cfg.quantize_kv_cache = true;
@@ -167,7 +167,7 @@ void mtp_shared_cache() {
 
     std::vector<CacheLayerBuffers> target_layers;
     for (uint8_t layer = 0; layer < target.lm_cfg.num_hidden_layers; ++layer)
-        target_layers.push_back(CacheLayerBuffers::for_layer(target, layer, std::ref(names)));
+        target_layers.push_back(CacheLayerBuffers::MakeForLayer(target, layer, std::ref(names)));
     require(target_layers[4].key == names("cache_key_l2") && target_layers[5].key == names("cache_key_l3"),
             "target layers sharing KV must resolve to the owning layer");
     // Expose an erroneous selection of a trailing shared layer even when it aliases the right owner.
@@ -175,7 +175,7 @@ void mtp_shared_cache() {
     const auto sources = gemma4_mtp_helpers::resolve_target_kv_layers(target, assistant);
     require(sources == std::vector<uint8_t>{3, 2, 3}, "one target source layer per assistant layer");
     for (uint8_t layer = 0; layer < sources.size(); ++layer) {
-        const auto placeholders = CacheLayerBuffers::for_layer(assistant, layer, [](const auto&) -> MLABuffer* {
+        const auto placeholders = CacheLayerBuffers::MakeForLayer(assistant, layer, [](const auto&) -> MlaBuffer* {
             throw std::runtime_error("looked up a shared KV buffer on the assistant");
         });
         require(!placeholders.key && !placeholders.value, "assistant cache program requires target overrides");
@@ -203,9 +203,9 @@ void mtp_shared_cache() {
 
 int main() {
     try {
-        layer_config();
-        ordinary_cache();
-        mtp_shared_cache();
+        TestLayerConfig();
+        TestOrdinaryCache();
+        TestMtpSharedCache();
         std::cout << "Layer configuration and attention cache bindings passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

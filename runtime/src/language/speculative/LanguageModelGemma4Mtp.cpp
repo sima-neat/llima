@@ -34,19 +34,19 @@ struct LanguageModel::Gemma4MtpDraftStepResult {
 
 namespace {
 
-uint16_t checked_u16(size_t value, std::string_view name) {
+uint16_t CheckedU16(size_t value, std::string_view name) {
     if (value > std::numeric_limits<uint16_t>::max()) {
         throw std::runtime_error(fmt::format("{} exceeds uint16_t range", name));
     }
     return static_cast<uint16_t>(value);
 }
 
-std::map<uint8_t, MLABufferSlice> mtp_cache_inputs(
+std::map<uint8_t, MlaBufferSlice> MakeMtpCacheInputs(
     const CachePorts& ports, const CacheLayerBuffers& buffers, const VlmConfig& cfg,
-    LayerType type, CacheWindow window, MLABuffer* mask
+    LayerType type, CacheWindow window, MlaBuffer* mask
 ) {
-    std::map<uint8_t, MLABufferSlice> inputs;
-    auto bind = [&](uint8_t port, MLABuffer* buffer, CachePorts::Dimensions begin,
+    std::map<uint8_t, MlaBufferSlice> inputs;
+    auto bind = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin,
                     CachePorts::Dimensions shape) {
         inputs.try_emplace(port, buffer, begin, shape);
     };
@@ -70,7 +70,7 @@ std::vector<uint8_t> LanguageModel::_validate_mtp_pair(const LanguageModel& draf
     return gemma4_mtp_helpers::resolve_target_kv_layers(_cfg, draft_lm._cfg);
 }
 
-uint32_t LanguageModel::_argmax_gemma4_mtp_masked_row(
+uint32_t LanguageModel::ArgmaxGemma4MtpMaskedRow(
     uint16_t num_tokens, uint16_t row
 ) {
     const uint32_t output_size = _cfg.lm_cfg.get_lm_head_output_size();
@@ -98,7 +98,7 @@ uint32_t LanguageModel::_argmax_gemma4_mtp_masked_row(
 
     uint32_t best_token = std::numeric_limits<uint32_t>::max();
     float best_value = -std::numeric_limits<float>::infinity();
-    std::vector<LMHeadLogitView> views;
+    std::vector<LmHeadLogitView> views;
     _prepare_lm_head_logit_views(num_tokens, num_tokens, views);
     for (const auto& view : views) {
         const size_t row_offset = static_cast<size_t>(row) * view.row_bytes;
@@ -178,7 +178,7 @@ void LanguageModel::_upload_gemma4_mtp_freq_rows(
 }
 
 void LanguageModel::_upload_gemma4_mtp_causal_mask(
-    MLABuffer& buffer,
+    MlaBuffer& buffer,
     uint16_t num_tokens, uint16_t first_visible_token_count, uint16_t valid_tokens,
     uint16_t cache_token_idx_begin, uint16_t context_length, uint16_t sliding_window
 ) {
@@ -196,7 +196,7 @@ LanguageModel::Gemma4MtpTargetBatchResult LanguageModel::_run_gemma4_mtp_target_
 ) {
     auto execution = LayerExecutor::lock_execution();
     const uint16_t verification_width = _cfg.lm_cfg.get_single_num_tokens();
-    const uint16_t valid_tokens = checked_u16(token_ids.size(), "Gemma4 MTP target batch");
+    const uint16_t valid_tokens = CheckedU16(token_ids.size(), "Gemma4 MTP target batch");
     const uint16_t num_tokens = verification_width;
     const uint32_t hidden_size = _cfg.lm_cfg.hidden_size;
     if (valid_tokens == 0 || valid_tokens > verification_width) {
@@ -219,10 +219,10 @@ LanguageModel::Gemma4MtpTargetBatchResult LanguageModel::_run_gemma4_mtp_target_
     auto& input_embeds_buf = *embedding.values;
     auto* input_embedding_scales_buf = embedding.scales;
 
-    if (_uses_per_layer_inputs()) {
+    if (UsesPerLayerInputs()) {
         _upload_per_layer_embedding_rows(token_ids, num_tokens, valid_tokens);
 
-        auto inputs = LayerExecutor::per_layer_inputs(*this, &input_embeds_buf,
+        auto inputs = LayerExecutor::MakePerLayerInputs(*this, &input_embeds_buf,
             input_embedding_scales_buf, 0, num_tokens);
         _workspace->stages.per_layer.at({num_tokens, 0}).run(&inputs);
     }
@@ -251,9 +251,9 @@ LanguageModel::Gemma4MtpTargetBatchResult LanguageModel::_run_gemma4_mtp_target_
         const uint16_t cache_token_idx_begin = _get_cache_token_idx_begin(
             num_tokens, token_idx, layer_type
         );
-        const auto& ports = _workspace->stages.cache_ports.at(cache_key);
+        const auto& ports = _workspace->stages.CachePortsByKey.at(cache_key);
         const uint16_t aligned_eff_num_cached_tokens = cache_key.aligned_position + 1;
-        MLABuffer* mask_buffer = nullptr;
+        MlaBuffer* mask_buffer = nullptr;
         if (ports.mask) {
             mask_buffer = &get_buffer(is_sliding
                 ? "gemma4_mtp_sliding_future_token_mask" : "future_token_mask");
@@ -266,14 +266,14 @@ LanguageModel::Gemma4MtpTargetBatchResult LanguageModel::_run_gemma4_mtp_target_
                 mask_uploaded[is_sliding] = true;
             }
         }
-        auto cache_ifm_map = mtp_cache_inputs(
+        auto cache_ifm_map = MakeMtpCacheInputs(
             ports, _workspace->attention_binding_buffers.at(layer_idx), _cfg, layer_type,
             {cache_token_idx_begin, aligned_eff_num_cached_tokens,
              static_cast<uint32_t>(token_idx) + num_tokens - cache_token_idx_begin, num_tokens},
             mask_buffer
         );
 
-        std::map<uint8_t, MLABufferSlice> ifm_map;
+        std::map<uint8_t, MlaBufferSlice> ifm_map;
         if (layer_idx == 0) {
             ifm_map.emplace(
                 std::piecewise_construct,
@@ -290,13 +290,13 @@ LanguageModel::Gemma4MtpTargetBatchResult LanguageModel::_run_gemma4_mtp_target_
             {.input = &ifm_map, .cache = &cache_ifm_map, .post_input = &ifm_map});
     }
 
-    MLAModelWithBuffer::run_queue();
+    MlaModelWithBuffer::run_queue();
     _active_cache->kv_cache_len = static_cast<uint16_t>(token_idx + valid_tokens);
-    auto next_token_ids = _argmax_lm_head_rows(
+    auto next_token_ids = ArgmaxLmHeadRows(
         num_tokens, valid_tokens, token_ids.subspan(1)
     );
     auto hidden_states = _read_gemma4_mtp_target_hidden_rows(
-        num_tokens, checked_u16(next_token_ids.size(), "Gemma4 MTP verified rows")
+        num_tokens, CheckedU16(next_token_ids.size(), "Gemma4 MTP verified rows")
     );
     return Gemma4MtpTargetBatchResult{
         std::move(next_token_ids), std::move(hidden_states)
@@ -366,9 +366,9 @@ LanguageModel::Gemma4MtpDraftStepResult LanguageModel::_run_gemma4_mtp_draft_ste
         const uint16_t cache_token_idx_begin = _get_cache_token_idx_begin(
             num_tokens, cache_model_token_idx, layer_type
         );
-        const auto& ports = _workspace->stages.cache_ports.at(cache_key);
+        const auto& ports = _workspace->stages.CachePortsByKey.at(cache_key);
         const uint16_t aligned_eff_num_cached_tokens = cache_key.aligned_position + 1;
-        MLABuffer* mask_buffer = nullptr;
+        MlaBuffer* mask_buffer = nullptr;
         if (ports.mask) {
             mask_buffer = &get_buffer(is_sliding
                 ? "gemma4_mtp_sliding_future_token_mask" : "future_token_mask");
@@ -383,15 +383,15 @@ LanguageModel::Gemma4MtpDraftStepResult LanguageModel::_run_gemma4_mtp_draft_ste
         }
         const auto& target_workspace = *target_lm._workspace;
         const auto source_layer = target_workspace.gemma4_mtp.target_kv_layers.at(layer_idx);
-        auto cache_ifm_map = mtp_cache_inputs(
+        auto cache_ifm_map = MakeMtpCacheInputs(
             ports, target_workspace.attention_binding_buffers.at(source_layer), _cfg, layer_type,
             {cache_token_idx_begin, aligned_eff_num_cached_tokens,
              static_cast<uint32_t>(cache_model_token_idx) + num_tokens - cache_token_idx_begin, num_tokens},
             mask_buffer
         );
 
-        std::map<uint8_t, MLABufferSlice> layer0_ifm_map;
-        std::map<uint8_t, MLABufferSlice>* ifm_map_ptr = nullptr;
+        std::map<uint8_t, MlaBufferSlice> layer0_ifm_map;
+        std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr;
         if (layer_idx == 0) {
             layer0_ifm_map.emplace(
                 std::piecewise_construct,
@@ -409,7 +409,7 @@ LanguageModel::Gemma4MtpDraftStepResult LanguageModel::_run_gemma4_mtp_draft_ste
             {.input = ifm_map_ptr, .cache = &cache_ifm_map, .post_input = ifm_map_ptr});
     }
 
-    MLAModelWithBuffer::run_queue();
+    MlaModelWithBuffer::run_queue();
 
     auto& hidden_buf = get_buffer(fmt::format("n{}_buffer5", num_tokens));
     std::vector<Eigen::bfloat16> projected(
@@ -419,8 +419,8 @@ LanguageModel::Gemma4MtpDraftStepResult LanguageModel::_run_gemma4_mtp_draft_ste
     projected.resize(backbone_hidden_size);
 
     const uint32_t next_token = _cfg.lm_cfg.speculative_decoding_cfg->use_ordered_embeddings
-        ? _argmax_gemma4_mtp_masked_row(num_tokens, 0)
-        : _argmax_lm_head_rows(num_tokens, 1, {}).front();
+        ? ArgmaxGemma4MtpMaskedRow(num_tokens, 0)
+        : ArgmaxLmHeadRows(num_tokens, 1, {}).front();
     return Gemma4MtpDraftStepResult{next_token, std::move(projected)};
 }
 
@@ -441,9 +441,9 @@ std::optional<uint32_t> LanguageModel::_prefill_gemma4_mtp(
     const auto token = _prefill(ids, prefill_cached, timer_ttft, nullptr,
                                performance ? &performance->cached_prompt_tokens : nullptr);
     const double duration = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-    if (_request_control->cancelled()) return std::nullopt;
+    if (_request_control->IsCancelled()) return std::nullopt;
 
-    _active_cache->kv_cache_len = checked_u16(ids.size(), "Gemma4 MTP prompt length");
+    _active_cache->kv_cache_len = CheckedU16(ids.size(), "Gemma4 MTP prompt length");
     if (performance) {
         performance->token_durations.emplace_back(duration);
         performance->generated_tokens = 1;
@@ -486,7 +486,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
             const auto first_token = *token;
             output_token_ids.push_back(first_token);
             input_ids.push_back(first_token);
-            if (_request_control->limits().stop_token_ids.contains(first_token)) {
+            if (_request_control->GetLimits().stop_token_ids.contains(first_token)) {
                 stopped = true;
             }
 
@@ -508,7 +508,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
         const auto processed_end = input_ids.begin()
             + static_cast<std::ptrdiff_t>(processed_tokens);
         _active_cache->cached_token_ids.assign(input_ids.begin(), processed_end);
-        _active_cache->kv_cache_len = checked_u16(
+        _active_cache->kv_cache_len = CheckedU16(
             processed_tokens, "Gemma4 MTP committed KV length"
         );
         draft_lm._active_cache->kv_cache_len = 0;
@@ -518,11 +518,11 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
 
     while (
         !cache_full && !stopped
-        && !_request_control->cancelled()
+        && !_request_control->IsCancelled()
         && input_ids.size() < max_length
     ) {
         const auto round_begin = std::chrono::steady_clock::now();
-        const uint16_t current_pos = checked_u16(
+        const uint16_t current_pos = CheckedU16(
             input_ids.size() - 1, "Gemma4 MTP current position"
         );
         const uint32_t current_token = input_ids.back();
@@ -557,17 +557,17 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
             );
             predecessor_hidden_state.reset();
             const uint16_t query_position_id =
-                gemma4_mtp_helpers::draft_query_position(
+                gemma4_mtp_helpers::GetDraftQueryPosition(
                     input_ids.size(), _cfg.pipeline_cfg.max_num_tokens
                 );
             const uint16_t shared_kv_len =
-                gemma4_mtp_helpers::draft_visible_shared_kv_len(
+                gemma4_mtp_helpers::GetDraftVisibleSharedKvLen(
                     input_ids.size(),
                     target_shared_kv_available_len,
                     _cfg.pipeline_cfg.max_num_tokens
                 );
             while (draft_token_ids.size() < round_draft_tokens
-                   && !_request_control->cancelled()) {
+                   && !_request_control->IsCancelled()) {
                 auto draft_step = draft_lm._run_gemma4_mtp_draft_step(
                     *this,
                     draft_input_token,
@@ -581,7 +581,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
             }
         }
 
-        if (_request_control->cancelled())
+        if (_request_control->IsCancelled())
             break;
 
         // Verify the current token and its proposals in one target batch.
@@ -595,7 +595,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
         auto verification = _run_gemma4_mtp_target_batch(
             current_pos, verification_tokens
         );
-        if (_request_control->cancelled())
+        if (_request_control->IsCancelled())
             break;
         target_shared_kv_available_len = _active_cache->kv_cache_len;
         const size_t meaningful_verification_rows = draft_token_ids.size() + 1;
@@ -629,7 +629,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
                 ++accepted_this_round;
             }
 
-            if (_request_control->limits().stop_token_ids.contains(emitted)) {
+            if (_request_control->GetLimits().stop_token_ids.contains(emitted)) {
                 stopped = true;
                 break;
             }
@@ -660,7 +660,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
         const double per_token = round_duration
             / static_cast<double>(emitted_tokens.size());
         for (const auto& [token, from_draft] : emitted_tokens) {
-            if (_request_control->cancelled())
+            if (_request_control->IsCancelled())
                 break;
             _notify_new_token(token, per_token, from_draft);
             if (performance_result != nullptr) {
@@ -673,7 +673,7 @@ std::optional<std::vector<uint32_t>> LanguageModel::_run_model_gemma4_mtp(
         }
     }
 
-    if (_request_control->cancelled()) {
+    if (_request_control->IsCancelled()) {
         _notify_interrupt();
         return std::nullopt;
     }

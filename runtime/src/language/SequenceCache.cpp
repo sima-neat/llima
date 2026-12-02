@@ -34,7 +34,7 @@ CacheSlots::Selection LanguageModel::_select_cache(
     if (!_cache_ids)
         throw std::invalid_argument("A speculative draft cannot select its own cache");
 
-    std::lock_guard execution_lock(RuntimeContext::instance().execution_mutex);
+    std::lock_guard execution_lock(RuntimeContext::GetInstance().execution_mutex);
     const bool new_pair = draft && !_is_paired_with(*draft);
     auto mtp_layers = new_pair ? _validate_pair(*draft) : std::vector<uint8_t>{};
     const auto selection = _cache_ids->acquire(id);
@@ -45,7 +45,7 @@ CacheSlots::Selection LanguageModel::_select_cache(
             draft->_prepare_cache_slot(index);
         if (_active_cache != _cache_slots[index].get() || new_pair ||
             (draft && draft->_active_cache != draft->_cache_slots[index].get()))
-            MLAModelWithBuffer::run_queue();
+            MlaModelWithBuffer::run_queue();
 
         if (new_pair)
             _commit_pair(*draft, std::move(mtp_layers));
@@ -85,11 +85,11 @@ void LanguageModel::_bind_cache(size_t index) {
     _workspace->reset_speculative_scratch();
 }
 
-size_t LanguageModel::cache_count() const { return _cache_ids ? _cache_ids->count() : 0; }
+size_t LanguageModel::GetCacheCount() const { return _cache_ids ? _cache_ids->count() : 0; }
 
-size_t LanguageModel::cache_bytes_per_slot() const { return _cache_layout->bytes_per_slot; }
+size_t LanguageModel::GetCacheBytesPerSlot() const { return _cache_layout->bytes_per_slot; }
 
-bool LanguageModel::_remove_cache(const std::optional<std::string>& id, LanguageModel* draft) {
+bool LanguageModel::RemoveCache(const std::optional<std::string>& id, LanguageModel* draft) {
     if (!_cache_ids) return false;
     const auto index = _cache_ids->remove(id);
     if (!index) return false;
@@ -180,7 +180,7 @@ void LanguageModel::_init_cache_layout() {
                   _cfg.lm_cfg.hidden_size, std::move(conv_layers));
     }
     if (!linear_layers.empty()) {
-        const auto& cfg = _linear_attn_cfg();
+        const auto& cfg = GetLinearAttnCfg();
         add_state("linear_conv_cache_history_l", static_cast<uint16_t>(cfg.conv_kernel_dim - 1),
                   cfg.get_conv_dim(), linear_layers);
         add_state("linear_delta_state_history_l", 1, cfg.get_recurrent_state_size(),

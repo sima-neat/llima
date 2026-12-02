@@ -19,9 +19,9 @@ RequestScope::RequestScope(LanguageModel& target, LanguageModel* draft,
 void RequestScope::start() {
     const auto selection = _target._select_cache(_cache_id, _draft);
     try {
-        _target._request_control->text_streamer.begin_request(std::move(_stream));
+        _target._request_control->Streamer.begin_request(std::move(_stream));
     } catch (...) {
-        if (selection.assigned_new_id) _target._remove_cache(_cache_id, _draft);
+        if (selection.assigned_new_id) _target.RemoveCache(_cache_id, _draft);
         throw;
     }
     _target._request_control->active = &_request;
@@ -46,19 +46,19 @@ void RequestScope::invalidate_prompt_reuse() {
 }
 
 void RequestScope::throw_if_cancelled() const {
-    if (cancelled()) throw RequestCancelledError("Request was interrupted");
+    if (IsCancelled()) throw RequestCancelledError("Request was interrupted");
 }
 
 void RequestScope::finish(GenerationPerformanceResult* performance) {
     if (_completed) return;
     if (!_selection) {
-        _cancelled_at_finish = _request.cancelled();
+        _cancelled_at_finish = _request.IsCancelled();
         _completed = true;
         return;
     }
-    _target._request_control->text_streamer.finish();
+    _target._request_control->Streamer.finish();
     const bool has_cache = !_target._active_cache->cached_token_ids.empty();
-    _cancelled_at_finish = _request.cancelled();
+    _cancelled_at_finish = _request.IsCancelled();
     const bool retain_cache = !_cancelled_at_finish && has_cache;
     if (performance) {
         performance->cache_created = retain_cache && _selection->assigned_new_id;
@@ -70,15 +70,15 @@ void RequestScope::finish(GenerationPerformanceResult* performance) {
 
 RequestScope::~RequestScope() {
     if (!_selection) return;
-    MLAModelWithBuffer::discard_queue();
+    MlaModelWithBuffer::discard_queue();
     // Preserve the original exception while releasing request callbacks.
-    try { _target._request_control->text_streamer.finish(); } catch (...) {}
+    try { _target._request_control->Streamer.finish(); } catch (...) {}
     close(false, true);
 }
 
 void RequestScope::close(bool retain_cache, bool invalidate_cache) {
     if (!retain_cache && _selection->assigned_new_id) {
-        _target._remove_cache(_cache_id, _draft);
+        _target.RemoveCache(_cache_id, _draft);
     } else if (invalidate_cache) {
         invalidate_prompt_reuse();
     }

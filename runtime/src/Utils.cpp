@@ -13,7 +13,7 @@ namespace llima {
 std::optional<std::filesystem::path> sample_image_file_name = std::nullopt;
 std::optional<std::filesystem::path> sample_audio_file_name = std::nullopt;
 
-std::vector<uint8_t> base64_decode(std::string_view base64_data) {
+std::vector<uint8_t> DecodeBase64(std::string_view base64_data) {
     // Decode base64 data.
     std::vector<uint8_t> decoded_data(base64_data.size());
 

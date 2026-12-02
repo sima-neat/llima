@@ -12,7 +12,7 @@
 namespace simaai::llima {
 
 class RuntimeContext;
-class MLABuffer;
+class MlaBuffer;
 // Tracks one imported DMA buffer and the MLA connection that imported it.
 struct RuntimeBufferImport {
     RuntimeContext* context;
@@ -46,7 +46,7 @@ struct RuntimeProgram {
 // Its mutex prevents hardware calls and registry updates from running at the same time.
 class RuntimeContext {
   public:
-    static RuntimeContext& instance();
+    static RuntimeContext& GetInstance();
     std::shared_ptr<RuntimeProgram> reserve(std::filesystem::path path);
     // Serializes MLA calls and the program/import ownership registry.
     std::recursive_mutex execution_mutex;

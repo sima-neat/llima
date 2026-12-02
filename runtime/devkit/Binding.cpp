@@ -73,7 +73,7 @@ NB_MODULE(cpp_ext, m) {
     );
     m.def("disconnect_cpp", &disconnect);
 
-    nb::class_<CLI>(m, "CLI")
+    nb::class_<Cli>(m, "CLI")
         .def(
             nb::init<
                 std::filesystem::path,
@@ -88,10 +88,10 @@ NB_MODULE(cpp_ext, m) {
             nb::arg("system_prompt") = nb::none(),
             nb::arg("chat_template") = nb::none()
         )
-        .def("run", &CLI::run)
+        .def("run", &Cli::run)
     ;
 
-    nb::class_<WEB>(m, "WEB")
+    nb::class_<Web>(m, "WEB")
         .def(
             nb::init<
                 std::filesystem::path,
@@ -108,10 +108,10 @@ NB_MODULE(cpp_ext, m) {
             nb::arg("chat_template") = nb::none(),
             nb::arg("enable_thinking") = false
         )
-        .def("run", &WEB::run)
+        .def("run", &Web::run)
     ;
 
-    nb::class_<ZMQServer>(m, "ZMQServer")
+    nb::class_<ZmqServer>(m, "ZMQServer")
         .def(
             nb::init<
                 const std::filesystem::path&,
@@ -122,7 +122,7 @@ NB_MODULE(cpp_ext, m) {
             nb::arg("port"),
             nb::arg("draft_model_path") = nb::none()
         )
-        .def("run", &ZMQServer::run)
-        .def("stop", &ZMQServer::stop)
+        .def("run", &ZmqServer::run)
+        .def("stop", &ZmqServer::stop)
     ;
 }
