@@ -562,7 +562,7 @@ void MlaBuffer::Print(
     for (uint32_t i = 1; i < m_Shape.size(); ++i) {
         s << ", " << m_Shape[i];
     }
-    s << ") " << m_Dtype << std::endl;
+    s << ") " << m_Dtype << '\n';
 
     std::vector<uint32_t> begin = override_begin.value_or(std::vector<uint32_t>(m_Shape.size(), 0));
     std::vector<uint32_t> shape = override_shape.value_or(std::vector<uint32_t>(m_Shape.begin(), m_Shape.end()));
@@ -578,7 +578,7 @@ void MlaBuffer::Print(
         assert(shape[i] > 0 && begin[i] + shape[i]< m_Shape[i]);
         s << ", " << shape[i];
     }
-    s << ")" << std::endl;
+    s << ")" << '\n';
 
     // Invalidate the cache to ensure the content is up to date.
     InvalidateCache();
@@ -637,7 +637,7 @@ void MlaBuffer::PrintContent(
             s << curr_ptr[idx];
             prev_idx = idx;
         }
-        s << " ]" << std::endl;
+        s << " ]" << '\n';
     } else {
         for (uint32_t i = 0; i < shape[level] && i < max_print_elems; ++i) {
             elem_idx_set.emplace(begin[level] + i);
@@ -647,16 +647,16 @@ void MlaBuffer::PrintContent(
                 elem_idx_set.emplace(curr_end - i - 1);
             }
         }
-        s << indent << "[" << std::endl;
+        s << indent << "[" << '\n';
         uint32_t prev_idx = *elem_idx_set.begin();
         for (const auto& idx: elem_idx_set) {
             if (idx > prev_idx + 1) {
-                s << indent << " ... " << std::endl;
+                s << indent << " ... " << '\n';
             }
             PrintContent<T_Type>(s, level + 1, curr_ptr + m_Stride[level] * idx, begin, shape);
             prev_idx = idx;
         }
-        s << indent << "]" << std::endl;
+        s << indent << "]" << '\n';
     }
 }
 

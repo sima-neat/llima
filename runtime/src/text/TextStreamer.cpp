@@ -36,7 +36,7 @@ TextStreamer::TextStreamer(
                 std::cout << text;
             }
             if (stream_end) {
-                std::cout << std::endl;
+                std::cout << '\n';
             }
             std::cout << std::flush;
         }
@@ -333,7 +333,7 @@ void TextStreamer::End() {
     for (const auto& message: messages) {
         m_Logger->info(message);
         if (GetSettings().PerformanceSummary) {
-            std::cout << message << std::endl;
+            std::cout << message << '\n';
         }
     }
 

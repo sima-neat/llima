@@ -49,7 +49,7 @@ class Chat {
         [[nodiscard]] const std::vector<std::filesystem::path>& GetImages() const { return m_Images; }
 
         void ClearHistory() { ClearMessages(); ClearImages(); }
-        void PrintHistory() const { std::cout << m_Messages << std::endl << std::flush; }
+        void PrintHistory() const { std::cout << m_Messages << '\n' << std::flush; }
 
     protected:
         bool m_IsMultimodal;

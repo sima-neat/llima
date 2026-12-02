@@ -155,7 +155,7 @@ void Web::Run() {
 
     auto msg = fmt::format("Starting the HTTP server and listening on port {}", ServerPort);
     m_Logger->info(msg);
-    std::cout << msg << std::endl << std::flush;
+    std::cout << msg << '\n' << std::flush;
     m_HttpServer.listen("0.0.0.0", ServerPort);
 }
 

@@ -48,11 +48,11 @@ class ChronoTimer {
             } else { m_Begin = {};
 }
         };
-        void Start() { m_Begin = std::chrono::high_resolution_clock::now(); };
+        void Start() { m_Begin = std::chrono::steady_clock::now(); };
 
         template <typename T_Type = std::ratio<1, 1>>
         double Stop(bool restart = false) {
-            auto end = std::chrono::high_resolution_clock::now();
+            auto end = std::chrono::steady_clock::now();
             double duration = std::chrono::duration<double, T_Type>(end - m_Begin).count();
             if (SIMA_PERF_PROFILE) {
                 if constexpr (std::is_same_v<T_Type, std::ratio<1, 1>>) {
@@ -66,7 +66,7 @@ class ChronoTimer {
         };
 
     private:
-        std::chrono::high_resolution_clock::time_point m_Begin;
+        std::chrono::steady_clock::time_point m_Begin;
 };
 
 
@@ -188,7 +188,7 @@ inline bool GetEnvFlag(const std::string& name, bool default_value = false) {
     if (var) {
         auto msg = fmt::format("{}: {}", name, var);
         spdlog::info(msg);
-        std::cout << msg << std::endl << std::flush;
+        std::cout << msg << '\n' << std::flush;
     }
     return var;
 }
@@ -203,7 +203,7 @@ inline std::string GetEnvString(const std::string& name, std::string default_val
     if (!var.empty()) {
         auto msg = fmt::format("{}: {}", name, var);
         spdlog::info(msg);
-        std::cout << msg << std::endl << std::flush;
+        std::cout << msg << '\n' << std::flush;
     }
     return var;
 }
