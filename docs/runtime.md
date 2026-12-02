@@ -42,7 +42,7 @@ modalix:~$ llima rm Qwen3-VL-4B-Instruct-GPTQ-a16w4
 Use `llima run` as a simple runtime for initial model validation on Modalix.
 
 In CLI mode, chat history is enabled by default. Each prompt and response is
-kept as context for the next turn until you clear it with `clear history`. Images
+kept as context for the next turn until you clear it with `clear history`. images
 submitted with a prompt are also retained as part of that history. `clear history`
 removes the submitted prompts, responses, and all images. The configured system
 prompt remains active until you use `clear system` or replace it with `set system`.
@@ -99,6 +99,14 @@ After validating your model with `llima run`, see
 through common API endpoints or use it directly from a C++ or Python
 application.
 
+## C++ API names since LLiMa 0.7
+
+LLiMa 0.7 follows the [C++ naming conventions](contributing.md). Headers,
+types, and enum values use `PascalCase`. Functions and fields use `snake_case`,
+for example `model.generate(chat, options)` and `ModelOptions::max_cache_slots`.
+Include `<sima_lmm/VisionLanguageModel.hpp>` and use `FinishReason` for the
+result's finish reason. The CLI, Python API, and compiled model formats are unchanged.
+
 ## Reuse independent prompt contexts
 
 Standalone LLiMa CLI, web mode, and ZMQ use the unnamed context.
@@ -107,7 +115,7 @@ C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
 (default one) and select a context with `GenerationOptions.cache_id`:
 
 ```cpp
-#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
 
 simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
 auto chat = model.create_chat();
@@ -121,11 +129,11 @@ model.remove_cache("assistant");
 Send the complete prompt/history every time. IDs select reusable prefix state;
 they do not store application messages. The unnamed context also consumes
 a slot. Device cache storage is allocated on first use; weights and execution
-workspace are shared. `cache_bytes_per_slot()` reports device bytes per slot
-and `cache_count()` counts assigned IDs, including the unnamed context.
+workspace are shared. `get_cache_bytes_per_slot()` reports device bytes per slot
+and `get_cache_count()` counts assigned IDs, including the unnamed context.
 `remove_cache()` releases a named association, and `clear_caches()` releases
 all associations while retaining physical allocations. New IDs at capacity raise
-`CacheCapacityError`; there is no automatic eviction. `cache_count()` is available
+`CacheCapacityError`; there is no automatic eviction. `get_cache_count()` is available
 during generation. Removing or clearing caches requires an idle model. Cancellation invalidates
 the selected context; changing LoRA invalidates all contexts. Only the speculative
 target needs a slot limit. A draft allocates its corresponding slots on demand

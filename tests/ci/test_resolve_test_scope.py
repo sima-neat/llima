@@ -24,11 +24,12 @@ class ScopeDecisionTests(unittest.TestCase):
             ),
             (
                 "DevKit only",
-                ["runtime/src/vlm/chat.cpp", "runtime/devkit/devkit_demo.py", "CMakeLists.txt"],
+                ["runtime/src/vlm/Chat.cpp", "runtime/devkit/devkit_demo.py", "CMakeLists.txt"],
                 (False, True),
             ),
             ("shared", ["deps/manifest.json"], (True, True)),
             ("test neutral", ["README.md", "docs/runtime.md"], (False, False)),
+            ("code hygiene", ['.clang-format', '.clang-format-ignore', '.clang-tidy', 'tests/ci/test_code_hygiene.py', 'tools/ci/clang_compile_db.py', 'tools/ci/run_code_hygiene.sh'], (False, False)),
             (
                 "contributor skill discovery",
                 [
@@ -71,7 +72,7 @@ class ScopeDecisionTests(unittest.TestCase):
     def test_mixed_known_paths_run_both_without_unknowns(self):
         decision = classify_changed_paths(
             [
-                "runtime/include/sima_lmm/chat.hpp",
+                "runtime/include/sima_lmm/Chat.hpp",
                 "sima_lmm/config/vlm_config.py",
                 "docs/runtime.md",
             ],

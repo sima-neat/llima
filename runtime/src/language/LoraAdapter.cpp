@@ -1,0 +1,178 @@
+#include "language/LanguageModelState.hpp"
+#include "mla/RuntimeContext.hpp"
+
+#include <cnpy.h>
+#include <regex>
+#include <stdexcept>
+
+namespace simaai::llima
+{
+
+    namespace
+    {
+
+        template <class T_Visit>
+        void for_each_adapter_model(LanguageWorkspace& workspace, T_Visit visit)
+        {
+            auto visit_map = [&](auto& models) {
+                for (auto& [key, model] : models) { visit(model); }
+            };
+            visit_map(workspace.stages.pre);
+            visit_map(workspace.stages.post);
+            visit_map(workspace.stages.router);
+            visit_map(workspace.stages.experts);
+            visit_map(workspace.stages.conv);
+            visit_map(workspace.stages.conv_final);
+            visit_map(workspace.stages.linear);
+        }
+
+    } // namespace
+
+    void LanguageModel::bind_adapter(const std::shared_ptr<LoraAdapter>& adapter)
+    {
+        if (workspace_->bound_adapter == adapter) { return; }
+        std::lock_guard lock(RuntimeContext::get_instance().execution_mutex);
+        using Buffers = std::map<std::string, MlaBuffer*>;
+        // Pending adapter binding update with retained relocations for commit or rollback.
+        struct Change
+        {
+            MlaModelWithBuffer& model;
+            Buffers bound_buffers;
+            std::shared_ptr<const RuntimeRelocation> next;
+            std::shared_ptr<const RuntimeRelocation> previous;
+        };
+        std::vector<Change> changes;
+        const Buffers empty;
+        std::map<size_t, std::shared_ptr<const RuntimeRelocation>> prepared;
+        for_each_adapter_model(*workspace_, [&](MlaModelWithBuffer& model) {
+            const auto index       = model.program_->index;
+            const Buffers* desired = &empty;
+            if (adapter)
+            {
+                const auto found = adapter->bindings.find(index);
+                if (found != adapter->bindings.end()) { desired = &found->second; }
+            }
+            if (model.reloc_buffers_ == *desired) { return; }
+            // A grouped final post can share its ELF with the single-token path.
+            auto [slot, first] = prepared.try_emplace(index);
+            if (first) { slot->second = model.prepare_reloc(*desired, true); }
+            changes.push_back({ model, *desired, slot->second, model.program_->active_reloc });
+        });
+
+        // All ELF keys and ports are valid. Publish wrapper bindings only after every
+        // native update succeeds. A failed driver call leaves existing requests retryable.
+        size_t applied = 0;
+        try
+        {
+            for (auto& change : changes)
+            {
+                change.model.program_->activate_relocation(change.next);
+                ++applied;
+            }
+        }
+        catch (...)
+        {
+            while (applied > 0)
+            {
+                auto& change = changes[--applied];
+                try
+                {
+                    change.model.program_->activate_relocation(change.previous);
+                }
+                catch (const std::exception& error)
+                {
+                    // The wrapper still owns its original binding and will retry on submission.
+                    logger_->error("Could not restore MLA relocation: {}", error.what());
+                }
+            }
+            throw;
+        }
+        for (auto& change : changes)
+        {
+            change.model.reloc_buffers_.swap(change.bound_buffers);
+            change.model.relocation_ = std::move(change.next);
+        }
+        workspace_->bound_adapter = adapter;
+    }
+
+    void LanguageModel::set_reloc(const std::string& reloc_name)
+    {
+        if (workspace_->bound_adapter && workspace_->bound_adapter->name == reloc_name) { return; }
+        if (files_->pulls_files())
+        {
+            throw std::runtime_error("LoRA requires a local model directory; the asset provider cannot list npy_files");
+        }
+        std::lock_guard execution_lock(RuntimeContext::get_instance().execution_mutex);
+        std::erase_if(assets_->adapters, [](const auto& entry) { return entry.second.expired(); });
+        const auto found = assets_->adapters.find(reloc_name);
+        auto adapter     = found == assets_->adapters.end() ? nullptr : found->second.lock();
+        if (!adapter)
+        {
+            adapter              = std::make_shared<LoraAdapter>();
+            adapter->name        = reloc_name;
+            const auto directory = devkit_dir_.parent_path() / "npy_files" / reloc_name;
+            std::map<std::string, size_t> active_graphs;
+            const auto& paths = RuntimeContext::get_instance().paths;
+            for_each_adapter_model(*workspace_, [&](const MlaModelWithBuffer& model) {
+                const auto index = model.program_->index;
+                active_graphs.emplace(paths.at(index).filename().string(), index);
+            });
+            // Compiler weight-map names identify the ELF before the relocation section.
+            static const std::regex GraphPattern(
+                R"(_(n(\d+)_(?:pre_layer\d+|post_layer\d+(?:_expert\d+|_conv_final)?|router_layer\d+|layer\d+_(?:conv|linear)))(?!_expert|_conv_final)(?=[_.]))");
+            for (const auto& entry : std::filesystem::directory_iterator(directory))
+            {
+                if (entry.path().extension() != ".npy") { continue; }
+                std::smatch match;
+                const auto filename = entry.path().filename().string();
+                if (!std::regex_search(filename, match, GraphPattern))
+                {
+                    throw std::invalid_argument("Invalid file name for relocation: " + filename);
+                }
+                const auto stage = match[1].str();
+                const auto graph = active_graphs.find(get_elf_name(stage));
+                if (graph == active_graphs.end())
+                {
+                    const auto width = std::stoul(match[2]);
+                    // Packages may retain compiled group graphs which this configuration skips.
+                    if (width > 1 && width != cfg_.lm_cfg.get_single_num_tokens()
+                        && (!use_group_token_models_ || width == cfg_.pipeline_cfg.input_token_group_size)
+                        && has_elf(stage))
+                    {
+                        continue;
+                    }
+                    throw std::invalid_argument("LoRA names a graph not present in the model: " + filename);
+                }
+                const auto tensor = cnpy::npy_load(files_->get_path("npy_files/" + reloc_name + "/" + filename));
+                if (tensor.word_size != 1 || tensor.fortran_order || tensor.num_vals == 0)
+                {
+                    throw std::invalid_argument("LoRA tensor must contain contiguous row-major bytes: " + filename);
+                }
+                const auto key = entry.path().stem().string();
+                // Compiler-produced arrays already contain the packed MLA section bytes.
+                auto [buffer, inserted] =
+                    adapter->buffers.try_emplace(key, key, std::vector<size_t> { tensor.num_bytes() }, "int8", false);
+                buffer->second.allocate();
+                buffer->second.upload(tensor.data<void>());
+                adapter->bindings[graph->second].emplace(key, &buffer->second);
+            }
+            if (adapter->bindings.empty())
+            {
+                throw std::runtime_error("No LoRA relocation tensors found in " + directory.string());
+            }
+        }
+        auto& cached = assets_->adapters[reloc_name];
+        bind_adapter(adapter);
+        cached = adapter;
+        invalidate_all_prompt_reuse();
+    }
+
+    void LanguageModel::unset_reloc()
+    {
+        if (!workspace_->bound_adapter) { return; }
+        std::lock_guard execution_lock(RuntimeContext::get_instance().execution_mutex);
+        bind_adapter(nullptr);
+        invalidate_all_prompt_reuse();
+    }
+
+} // namespace simaai::llima
