@@ -18,7 +18,7 @@ namespace {
 // https://github.com/mlc-ai/tokenizers-cpp/blob/main/src/huggingface_tokenizer.cc
 class HfTokenizer : public Tokenizer {
     public:
-        explicit HfTokenizer(const std::filesystem::path tokenizer_json_file_name) {
+        explicit HfTokenizer(const std::filesystem::path& tokenizer_json_file_name) {
             auto size = std::filesystem::file_size(tokenizer_json_file_name);
             std::string blob(size, '\0');
             std::ifstream file(tokenizer_json_file_name, std::ios::binary);
@@ -88,7 +88,7 @@ class HfTokenizer : public Tokenizer {
 // Uses a vocabulary-only llama.cpp model for GGUF tokenization and owns that model.
 class GgufTokenizer : public Tokenizer {
     public:
-        explicit GgufTokenizer(const std::filesystem::path gguf_file_name) {
+        explicit GgufTokenizer(const std::filesystem::path& gguf_file_name) {
             llama_backend_init();
             auto params = llama_model_default_params();
             params.vocab_only = true;
@@ -191,7 +191,7 @@ class GgufTokenizer : public Tokenizer {
 } // namespace
 
 std::unique_ptr<Tokenizer> Tokenizer::FromHfJson(
-    const std::filesystem::path tokenizer_json_file_name
+    const std::filesystem::path& tokenizer_json_file_name
 ) {
     return std::make_unique<HfTokenizer>(tokenizer_json_file_name);
 }
@@ -200,7 +200,7 @@ std::unique_ptr<Tokenizer> Tokenizer::FromHfJson(std::istream& tokenizer_json_st
     return std::make_unique<HfTokenizer>(tokenizer_json_stream);
 }
 
-std::unique_ptr<Tokenizer> Tokenizer::FromGguf(const std::filesystem::path gguf_file_name) {
+std::unique_ptr<Tokenizer> Tokenizer::FromGguf(const std::filesystem::path& gguf_file_name) {
     return std::make_unique<GgufTokenizer>(gguf_file_name);
 }
 

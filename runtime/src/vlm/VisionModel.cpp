@@ -18,7 +18,7 @@ void VisionModel::DefineBuffer(const std::string& name, const std::vector<size_t
 MlaBuffer& VisionModel::GetBuffer(const std::string& name) { return m_Buffers.at(name); }
 
 VisionModel::VisionModel(
-    std::filesystem::path model_path,
+    const std::filesystem::path& model_path,
     std::shared_ptr<FileProvider> file_provider
 ) : m_Resources(ModelResources<VlmConfig>::Acquire(model_path, std::move(file_provider))),
     m_Cfg(m_Resources->Cfg),

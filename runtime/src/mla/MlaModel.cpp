@@ -696,12 +696,12 @@ void MlaModelWithBuffer::ResetReloc() {
     m_Relocation.reset();
 }
 
-void MlaModelWithBuffer::LoadAllModels(std::optional<std::filesystem::path> relative_dir) {
-    LoadAllModels(std::move(relative_dir), nullptr);
+void MlaModelWithBuffer::LoadAllModels(const std::optional<std::filesystem::path>& relative_dir) {
+    LoadAllModels(relative_dir, nullptr);
 }
 
 void MlaModelWithBuffer::LoadAllModels(
-    std::optional<std::filesystem::path> relative_dir,
+    const std::optional<std::filesystem::path>& relative_dir,
     FileProvider* files
 ) {
     auto& state = GetRuntimeState();
@@ -760,7 +760,7 @@ void MlaModelWithBuffer::LoadAllModels(
 }
 
 void MlaModelWithBuffer::FreeAllModels(
-    std::optional<std::filesystem::path> relative_dir
+    const std::optional<std::filesystem::path>& relative_dir
 ) {
     auto& state = GetRuntimeState();
     std::lock_guard execution_lock(state.ExecutionMutex);

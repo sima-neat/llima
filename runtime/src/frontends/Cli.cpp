@@ -29,7 +29,7 @@ help               : print this page.
 
 
 Cli::Cli(
-    std::filesystem::path vlm_model_path,
+    const std::filesystem::path& vlm_model_path,
     std::optional<std::filesystem::path> whisper_model_path,
     std::optional<std::filesystem::path> draft_model_path,
     std::optional<std::string> system_prompt,

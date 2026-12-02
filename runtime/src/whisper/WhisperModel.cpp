@@ -75,7 +75,7 @@ struct WhisperPreprocessResources {
 }
     }
     WhisperPreprocessResources(const std::filesystem::path&,
-                               std::shared_ptr<FileProvider> provider)
+                               const std::shared_ptr<FileProvider>& provider)
         : WhisperPreprocessResources(
               provider->OpenStream("devkit/preprocessor_config.json"), provider) {}
     std::shared_ptr<FileProvider> Files;
@@ -86,12 +86,12 @@ struct WhisperPreprocessResources {
 WhisperPreprocessor::WhisperPreprocessor(const std::filesystem::path& devkit_dir)
     : WhisperPreprocessor(DiskFileProvider(devkit_dir).OpenStream("preprocessor_config.json")) {}
 
-WhisperPreprocessor::WhisperPreprocessor(std::shared_ptr<FileProvider> files)
+WhisperPreprocessor::WhisperPreprocessor(const std::shared_ptr<FileProvider>& files)
     : WhisperPreprocessor(std::make_shared<WhisperPreprocessResources>(
           files->OpenStream("devkit/preprocessor_config.json"), files)) {}
 
 WhisperPreprocessor::WhisperPreprocessor(std::shared_ptr<FileProvider> files,
-                                       std::filesystem::path identity)
+                                       const std::filesystem::path& identity)
     : WhisperPreprocessor(AcquirePackageResource<WhisperPreprocessResources>(
           identity, std::move(files))) {}
 
@@ -340,14 +340,14 @@ void WhisperModel::SetInfoCallback(InfoCallback callback) {
     std::unique_lock lock(m_Workspace->Mutex, std::try_to_lock);
     if (!lock.owns_lock()) { throw std::logic_error("ASR defaults cannot change during a request");
 }
-    m_Workspace->Streamer->SetInfoCallback(callback);
+    m_Workspace->Streamer->SetInfoCallback(std::move(callback));
 }
 
 void WhisperModel::SetTextCallback(TextCallback callback) {
     std::unique_lock lock(m_Workspace->Mutex, std::try_to_lock);
     if (!lock.owns_lock()) { throw std::logic_error("ASR defaults cannot change during a request");
 }
-    m_Workspace->Streamer->SetTextCallback(callback);
+    m_Workspace->Streamer->SetTextCallback(std::move(callback));
 }
 
 void WhisperModel::SetPerformanceSummaryEnabled(bool enabled) {
@@ -361,10 +361,10 @@ void WhisperModel::WaitForStreamerCompletion() {
     m_Workspace->Streamer->WaitStreaming();
 }
 
-WhisperModel::WhisperModel(std::filesystem::path model_path)
-    : WhisperModel(std::move(model_path), nullptr) {}
+WhisperModel::WhisperModel(const std::filesystem::path& model_path)
+    : WhisperModel(model_path, nullptr) {}
 
-WhisperModel::WhisperModel(std::filesystem::path model_path, std::shared_ptr<FileProvider> files)
+WhisperModel::WhisperModel(const std::filesystem::path& model_path, std::shared_ptr<FileProvider> files)
     : m_Resources(ModelResources<WhisperConfig>::Acquire(model_path, std::move(files))),
     m_Cfg(m_Resources->Cfg),
     m_ElfDir(m_Resources->ElfDir),

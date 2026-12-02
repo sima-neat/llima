@@ -33,7 +33,7 @@ std::vector<uint8_t> DecodeBase64(std::string_view base64_data) {
     return decoded_data;
 }
 
-void SetSampleImageFileName(std::filesystem::path file_name) {
+void SetSampleImageFileName(const std::filesystem::path& file_name) {
     if (std::filesystem::is_regular_file(file_name)) {
         s_SampleImageFileName = file_name;
     } else {
@@ -41,7 +41,7 @@ void SetSampleImageFileName(std::filesystem::path file_name) {
 }
 }
 
-void SetSampleAudioFileName(std::filesystem::path file_name) {
+void SetSampleAudioFileName(const std::filesystem::path& file_name) {
     if (std::filesystem::is_regular_file(file_name)) {
         s_SampleAudioFileName = file_name;
     } else {

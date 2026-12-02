@@ -32,7 +32,7 @@ void LanguageModel::SetKvCacheLen(uint16_t len) { m_ActiveCache->KvCacheLen = le
 
 
 LanguageModel::LanguageModel(
-    std::filesystem::path model_path,
+    const std::filesystem::path& model_path,
     std::set<uint32_t> stop_token_ids,
     std::optional<uint32_t> image_token_id,
     std::optional<uint32_t> pad_token_id,

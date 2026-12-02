@@ -33,7 +33,7 @@ enum class ChatProtocol {
 class SIMA_LLIMA_EXPORT Web {
     public:
         Web(
-            std::filesystem::path vlm_model_path,
+            const std::filesystem::path& vlm_model_path,
             std::optional<std::filesystem::path> whisper_model_path,
             std::optional<std::filesystem::path> draft_model_path,
             std::optional<std::string> system_prompt,
@@ -74,7 +74,7 @@ class SIMA_LLIMA_EXPORT Web {
             const std::string& completion_id,
             std::time_t created,
             bool finished,
-            std::optional<std::string> finish_reason = std::nullopt,
+            const std::optional<std::string>& finish_reason = std::nullopt,
             std::optional<double> ttft = std::nullopt,
             std::optional<double> tps = std::nullopt,
             bool from_draft = false,
@@ -95,7 +95,7 @@ class SIMA_LLIMA_EXPORT Web {
             const std::string& text,
             const std::string& event_task,
             bool finished,
-            std::optional<std::string> finish_reason = std::nullopt,
+            const std::optional<std::string>& finish_reason = std::nullopt,
             std::optional<double> ttft = std::nullopt,
             std::optional<double> tps = std::nullopt,
             std::optional<std::string> language = std::nullopt,
@@ -117,7 +117,7 @@ class SIMA_LLIMA_EXPORT Web {
             httplib::Response& res, 
             Chat& chat, 
             const std::string& model, 
-            ChatProtocol protocol, std::stop_token stop
+            ChatProtocol protocol, const std::stop_token& stop
         );
 
         void ExecuteNormalChat(

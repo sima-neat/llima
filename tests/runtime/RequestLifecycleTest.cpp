@@ -2,6 +2,7 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 using namespace simaai::llima;
 
@@ -14,7 +15,7 @@ void Require(bool value, const char* message) {
 void CheckCancellation() {
     InterruptCounter target{0}, draft{0};
     auto request = [&](std::stop_token token) {
-        return RequestState{{{}, 32}, token, RequestState::Interrupt(target),
+        return RequestState{{{}, 32}, std::move(token), RequestState::Interrupt(target),
                             RequestState::Interrupt(draft)};
     };
     std::stop_source first, second;

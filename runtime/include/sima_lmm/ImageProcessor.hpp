@@ -25,9 +25,8 @@ class ImageProcessor {
             std::vector<double> image_mean,
             std::vector<double> image_std
         );
-        ~ImageProcessor() = default;
 
-        std::vector<Eigen::bfloat16> Preprocess(const std::filesystem::path image_path);
+        std::vector<Eigen::bfloat16> Preprocess(const std::filesystem::path& image_path);
         std::vector<Eigen::bfloat16> Preprocess(const std::vector<uint8_t>& image_path);
         std::vector<Eigen::bfloat16> Preprocess(const cv::Mat& rgb_image);
 
@@ -45,9 +44,9 @@ class ImageProcessor {
         std::vector<Eigen::bfloat16> PreprocessImage(cv::Mat image);
         cv::Mat ConvertToRgb(cv::Mat image);
         cv::Mat PadToSquare(cv::Mat image);
-        std::vector<Eigen::bfloat16> CastAndPatchify(cv::Mat image);
-        std::vector<Eigen::bfloat16> CastAndPatchifyLfm2Gemma4(cv::Mat image);
-        std::vector<Eigen::bfloat16> CastAndPatchifyQwen(cv::Mat image);
+        std::vector<Eigen::bfloat16> CastAndPatchify(const cv::Mat& image);
+        std::vector<Eigen::bfloat16> CastAndPatchifyLfm2Gemma4(const cv::Mat& image);
+        std::vector<Eigen::bfloat16> CastAndPatchifyQwen(const cv::Mat& image);
 
         const VlmConfig& m_VlmCfg;
         size_t m_TargetHeight;

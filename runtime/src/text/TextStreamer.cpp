@@ -6,6 +6,7 @@
 
 #include <fmt/std.h>
 #include <nlohmann/json.hpp>
+#include <utility>
 
 #include "TextStreamer.hpp"
 #include "Utils.hpp"
@@ -16,8 +17,8 @@ namespace simaai::llima {
 
 TextStreamer::TextStreamer(
     Tokenizer* tokenizer_ptr,
-    std::optional<InfoCallback> info_callback,
-    std::optional<TextCallback> text_callback
+    const std::optional<InfoCallback>& info_callback,
+    const std::optional<TextCallback>& text_callback
 ) : m_TokenizerPtr(tokenizer_ptr),
     
     m_IsEnabled(true),
@@ -40,7 +41,7 @@ TextStreamer::TextStreamer(
             std::cout << std::flush;
         }
     )},
-    m_PopThread([this](std::stop_token token) { PopForever(token); })
+    m_PopThread([this](const std::stop_token& token) { PopForever(token); })
 {
     auto llima_logger = spdlog::get("llima");
     m_Logger = llima_logger? llima_logger->clone("STREAM") : spdlog::default_logger();
@@ -146,7 +147,7 @@ void TextStreamer::Push(DecodeCallbackData data) {
 }
 
 
-void TextStreamer::PopForever(std::stop_token thread_stop_token) {
+void TextStreamer::PopForever(const std::stop_token& thread_stop_token) {
     while (!thread_stop_token.stop_requested()) {
         std::unique_lock<std::mutex> lock(m_Mutex);
         auto success = m_Cv.wait(lock, thread_stop_token, [this] { return !m_Queue.empty(); });

@@ -115,7 +115,7 @@ int main() {
                 throw std::runtime_error("Alternating images corrupted encoded-image reuse");
 }
 
-            response = simaai::llima::test::Trim(std::move(result.Text));
+            response = simaai::llima::test::Trim(result.Text);
             if (response.empty()) {
                 throw std::runtime_error("Vision generation returned empty text");
             }

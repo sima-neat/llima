@@ -34,10 +34,10 @@ struct VisionLanguageModel::PreparedChatInputs {
 // Shared language model, prompt helper, streamer and request lock.
 // Targets retain an attached draft's runtime after the draft wrapper is destroyed.
 struct LanguageRuntime {
-    LanguageRuntime(std::filesystem::path path, std::shared_ptr<FileProvider> provider,
-                    std::optional<std::string> system, std::optional<std::string> chat_template)
+    LanguageRuntime(const std::filesystem::path& path, std::shared_ptr<FileProvider> provider,
+                    const std::optional<std::string>& system, std::optional<std::string> chat_template)
         : Resources(ModelResources<VlmConfig>::Acquire(path, std::move(provider))),
-          Helper(Resources->Cfg, *Resources->Files, std::move(system), std::move(chat_template)),
+          Helper(Resources->Cfg, *Resources->Files, system, std::move(chat_template)),
           Streamer(Helper.GetTokenizer(), std::nullopt, [](const std::string&, bool, bool) {}) {}
     PreservedTokens GetStructuralTokens(const Chat& chat);
     std::shared_ptr<ModelResources<VlmConfig>> Resources;
@@ -432,7 +432,7 @@ std::vector<Eigen::bfloat16> VisionLanguageModel::RunModelForLogits(
     std::span<const uint32_t> input_token_ids, std::stop_token stop
 ) {
     ModelLock models(m_Language);
-    RequestScope request(models.GetTarget(), models.GetDraft(), {.Streaming = false}, stop);
+    RequestScope request(models.GetTarget(), models.GetDraft(), {.Streaming = false}, std::move(stop));
     request.StartTokenRequest();
     auto& language = models.GetTarget();
     request.InvalidatePromptReuse();

@@ -37,7 +37,7 @@ class VlmHelper {
         VlmHelper(
             const VlmConfig& vlm_cfg,
             const std::filesystem::path& devkit_dir,
-            std::optional<std::string> system_prompt,
+            const std::optional<std::string>& system_prompt,
             std::optional<std::string> chat_template,
             bool enable_thinking = false,
             std::string reasoning_effort = "low"
@@ -46,7 +46,7 @@ class VlmHelper {
         VlmHelper(
             const VlmConfig& vlm_cfg,
             FileProvider& files,
-            std::optional<std::string> system_prompt,
+            const std::optional<std::string>& system_prompt,
             std::optional<std::string> chat_template,
             bool enable_thinking = false,
             std::string reasoning_effort = "low"

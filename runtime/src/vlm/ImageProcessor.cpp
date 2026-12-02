@@ -45,7 +45,7 @@ ImageProcessor::ImageProcessor(
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::Preprocess(const std::filesystem::path image_path) {
+std::vector<Eigen::bfloat16> ImageProcessor::Preprocess(const std::filesystem::path& image_path) {
     if (image_path.extension() == ".bin") {
         // Image is already preprocessed. Implicit assumption from the .bin extension.
         auto file_size = std::filesystem::file_size(image_path);
@@ -133,7 +133,7 @@ std::vector<Eigen::bfloat16> ImageProcessor::PreprocessImage(cv::Mat image) {
     cv::transform(image, image, transform_mat);
 
     // Cast to bfloat16 and patchify.
-    auto cast_image = CastAndPatchify(std::move(image));
+    auto cast_image = CastAndPatchify(image);
 
     // Save the preprocessed images.
     if (s_DoSavePreprocessedImages) {
@@ -185,14 +185,14 @@ cv::Mat ImageProcessor::PadToSquare(cv::Mat image) {
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchify(cv::Mat image) {
+std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchify(const cv::Mat& image) {
     if (
         m_VlmCfg.model_type.starts_with("vlm-lfm2")
         || m_VlmCfg.model_type.starts_with("vlm-gemma4")
     ) {
-        return CastAndPatchifyLfm2Gemma4(std::move(image));
+        return CastAndPatchifyLfm2Gemma4(image);
     } else if (m_VlmCfg.model_type.starts_with("vlm-qwen")) {
-        return CastAndPatchifyQwen(std::move(image));
+        return CastAndPatchifyQwen(image);
     } else {
         std::vector<Eigen::bfloat16> cast_tensor(image.total() * image.channels());
         Eigen::Map<ArrayXf> image_tensor_map(
@@ -205,7 +205,7 @@ std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchify(cv::Mat image) {
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyLfm2Gemma4(cv::Mat image) {
+std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyLfm2Gemma4(const cv::Mat& image) {
     // Prepare parameters.
     const auto& vm_cfg = m_VlmCfg.vm_cfg.value();
     const Eigen::Index channel = 3;
@@ -241,7 +241,7 @@ std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyLfm2Gemma4(cv::Mat i
 }
 
 
-std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyQwen(cv::Mat image) {
+std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyQwen(const cv::Mat& image) {
     // Prepare parameters.
     const auto& vm_cfg = m_VlmCfg.vm_cfg.value();
     const Eigen::Index channel = 3;

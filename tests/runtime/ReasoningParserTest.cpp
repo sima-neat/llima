@@ -20,7 +20,7 @@ struct ParsedText {
 
 void AppendEvents(
     ParsedText& parsed,
-    std::vector<ReasoningStreamParser::Event> events
+    const std::vector<ReasoningStreamParser::Event>& events
 ) {
     for (auto& event : events) {
         if (event.Reasoning) {

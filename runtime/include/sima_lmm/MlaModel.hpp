@@ -55,15 +55,15 @@ class MlaModelWithBuffer {
         static void RunQueue();
         // Existing disk-loading overload.
         static void LoadAllModels(
-            std::optional<std::filesystem::path> relative_dir = std::nullopt
+            const std::optional<std::filesystem::path>& relative_dir = std::nullopt
         );
         // Loads through files (nullptr = from disk).
         static void LoadAllModels(
-            std::optional<std::filesystem::path> relative_dir,
+            const std::optional<std::filesystem::path>& relative_dir,
             FileProvider* files
         );
         static void FreeAllModels(
-            std::optional<std::filesystem::path> relative_dir = std::nullopt
+            const std::optional<std::filesystem::path>& relative_dir = std::nullopt
         );
 
         static void ReadEnvVars() {

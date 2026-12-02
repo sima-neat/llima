@@ -57,12 +57,12 @@ class DevkitDirProvider final : public FileProvider {
 VlmHelper::VlmHelper(
     const VlmConfig& vlm_cfg,
     const std::filesystem::path& devkit_dir,
-    std::optional<std::string> system_prompt,
+    const std::optional<std::string>& system_prompt,
     std::optional<std::string> chat_template,
     bool enable_thinking,
     std::string reasoning_effort
 ) : VlmHelper(
-        vlm_cfg, *std::make_unique<DevkitDirProvider>(devkit_dir), std::move(system_prompt),
+        vlm_cfg, *std::make_unique<DevkitDirProvider>(devkit_dir), system_prompt,
         std::move(chat_template), enable_thinking, std::move(reasoning_effort)
     ) {}
 
@@ -70,7 +70,7 @@ VlmHelper::VlmHelper(
 VlmHelper::VlmHelper(
     const VlmConfig& vlm_cfg,
     FileProvider& files,
-    std::optional<std::string> system_prompt,
+    const std::optional<std::string>& system_prompt,
     std::optional<std::string> chat_template,
     bool enable_thinking,
     std::string reasoning_effort
@@ -96,7 +96,7 @@ VlmHelper::VlmHelper(
         auto tokenizer_config_json = nlohmann::json::parse(
             *files.OpenStream("devkit/tokenizer_config.json")
         );
-        InitChatTemplate(files, tokenizer_config_json, chat_template);
+        InitChatTemplate(files, tokenizer_config_json, std::move(chat_template));
         InitStopTokenIds(files, &tokenizer_config_json);
         if (m_VlmCfg.IsMultimodal()) {
             InitImageTokenId(tokenizer_config_json);

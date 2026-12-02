@@ -40,7 +40,7 @@ struct WhisperDecodeResult;
 class WhisperPreprocessor {
     public:
         explicit WhisperPreprocessor(const std::filesystem::path& devkit_dir);
-        explicit WhisperPreprocessor(std::shared_ptr<FileProvider> files);
+        explicit WhisperPreprocessor(const std::shared_ptr<FileProvider>& files);
         ~WhisperPreprocessor();
 
         ArrayXXbf Preprocess(const std::filesystem::path& audio_file_name);
@@ -55,7 +55,7 @@ class WhisperPreprocessor {
 
     private:
         friend struct WhisperWorkspace;
-        WhisperPreprocessor(std::shared_ptr<FileProvider> files, std::filesystem::path identity);
+        WhisperPreprocessor(std::shared_ptr<FileProvider> files, const std::filesystem::path& identity);
         explicit WhisperPreprocessor(std::unique_ptr<std::istream> config);
         explicit WhisperPreprocessor(std::shared_ptr<const WhisperPreprocessResources> resources);
         ArrayXf LoadAudioFfmpeg(const std::filesystem::path& audio_file_name);
@@ -97,8 +97,8 @@ class WhisperModel {
             FinishReason Finish = FinishReason::Stop;
         };
 
-        explicit WhisperModel(std::filesystem::path model_path);
-        WhisperModel(std::filesystem::path model_path, std::shared_ptr<FileProvider> files);
+        explicit WhisperModel(const std::filesystem::path& model_path);
+        WhisperModel(const std::filesystem::path& model_path, std::shared_ptr<FileProvider> files);
         virtual ~WhisperModel();
 
         TranscriptionResult RunModel(

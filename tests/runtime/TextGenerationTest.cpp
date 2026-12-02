@@ -49,7 +49,7 @@ int main() {
             if (result.Finish == simaai::llima::FinishReason::Cancelled) {
                 throw std::runtime_error("Text generation was interrupted");
             }
-            response = simaai::llima::test::Trim(std::move(result.Text));
+            response = simaai::llima::test::Trim(result.Text);
         }
 
         simaai::llima::Disconnect();

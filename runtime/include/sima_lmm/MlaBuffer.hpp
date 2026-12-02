@@ -124,7 +124,6 @@ class MlaBufferSlice {
         MlaBufferSlice(
             MlaBuffer* buf_ptr, std::vector<uint32_t> begins, std::vector<uint32_t> shapes
         );
-        ~MlaBufferSlice() = default;
 
         [[nodiscard]] MlaBuffer* GetBufPtr() const { return m_BufPtr; }
         [[nodiscard]] uint64_t GetBufAddr() const;

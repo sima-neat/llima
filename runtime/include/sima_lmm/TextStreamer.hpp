@@ -59,8 +59,8 @@ class TextStreamer {
         // Defaults to writing text to stdout and printing a performance summary.
         explicit TextStreamer(
             Tokenizer* tokenizer_ptr,
-            std::optional<InfoCallback> info_callback = std::nullopt,
-            std::optional<TextCallback> text_callback = std::nullopt
+            const std::optional<InfoCallback>& info_callback = std::nullopt,
+            const std::optional<TextCallback>& text_callback = std::nullopt
         );
         ~TextStreamer();
 
@@ -110,7 +110,7 @@ class TextStreamer {
         void WaitStreaming();
 
     private:
-        void PopForever(std::stop_token thread_stop_token);
+        void PopForever(const std::stop_token& thread_stop_token);
         // Resolved callbacks and output settings used as defaults or for the active request.
         struct Settings {
             InfoCallback Info;

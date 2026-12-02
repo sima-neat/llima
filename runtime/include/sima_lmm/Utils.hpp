@@ -212,8 +212,8 @@ inline std::string GetEnvString(const std::string& name, std::string default_val
 extern std::optional<std::filesystem::path> s_SampleImageFileName;
 extern std::optional<std::filesystem::path> s_SampleAudioFileName;
 
-void SetSampleImageFileName(std::filesystem::path file_name);
-void SetSampleAudioFileName(std::filesystem::path file_name);
+void SetSampleImageFileName(const std::filesystem::path& file_name);
+void SetSampleAudioFileName(const std::filesystem::path& file_name);
 
 
 // Top values and their original column indices, grouped by input row.

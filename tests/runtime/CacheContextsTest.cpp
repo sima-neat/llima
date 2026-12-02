@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <stop_token>
+#include <utility>
 
 using namespace simaai::llima;
 
@@ -43,7 +44,7 @@ void Exercise(const std::filesystem::path& path, const char* draft_path) {
         GenerationOptions options;
         options.MaxNewTokens = 24;
         options.PerformanceSummary = false;
-        options.CacheId = id;
+        options.CacheId = std::move(id);
         options.Callbacks.Text = [](const std::string&, bool, bool) {};
         auto result = model.Generate(prompt, options);
         Require(result.Finish != FinishReason::Cancelled, "unexpected cancellation");

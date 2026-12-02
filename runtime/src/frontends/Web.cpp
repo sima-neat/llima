@@ -1,4 +1,5 @@
 #include <fstream>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -30,7 +31,7 @@ std::string GetIsoTimestamp() {
 }  // namespace
 
 Web::Web(
-    std::filesystem::path vlm_model_path,
+    const std::filesystem::path& vlm_model_path,
     std::optional<std::filesystem::path> whisper_model_path,
     std::optional<std::filesystem::path> draft_model_path,
     std::optional<std::string> system_prompt,
@@ -320,7 +321,7 @@ std::string Web::FormatOpenaiSseChunk(
     const std::string& completion_id,
     std::time_t created,
     bool finished,
-    std::optional<std::string> finish_reason,
+    const std::optional<std::string>& finish_reason,
     std::optional<double> ttft,
     std::optional<double> tps,
     bool from_draft,
@@ -418,7 +419,7 @@ std::string Web::FormatAudioSseChunk(
     const std::string& text,
     const std::string& event_task,
     bool finished,
-    std::optional<std::string> finish_reason,
+    const std::optional<std::string>& finish_reason,
     std::optional<double> ttft,
     std::optional<double> tps,
     std::optional<std::string> language,
@@ -853,7 +854,7 @@ void Web::ExecuteStreamingChat(
     httplib::Response& res,
     Chat& chat,
     const std::string& model,
-    ChatProtocol protocol, std::stop_token stop
+    ChatProtocol protocol, const std::stop_token& stop
 ) {
     const bool is_openai = protocol == ChatProtocol::OpenAI;
     res.set_header("Content-Type", is_openai ? "text/event-stream" : "application/x-ndjson");
@@ -1136,7 +1137,7 @@ void Web::ExecuteNormalChat(
     GenerationOptions options;
     options.Callbacks.Info = info_callback;
     options.Callbacks.Text = text_callback;
-    options.Stop = stop;
+    options.Stop = std::move(stop);
     const auto finish = RunChat(chat, options).Finish;
     const bool interrupted = finish == FinishReason::Cancelled;
     if (interrupted && protocol == ChatProtocol::OpenAI) {

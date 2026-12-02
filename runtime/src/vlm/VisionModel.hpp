@@ -26,7 +26,7 @@ class VisionModel {
     public:
         // Reads the model files through file_provider (nullptr = from disk).
         VisionModel(
-            std::filesystem::path model_path,
+            const std::filesystem::path& model_path,
             std::shared_ptr<FileProvider> file_provider
         );
 

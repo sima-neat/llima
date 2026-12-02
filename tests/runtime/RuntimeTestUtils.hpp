@@ -15,7 +15,7 @@ inline constexpr const char* DefaultAsrModelName =
     "whisper-small-a16w8";
 inline constexpr const char* DefaultAssetsPath = "/usr/share/sima_lmm/assets";
 
-inline std::string Trim(std::string value) {
+inline std::string Trim(const std::string& value) {
     const auto first = value.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) {
         return {};
