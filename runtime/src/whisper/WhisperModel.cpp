@@ -24,6 +24,7 @@ extern "C"
 #include <nlohmann/json.hpp>
 #include <spdlog/spdlog.h>
 
+#include "RuntimeUtils.hpp"
 #include "Utils.hpp"
 #include "WhisperModel.hpp"
 #include "mla/RuntimeContext.hpp"
@@ -481,31 +482,19 @@ namespace simaai::llima
 
     void WhisperModel::SetInfoCallback(InfoCallback callback)
     {
-        std::unique_lock lock(m_Workspace->Mutex, std::try_to_lock);
-        if (!lock.owns_lock())
-        {
-            throw std::logic_error("ASR defaults cannot change during a request");
-        }
+        auto lock = AcquireIdleLock(m_Workspace->Mutex, "ASR defaults");
         m_Workspace->Streamer->SetInfoCallback(std::move(callback));
     }
 
     void WhisperModel::SetTextCallback(TextCallback callback)
     {
-        std::unique_lock lock(m_Workspace->Mutex, std::try_to_lock);
-        if (!lock.owns_lock())
-        {
-            throw std::logic_error("ASR defaults cannot change during a request");
-        }
+        auto lock = AcquireIdleLock(m_Workspace->Mutex, "ASR defaults");
         m_Workspace->Streamer->SetTextCallback(std::move(callback));
     }
 
     void WhisperModel::SetPerformanceSummaryEnabled(bool enabled)
     {
-        std::unique_lock lock(m_Workspace->Mutex, std::try_to_lock);
-        if (!lock.owns_lock())
-        {
-            throw std::logic_error("ASR defaults cannot change during a request");
-        }
+        auto lock = AcquireIdleLock(m_Workspace->Mutex, "ASR defaults");
         m_Workspace->Streamer->SetPerformanceSummaryEnabled(enabled);
     }
 
@@ -624,9 +613,10 @@ namespace simaai::llima
         return TranscribeFromPcm(pcm, sample_rate, TranscriptionOptions { language, task });
     }
 
-    WhisperModel::TranscriptionResult WhisperModel::Transcribe(
-        const std::filesystem::path& audio_file,
-        const TranscriptionOptions&  options)
+    template <class T_MakeMel>
+    WhisperModel::TranscriptionResult WhisperModel::TranscribeWith(
+        const TranscriptionOptions& options,
+        const T_MakeMel&            make_mel)
     {
         if (options.Stop.stop_requested())
         {
@@ -637,9 +627,18 @@ namespace simaai::llima
         {
             return request.Complete({ {}, options.Language, options.Task, 0.0f, std::nullopt });
         }
-        m_Logger->info("Audio file: {}", audio_file);
-        auto mel = m_Workspace->Preprocessor.Preprocess(audio_file);
+        auto mel = make_mel();
         return request.Complete(TranscribeMel(mel, options.Language, options.Task, options.Stop));
+    }
+
+    WhisperModel::TranscriptionResult WhisperModel::Transcribe(
+        const std::filesystem::path& audio_file,
+        const TranscriptionOptions&  options)
+    {
+        return TranscribeWith(options, [&] {
+            m_Logger->info("Audio file: {}", audio_file);
+            return m_Workspace->Preprocessor.Preprocess(audio_file);
+        });
     }
 
     WhisperModel::TranscriptionResult WhisperModel::TranscribeFromPcm(
@@ -647,17 +646,9 @@ namespace simaai::llima
         uint32_t                    sample_rate,
         const TranscriptionOptions& options)
     {
-        if (options.Stop.stop_requested())
-        {
-            return { {}, options.Language, options.Task, 0.0f, std::nullopt, FinishReason::Cancelled };
-        }
-        WhisperRequest request(*m_Workspace, options);
-        if (options.Stop.stop_requested())
-        {
-            return request.Complete({ {}, options.Language, options.Task, 0.0f, std::nullopt });
-        }
-        auto mel = m_Workspace->Preprocessor.PreprocessPcm(pcm, sample_rate);
-        return request.Complete(TranscribeMel(mel, options.Language, options.Task, options.Stop));
+        return TranscribeWith(options, [&] {
+            return m_Workspace->Preprocessor.PreprocessPcm(pcm, sample_rate);
+        });
     }
 
 
@@ -732,6 +723,18 @@ namespace simaai::llima
         std::vector<uint32_t> new_tokens;
         float                 logprob_sum   = 0.0f;
         uint32_t              logprob_count = 0;
+        // Reads the token the last decoder run wrote and accumulates its log-probability.
+        const auto read_token = [&] {
+            new_token_buf.InvalidateCache();
+            new_tokens.emplace_back(new_token_ptr[0]);
+            if (m_Cfg.log_probe_enabled)
+            {
+                auto& logits_buf = GetBuffer("decoder_logits");
+                logits_buf.InvalidateCache();
+                logprob_sum += ComputeTokenLogprob(logits_buf, new_tokens.back());
+                ++logprob_count;
+            }
+        };
 
         // Run decoder init model to generate the first token.
         for (uint8_t layer_idx = 0; layer_idx < m_Cfg.decoder_layers; ++layer_idx)
@@ -743,15 +746,7 @@ namespace simaai::llima
         {
             return { {}, std::move(resolved_language), std::move(resolved_task), language_detect_result.NoSpeechProb, std::nullopt };
         }
-        new_token_buf.InvalidateCache();
-        new_tokens.emplace_back(new_token_ptr[0]);
-        if (m_Cfg.log_probe_enabled)
-        {
-            auto& logits_buf = GetBuffer("decoder_logits");
-            logits_buf.InvalidateCache();
-            logprob_sum += ComputeTokenLogprob(logits_buf, new_tokens.back());
-            ++logprob_count;
-        }
+        read_token();
         const double ttft = timer_ttft.Stop();
         m_Logger->info("Time to the first token: {:d} in {:.5f}s", new_tokens.back(), ttft);
         m_Workspace->Streamer->Push(DecodeCallbackType::Ttft, new_tokens.back(), ttft);
@@ -791,16 +786,7 @@ namespace simaai::llima
             {
                 break;
             }
-            new_token_buf.InvalidateCache();
-            new_tokens.emplace_back(new_token_ptr[0]);
-            if (m_Cfg.log_probe_enabled)
-            {
-                auto& logits_buf = GetBuffer("decoder_logits");
-                logits_buf.InvalidateCache();
-                logprob_sum +=
-                    ComputeTokenLogprob(logits_buf, new_tokens.back());
-                ++logprob_count;
-            }
+            read_token();
             const double ttnt = timer_tps.Stop(true);
             m_Logger->info("Got token {:d} in {:.5f}s", new_tokens.back(), ttnt);
 
@@ -938,62 +924,6 @@ namespace simaai::llima
     }
 
 
-    void WhisperModel::DefineModel(
-        const std::string&                                               model_type,
-        std::variant<std::monostate, uint8_t, WhisperDecoderModelMapKey> key,
-        const std::filesystem::path&                                     model_path,
-        const std::vector<MlaBufferSlice>&                               ifms,
-        const std::vector<MlaBufferSlice>&                               ofms)
-    {
-        if (model_type == "encoder_layer")
-        {
-            m_Workspace->EncoderLayerModelMap.emplace(
-                std::piecewise_construct,
-                std::forward_as_tuple(std::get<uint8_t>(key)),
-                std::forward_as_tuple(model_path, ifms, ofms));
-        }
-        else if (model_type == "decoder_language_detect")
-        {
-            m_Workspace->DecoderLanguageDetectModelPtr = std::make_unique<MlaModelWithBuffer>(
-                model_path,
-                ifms,
-                ofms);
-        }
-        else if (model_type == "decoder_init")
-        {
-            m_Workspace->DecoderInitModelMap.emplace(
-                std::piecewise_construct,
-                std::forward_as_tuple(std::get<uint8_t>(key)),
-                std::forward_as_tuple(model_path, ifms, ofms));
-        }
-        else if (model_type == "decoder_pre")
-        {
-            m_Workspace->DecoderPreModelMap.emplace(
-                std::piecewise_construct,
-                std::forward_as_tuple(std::get<WhisperDecoderModelMapKey>(key)),
-                std::forward_as_tuple(model_path, ifms, ofms));
-        }
-        else if (model_type == "decoder_cache")
-        {
-            m_Workspace->DecoderCacheModelMap.emplace(
-                std::piecewise_construct,
-                std::forward_as_tuple(std::get<WhisperDecoderModelMapKey>(key)),
-                std::forward_as_tuple(model_path, ifms, ofms));
-        }
-        else if (model_type == "decoder_post")
-        {
-            m_Workspace->DecoderPostModelMap.emplace(
-                std::piecewise_construct,
-                std::forward_as_tuple(std::get<WhisperDecoderModelMapKey>(key)),
-                std::forward_as_tuple(model_path, ifms, ofms));
-        }
-        else
-        {
-            throw std::runtime_error(fmt::format("Invalid model type: {}", model_type));
-        }
-    }
-
-
     void WhisperModel::DefineModels()
     {
         constexpr size_t positioned_residual_output_idx = 3;
@@ -1003,14 +933,14 @@ namespace simaai::llima
         {
             // Deferred providers validate each ELF at serial load time, without
             // fetching all encoder weights merely to check their presence.
-            if (!m_Files->PullsFiles() && !std::filesystem::is_regular_file(GetElfPathEncoderLayer(layer_idx)))
+            if (!m_Files->PullsFiles() && !std::filesystem::is_regular_file(GetElfPath(fmt::format("encoder_layer{}", layer_idx))))
             {
                 missing_encoder_layers.emplace_back(layer_idx);
             }
         }
         if (!missing_encoder_layers.empty())
         {
-            const auto legacy_encoder_path = m_ElfDir / fmt::format("{}_encoder_stage1_mla.elf", m_Cfg.model_name);
+            const auto legacy_encoder_path = GetElfPath("encoder");
             if (missing_encoder_layers.size() == m_Cfg.encoder_layers
                 && std::filesystem::is_regular_file(legacy_encoder_path))
             {
@@ -1041,18 +971,15 @@ namespace simaai::llima
         for (uint8_t layer_idx = 0; layer_idx < m_Cfg.encoder_layers; ++layer_idx)
         {
             auto& ifm = GetBuffer(layer_idx == 0 ? "encoder_ifm" : "encoder_ofm");
-            DefineModel(
-                "encoder_layer",
+            m_Workspace->EncoderLayerModelMap.try_emplace(
                 layer_idx,
-                GetElfPathEncoderLayer(layer_idx),
+                GetElfPath(fmt::format("encoder_layer{}", layer_idx)),
                 std::vector<MlaBufferSlice> { { &ifm } },
                 std::vector<MlaBufferSlice> { { &GetBuffer("encoder_ofm") } });
         }
 
-        DefineModel(
-            "decoder_language_detect",
-            {},
-            GetElfPathDecoderLanguageDetect(),
+        m_Workspace->DecoderLanguageDetectModelPtr = std::make_unique<MlaModelWithBuffer>(
+            GetElfPath("decoder_language_detect"),
             std::vector<MlaBufferSlice> { { &GetBuffer("encoder_ofm") } },
             std::vector<MlaBufferSlice> {
                 { &GetBuffer("new_token") },
@@ -1100,7 +1027,11 @@ namespace simaai::llima
                     m_Cfg.decoder_attention_heads,
                     m_Cfg.max_source_positions,
                     m_Cfg.GetDecoderHeadDim() });
-            DefineModel("decoder_init", layer_idx, GetElfPathDecoderInit(layer_idx), ifms, ofms);
+            m_Workspace->DecoderInitModelMap.try_emplace(
+                layer_idx,
+                GetElfPath(fmt::format("decoder_init_layer{}", layer_idx)),
+                ifms,
+                ofms);
         }
 
         // Decoder pre/cache/post.
@@ -1138,10 +1069,9 @@ namespace simaai::llima
                 {
                     pre_ofms.emplace_back(&GetBuffer("decoder_n1_buffer1"));
                 }
-                DefineModel(
-                    "decoder_pre",
+                m_Workspace->DecoderPreModelMap.try_emplace(
                     model_key,
-                    GetElfPathDecoderPre(layer_idx),
+                    GetElfPath(fmt::format("decoder_n1_pre_layer{}", layer_idx)),
                     pre_ifms,
                     pre_ofms);
 
@@ -1160,10 +1090,9 @@ namespace simaai::llima
                           { 0, 0 },
                           { m_Cfg.max_target_positions, m_Cfg.d_model } }
                     };
-                    DefineModel(
-                        "decoder_cache",
+                    m_Workspace->DecoderCacheModelMap.try_emplace(
                         model_key,
-                        GetElfPathDecoderCache(m_Cfg.max_target_positions - 1),
+                        GetElfPath(fmt::format("decoder_n1_cache_token{}", m_Cfg.max_target_positions - 1)),
                         cache_ifms,
                         cache_ofms);
                 }
@@ -1178,10 +1107,9 @@ namespace simaai::llima
                           { 0, 0 },
                           { token_idx + 1, m_Cfg.d_model } }
                     };
-                    DefineModel(
-                        "decoder_cache",
+                    m_Workspace->DecoderCacheModelMap.try_emplace(
                         model_key,
-                        GetElfPathDecoderCache(token_idx),
+                        GetElfPath(fmt::format("decoder_n1_cache_token{}", token_idx)),
                         cache_ifms,
                         cache_ofms);
                 }
@@ -1205,10 +1133,9 @@ namespace simaai::llima
                         post_ofms.emplace_back(&GetBuffer("decoder_logits"));
                     }
                 }
-                DefineModel(
-                    "decoder_post",
+                m_Workspace->DecoderPostModelMap.try_emplace(
                     model_key,
-                    GetElfPathDecoderPost(layer_idx),
+                    GetElfPath(fmt::format("decoder_n1_post_layer{}", layer_idx)),
                     post_ifms,
                     post_ofms);
             }
@@ -1216,55 +1143,9 @@ namespace simaai::llima
     }
 
 
-    std::filesystem::path WhisperModel::GetElfPathEncoderLayer(uint8_t layer_idx) const
+    std::filesystem::path WhisperModel::GetElfPath(std::string_view stage) const
     {
-        return m_ElfDir / fmt::format("{}_encoder_layer{}_stage1_mla.elf", m_Cfg.model_name, layer_idx);
-    }
-
-
-    std::filesystem::path WhisperModel::GetElfPathDecoderInit(uint8_t layer_idx) const
-    {
-        auto elf_file_name = fmt::format(
-            "{}_decoder_init_layer{}_stage1_mla.elf",
-            m_Cfg.model_name,
-            layer_idx);
-        return m_ElfDir / elf_file_name;
-    }
-
-
-    std::filesystem::path WhisperModel::GetElfPathDecoderPre(uint8_t layer_idx) const
-    {
-        auto elf_file_name = fmt::format(
-            "{}_decoder_n1_pre_layer{}_stage1_mla.elf",
-            m_Cfg.model_name,
-            layer_idx);
-        return m_ElfDir / elf_file_name;
-    }
-
-
-    std::filesystem::path WhisperModel::GetElfPathDecoderCache(uint16_t token_idx) const
-    {
-        auto elf_file_name = fmt::format(
-            "{}_decoder_n1_cache_token{}_stage1_mla.elf",
-            m_Cfg.model_name,
-            token_idx);
-        return m_ElfDir / elf_file_name;
-    }
-
-
-    std::filesystem::path WhisperModel::GetElfPathDecoderPost(uint8_t layer_idx) const
-    {
-        auto elf_file_name = fmt::format(
-            "{}_decoder_n1_post_layer{}_stage1_mla.elf",
-            m_Cfg.model_name,
-            layer_idx);
-        return m_ElfDir / elf_file_name;
-    }
-
-
-    std::filesystem::path WhisperModel::GetElfPathDecoderLanguageDetect() const
-    {
-        return m_ElfDir / fmt::format("{}_decoder_language_detect_stage1_mla.elf", m_Cfg.model_name);
+        return m_ElfDir / fmt::format("{}_{}_stage1_mla.elf", m_Cfg.model_name, stage);
     }
 
 

@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "ReasoningParser.hpp"
+#include "RuntimeUtils.hpp"
 #include "TextStreamer.hpp"
 #include "Utils.hpp"
 #include "VisionLanguageModel.hpp"
@@ -103,16 +104,6 @@ namespace simaai::llima
             }
             return std::min<size_t>(capacity, prompt_size + *max_new_tokens);
         }
-
-        std::unique_lock<std::mutex> AcquireIdleLock(std::mutex& mutex)
-        {
-            std::unique_lock lock(mutex, std::try_to_lock);
-            if (!lock.owns_lock())
-            {
-                throw std::logic_error("Model settings cannot change during a request");
-            }
-            return lock;
-        }
     } // namespace
 
     namespace
@@ -149,13 +140,13 @@ namespace simaai::llima
 
     void VisionLanguageModel::SetReloc(const std::string& name)
     {
-        auto lock = AcquireIdleLock(m_Language->RunMutex);
+        auto lock = AcquireIdleLock(m_Language->RunMutex, "Model settings");
         m_Language->Model->SetReloc(name);
     }
 
     void VisionLanguageModel::UnsetReloc()
     {
-        auto lock = AcquireIdleLock(m_Language->RunMutex);
+        auto lock = AcquireIdleLock(m_Language->RunMutex, "Model settings");
         m_Language->Model->UnsetReloc();
     }
 
@@ -590,7 +581,7 @@ namespace simaai::llima
 
     void VisionLanguageModel::SetDraftVlm(VisionLanguageModel* draft)
     {
-        auto lock = AcquireIdleLock(m_Language->RunMutex);
+        auto lock = AcquireIdleLock(m_Language->RunMutex, "Model settings");
         if (draft == this)
         {
             throw std::invalid_argument("A model cannot draft for itself");
@@ -602,7 +593,7 @@ namespace simaai::llima
         }
         if (next)
         {
-            auto next_lock = AcquireIdleLock(next->RunMutex);
+            auto next_lock = AcquireIdleLock(next->RunMutex, "Model settings");
             m_Language->Model->AttachDraft(*next->Model);
         }
         else
@@ -633,11 +624,11 @@ namespace simaai::llima
 
     bool VisionLanguageModel::RemoveCache(const std::string& id)
     {
-        auto                         lock = AcquireIdleLock(m_Language->RunMutex);
+        auto                         lock = AcquireIdleLock(m_Language->RunMutex, "Model settings");
         std::unique_lock<std::mutex> draft_lock;
         if (m_Language->Draft)
         {
-            draft_lock = AcquireIdleLock(m_Language->Draft->RunMutex);
+            draft_lock = AcquireIdleLock(m_Language->Draft->RunMutex, "Model settings");
         }
         auto* draft = m_Language->Draft ? m_Language->Draft->Model.get() : nullptr;
         return m_Language->Model->RemoveCache(id, draft);
@@ -645,11 +636,11 @@ namespace simaai::llima
 
     void VisionLanguageModel::ClearCaches()
     {
-        auto                         lock = AcquireIdleLock(m_Language->RunMutex);
+        auto                         lock = AcquireIdleLock(m_Language->RunMutex, "Model settings");
         std::unique_lock<std::mutex> draft_lock;
         if (m_Language->Draft)
         {
-            draft_lock = AcquireIdleLock(m_Language->Draft->RunMutex);
+            draft_lock = AcquireIdleLock(m_Language->Draft->RunMutex, "Model settings");
         }
         auto* draft = m_Language->Draft ? m_Language->Draft->Model.get() : nullptr;
         m_Language->Model->ClearCaches(draft);

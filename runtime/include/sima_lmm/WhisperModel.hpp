@@ -9,8 +9,8 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <tuple>
-#include <variant>
 #include <vector>
 
 #include <fftw3.h>
@@ -139,7 +139,9 @@ namespace simaai::llima
         void                                           DefineResourceBuffer(const std::string& name, const std::vector<size_t>& shape);
         MlaBuffer&                                     GetBuffer(const std::string& name);
 
-        void                Initialize();
+        void Initialize();
+        template <class T_MakeMel>
+        TranscriptionResult TranscribeWith(const TranscriptionOptions& options, const T_MakeMel& make_mel);
         WhisperDecodeResult TranscribeMel(
             const ArrayXXbf&   mel,
             const std::string& language,
@@ -147,20 +149,10 @@ namespace simaai::llima
             std::stop_token    stop);
 
         void DefineBuffers();
-        void DefineModel(
-            const std::string&                                               model_type,
-            std::variant<std::monostate, uint8_t, WhisperDecoderModelMapKey> key,
-            const std::filesystem::path&                                     model_path,
-            const std::vector<MlaBufferSlice>&                               ifms,
-            const std::vector<MlaBufferSlice>&                               ofms);
         void DefineModels();
 
-        [[nodiscard]] std::filesystem::path GetElfPathEncoderLayer(uint8_t layer_idx) const;
-        [[nodiscard]] std::filesystem::path GetElfPathDecoderInit(uint8_t layer_idx) const;
-        [[nodiscard]] std::filesystem::path GetElfPathDecoderPre(uint8_t layer_idx) const;
-        [[nodiscard]] std::filesystem::path GetElfPathDecoderCache(uint16_t token_idx) const;
-        [[nodiscard]] std::filesystem::path GetElfPathDecoderPost(uint8_t layer_idx) const;
-        [[nodiscard]] std::filesystem::path GetElfPathDecoderLanguageDetect() const;
+        // ELF of one compiled stage: <elf dir>/<model name>_<stage>_stage1_mla.elf.
+        [[nodiscard]] std::filesystem::path GetElfPath(std::string_view stage) const;
         void                                RunEncoder();
         [[nodiscard]] bool                  IsAutoLanguage(const std::string& language) const;
         // Language candidate index and no-speech probability from the detection graph.
