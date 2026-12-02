@@ -29,6 +29,7 @@ ENVIRONMENT_HOSTS = {"dev": "artifacts.neat.paconsultings.com",
                      "staging": "artifacts.stg.neat.sima.ai",
                      "production": "artifacts.neat.sima.ai"}
 ENVIRONMENT_ALIASES = {"prd": "production", "prod": "production", "stg": "staging"}
+MAX_ARTIFACT_BYTES = 1024**3
 LOCK = "resolved-dependencies.lock.json"
 RESOURCES = ("runner-package.tar.gz", "runner-dependencies.tar.gz")
 RUNNER = "simaai-runner"
@@ -71,7 +72,14 @@ def fetch(url, environment):
     if parts.scheme != "https" or parts.hostname != host:
         raise ValueError(f"Runner artifact URL is outside https://{host}/: {url}")
     with urllib.request.urlopen(url, timeout=300) as response:
-        return response.read()
+        # urllib follows redirects; accept only a final URL on the same host.
+        final = urlparse(response.geturl())
+        if final.scheme != "https" or final.hostname != host:
+            raise ValueError(f"Runner artifact {url} redirected outside https://{host}/")
+        data = response.read(MAX_ARTIFACT_BYTES + 1)
+    if len(data) > MAX_ARTIFACT_BYTES:
+        raise ValueError(f"Runner artifact {url} exceeds {MAX_ARTIFACT_BYTES} bytes")
+    return data
 
 
 def select(cli, branch, environment):
@@ -117,6 +125,7 @@ def download(cli, branch, environment, directory):
     return {
         "selector": f"runner@{selected}:{short}",
         "requested": f"runner@{branch}:latest",
+        "environment": environment,
         "commit": commit,
         "publication_sha256": sha256(publication_bytes),
     }
@@ -163,11 +172,12 @@ def bundle(debs, output):
     return packages
 
 
-def reusable(output, requested):
-    """True when output holds a published selection for this request whose files match its lock."""
+def reusable(output, requested, environment):
+    """True when output holds this request's selection from this environment, matching its lock."""
     try:
         lock = json.loads((output / LOCK).read_text(encoding="utf-8"))
-        if lock["runner"]["requested"] != requested or RUNNER not in lock["packages"]:
+        if (lock["runner"]["requested"] != requested or lock["runner"]["environment"] != environment
+                or RUNNER not in lock["packages"]):
             return False
         return all(sha256((output / "debs" / item["file"]).read_bytes()) == item["sha256"]
                    for item in lock["packages"].values())
@@ -192,7 +202,7 @@ def resolve(args):
         raise ValueError(f"Unknown artifact environment {args.env!r}; use one of {sorted(ENVIRONMENT_HOSTS)}")
     output = args.output.resolve()
     requested = f"runner@{args.branch}:latest"
-    if not args.runner_dir and reusable(output, requested):
+    if not args.runner_dir and reusable(output, requested, args.env):
         lock = json.loads((output / LOCK).read_text(encoding="utf-8"))
         print(f"[runner] Reusing {lock['runner']['selector']}: {RUNNER} "
               f"{lock['packages'][RUNNER]['version']}")

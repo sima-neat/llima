@@ -69,6 +69,17 @@ class Publication:
         return self.files[url.removeprefix(self.base)]
 
 
+class Response(io.BytesIO):
+    """An artifact service response whose final URL may differ after redirects."""
+
+    def __init__(self, data, url):
+        super().__init__(data)
+        self.url = url
+
+    def geturl(self):
+        return self.url
+
+
 def unpublished(branch):
     return subprocess.CalledProcessError(
         1, "sima-cli", stderr=f"Error: GET .../runner/{branch}/latest.tag failed: 404 Client Error\n")
@@ -193,7 +204,7 @@ class ResolveDependenciesTest(unittest.TestCase):
             return publication.spec
 
         def urlopen(url, timeout):
-            return io.BytesIO(publication.fetch(url))
+            return Response(publication.fetch(url), url)
 
         with mock.patch.dict(resolver.os.environ, variables, clear=True), \
                 mock.patch.object(resolver, "resolve_spec", side_effect=resolve_spec), \
@@ -211,6 +222,39 @@ class ResolveDependenciesTest(unittest.TestCase):
                 requested, opened = self.resolve_from(variables, publication, environment)
                 self.assertEqual((requested, opened), ([environment], 4))
                 self.assertTrue((self.root / environment / resolver.LOCK).exists())
+
+    def test_reuse_requires_the_same_environment(self):
+        production = Publication(self.root / "fixtures/production", "develop")
+        staging = Publication(self.root / "fixtures/staging", "develop", "artifacts.stg.neat.sima.ai")
+        self.assertEqual(self.resolve_from({}, production, "out"), (["production"], 4))
+        self.assertEqual(self.resolve_from({"NEAT_VULCAN_ENV": "staging"}, staging, "out"), (["staging"], 4))
+        self.assertEqual(self.resolve_from({"NEAT_VULCAN_ENV": "staging"}, staging, "out"), ([], 0))
+
+        lock_path = self.root / "out" / resolver.LOCK
+        lock = json.loads(lock_path.read_text())
+        self.assertEqual(lock["runner"]["environment"], "staging")
+        del lock["runner"]["environment"]
+        lock_path.write_text(json.dumps(lock))
+        self.assertEqual(self.resolve_from({"NEAT_VULCAN_ENV": "staging"}, staging, "out"), (["staging"], 4))
+
+    def test_fetch_refuses_urls_and_redirects_off_the_environment_host(self):
+        url = "https://artifacts.neat.sima.ai/runner/develop/0123456789ab/metadata.json"
+        for requested, final in (
+                ("https://artifacts.neat.sima.ai@evil.example/metadata.json", None),
+                ("http://artifacts.neat.sima.ai/metadata.json", None),
+                (url, "https://evil.example/metadata.json"),
+                (url, "http://artifacts.neat.sima.ai/runner/develop/0123456789ab/metadata.json")):
+            with self.subTest(requested=requested, final=final), \
+                    mock.patch.object(resolver.urllib.request, "urlopen",
+                                      return_value=Response(b"{}", final or requested)) as urlopen, \
+                    self.assertRaisesRegex(ValueError, "outside https://artifacts.neat.sima.ai/"):
+                resolver.fetch(requested, "production")
+            self.assertEqual(urlopen.called, final is not None)
+        with mock.patch.object(resolver.urllib.request, "urlopen", return_value=Response(b"{}", url)):
+            self.assertEqual(resolver.fetch(url, "production"), b"{}")
+        with mock.patch.object(resolver.urllib.request, "urlopen", return_value=Response(b"12345", url)), \
+                mock.patch.object(resolver, "MAX_ARTIFACT_BYTES", 4), self.assertRaisesRegex(ValueError, "exceeds 4 bytes"):
+            resolver.fetch(url, "production")
 
     def test_artifact_urls_outside_the_environment_host_are_refused(self):
         for variables, host in (({}, "artifacts.stg.neat.sima.ai"),
