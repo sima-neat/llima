@@ -94,6 +94,7 @@ TEST_NEUTRAL_PATHS = frozenset(
         "tests/README.md",
         "tests/__init__.py",
         "tests/ci/test_compute_package_version.py",
+        "tests/ci/test_core_refresh.py",
         "tests/ci/test_resolve_dependencies.py",
         "tests/ci/test_runtime_includes.py",
         "tests/ci/test_runtime_symbols.py",
