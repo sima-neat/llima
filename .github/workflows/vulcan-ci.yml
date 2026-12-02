@@ -45,6 +45,7 @@ jobs:
           set -euo pipefail
           python3 -m unittest -v \
             tests.ci.test_resolve_test_scope \
+            tests.ci.test_compute_package_version \
             tests.ci.test_resolve_dependencies \
             tests.ci.test_runtime_includes \
             tests.test_ci_sysroot \
@@ -288,7 +289,7 @@ jobs:
           cd dist/debs
           sha256sum -c <(awk -v file="$(basename "${primary_archive}")" '{print $1 "  " file}' "$(basename "${primary_archive}").sha256")
         )
-        llima_version="$(bash tools/compute_package_version.sh)"
+        llima_version="$(bash tools/compute_package_version.sh dist/resolved-dependencies.lock.json)"
         if [[ -z "${llima_version}" ]]; then
           echo "Unable to compute LLiMa package version." >&2
           exit 1

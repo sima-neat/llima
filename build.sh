@@ -110,7 +110,7 @@ compute_package_version() {
     printf '%s\n' "${LLIMA_PACKAGE_VERSION}"
     return 0
   fi
-  bash "${ROOT_DIR}/tools/compute_package_version.sh"
+  bash "${ROOT_DIR}/tools/compute_package_version.sh" "${BUILD_DIR}/runner/${RUNNER_LOCK}"
 }
 
 add_component() {

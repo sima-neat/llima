@@ -111,8 +111,12 @@ SDK sysroot.
 `deps/manifest.json` selects Runner with the `snap` policy: `build.sh` uses the
 latest published Runner artifact for the current branch, or `develop` when that
 branch has none, and verifies its checksums. `sima-lmm-core` depends on that
-exact `simaai-runner` version. The installable bundle in `dist/` includes the
-Runner packages and `resolved-dependencies.lock.json`, which records the selected
+exact `simaai-runner` version, and branch builds end their package version with
+that Runner build: `.r` and the 12-character hash from the Runner version, or the
+Runner version itself for a Runner release, for example
+`0.7.0+develop.0123456789ab.r0a1b2c3d4e5f`. Rebuilding a commit on another Runner
+build therefore produces another version. The installable bundle in `dist/`
+includes the Runner packages and `resolved-dependencies.lock.json`, which records the selected
 publication, package versions and hashes. Later builds reuse the Runner packages
 already resolved in the build directory while they match that lock; `--clean`
 resolves Runner again. Set `NEAT_VULCAN_ENV` to resolve from another artifact
@@ -250,7 +254,8 @@ The commands are independent; `build_mole_package.sh` does not require
 Wheel versions follow the Debian package policy. Exact release tags produce the
 tag version; branch builds use the base version from `deps/manifest.json` plus
 the normalized branch and 12-character commit, for example
-`0.3.0+develop.0123456789ab`. Set `LLIMA_WHEEL_VERSION` only when an explicit
+`0.3.0+develop.0123456789ab`; wheels do not carry the Debian packages' Runner
+suffix. Set `LLIMA_WHEEL_VERSION` only when an explicit
 version override is required.
 
 The root of `dist/` is the installable DevKit bundle. The compiler wheel,
