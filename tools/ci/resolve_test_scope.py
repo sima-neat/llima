@@ -91,6 +91,7 @@ TEST_NEUTRAL_PATHS = frozenset(
         "sima_lmm/host/deploy_lora.py",
         "tests/README.md",
         "tests/__init__.py",
+        "tests/ci/test_core_refresh.py",
         "tests/test_cmake_package_compatibility.py",
         "tests/test_install_llima_safety.py",
         "tools/install_mole.sh",
