@@ -3,11 +3,18 @@
 #include <fstream>
 
 #include "language/LanguageModelState.hpp"
+#include "package/PackageFiles.hpp"
 
 namespace simaai::llima
 {
     namespace
     {
+        // Per-model package assets are named devkit/<language_model_name>_<suffix>.
+        std::string GetModelAssetName(const std::string& language_model_name, std::string_view suffix)
+        {
+            return fmt::format("devkit/{}_{}", language_model_name, suffix);
+        }
+
         // Reject trailing bytes as well as truncated embedding tables.
         void LoadWholeFile(MlaBuffer& buffer, std::istream& stream, const std::string& name)
         {
@@ -113,8 +120,7 @@ namespace simaai::llima
         {
             if (!OffloadedEmbeddings)
             {
-                const auto embeddings_bin =
-                    "devkit/" + Cfg.language_model_name + "_embeddings.bin";
+                const auto embeddings_bin = GetModelAssetName(Cfg.language_model_name, "embeddings.bin");
                 // The .bin file is optional. Use exists() to check softly: if it
                 // is there, exists() pulls it and we use it; if it is missing we
                 // fall back to the required .npy below with get_path(), which
@@ -132,20 +138,16 @@ namespace simaai::llima
                 {
                     // Compatibility with packages generated before raw embedding files were
                     // introduced.
-                    const auto embeddings_npy =
-                        "devkit/" + Cfg.language_model_name + "_embeddings.npy";
-                    auto embeddings_tensor =
-                        cnpy::npy_load(Package->Files->GetPath(embeddings_npy));
-                    // cnpy has read the whole file into memory, so the disk copy
-                    // is no longer needed (over PCIe this frees recv_root space).
-                    Package->Files->Release(embeddings_npy);
+                    // LoadNpy releases the provider's copy once cnpy has read it (over PCIe
+                    // this frees recv_root space).
+                    const auto embeddings_tensor =
+                        LoadNpy(*Package->Files, GetModelAssetName(Cfg.language_model_name, "embeddings.npy"));
                     Buffers.at("embeddings").Upload(embeddings_tensor.data<void>());
                 }
             }
             if (Cfg.pipeline_cfg.quantize_embeddings)
             {
-                const auto scale_file =
-                    "devkit/" + Cfg.language_model_name + "_embedding_scales.bin";
+                const auto scale_file = GetModelAssetName(Cfg.language_model_name, "embedding_scales.bin");
                 LoadWholeFile(Buffers.at("embedding_scales"),
                               *Package->Files->OpenStream(scale_file),
                               scale_file);
@@ -154,11 +156,9 @@ namespace simaai::llima
         else if (is_eagle3_draft)
         {
             // Load d2t mapping (int64 in npy, narrows to int32 — values fit easily).
-            auto d2t_tensor =
-                cnpy::npy_load(Package->Files->GetPath("devkit/d2t.npy"));
-            Package->Files->Release("devkit/d2t.npy"); // already in memory
-            const int64_t* src = d2t_tensor.data<int64_t>();
-            const size_t   n   = d2t_tensor.num_vals;
+            const auto     d2t_tensor = LoadNpy(*Package->Files, "devkit/d2t.npy");
+            const int64_t* src        = d2t_tensor.data<int64_t>();
+            const size_t   n          = d2t_tensor.num_vals;
             D2t.resize(n);
             for (size_t i = 0; i < n; ++i)
             {
@@ -168,16 +168,14 @@ namespace simaai::llima
         }
         else if (Cfg.lm_cfg.speculative_decoding_cfg && Cfg.lm_cfg.speculative_decoding_cfg->use_ordered_embeddings)
         {
-            const auto ordering_file_name =
-                Package->Files->GetPath("devkit/gemma4_token_ordering.npy");
-            const auto ordering_tensor = cnpy::npy_load(ordering_file_name);
-            Package->Files->Release("devkit/gemma4_token_ordering.npy");
-            const size_t vocab_size = Cfg.lm_cfg.token_cfg.vocab_size;
+            constexpr std::string_view ordering_file_name = "devkit/gemma4_token_ordering.npy";
+            const auto                 ordering_tensor    = LoadNpy(*Package->Files, ordering_file_name);
+            const size_t               vocab_size         = Cfg.lm_cfg.token_cfg.vocab_size;
             if (ordering_tensor.word_size != sizeof(int64_t) || ordering_tensor.num_vals != vocab_size)
             {
                 throw std::runtime_error(fmt::format(
                     "Invalid Gemma4 MTP token ordering in {}: expected {} int64 entries",
-                    ordering_file_name.string(),
+                    ordering_file_name,
                     vocab_size));
             }
             if (Cfg.lm_cfg.speculative_decoding_cfg->num_centroids == 0 || vocab_size % Cfg.lm_cfg.speculative_decoding_cfg->num_centroids != 0 || Cfg.lm_cfg.speculative_decoding_cfg->centroid_intermediate_top_k == 0 || Cfg.lm_cfg.speculative_decoding_cfg->centroid_intermediate_top_k > Cfg.lm_cfg.speculative_decoding_cfg->num_centroids)
@@ -209,7 +207,7 @@ namespace simaai::llima
         // across its buffer rows. Raw bf16, shape (num_layers, num_heads).
         if (Cfg.lm_cfg.UsesAttentionSinks())
         {
-            const auto    sinks_asset     = "devkit/" + Cfg.language_model_name + "_sinks.bin";
+            const auto    sinks_asset     = GetModelAssetName(Cfg.language_model_name, "sinks.bin");
             const auto    sinks_file_name = Package->Files->GetPath(sinks_asset);
             std::ifstream sinks_file(sinks_file_name, std::ios::binary);
             if (!sinks_file)
@@ -306,8 +304,7 @@ namespace simaai::llima
 
     void LanguageAssets::LoadPerLayerEmbeddings()
     {
-        const auto file_rel =
-            "devkit/" + Cfg.language_model_name + "_per_layer_embeddings.bin";
+        const auto   file_rel       = GetModelAssetName(Cfg.language_model_name, "per_layer_embeddings.bin");
         const auto   file_name      = Package->Files->GetPath(file_rel);
         const size_t vocab_size     = Cfg.lm_cfg.token_cfg.vocab_size;
         const size_t out_dim        = static_cast<size_t>(Cfg.lm_cfg.num_hidden_layers) * Cfg.lm_cfg.hidden_size_per_layer_input;
@@ -340,8 +337,7 @@ namespace simaai::llima
 
         if (Cfg.pipeline_cfg.quantize_embeddings)
         {
-            const auto scale_file =
-                "devkit/" + Cfg.language_model_name + "_per_layer_embedding_scales.bin";
+            const auto scale_file = GetModelAssetName(Cfg.language_model_name, "per_layer_embedding_scales.bin");
             LoadWholeFile(Buffers.at("per_layer_embedding_scales"),
                           *Package->Files->OpenStream(scale_file),
                           scale_file);

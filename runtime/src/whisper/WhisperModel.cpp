@@ -28,6 +28,7 @@ extern "C"
 #include "WhisperModel.hpp"
 #include "mla/RuntimeContext.hpp"
 #include "package/ModelResources.hpp"
+#include "package/PackageFiles.hpp"
 
 
 namespace simaai::llima
@@ -861,14 +862,10 @@ namespace simaai::llima
         if (!m_Resources->Ready)
         {
             // Upload token and position embeddings.
-            auto token_embeddings_file_name = ("devkit/" + fmt::format("{}_token_embeddings.npy", m_Cfg.model_name));
-            auto token_embeddings_tensor    = cnpy::npy_load(m_Files->GetPath(token_embeddings_file_name));
-            m_Files->Release(token_embeddings_file_name);
+            const auto token_embeddings_tensor = LoadNpy(*m_Files, fmt::format("devkit/{}_token_embeddings.npy", m_Cfg.model_name));
             GetBuffer("token_embeddings").Upload(token_embeddings_tensor.data<void>());
 
-            auto position_embeddings_file_name = ("devkit/" + fmt::format("{}_position_embeddings.npy", m_Cfg.model_name));
-            auto position_embeddings_tensor    = cnpy::npy_load(m_Files->GetPath(position_embeddings_file_name));
-            m_Files->Release(position_embeddings_file_name);
+            const auto position_embeddings_tensor = LoadNpy(*m_Files, fmt::format("devkit/{}_position_embeddings.npy", m_Cfg.model_name));
             GetBuffer("position_embeddings").Upload(position_embeddings_tensor.data<void>());
 
             m_Resources->Ready = true;
