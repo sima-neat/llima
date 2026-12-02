@@ -29,6 +29,13 @@ controls the two expensive test jobs. Latest-tag promotion requires successful
 artifact publication and accepts an intentional test skip only when the
 corresponding resolver output is false.
 
+After a successful latest-tag promotion on `develop` in the production Vulcan
+environment, the `refresh-core` job dispatches Core's `vulcan-ci.yml` on
+`develop` with a GitHub App token scoped to Core, so Core is rebuilt with the
+LLiMa build that was just promoted. A rejected dispatch fails the job; Core
+tests and promotion remain separate. `tests/ci/test_core_refresh.py` checks the
+job condition, token scope and dispatch command.
+
 ## MoLE evaluator checks
 
 Run `tests/mole/` in the candidate MoLE environment with network access disabled

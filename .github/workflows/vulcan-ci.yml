@@ -44,6 +44,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v \
+            tests.ci.test_core_refresh \
             tests.ci.test_resolve_test_scope \
             tests.test_ci_sysroot \
             tests.test_platform_package_boundary
@@ -795,3 +796,34 @@ jobs:
       role_to_assume: ${{ needs.resolve-vulcan-config.outputs.artifact_publisher_role_arn }}
       sse_kms_key_id: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
       artifact_folder: "."
+
+  refresh-core:
+    name: Rebuild Core after LLiMa develop passes
+    needs: promote-latest-tag
+    if: >-
+      always() && !cancelled() &&
+      needs.promote-latest-tag.result == 'success' &&
+      github.repository == 'sima-neat/llima' &&
+      github.ref == 'refs/heads/develop' &&
+      (vars.VULCAN_ENV == 'production' || vars.VULCAN_ENV == 'prod')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint Core-scoped Actions token
+        id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        with:
+          app-id: ${{ secrets.NEAT_RELEASES_APP_ID }}
+          private-key: ${{ secrets.NEAT_RELEASES_APP_PRIVATE_KEY }}
+          owner: sima-neat
+          repositories: core
+          permission-actions: write
+      - name: Dispatch Core and finish
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh workflow run vulcan-ci.yml --repo sima-neat/core --ref develop
+          echo 'Core develop CI requested; Core tests and promotion remain separate.' >> "$GITHUB_STEP_SUMMARY"
