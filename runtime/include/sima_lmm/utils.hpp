@@ -192,7 +192,7 @@ inline bool get_env_var(const std::string& name, bool default_value = false) {
 }
 
 
-inline std::string get_env_var(const std::string& name, std::string default_value = "") {
+inline std::string get_env_string(const std::string& name, std::string default_value = "") {
     auto var_ptr = std::getenv(name.c_str());
     if (var_ptr == nullptr)
         return default_value;

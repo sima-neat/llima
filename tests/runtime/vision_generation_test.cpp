@@ -57,7 +57,7 @@ int main() {
             const auto reference_red = model.generate(chat, options).token_ids;
             images[0] = rgb;
             auto result = model.generate(chat, {.max_new_tokens = 48});
-            if (result.finish == simaai::llima::ChatResult::Finish::Cancelled) {
+            if (result.finish == simaai::llima::FinishReason::Cancelled) {
                 throw std::runtime_error("Vision generation was interrupted");
             }
             const auto from_memory = model.generate(chat, options).token_ids;

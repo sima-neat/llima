@@ -38,7 +38,7 @@ class ImageProcessor {
                 "SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES", _do_save_preprocessed_images
             );
             if (_do_save_preprocessed_images)
-                _save_image_dir = get_env_var("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", _save_image_dir);
+                _save_image_dir = get_env_string("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", _save_image_dir);
         }
 
     private:

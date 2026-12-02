@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
         const auto moon = make_prompt("Write a short paragraph about the moon.");
         const auto a = helper.preprocess(primes).input_token_ids;
         const auto b = helper.preprocess(moon).input_token_ids;
-        auto generate = [&](const auto& input) {
+        auto generate = [&](const std::vector<uint32_t>& input) {
             return first->run_model(input, {.max_new_tokens = 64});
         };
         const auto gold_a = generate(a);
@@ -203,7 +203,7 @@ int main(int argc, char** argv) {
         cancel_chat.add_query("Write a long detailed story about a journey through space.");
         const auto cancelled = first->generate(cancel_chat, cancel_options);
         require(busy_rejected, "A busy workspace operation was not rejected from the callback");
-        require(cancelled.finish == ChatResult::Finish::Cancelled, "Cancelled request returned a completed response");
+        require(cancelled.finish == FinishReason::Cancelled, "Cancelled request returned a completed response");
         require(generate(a) == gold_a, "Cancellation recovery differs from fresh reference");
         const std::vector<uint32_t> invalid{cfg.lm_cfg.token_cfg.vocab_size};
         rejected([&] { first->run_model(invalid, {.max_new_tokens = 64}); }, "Out-of-vocabulary token was accepted");
@@ -233,7 +233,7 @@ int main(int argc, char** argv) {
             };
             const auto interrupted = first->generate(cancel_chat, block_options);
             require(stop_at_verification.stop_requested(), "DFlash never completed target verification");
-            require(interrupted.finish == ChatResult::Finish::Cancelled && streamed_first_token &&
+            require(interrupted.finish == FinishReason::Cancelled && streamed_first_token &&
                         !streamed_verified_token && !signalled_full,
                     "DFlash published verification output or completed after cancellation");
             require(first->cache_count() == 1, "Cancelled DFlash request retained a new slot");
@@ -257,7 +257,7 @@ int main(int argc, char** argv) {
         options.callbacks.info = [&](const std::string&, double) { ++request_events; };
         auto option_chat = first->create_chat();
         option_chat.add_query("Name three planets.");
-        require(first->generate(option_chat, options).finish != ChatResult::Finish::Cancelled, "Request options failed");
+        require(first->generate(option_chat, options).finish != FinishReason::Cancelled, "Request options failed");
         require(request_chunks > 0 && request_events > 0 && request_completions == 1,
                 "Generation returned before its callbacks completed");
         const auto chunks = request_chunks.load();
@@ -282,7 +282,7 @@ int main(int argc, char** argv) {
                 first->stop_model();
             }
         };
-        require(first->generate(option_chat, options).finish == ChatResult::Finish::Cancelled,
+        require(first->generate(option_chat, options).finish == FinishReason::Cancelled,
                 "Cancellation from the terminal callback arrived after result assembly");
         require(completions == 1, "Streaming completion was delivered more than once");
 
@@ -302,7 +302,7 @@ int main(int argc, char** argv) {
         options.preserve_structural_tokens = false;
         options.callbacks.info.reset();
         const auto reference = first->generate(option_chat, options);
-        require(reference.finish == ChatResult::Finish::Length && !reference.token_ids.empty(),
+        require(reference.finish == FinishReason::Length && !reference.token_ids.empty(),
                 "Expected the token budget to end the request");
         require(reference.text == helper.get_tokenizer()->decode(reference.token_ids, true)
                     && reference.performance.generated_tokens == reference.token_ids.size(),
@@ -320,7 +320,7 @@ int main(int argc, char** argv) {
         options.stop = retired.get_token();
         options.callbacks.info = [](const std::string&, double) { throw std::runtime_error("Pre-cancel callback"); };
         const auto skipped = first->generate(option_chat, options);
-        require(skipped.finish == ChatResult::Finish::Cancelled && skipped.token_ids.empty()
+        require(skipped.finish == FinishReason::Cancelled && skipped.token_ids.empty()
                     && skipped.text.empty() && skipped.performance.generated_tokens == 0,
                 "An already-cancelled request generated output");
         require_cancelled([&] { first->run_model(a, {.stop = options.stop}); },
@@ -336,7 +336,7 @@ int main(int argc, char** argv) {
             if (key == "END" || key == "FULL") current.request_stop();
         };
         next = first->generate(option_chat, options);
-        require(next.finish == ChatResult::Finish::Cancelled && next.token_ids.empty() && next.text.empty(),
+        require(next.finish == FinishReason::Cancelled && next.token_ids.empty() && next.text.empty(),
                 "A terminal callback cancelled too late to affect ChatResult");
 
         require(generate(a) == gold_a, "Warming the timing prompt changed generated tokens");
@@ -378,7 +378,7 @@ int main(int argc, char** argv) {
             const auto stopped_chat = first->generate(option_chat,
                 {.max_new_tokens = 32, .stop_token_ids = std::set{*late_stop},
                  .performance_summary = false, .preserve_structural_tokens = false});
-            require(stopped_chat.finish == ChatResult::Finish::Stop &&
+            require(stopped_chat.finish == FinishReason::Stop &&
                         stopped_chat.token_ids ==
                             std::vector<uint32_t>(reference.token_ids.begin(), late_stop) &&
                         stopped_chat.performance.token_durations.size() ==
@@ -454,7 +454,7 @@ int main(int argc, char** argv) {
             };
             auto teardown_chat = survivor->create_chat();
             teardown_chat.add_query("Name one planet.");
-            require(survivor->generate(teardown_chat, teardown_options).finish != ChatResult::Finish::Cancelled,
+            require(survivor->generate(teardown_chat, teardown_options).finish != FinishReason::Cancelled,
                     "Callback teardown of another target sharing this draft failed");
             require(!first, "The callback did not release the other target");
         } else {
@@ -464,7 +464,7 @@ int main(int argc, char** argv) {
                     require(survivor->run_model(a, {.max_new_tokens = 64}) == gold_a,
                             "Cross-model callback generation differs from the reference");
             };
-            require(first->generate(option_chat, callback_options).finish != ChatResult::Finish::Cancelled,
+            require(first->generate(option_chat, callback_options).finish != FinishReason::Cancelled,
                     "Cross-model callback generation blocked completion");
             first.reset();
         }
@@ -477,7 +477,7 @@ int main(int argc, char** argv) {
         detached_chat.add_query("Name a planet.");
         require(detached_chat.get_last_query() == "Name a planet.", "Chat retained a released helper");
         detached_chat.update_last_query("Name one planet only.");
-        require(survivor->generate(detached_chat, {.max_new_tokens = 16}).finish != ChatResult::Finish::Cancelled,
+        require(survivor->generate(detached_chat, {.max_new_tokens = 16}).finish != FinishReason::Cancelled,
                 "Detached chat cannot use the surviving model");
         require(survivor->run_model(a, {.max_new_tokens = 64}) == gold_a,
                 "Releasing one wrapper unloaded or corrupted the surviving wrapper");

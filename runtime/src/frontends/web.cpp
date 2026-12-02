@@ -964,8 +964,8 @@ void WEB::_execute_streaming_chat(
                 if (metric == "tps") tps_value = value;
             };
 
-            auto send_completion = [&](ChatResult::Finish finish) {
-                const bool interrupted = finish == ChatResult::Finish::Cancelled;
+            auto send_completion = [&](FinishReason finish) {
+                const bool interrupted = finish == FinishReason::Cancelled;
                 if (interrupted && is_openai) {
                     const auto error = "data: " + cancellation_error().dump() + "\n\ndata: [DONE]\n\n";
                     sink.write(error.data(), error.size());
@@ -973,7 +973,7 @@ void WEB::_execute_streaming_chat(
                 }
                 if (!interrupted && has_tools) handle_tool_parser_events(tool_parser.add("", true));
                 const std::string finish_reason = interrupted ? "interrupted" :
-                    saw_tool_calls ? "tool_calls" : (finish == ChatResult::Finish::Length ? "length" : "stop");
+                    saw_tool_calls ? "tool_calls" : (finish == FinishReason::Length ? "length" : "stop");
                 if (is_openai) {
                     send_openai_initial();
                     auto formatted_chunk = _format_openai_sse_chunk(
@@ -1109,14 +1109,14 @@ void WEB::_execute_normal_chat(
     options.callbacks.text = text_callback;
     options.stop = stop;
     const auto finish = _run_chat(chat, options).finish;
-    const bool interrupted = finish == ChatResult::Finish::Cancelled;
+    const bool interrupted = finish == FinishReason::Cancelled;
     if (interrupted && protocol == ChatProtocol::OpenAI) {
         res.status = 409;
         res.set_content(cancellation_error().dump(), "application/json");
         return;
     }
 
-    std::string finish_reason = finish == ChatResult::Finish::Length ? "length" : "stop";
+    std::string finish_reason = finish == FinishReason::Length ? "length" : "stop";
     nlohmann::json tool_calls = nullptr;
     if (interrupted) {
         finish_reason = "interrupted";

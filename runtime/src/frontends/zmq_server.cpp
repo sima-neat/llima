@@ -147,14 +147,14 @@ std::string ZMQServer::_generate_multimodal(
     };
     VisionLanguageModel::ChatBenchmark benchmark{metadata.max_num_tokens.value()};
     const auto result = model.generate_chat(chat, options, &benchmark);
-    if (result.finish == ChatResult::Finish::Cancelled)
+    if (result.finish == FinishReason::Cancelled)
         throw RequestCancelledError("Image generation was interrupted");
     if (timings.empty()) throw std::runtime_error("Image generation produced no samples");
     if (timings.size() > *metadata.max_new_tokens)
         throw std::runtime_error("Image generation exceeded its output budget");
     response.input_tokens = benchmark.input_tokens;
     response.generated_tokens = timings.size();
-    response.finish_reason = result.finish == ChatResult::Finish::Length ? "length" : "stop";
+    response.finish_reason = result.finish == FinishReason::Length ? "length" : "stop";
     response.raw_answer = std::move(raw);
     response.prompt_sha256 = sha256(benchmark.formatted_prompt);
     if (for_performance) {

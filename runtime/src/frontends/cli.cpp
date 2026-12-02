@@ -253,7 +253,7 @@ void CLI::run() {
             }
         };
         const auto response = _vision_language_model_ptr->generate(chat, options);
-        if (response.finish != ChatResult::Finish::Cancelled) {
+        if (response.finish != FinishReason::Cancelled) {
             auto answer = trim(std::move(final_response));
             if (answer.empty()) {
                 chat.clear_history();

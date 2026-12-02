@@ -46,7 +46,7 @@ int main() {
             chat.set_system_prompt("You are concise.");
             chat.add_query("What is the capital of Germany?");
             auto result = model.generate(chat, {.max_new_tokens = 24});
-            if (result.finish == simaai::llima::ChatResult::Finish::Cancelled) {
+            if (result.finish == simaai::llima::FinishReason::Cancelled) {
                 throw std::runtime_error("Text generation was interrupted");
             }
             response = simaai::llima::test::trim(std::move(result.text));

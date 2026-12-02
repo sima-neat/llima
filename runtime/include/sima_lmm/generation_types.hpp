@@ -57,10 +57,9 @@ enum class FinishReason { Stop, Length, Cancelled };
 
 // Completed generation output: token IDs, decoded text, finish reason and performance.
 struct ChatResult {
-    using Finish = FinishReason;
     std::vector<uint32_t> token_ids;
     std::string text;
-    Finish finish = Finish::Stop;
+    FinishReason finish = FinishReason::Stop;
     GenerationPerformanceResult performance;
 };
 

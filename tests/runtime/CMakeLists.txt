@@ -244,8 +244,10 @@ install(
     COMPONENT extras
 )
 
-foreach(provider_test IN ITEMS file_provider file_provider_routing)
-    add_executable(sima_lmm_${provider_test}_test ${provider_test}_test.cpp)
+set(provider_tests file_provider file_provider_routing)
+set(provider_test_sources file_provider_test.cpp file_provider_routing_test.cpp)
+foreach(provider_test provider_test_source IN ZIP_LISTS provider_tests provider_test_sources)
+    add_executable(sima_lmm_${provider_test}_test ${provider_test_source})
     target_link_libraries(sima_lmm_${provider_test}_test PRIVATE sima_lmm_runtime)
     add_test(NAME runtime.${provider_test} COMMAND sima_lmm_${provider_test}_test)
     set_tests_properties(runtime.${provider_test} PROPERTIES LABELS "devkit;runtime;provider" TIMEOUT 900)

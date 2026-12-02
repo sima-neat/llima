@@ -72,7 +72,7 @@ class MLAModelWithBuffer {
             _print_inouts = get_env_var("SIMA_LLIMA_RUN_PRINT_INOUTS", _print_inouts);
             _save_inouts = get_env_var("SIMA_LLIMA_RUN_SAVE_INOUTS", _save_inouts);
             if (_save_inouts) {
-                _save_inout_dir = get_env_var(
+                _save_inout_dir = get_env_string(
                     "SIMA_LLIMA_RUN_SAVE_INOUT_DIR", _save_inout_dir
                 );
             }

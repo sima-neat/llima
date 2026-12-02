@@ -199,7 +199,7 @@ ChatResult VisionLanguageModel::generate_chat(
     ChatResult result;
     ModelLock models(_language);
     if (options.stop.stop_requested()) {
-        result.finish = ChatResult::Finish::Cancelled;
+        result.finish = FinishReason::Cancelled;
         return result;
     }
 
@@ -213,7 +213,7 @@ ChatResult VisionLanguageModel::generate_chat(
     ChronoTimer timer_ttft(true);
     auto input = prepare_chat_inputs(request, chat, options, benchmark);
     if (request.cancelled()) {
-        result.finish = ChatResult::Finish::Cancelled;
+        result.finish = FinishReason::Cancelled;
         return result;
     }
 
@@ -232,11 +232,11 @@ ChatResult VisionLanguageModel::generate_chat(
     request.finish(&result.performance);
 
     if (request.cancelled()) {
-        result.finish = ChatResult::Finish::Cancelled;
+        result.finish = FinishReason::Cancelled;
         result.performance = {};
         return result;
     }
-    if (request.length_limit_reached() || !ids) result.finish = ChatResult::Finish::Length;
+    if (request.length_limit_reached() || !ids) result.finish = FinishReason::Length;
     if (ids) {
         result.token_ids = std::move(*ids);
         result.performance.generated_tokens = result.token_ids.size();

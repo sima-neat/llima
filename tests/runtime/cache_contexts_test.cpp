@@ -44,7 +44,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
         options.cache_id = id;
         options.callbacks.text = [](const std::string&, bool, bool) {};
         auto result = model.generate(prompt, options);
-        require(result.finish != ChatResult::Finish::Cancelled, "unexpected cancellation");
+        require(result.finish != FinishReason::Cancelled, "unexpected cancellation");
         require(!test::trim(result.text).empty(), "missing generated text");
         require(result.performance.cache_created == created, "wrong cache creation metric");
         require((result.performance.cached_prompt_tokens > 0) == warm, "wrong cached-token metric");
@@ -92,7 +92,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     cancelled.cache_id = "a";
     cancelled.stop = stop.get_token();
     cancelled.max_new_tokens = 24;
-    require(model.generate(chat, cancelled).finish == ChatResult::Finish::Cancelled,
+    require(model.generate(chat, cancelled).finish == FinishReason::Cancelled,
             "pre-cancelled request completed");
     require(run(other, "b", false, true) == b, "cancelling A invalidated B");
     require(run(chat, "a", false, true) == a, "pre-cancelled A lost its cache");
@@ -111,7 +111,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     };
     auto story = model.create_chat();
     story.add_query("Write a long detailed story about a journey through space.");
-    require(model.generate(story, active_cancel).finish == ChatResult::Finish::Cancelled,
+    require(model.generate(story, active_cancel).finish == FinishReason::Cancelled,
             "active cancellation failed");
     require(busy_rejected, "cache control from a callback did not reject the busy model");
     require(workspace_bytes > 0 && workspace_bytes == model.workspace_memory_bytes(),
@@ -120,7 +120,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     require(run(chat, "a", false, false) == a, "cancelled A was not safely rebuilt");
     require(model.remove_cache("a"), "failed to remove A before first-use cancellation");
     active_cancel.cache_id = "cancelled-first-use";
-    require(model.generate(story, active_cancel).finish == ChatResult::Finish::Cancelled,
+    require(model.generate(story, active_cancel).finish == FinishReason::Cancelled,
             "first-use cancellation failed");
     require(model.cache_count() == 1, "cancelled first use claimed a slot");
     require(run(other, "b", false, true) == b, "first-use cancellation invalidated B");
@@ -130,7 +130,7 @@ void exercise(const std::filesystem::path& path, const char* draft_path) {
     terminal_cancel.callbacks.info = [&](const std::string& key, double) {
         if (key == "END" || key == "FULL") stop_at_end.request_stop();
     };
-    require(model.generate(chat, terminal_cancel).finish == ChatResult::Finish::Cancelled,
+    require(model.generate(chat, terminal_cancel).finish == FinishReason::Cancelled,
             "terminal callback cancelled too late to affect the result");
     require(model.cache_count() == 1, "cancellation from the terminal callback retained a new slot");
     require(run(chat, "a", true, false) == a, "cancelled first use left the slot unusable");
