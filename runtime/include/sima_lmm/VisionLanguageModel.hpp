@@ -114,10 +114,10 @@ class VisionLanguageModel {
 
         std::vector<EncodedImage> EncodeImages(std::span<const cv::Mat> images);
         // These size and cache queries are available during generation.
-        size_t GetSharedResourceBytes() const;
-        size_t GetWorkspaceMemoryBytes() const;
-        size_t GetCacheCount() const;
-        size_t GetCacheBytesPerSlot() const;
+        [[nodiscard]] size_t GetSharedResourceBytes() const;
+        [[nodiscard]] size_t GetWorkspaceMemoryBytes() const;
+        [[nodiscard]] size_t GetCacheCount() const;
+        [[nodiscard]] size_t GetCacheBytesPerSlot() const;
         bool RemoveCache(const std::string& cache_id);
         void ClearCaches();
 
@@ -128,9 +128,9 @@ class VisionLanguageModel {
         void SetDraftVlm(VisionLanguageModel* draft_vlm);
 
         Chat CreateChat();
-        bool SupportsImage() const;
-        std::string_view GetModelType() const;
-        ToolCallFormat GetToolCallFormat() const;
+        [[nodiscard]] bool SupportsImage() const;
+        [[nodiscard]] std::string_view GetModelType() const;
+        [[nodiscard]] ToolCallFormat GetToolCallFormat() const;
 
         void SetReloc(const std::string& reloc_name);
         void UnsetReloc();
@@ -147,7 +147,7 @@ class VisionLanguageModel {
             size_t InputTokens = 0;
             std::string FormattedPrompt;
         };
-        const VlmConfig& GetConfig() const;
+        [[nodiscard]] const VlmConfig& GetConfig() const;
         ChatResult GenerateChat(
             const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark);
         struct PreparedChatInputs;

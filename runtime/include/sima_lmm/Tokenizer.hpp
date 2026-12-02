@@ -19,21 +19,21 @@ class Tokenizer {
     public:
         virtual ~Tokenizer() = default;
 
-        virtual std::vector<uint32_t> Encode(
+        [[nodiscard]] virtual std::vector<uint32_t> Encode(
             const std::string& text, bool add_special_tokens
         ) const = 0;
-        virtual std::string Decode(
+        [[nodiscard]] virtual std::string Decode(
             const std::vector<uint32_t>& ids, bool skip_special_tokens
         ) const = 0;
-        virtual std::string IdToToken(uint32_t id) const = 0;
-        virtual uint32_t TokenToId(const std::string& token) const = 0;
-        virtual std::string GetChatTemplate() const { return ""; }
-        virtual std::string GetBosToken() const { return ""; }
-        virtual uint32_t GetBosTokenId() const {
+        [[nodiscard]] virtual std::string IdToToken(uint32_t id) const = 0;
+        [[nodiscard]] virtual uint32_t TokenToId(const std::string& token) const = 0;
+        [[nodiscard]] virtual std::string GetChatTemplate() const { return ""; }
+        [[nodiscard]] virtual std::string GetBosToken() const { return ""; }
+        [[nodiscard]] virtual uint32_t GetBosTokenId() const {
             return std::numeric_limits<uint32_t>::max();
         }
-        virtual std::string GetEosToken() const { return ""; }
-        virtual uint32_t GetEosTokenId() const {
+        [[nodiscard]] virtual std::string GetEosToken() const { return ""; }
+        [[nodiscard]] virtual uint32_t GetEosTokenId() const {
             return std::numeric_limits<uint32_t>::max();
         }
 

@@ -124,7 +124,7 @@ MlaBuffer::MlaBuffer(
             m_Shape.back(), m_ElemSize, "MLA buffer row size overflow"
         );
         m_SizePadded = CheckedRoundUpSize(
-            logical_row_bytes, MLA_ROW_SIZE, "MLA buffer padded row size overflow"
+            logical_row_bytes, MlaRowSize, "MLA buffer padded row size overflow"
         );
         for (uint32_t i = 0; i < m_Shape.size() - 1; ++i) {
             m_SizePadded = CheckedMulSize(
@@ -133,12 +133,12 @@ MlaBuffer::MlaBuffer(
         }
         if (m_Shape.size() > 1) {
             m_Stride[m_Shape.size() - 2] = CheckedRoundUpSize(
-                logical_row_bytes, MLA_ROW_SIZE, "MLA buffer padded row size overflow"
+                logical_row_bytes, MlaRowSize, "MLA buffer padded row size overflow"
             ) / m_ElemSize;
         }
     } else {
         m_SizePadded = CheckedRoundUpSize(
-            m_Size, MLA_ROW_SIZE, "MLA buffer padded size overflow"
+            m_Size, MlaRowSize, "MLA buffer padded size overflow"
         );
         if (m_Shape.size() > 1) {
             m_Stride[m_Shape.size() - 2] = m_Shape.back();
@@ -340,7 +340,7 @@ void MlaBuffer::LoadStream(std::istream& stream) {
         m_Shape.back(), m_ElemSize, "MLA stream row size overflow"
     );
     const size_t padded_row_size = CheckedRoundUpSize(
-        row_size, MLA_ROW_SIZE, "MLA stream padded row size overflow"
+        row_size, MlaRowSize, "MLA stream padded row size overflow"
     );
     if (m_AlignLastDim && row_size != padded_row_size) {
         const size_t num_rows = m_Size / row_size;
@@ -432,7 +432,7 @@ void MlaBuffer::Download(void* data) const {
     const size_t logical_row_bytes =
         CheckedMulSize(m_Shape.back(), m_ElemSize, "MLA download row overflow");
     const size_t physical_row_bytes = CheckedRoundUpSize(
-        logical_row_bytes, MLA_ROW_SIZE, "MLA download padded row overflow"
+        logical_row_bytes, MlaRowSize, "MLA download padded row overflow"
     );
     if (m_AlignLastDim && logical_row_bytes != physical_row_bytes) {
         const size_t row_count = m_SizePadded / physical_row_bytes;
@@ -519,7 +519,7 @@ uint64_t MlaBuffer::GetBufLen(const std::optional<std::vector<uint32_t>>& shape)
         );
         if (m_AlignLastDim) {
             size = CheckedRoundUpSize(
-                size, MLA_ROW_SIZE, "MLA buffer slice padded row size overflow"
+                size, MlaRowSize, "MLA buffer slice padded row size overflow"
             );
         }
         for (std::size_t i = 0; i + 1 < shape->size(); ++i) {

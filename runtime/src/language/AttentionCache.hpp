@@ -90,7 +90,7 @@ struct CachePorts {
         Count = next;
     }
 
-    uint32_t GetContextWidth(uint16_t aligned_index, uint16_t queries) const {
+    [[nodiscard]] uint32_t GetContextWidth(uint16_t aligned_index, uint16_t queries) const {
         const bool single_mask = MaskKind == CacheMaskLayout::Single || MaskKind == CacheMaskLayout::Speculative;
         return static_cast<uint32_t>(aligned_index) + (single_mask ? 1u : queries);
     }

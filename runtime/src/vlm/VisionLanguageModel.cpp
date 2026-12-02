@@ -55,8 +55,8 @@ namespace {
 class ModelLock {
   public:
     explicit ModelLock(std::shared_ptr<LanguageRuntime> target);
-    LanguageModel& GetTarget() const { return *m_Target->Model; }
-    LanguageModel* GetDraft() const { return m_Draft ? m_Draft->Model.get() : nullptr; }
+    [[nodiscard]] LanguageModel& GetTarget() const { return *m_Target->Model; }
+    [[nodiscard]] LanguageModel* GetDraft() const { return m_Draft ? m_Draft->Model.get() : nullptr; }
 
   private:
     std::shared_ptr<LanguageRuntime> m_Target;

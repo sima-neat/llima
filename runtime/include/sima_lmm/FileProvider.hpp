@@ -37,7 +37,7 @@ class FileProvider {
         virtual void Evict(const std::filesystem::path& path) { (void)path; }
 
         // Deferred assets require serial fetch -> MLA load -> evict.
-        virtual bool PullsFiles() const { return false; }
+        [[nodiscard]] virtual bool PullsFiles() const { return false; }
 };
 
 // Local or NFS-backed assets; release(), fetch(), and evict() are no-ops.

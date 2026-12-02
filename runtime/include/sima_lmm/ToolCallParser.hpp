@@ -82,7 +82,7 @@ class ToolCallStreamParser {
             Done,
         };
 
-        Mode Decide(bool done) const;
+        [[nodiscard]] Mode Decide(bool done) const;
         void BufferContent(std::string_view text, bool from_draft);
         std::vector<Event> TakeBufferedContent();
 

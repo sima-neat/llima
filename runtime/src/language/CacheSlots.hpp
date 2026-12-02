@@ -58,8 +58,8 @@ public:
         std::fill(m_Used.begin(), m_Used.end(), false);
         m_Count.store(0, std::memory_order_relaxed);
     }
-    size_t Count() const { return m_Count.load(std::memory_order_relaxed); }
-    size_t GetCapacity() const { return m_Used.size(); }
+    [[nodiscard]] size_t Count() const { return m_Count.load(std::memory_order_relaxed); }
+    [[nodiscard]] size_t GetCapacity() const { return m_Used.size(); }
 
 private:
     static size_t ValidateCapacity(size_t capacity) {

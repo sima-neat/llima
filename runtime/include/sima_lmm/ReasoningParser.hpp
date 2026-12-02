@@ -59,7 +59,7 @@ class ReasoningStreamParser {
             bool reasoning,
             bool from_draft
         );
-        size_t GetPartialMarkerSize(std::string_view marker) const;
+        [[nodiscard]] size_t GetPartialMarkerSize(std::string_view marker) const;
 
         std::string_view m_StartMarker;
         std::string_view m_EndMarker;

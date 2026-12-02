@@ -39,7 +39,7 @@ struct WhisperDecodeResult;
 // Shares filter/window data and owns its FFT plan and working buffers.
 class WhisperPreprocessor {
     public:
-        WhisperPreprocessor(const std::filesystem::path& devkit_dir);
+        explicit WhisperPreprocessor(const std::filesystem::path& devkit_dir);
         explicit WhisperPreprocessor(std::shared_ptr<FileProvider> files);
         ~WhisperPreprocessor();
 
@@ -97,7 +97,7 @@ class WhisperModel {
             FinishReason Finish = FinishReason::Stop;
         };
 
-        WhisperModel(std::filesystem::path model_path);
+        explicit WhisperModel(std::filesystem::path model_path);
         WhisperModel(std::filesystem::path model_path, std::shared_ptr<FileProvider> files);
         virtual ~WhisperModel();
 
@@ -153,14 +153,14 @@ class WhisperModel {
         );
         void DefineModels();
 
-        std::filesystem::path GetElfPathEncoderLayer(uint8_t layer_idx) const;
-        std::filesystem::path GetElfPathDecoderInit(uint8_t layer_idx) const;
-        std::filesystem::path GetElfPathDecoderPre(uint8_t layer_idx) const;
-        std::filesystem::path GetElfPathDecoderCache(uint16_t token_idx) const;
-        std::filesystem::path GetElfPathDecoderPost(uint8_t layer_idx) const;
-        std::filesystem::path GetElfPathDecoderLanguageDetect() const;
+        [[nodiscard]] std::filesystem::path GetElfPathEncoderLayer(uint8_t layer_idx) const;
+        [[nodiscard]] std::filesystem::path GetElfPathDecoderInit(uint8_t layer_idx) const;
+        [[nodiscard]] std::filesystem::path GetElfPathDecoderPre(uint8_t layer_idx) const;
+        [[nodiscard]] std::filesystem::path GetElfPathDecoderCache(uint16_t token_idx) const;
+        [[nodiscard]] std::filesystem::path GetElfPathDecoderPost(uint8_t layer_idx) const;
+        [[nodiscard]] std::filesystem::path GetElfPathDecoderLanguageDetect() const;
         void RunEncoder();
-        bool IsAutoLanguage(const std::string& language) const;
+        [[nodiscard]] bool IsAutoLanguage(const std::string& language) const;
         // Language candidate index and no-speech probability from the detection graph.
         struct LanguageDetectResult {
             uint32_t LanguageIndex;
@@ -169,9 +169,9 @@ class WhisperModel {
         LanguageDetectResult RunLanguageDetect();
         float ComputeTokenLogprob(MlaBuffer& logits_buf, uint32_t token_id);
         float ComputeTokenProb(MlaBuffer& logits_buf, uint32_t token_id);
-        uint32_t GetLanguageToken(uint32_t language_idx) const;
+        [[nodiscard]] uint32_t GetLanguageToken(uint32_t language_idx) const;
         void SetLanguageToken(uint32_t token_id);
-        std::string GetLanguageCode(uint32_t token_id) const;
+        [[nodiscard]] std::string GetLanguageCode(uint32_t token_id) const;
         std::string UpdateLanguage(const std::string& language);
         std::string UpdateTask(const std::string& task);
         

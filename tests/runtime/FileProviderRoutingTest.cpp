@@ -81,12 +81,12 @@ class SpyFileProvider : public simaai::llima::FileProvider {
             return m_Disk.Reserve(name);
         }
 
-        const std::vector<std::string>& GetNames() const { return m_Names; }
+        [[nodiscard]] const std::vector<std::string>& GetNames() const { return m_Names; }
 
-        const std::vector<std::string>& GetReserved() const { return m_Reserved; }
+        [[nodiscard]] const std::vector<std::string>& GetReserved() const { return m_Reserved; }
 
         // True if any requested name contains the given substring.
-        bool WasRequested(std::string_view needle) const {
+        [[nodiscard]] bool WasRequested(std::string_view needle) const {
             return std::any_of(
                 m_Names.begin(), m_Names.end(),
                 [&](const std::string& n) {

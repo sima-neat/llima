@@ -18,35 +18,35 @@ class VlmHelper;
 // Pass it to generate() and add responses to retain conversation history.
 class Chat {
     public:
-        Chat(VlmHelper& vlm_helper);
+        explicit Chat(VlmHelper& vlm_helper);
         void SetSystemPrompt(std::string system_prompt);
         void ClearSystemPrompt();
 
         void AddQuery(std::string query);
-        std::string GetLastQuery() const;
+        [[nodiscard]] std::string GetLastQuery() const;
         void UpdateLastQuery(std::string query);
 
         void AddResponse(std::string response);
 
         void SetMessages(nlohmann::ordered_json messages);
-        const nlohmann::ordered_json& GetMessages() const { return m_Messages; }
+        [[nodiscard]] const nlohmann::ordered_json& GetMessages() const { return m_Messages; }
         void ClearMessages();
 
         void SetTools(nlohmann::ordered_json tools);
-        const nlohmann::ordered_json& GetTools() const { return m_Tools; }
-        bool HasTools() const { return m_Tools.is_array() && !m_Tools.empty(); }
+        [[nodiscard]] const nlohmann::ordered_json& GetTools() const { return m_Tools; }
+        [[nodiscard]] bool HasTools() const { return m_Tools.is_array() && !m_Tools.empty(); }
 
         void SetEnableThinking(bool enable_thinking) { m_EnableThinking = enable_thinking; }
-        bool IsThinkingEnabled() const { return m_EnableThinking; }
+        [[nodiscard]] bool IsThinkingEnabled() const { return m_EnableThinking; }
 
         void SetReasoningEffort(std::string reasoning_effort) {
             m_ReasoningEffort = std::move(reasoning_effort);
         }
-        const std::string& GetReasoningEffort() const { return m_ReasoningEffort; }
+        [[nodiscard]] const std::string& GetReasoningEffort() const { return m_ReasoningEffort; }
 
         void AddImage(std::filesystem::path image_path);
         void ClearImages();
-        const std::vector<std::filesystem::path>& GetImages() const { return m_Images; }
+        [[nodiscard]] const std::vector<std::filesystem::path>& GetImages() const { return m_Images; }
 
         void ClearHistory() { ClearMessages(); ClearImages(); }
         void PrintHistory() const { std::cout << m_Messages << std::endl << std::flush; }

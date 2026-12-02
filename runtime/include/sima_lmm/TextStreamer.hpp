@@ -57,7 +57,7 @@ class TextStreamer {
         };
 
         // Defaults to writing text to stdout and printing a performance summary.
-        TextStreamer(
+        explicit TextStreamer(
             Tokenizer* tokenizer_ptr,
             std::optional<InfoCallback> info_callback = std::nullopt,
             std::optional<TextCallback> text_callback = std::nullopt
@@ -104,7 +104,7 @@ class TextStreamer {
         void Put(uint32_t token_id, bool from_draft = false);
         void End();
 
-        bool IsEnabled() const { return m_IsEnabled; }
+        [[nodiscard]] bool IsEnabled() const { return m_IsEnabled; }
         void Enable() { m_IsEnabled = true; }
         void Disable() { m_IsEnabled = false; }
         void WaitStreaming();
@@ -123,7 +123,7 @@ class TextStreamer {
         void BeginLocked(RequestOptions options, RequestMode mode);
         void WaitForCompletion(bool owner);
         // Direct put/end callers are synchronous and use the current defaults.
-        const Settings& GetSettings() const { return m_IsStreaming ? m_Request : m_Defaults; }
+        [[nodiscard]] const Settings& GetSettings() const { return m_IsStreaming ? m_Request : m_Defaults; }
         void OnFinalizedText(const std::string& text, bool stream_end = false);
         void FlushCachedText(bool stream_end = false);
         bool EndsWithChineseChar(const std::string& text);

@@ -8,7 +8,7 @@ namespace simaai::llima {
 // The caller must keep the target and optional draft alive and prevent concurrent use.
 class RequestScope {
   public:
-    RequestScope(LanguageModel& target, LanguageModel* draft = nullptr,
+    explicit RequestScope(LanguageModel& target, LanguageModel* draft = nullptr,
                  TextStreamer::RequestOptions stream = {}, std::stop_token stop = {},
                  std::optional<std::set<uint32_t>> stop_ids = std::nullopt,
                  std::optional<std::string> cache_id = std::nullopt);
@@ -24,9 +24,9 @@ class RequestScope {
     // Wait for callbacks before recording the final cancellation state.
     void Finish(GenerationPerformanceResult* performance = nullptr);
     void ThrowIfCancelled() const;
-    bool IsCancelled() const { return m_Completed ? m_CancelledAtFinish : m_Request.IsCancelled(); }
-    bool IsLengthLimitReached() const { return m_Request.LengthLimitReached; }
-    LanguageModel* GetDraft() const { return m_Draft; }
+    [[nodiscard]] bool IsCancelled() const { return m_Completed ? m_CancelledAtFinish : m_Request.IsCancelled(); }
+    [[nodiscard]] bool IsLengthLimitReached() const { return m_Request.LengthLimitReached; }
+    [[nodiscard]] LanguageModel* GetDraft() const { return m_Draft; }
 
   private:
     void Close(bool retain_cache, bool invalidate_cache);

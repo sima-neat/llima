@@ -8,6 +8,7 @@
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <concepts>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -42,7 +43,7 @@ namespace simaai::llima {
 // Measures elapsed time from start(). stop() returns seconds unless a unit is supplied.
 class ChronoTimer {
     public:
-        ChronoTimer(bool start_now = false) {
+        explicit ChronoTimer(bool start_now = false) {
             if (start_now) { Start();
             } else { m_Begin = {};
 }
@@ -70,14 +71,11 @@ class ChronoTimer {
 
 
 // Useful size/dimension calculation functions.
-#define MLA_ROW_SIZE 16
+inline constexpr int MlaRowSize = 16;
 
-template <typename T_Type>
-concept C = std::is_integral_v<T_Type>;
-
-inline auto CeilDiv(C auto x, C auto y) { return (x + y - 1) / y; }
-inline auto RoundUpTo(C auto x, C auto y) { return CeilDiv(x, y) * y; }
-inline auto RoundUpToRow(C auto x) { return RoundUpTo(x, MLA_ROW_SIZE); }
+inline auto CeilDiv(std::integral auto x, std::integral auto y) { return (x + y - 1) / y; }
+inline auto RoundUpTo(std::integral auto x, std::integral auto y) { return CeilDiv(x, y) * y; }
+inline auto RoundUpToRow(std::integral auto x) { return RoundUpTo(x, MlaRowSize); }
 
 
 // Return {maximum value, lowest index containing it}. Modalix always takes the

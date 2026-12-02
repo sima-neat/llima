@@ -102,10 +102,10 @@ class LanguageModel {
             bool use_group_prefill = true
         );
         void AttachDraft(LanguageModel& draft);
-        size_t GetSharedResourceBytes() const;
-        size_t GetWorkspaceMemoryBytes() const;
-        size_t GetCacheCount() const;
-        size_t GetCacheBytesPerSlot() const;
+        [[nodiscard]] size_t GetSharedResourceBytes() const;
+        [[nodiscard]] size_t GetWorkspaceMemoryBytes() const;
+        [[nodiscard]] size_t GetCacheCount() const;
+        [[nodiscard]] size_t GetCacheBytesPerSlot() const;
         void ClearCaches(LanguageModel* draft = nullptr);
 
         void StopModel();
@@ -148,10 +148,10 @@ class LanguageModel {
         uint32_t ReadStepToken(uint16_t num_tokens, uint16_t last_row);
         uint32_t ReadTokenRow(uint16_t width, uint16_t row);
         void AppendStepLogits(std::vector<Eigen::bfloat16>& logits);
-        bool CapturesDflashPrefill(uint16_t num_tokens) const;
+        [[nodiscard]] bool CapturesDflashPrefill(uint16_t num_tokens) const;
         void CaptureEagle3Layer(uint16_t num_tokens, uint8_t layer_idx);
         void CaptureMtpPrefillHiddenRow(uint16_t width, uint16_t row);
-        const std::set<uint32_t>& GetStopTokenIds() const;
+        [[nodiscard]] const std::set<uint32_t>& GetStopTokenIds() const;
         void SetKvCacheLen(uint16_t len);
 
         // Result of initialize_tree.
@@ -257,13 +257,13 @@ class LanguageModel {
         void BindCache(size_t index);
         bool RemoveCache(const std::optional<std::string>& id, LanguageModel* draft);
         void ResetCacheSlot(size_t index);
-        bool IsPairedWith(const LanguageModel& draft) const;
-        std::vector<uint8_t> ValidatePair(const LanguageModel& draft) const;
+        [[nodiscard]] bool IsPairedWith(const LanguageModel& draft) const;
+        [[nodiscard]] std::vector<uint8_t> ValidatePair(const LanguageModel& draft) const;
         void CommitPair(LanguageModel& draft, std::vector<uint8_t> mtp_layers);
         void InvalidateCacheSlots(bool reset_slots);
         void ValidateEagle3Target() const;
         void ValidateDflashPair(const LanguageModel& draft) const;
-        std::vector<uint8_t> ValidateMtpPair(const LanguageModel& draft) const;
+        [[nodiscard]] std::vector<uint8_t> ValidateMtpPair(const LanguageModel& draft) const;
         void BindAdapter(const std::shared_ptr<LoraAdapter>& adapter);
         void SetImageIdentity(std::string identity);
 
@@ -288,7 +288,7 @@ class LanguageModel {
         void DefineCacheBuffer(const std::string& name, const std::vector<size_t>& shape,
                                     const std::string& dtype = "bfloat16");
         MlaBuffer& GetBuffer(const std::string& name);
-        bool HasBuffer(const std::string& name) const;
+        [[nodiscard]] bool HasBuffer(const std::string& name) const;
         void InitAttentionBindings();
         void GatherEmbeddingRows(
             std::span<const uint32_t> ids, MlaBuffer& destination,
@@ -340,8 +340,8 @@ class LanguageModel {
         void Initialize();
         void Finalize();
         void DefineBufferFreqTable(const std::string& name, uint32_t rope_dimension_count);
-        bool HasLinearAttentionLayers() const;
-        const LinearAttentionConfig& GetLinearAttnCfg() const;
+        [[nodiscard]] bool HasLinearAttentionLayers() const;
+        [[nodiscard]] const LinearAttentionConfig& GetLinearAttnCfg() const;
         void DefineBuffers();
         void DefineEmbeddingAndPositionBuffers();
         void DefineSequenceBuffers();
@@ -380,10 +380,10 @@ class LanguageModel {
             std::map<uint8_t, MlaBufferSlice>* ifm_map,
             uint16_t num_tokens, uint8_t layer_idx
         );
-        CacheProgramKey GetCacheModelKey(
+        [[nodiscard]] CacheProgramKey GetCacheModelKey(
             uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx
         ) const;
-        uint16_t GetCacheTokenIdxBegin(
+        [[nodiscard]] uint16_t GetCacheTokenIdxBegin(
             uint16_t num_tokens, uint16_t token_idx, LayerType layer_type
         ) const;
         void DefineStateModelsIter(uint16_t num_tokens, uint8_t layer_idx);
@@ -409,7 +409,7 @@ class LanguageModel {
         std::filesystem::path GetElfPathLinear(uint16_t num_tokens, uint8_t layer_idx);
         static constexpr uint16_t LongContextMinTokens = 2048;
         static constexpr uint16_t MaxNumTokensAlignment = 1024;
-        uint16_t GetCacheMaskSize(
+        [[nodiscard]] uint16_t GetCacheMaskSize(
             LayerType layer_type, uint16_t context_length, bool is_group
         ) const {
             if (
@@ -423,13 +423,13 @@ class LanguageModel {
                 ? m_Cfg.pipeline_cfg.input_token_group_size
                 : m_Cfg.pipeline_cfg.future_token_mask_size;
         }
-        uint16_t GetMaxFutureTokenMaskSize() const {
+        [[nodiscard]] uint16_t GetMaxFutureTokenMaskSize() const {
             return std::max(
                 m_Cfg.pipeline_cfg.future_token_mask_size,
                 m_Cfg.pipeline_cfg.long_context_future_token_mask_size.value_or(0)
             );
         }
-        bool UsesPerLayerInputs() const {
+        [[nodiscard]] bool UsesPerLayerInputs() const {
             return m_Cfg.model_type == "vlm-gemma4" && m_Cfg.lm_cfg.hidden_size_per_layer_input > 0;
         }
         void InitStateCheckpointCapture(
@@ -458,7 +458,7 @@ class LanguageModel {
         LogLikelihoodResult RunModelOnceForLoglikelihood(
             uint16_t token_idx, uint32_t input_token_id, uint32_t target_token_id
         );
-        std::vector<uint32_t> GetPerLayerTokenIds(
+        [[nodiscard]] std::vector<uint32_t> GetPerLayerTokenIds(
             std::span<const uint32_t> input_token_ids
         ) const;
         void UploadPerLayerEmbeddingRows(

@@ -249,7 +249,7 @@ struct RequestState {
     struct Interrupt {
         explicit Interrupt(const InterruptCounter& counter)
             : Counter(counter), Initial(counter.load(std::memory_order_relaxed)) {}
-        bool HasFired() const { return Counter.load(std::memory_order_relaxed) != Initial; }
+        [[nodiscard]] bool HasFired() const { return Counter.load(std::memory_order_relaxed) != Initial; }
         const InterruptCounter& Counter;
         uint64_t Initial;
     };
@@ -260,7 +260,7 @@ struct RequestState {
     std::optional<Interrupt> DraftInterrupt;
     bool LengthLimitReached = false;
 
-    bool IsCancelled() const {
+    [[nodiscard]] bool IsCancelled() const {
         return Stop.stop_requested() || TargetInterrupt.HasFired() ||
                (DraftInterrupt && DraftInterrupt->HasFired());
     }
@@ -272,13 +272,14 @@ struct RequestControl {
     RequestControl(std::set<uint32_t> stops, uint16_t limit, TextStreamer& streamer)
         : Defaults{std::move(stops), limit}, Streamer(streamer) {}
 
+    // NOLINTNEXTLINE(modernize-use-nodiscard): mostly called as a check, which throws without a request.
     RequestState& RequireActiveRequest() const {
         if (!Active) { throw std::logic_error("Model execution requires an active request");
 }
         return *Active;
     }
     TokenLimits& GetLimits() { return RequireActiveRequest().Limits; }
-    bool IsCancelled() const { return RequireActiveRequest().IsCancelled(); }
+    [[nodiscard]] bool IsCancelled() const { return RequireActiveRequest().IsCancelled(); }
 
     TokenLimits Defaults;
     TextStreamer& Streamer;

@@ -52,23 +52,23 @@ class VlmHelper {
             std::string reasoning_effort = "low"
         );
         void SetSystemPrompt(const std::optional<std::string>& system_prompt);
-        std::optional<std::string> GetSystemPrompt() const { return m_SystemPrompt; }
+        [[nodiscard]] std::optional<std::string> GetSystemPrompt() const { return m_SystemPrompt; }
         void SetEnableThinking(bool enable_thinking) { m_EnableThinking = enable_thinking; }
-        bool IsThinkingEnabled() const { return m_EnableThinking; }
+        [[nodiscard]] bool IsThinkingEnabled() const { return m_EnableThinking; }
         void SetReasoningEffort(std::string reasoning_effort) {
             m_ReasoningEffort = std::move(reasoning_effort);
         }
-        const std::string& GetReasoningEffort() const { return m_ReasoningEffort; }
+        [[nodiscard]] const std::string& GetReasoningEffort() const { return m_ReasoningEffort; }
         PreprocessedChat Preprocess(const Chat& chat);
         PreprocessedChat Preprocess(const Chat& chat, bool load_images);
         std::vector<Eigen::bfloat16> PreprocessImage(const cv::Mat& image);
 
-        bool IsMultimodal() const { return m_VlmCfg.IsMultimodal(); }
-        bool SupportsImage() const { return m_VlmCfg.SupportsImage(); }
+        [[nodiscard]] bool IsMultimodal() const { return m_VlmCfg.IsMultimodal(); }
+        [[nodiscard]] bool SupportsImage() const { return m_VlmCfg.SupportsImage(); }
         Tokenizer* GetTokenizer() { return m_TokenizerPtr.get(); }
-        std::set<uint32_t> GetStopTokenIds() const { return m_StopTokenIds; }
-        std::optional<uint32_t> GetImageTokenId() const { return m_ImageTokenId; }
-        std::optional<uint32_t> GetPadTokenId() const { return m_PadTokenId; }
+        [[nodiscard]] std::set<uint32_t> GetStopTokenIds() const { return m_StopTokenIds; }
+        [[nodiscard]] std::optional<uint32_t> GetImageTokenId() const { return m_ImageTokenId; }
+        [[nodiscard]] std::optional<uint32_t> GetPadTokenId() const { return m_PadTokenId; }
 
     private:
         void InitChatTemplate(

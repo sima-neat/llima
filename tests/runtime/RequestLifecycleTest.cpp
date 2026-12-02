@@ -38,7 +38,7 @@ void CheckCancellation() {
         Require(rejected, "Execution without a request was accepted");
     };
     without_request([&] { control.GetLimits(); });
-    without_request([&] { control.IsCancelled(); });
+    without_request([&] { static_cast<void>(control.IsCancelled()); });
     control.Active = &next;
     Require(&control.GetLimits() == &next.Limits && control.IsCancelled(),
             "Execution did not use its active request");
