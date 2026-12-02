@@ -436,6 +436,11 @@ namespace simaai::llima
         {
             return m_Cfg.model_type == "vlm-gemma4" && m_Cfg.lm_cfg.hidden_size_per_layer_input > 0;
         }
+        // Layer 0's pre stage takes the quantized-embedding scales, except on Gemma4 MTP drafts.
+        [[nodiscard]] bool UsesPreEmbeddingScale(uint8_t layer_idx) const
+        {
+            return m_Cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0 && !m_Cfg.lm_cfg.IsGemma4MtpDraft();
+        }
         void InitStateCheckpointCapture(
             size_t   input_token_count,
             uint16_t stable_prefix_token_count);

@@ -733,8 +733,7 @@ namespace simaai::llima
         }
 
         const bool     direct_dflash_capture = CapturesDflashPrefill(num_tokens);
-        const auto&    spec                  = m_Cfg.lm_cfg.speculative_decoding_cfg;
-        const bool     capture_eagle3        = spec && !spec->is_draft && spec->IsEagle3();
+        const bool     capture_eagle3        = m_Cfg.lm_cfg.IsEagle3Target();
         MlaBuffer*     dflash_layer_input    = nullptr;
         const auto     final_output          = num_input_tokens > next_token_idx ? LayerExecutor::LayerOutput::CacheOnly : LayerExecutor::LayerOutput::LogitsRow;
         const uint16_t last_row              = next_token_idx - token_idx - 1;

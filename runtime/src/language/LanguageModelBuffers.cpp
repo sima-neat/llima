@@ -197,8 +197,7 @@ namespace simaai::llima
                 DefineCacheBuffer(
                     fmt::format("linear_delta_state_history_alt_l{}", i),
                     { 1, linear_cfg.GetRecurrentStateSize() });
-                if (m_Cfg.lm_cfg.IsDflash()
-                    && !m_Cfg.lm_cfg.speculative_decoding_cfg.value().is_draft)
+                if (m_Cfg.lm_cfg.IsDflashTarget())
                 {
                     const uint16_t block_size = m_Cfg.lm_cfg.GetSingleNumTokens();
                     DefineBuffer(
@@ -263,7 +262,6 @@ namespace simaai::llima
 
     void LanguageModel::DefineWorkspaceBuffers()
     {
-        const bool is_draft            = m_Cfg.lm_cfg.IsSpeculativeDraft();
         const bool is_eagle3_draft     = m_Cfg.lm_cfg.IsEagle3Draft();
         const bool is_gemma4_mtp_draft = m_Cfg.lm_cfg.IsGemma4MtpDraft();
         // gpt_oss attention sinks: per-head logit for the (shared) cache model, one buffer per
@@ -367,7 +365,7 @@ namespace simaai::llima
             DefineBuffer(
                 fmt::format("n{}_buffer1", num_tokens),
                 { num_tokens, m_Cfg.lm_cfg.hidden_size });
-            if (m_Cfg.lm_cfg.IsDflash() && !is_draft)
+            if (m_Cfg.lm_cfg.IsDflashTarget())
             {
                 const auto capture_count =
                     m_Cfg.lm_cfg.speculative_decoding_cfg.value().target_layer_ids.size();
@@ -470,7 +468,7 @@ namespace simaai::llima
                         { num_tokens, m_Cfg.lm_cfg.speculative_decoding_cfg->num_centroids });
                 }
             }
-            if (is_eagle3_draft || (m_Cfg.lm_cfg.IsDflash() && is_draft))
+            if (is_eagle3_draft || m_Cfg.lm_cfg.IsDflashDraft())
             {
                 DefineBuffer(
                     fmt::format("fc_n{}_output", num_tokens),
@@ -598,7 +596,7 @@ namespace simaai::llima
                 }
                 else if (m_Cfg.lm_cfg.lm_head_num_splits == 1)
                 {
-                    const uint16_t output_rows = is_draft && m_Cfg.lm_cfg.IsDflash() ? num_tokens - 1 : num_tokens;
+                    const uint16_t output_rows = m_Cfg.lm_cfg.IsDflashDraft() ? num_tokens - 1 : num_tokens;
                     DefineBuffer(
                         fmt::format("n{}_buffer4", num_tokens),
                         { output_rows, lm_head_output_size });
@@ -609,7 +607,7 @@ namespace simaai::llima
                     for (uint32_t split_begin = 0; split_begin < lm_head_output_size; split_begin += split_dim, ++i)
                     {
                         uint32_t       split_size  = std::min(lm_head_output_size, split_begin + split_dim) - split_begin;
-                        const uint16_t output_rows = is_draft && m_Cfg.lm_cfg.IsDflash() ? num_tokens - 1 : num_tokens;
+                        const uint16_t output_rows = m_Cfg.lm_cfg.IsDflashDraft() ? num_tokens - 1 : num_tokens;
                         DefineBuffer(
                             fmt::format("n{}_lm_split{}", num_tokens, i),
                             { output_rows, split_size });

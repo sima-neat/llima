@@ -27,7 +27,7 @@ namespace simaai::llima
             CacheLayerBuffers buffers;
             const auto&       model = cfg.lm_cfg;
             const auto        type  = model.layer_types.at(layer);
-            if (type != LayerType::FullAttention && type != LayerType::SlidingAttention)
+            if (!IsAttentionLayer(type))
             {
                 return buffers;
             }

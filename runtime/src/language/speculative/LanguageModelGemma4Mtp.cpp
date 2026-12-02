@@ -259,7 +259,7 @@ namespace simaai::llima
         for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx)
         {
             const auto& layer_type = m_Cfg.lm_cfg.layer_types[layer_idx];
-            if (layer_type != LayerType::FullAttention && layer_type != LayerType::SlidingAttention)
+            if (!IsAttentionLayer(layer_type))
             {
                 throw std::runtime_error(
                     "Gemma4 MTP target supports attention-only language layers");

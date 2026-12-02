@@ -103,9 +103,7 @@ namespace simaai::llima
 
         // Spec drafts ship no tokenization files and reuse the target's tokenizer;
         // skip init entirely (the draft's vlm_helper is never used for preprocess).
-        const bool is_spec_decode_draft = m_VlmCfg.lm_cfg.IsSpecDecode()
-                                          && m_VlmCfg.lm_cfg.speculative_decoding_cfg.value().is_draft;
-        if (is_spec_decode_draft)
+        if (m_VlmCfg.lm_cfg.IsSpeculativeDraft())
         {
             return;
         }
@@ -468,8 +466,7 @@ namespace simaai::llima
     {
         // Draft models use the target's tokenization scheme; stop tokens come from
         // the target model, not the draft.
-        if (m_VlmCfg.lm_cfg.speculative_decoding_cfg.has_value()
-            && m_VlmCfg.lm_cfg.speculative_decoding_cfg.value().is_draft)
+        if (m_VlmCfg.lm_cfg.IsSpeculativeDraft())
         {
             return;
         }

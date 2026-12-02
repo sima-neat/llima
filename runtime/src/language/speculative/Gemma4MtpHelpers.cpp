@@ -56,7 +56,7 @@ namespace simaai::llima::gemma4_mtp_helpers
         sources.reserve(assistant.lm_cfg.num_hidden_layers);
         for (const auto& layer_type : assistant.lm_cfg.layer_types)
         {
-            if (layer_type != LayerType::FullAttention && layer_type != LayerType::SlidingAttention)
+            if (!IsAttentionLayer(layer_type))
             {
                 throw std::runtime_error("Gemma4 MTP draft supports attention-only assistant layers");
             }

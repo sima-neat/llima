@@ -42,6 +42,11 @@ namespace simaai::llima
         return LayerTypeNames.at(static_cast<size_t>(type));
     }
 
+    [[nodiscard]] constexpr bool IsAttentionLayer(LayerType type)
+    {
+        return type == LayerType::FullAttention || type == LayerType::SlidingAttention;
+    }
+
     // Layer kinds read from the compiled package's JSON string list.
     struct LayerTypes : std::vector<LayerType>
     {
@@ -421,9 +426,25 @@ namespace simaai::llima
             return IsSpecDecode() && speculative_decoding_cfg.value().is_draft;
         }
 
+        [[nodiscard]] bool IsDflashDraft() const
+        {
+            return IsDflash() && speculative_decoding_cfg->is_draft;
+        }
+
+        [[nodiscard]] bool IsDflashTarget() const
+        {
+            return IsDflash() && !speculative_decoding_cfg->is_draft;
+        }
+
         [[nodiscard]] bool IsEagle3Draft() const
         {
             return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsEagle3();
+        }
+
+        [[nodiscard]] bool IsEagle3Target() const
+        {
+            return IsSpecDecode() && speculative_decoding_cfg->IsEagle3()
+                   && !speculative_decoding_cfg->is_draft;
         }
 
         [[nodiscard]] bool IsGemma4MtpDraft() const

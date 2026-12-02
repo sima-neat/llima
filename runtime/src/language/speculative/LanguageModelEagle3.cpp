@@ -1648,8 +1648,7 @@ namespace simaai::llima
         // Gather accepted K/V rows and their quantization scales into contiguous positions.
         for (uint8_t layer_idx = 0; layer_idx < num_layers; ++layer_idx)
         {
-            if ((layer_types[layer_idx] != LayerType::FullAttention
-                 && layer_types[layer_idx] != LayerType::SlidingAttention)
+            if (!IsAttentionLayer(layer_types[layer_idx])
                 || m_Cfg.lm_cfg.IsKvSharedLayer(layer_idx))
             {
                 continue;

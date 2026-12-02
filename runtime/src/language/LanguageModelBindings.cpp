@@ -94,8 +94,7 @@ namespace simaai::llima
 
         // Draft pre takes an extra IFM (buffer1a) for the FC fusion output / target hidden state.
         const bool is_eagle3_draft          = m_Cfg.lm_cfg.IsEagle3Draft();
-        const bool is_gemma4_mtp_draft      = m_Cfg.lm_cfg.IsGemma4MtpDraft();
-        const bool pre_uses_embedding_scale = (m_Cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0 && !is_gemma4_mtp_draft);
+        const bool pre_uses_embedding_scale = UsesPreEmbeddingScale(layer_idx);
 
         std::vector<MlaBufferSlice> pre_ifms;
         std::vector<MlaBufferSlice> pre_ofms;
@@ -554,8 +553,7 @@ namespace simaai::llima
         LayerProgramKey model_key { num_tokens, layer_idx };
         const uint16_t  conv_tail_size          = static_cast<uint16_t>(linear_cfg.conv_kernel_dim - 1);
         const uint16_t  tail_begin              = m_Cfg.pipeline_cfg.input_token_group_size - 1;
-        const bool      is_dflash_target_verify = (m_Cfg.lm_cfg.IsDflash()
-                                              && !m_Cfg.lm_cfg.speculative_decoding_cfg.value().is_draft
+        const bool      is_dflash_target_verify = (m_Cfg.lm_cfg.IsDflashTarget()
                                               && num_tokens == m_Cfg.lm_cfg.GetSingleNumTokens());
         const bool      uses_linear_valid_mask  = (num_tokens > 1
                                              && !is_dflash_target_verify);
@@ -644,9 +642,7 @@ namespace simaai::llima
             const auto& max_num_tokens    = m_Cfg.pipeline_cfg.max_num_tokens;
             const auto& num_hidden_layers = m_Cfg.lm_cfg.num_hidden_layers;
 
-            const bool is_dflash_draft = m_Cfg.lm_cfg.IsDflash()
-                                         && m_Cfg.lm_cfg.speculative_decoding_cfg.value().is_draft;
-            if (is_dflash_draft && num_tokens != single_num_tokens)
+            if (m_Cfg.lm_cfg.IsDflashDraft() && num_tokens != single_num_tokens)
             {
                 continue;
             }
@@ -660,8 +656,7 @@ namespace simaai::llima
                     }
                     for (uint8_t layer_idx = 0; layer_idx < num_hidden_layers; ++layer_idx)
                     {
-                        if (m_Cfg.lm_cfg.layer_types[layer_idx] == LayerType::FullAttention
-                            || m_Cfg.lm_cfg.layer_types[layer_idx] == LayerType::SlidingAttention)
+                        if (IsAttentionLayer(m_Cfg.lm_cfg.layer_types[layer_idx]))
                         {
                             DefineAttnModelsIter(num_tokens, token_idx, layer_idx);
                         }
@@ -674,8 +669,7 @@ namespace simaai::llima
                 {
                     for (uint8_t layer_idx = 0; layer_idx < num_hidden_layers; ++layer_idx)
                     {
-                        if (m_Cfg.lm_cfg.layer_types[layer_idx] == LayerType::FullAttention
-                            || m_Cfg.lm_cfg.layer_types[layer_idx] == LayerType::SlidingAttention)
+                        if (IsAttentionLayer(m_Cfg.lm_cfg.layer_types[layer_idx]))
                         {
                             DefineAttnModelsIter(num_tokens, token_idx, layer_idx);
                         }
@@ -691,8 +685,7 @@ namespace simaai::llima
         DefinePerLayerModels();
 
         // Draft-only: FC fusion models.
-        if (m_Cfg.lm_cfg.IsEagle3Draft()
-            || (m_Cfg.lm_cfg.IsDflash() && m_Cfg.lm_cfg.IsSpeculativeDraft()))
+        if (m_Cfg.lm_cfg.IsEagle3Draft() || m_Cfg.lm_cfg.IsDflashDraft())
         {
             DefineDraftFcModels();
         }

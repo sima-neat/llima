@@ -16,18 +16,6 @@
 namespace simaai::llima
 {
 
-    namespace
-    {
-
-        bool IsAttention(LayerType layer_type)
-        {
-            return layer_type == LayerType::FullAttention || layer_type == LayerType::SlidingAttention;
-        }
-
-
-    } // namespace
-
-
     void LanguageModel::ValidateDflashPair(const LanguageModel& other) const
     {
         const auto& target_cfg = m_Cfg;
@@ -66,8 +54,7 @@ namespace simaai::llima
 
     bool LanguageModel::CapturesDflashPrefill(uint16_t num_tokens) const
     {
-        return m_Cfg.lm_cfg.IsDflash() && !m_Cfg.lm_cfg.speculative_decoding_cfg->is_draft
-               && num_tokens == m_Cfg.pipeline_cfg.input_token_group_size;
+        return m_Cfg.lm_cfg.IsDflashTarget() && num_tokens == m_Cfg.pipeline_cfg.input_token_group_size;
     }
 
     MlaBuffer* LanguageModel::GetDflashHiddenBuffer(uint16_t num_tokens, uint8_t layer_idx)
@@ -412,7 +399,7 @@ namespace simaai::llima
             }
             auto* input_overrides  = inputs.empty() ? nullptr : &inputs;
             auto* output_overrides = outputs.empty() ? nullptr : &outputs;
-            if (IsAttention(layer_type))
+            if (IsAttentionLayer(layer_type))
             {
                 if (!active_mask_type.has_value() || *active_mask_type != layer_type)
                 {
@@ -421,7 +408,7 @@ namespace simaai::llima
                     active_mask_type = layer_type;
                 }
             }
-            if (!IsAttention(layer_type) && layer_type != LayerType::LinearAttention)
+            if (!IsAttentionLayer(layer_type) && layer_type != LayerType::LinearAttention)
             {
                 throw std::runtime_error(fmt::format("Unsupported DFlash target layer type: {}", GetLayerTypeName(layer_type)));
             }

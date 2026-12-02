@@ -56,7 +56,7 @@ namespace simaai::llima
 
     void LayerExecutor::BindAttentionInputs(LanguageModel& model, MlaModelWithBuffer& pre, MlaModelWithBuffer& post, uint8_t layer, MlaBuffer* scales, uint32_t scale_row, uint16_t rope_row)
     {
-        const bool pre_scale   = model.m_Cfg.pipeline_cfg.quantize_embeddings && layer == 0 && !model.m_Cfg.lm_cfg.IsGemma4MtpDraft();
+        const bool pre_scale   = model.UsesPreEmbeddingScale(layer);
         const bool eagle_draft = model.m_Cfg.lm_cfg.IsEagle3Draft();
         if (pre_scale)
         {
@@ -160,7 +160,7 @@ namespace simaai::llima
     {
         const auto& cfg  = model.m_Cfg.lm_cfg;
         const auto& type = cfg.layer_types[layer];
-        if (type == LayerType::FullAttention || type == LayerType::SlidingAttention)
+        if (IsAttentionLayer(type))
         {
             auto programs = BindAttention(model, width, position, layer, scales, scale_row);
             if (output == LayerOutput::CacheOnly)
@@ -273,7 +273,7 @@ namespace simaai::llima
 
         // Per-layer post input is invariant because post wrappers remain per layer.
         const uint8_t post_ifm_idx =
-            (2 + static_cast<uint8_t>(cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0 && !is_gemma4_mtp_draft && !is_eagle3_draft) + static_cast<uint8_t>(model.UsesPerLayerInputs()) + static_cast<uint8_t>(cfg.lm_cfg.attn_cfg.attn_output_gate));
+            (2 + static_cast<uint8_t>(model.UsesPreEmbeddingScale(layer_idx) && !is_eagle3_draft) + static_cast<uint8_t>(model.UsesPerLayerInputs()) + static_cast<uint8_t>(cfg.lm_cfg.attn_cfg.attn_output_gate));
         if (cfg.vm_cfg.has_value() && layer_idx < cfg.vm_cfg.value().deepstack_visual_indexes.size() && num_tokens > 1)
         {
             auto& deepstack = model.GetBuffer(fmt::format("deepstack_feature_l{}_active_cache", layer_idx));
