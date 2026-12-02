@@ -156,7 +156,7 @@ namespace simaai::llima
         [[nodiscard]] const std::set<uint32_t>& GetStopTokenIds() const;
         void                                    SetKvCacheLen(uint16_t len);
 
-        // Result of initialize_tree.
+        // Result of InitializeTree.
         struct InitTreeResult;
 
         // Draft-side tree expansion. `hidden_states` is (seq_length × 3*hidden_size)
@@ -168,7 +168,7 @@ namespace simaai::llima
             int                          num_cached_tokens,
             bool                         is_prefill);
 
-        // Result of run_eagle3_draft_model (lm_head is fused into post_model).
+        // Result of RunEagle3DraftModel (lm_head is fused into post_model).
         struct DraftForwardResult;
 
         struct Gemma4MtpTargetBatchResult;
@@ -186,7 +186,7 @@ namespace simaai::llima
             int                                 num_cached_tokens,
             bool                                is_prefill);
 
-        // Result of run_eagle3_target_verify.
+        // Result of RunEagle3TargetVerify.
         struct TargetVerifyResult;
 
         // Target verify (n16). position_ids are absolute. Captures hidden states
@@ -196,7 +196,7 @@ namespace simaai::llima
             std::vector<int32_t>  position_ids,
             uint16_t              start_position);
 
-        // Result of tree_decoding.
+        // Result of DecodeTree.
         struct TreeDecodingResult;
 
         // Tree decoding: target verify + retrieve_indices logit gather +
@@ -205,8 +205,8 @@ namespace simaai::llima
             const EagleProposalTree&  tree,
             std::span<const uint32_t> input_ids);
 
-        // Target prefill + initial topk_generate. input_ids is by-value so the
-        // body can append the root token before passing to topk_generate.
+        // Target prefill + initial GenerateTopK. input_ids is by-value so the
+        // body can append the root token before passing to GenerateTopK.
         InitTreeResult InitializeTree(
             LanguageModel&               draft_lm,
             std::vector<uint32_t>        input_ids,
@@ -215,7 +215,7 @@ namespace simaai::llima
 
         // Gather the accepted path's scattered KVs (at select_indices) and move
         // them to contiguous positions starting at prev_input_len. Updates
-        // _active_cache->kv_cache_len. Operates on all layers' cache_{key,val}_l{i} buffers.
+        // m_ActiveCache->GetKvCacheLen. Operates on all layers' cache_{key,val}_l{i} buffers.
         void CompactKvAfterAccept(
             std::span<const uint16_t> select_indices,
             uint16_t                  prev_input_len);
@@ -279,7 +279,7 @@ namespace simaai::llima
         const std::shared_ptr<FileProvider>& m_Files;
         std::shared_ptr<spdlog::logger>      m_Logger;
         std::unique_ptr<CacheLayout>         m_CacheLayout;
-        // Slots own their buffers. _active_cache selects which slot the workspace uses.
+        // Slots own their buffers. m_ActiveCache selects which slot the workspace uses.
         std::vector<std::unique_ptr<SequenceCache>> m_CacheSlots;
         SequenceCache*                              m_ActiveCache { nullptr };
         std::optional<CacheSlots>                   m_CacheIds;
@@ -377,7 +377,7 @@ namespace simaai::llima
             const std::vector<MlaBufferSlice>& post_ifms,
             const std::vector<MlaBufferSlice>& post_ofms);
         // Runtime for one MoE post block: router -> host weight scatter -> experts ->
-        // weighted-sum. Gated on _cfg.lm_cfg.is_moe().
+        // weighted-sum. Gated on _cfg.lm_cfg.IsMoe().
         void RunMoePost(
             std::map<uint8_t, MlaBufferSlice>* ifm_map,
             uint16_t                           num_tokens,

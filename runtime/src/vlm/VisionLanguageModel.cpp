@@ -179,7 +179,7 @@ namespace simaai::llima
             options.MaxCacheSlots);
 
         // Dummy-query warmup. Skipped in spec mode: drafts have no standalone
-        // run_model path.
+        // RunModel path.
         if (!m_Language->Resources->Cfg.lm_cfg.IsSpecDecode())
         {
             Chat chat = CreateChat();

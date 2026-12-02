@@ -137,7 +137,7 @@ namespace simaai::llima
 
         void StopModel();
 
-        // Retain the draft's runtime state; run_model dispatches automatically.
+        // Retain the draft's runtime state; RunModel dispatches automatically.
         // The caller may release the draft wrapper after attachment.
         void SetDraftVlm(VisionLanguageModel* draft_vlm);
 

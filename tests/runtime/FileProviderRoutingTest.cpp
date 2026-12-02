@@ -149,7 +149,7 @@ int main()
         // reverted to a direct disk read, the spy would not have seen them.
         Expect(spy->WasRequested("devkit/vlm_config.json"),
                "vlm_config.json must be read through the provider (site 1)");
-        // ELFs (site 9) are not get_path'd: they are reserve()d at define time
+        // ELFs (site 9) are not GetPath'd: they are Reserve()d at define time
         // and fetched at load time (a deferred pull), checked below.
         Expect(spy->WasRequested("tokenizer.json") || spy->WasRequested(".gguf"),
                "the tokenizer source (tokenizer.json or GGUF) must go through "

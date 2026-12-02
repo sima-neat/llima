@@ -13,7 +13,7 @@ namespace simaai::llima
         const uint16_t top_k       = moe.num_experts_per_tok;
 
         // Same num_tokens set the MoE buffers were defined for, and the set of moe_nt values
-        // _run_moe_post can ask for.
+        // RunMoePost can ask for.
         const std::vector<uint16_t> num_tokens_vec = GetCompiledWidths();
 
         m_MoeHost.clear();
@@ -31,7 +31,7 @@ namespace simaai::llima
             {
                 mh.ExpertOut.emplace_back(&GetBuffer(fmt::format("n{}_expert{}", nt, e)));
             }
-            // Only the single-token variant takes the slot-routing path in _run_moe_post.
+            // Only the single-token variant takes the slot-routing path in RunMoePost.
             if (nt == 1)
             {
                 mh.SlotOfm.resize(top_k);

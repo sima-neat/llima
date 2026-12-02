@@ -2,8 +2,8 @@
 //
 // DiskFileProvider is the default provider. It must behave exactly like
 // today's direct disk reads: names are relative to the model root and
-// include the sub-folder ("devkit/x.json", "elf_files/y.elf"); get_path
-// joins onto the root, open_stream opens a byte stream, and release is a
+// include the sub-folder ("devkit/x.json", "elf_files/y.elf"); GetPath
+// joins onto the root, OpenStream opens a byte stream, and release is a
 // no-op (nothing is deleted on the disk path).
 
 #include <cstddef>

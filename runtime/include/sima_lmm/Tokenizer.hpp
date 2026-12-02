@@ -44,8 +44,8 @@ namespace simaai::llima
         static std::unique_ptr<Tokenizer> FromHfJson(
             const std::filesystem::path& tokenizer_json_file_name);
 
-        // Same as from_hf_json, but reads the tokenizer.json blob from a byte
-        // stream (the file seam's open_stream) instead of a path on disk.
+        // Same as FromHfJson, but reads the tokenizer.json blob from a byte
+        // stream (the file seam's OpenStream) instead of a path on disk.
         static std::unique_ptr<Tokenizer> FromHfJson(std::istream& tokenizer_json_stream);
 
         static std::unique_ptr<Tokenizer> FromGguf(const std::filesystem::path& gguf_file_name);

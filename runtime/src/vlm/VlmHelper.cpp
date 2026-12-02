@@ -373,7 +373,7 @@ namespace simaai::llima
     {
         // Determine the chat template. The devkit/chat_template.{jinja,json} files
         // are OPTIONAL (most models carry the template in tokenizer_config.json),
-        // so probe with exists() — get_path() would treat their absence as a fatal
+        // so probe with exists() — GetPath() would treat their absence as a fatal
         // error. exists() also avoids pulling them over PCIe unless they are used.
         std::string chat_template_str;
         if (override_chat_template.has_value())
@@ -472,7 +472,7 @@ namespace simaai::llima
         }
 
         // generation_config.json is OPTIONAL — fall back to tokenizer_config when
-        // absent, so probe with exists() rather than get_path() (which throws on a
+        // absent, so probe with exists() rather than GetPath() (which throws on a
         // missing file) and skip the pull entirely when it is not present.
         if (files.Exists("devkit/generation_config.json"))
         {
@@ -556,7 +556,7 @@ namespace simaai::llima
     void VlmHelper::InitImageProcessor(FileProvider& files)
     {
         // preprocessor_config.json is OPTIONAL — models without it use
-        // processor_config.json instead. Probe with exists() (get_path() would
+        // processor_config.json instead. Probe with exists() (GetPath() would
         // throw on the missing file) so the choice does not pull the wrong file.
         const bool  use_preprocessor = files.Exists("devkit/preprocessor_config.json");
         auto        json_root        = nlohmann::json::parse(*files.OpenStream(

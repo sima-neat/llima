@@ -204,7 +204,7 @@ namespace simaai::llima
         m_Logger->info("Processing token no. {}-{}", token_idx, next_token_idx);
 
         // Loglikelihood only needs the single-token decode path to refresh n1_buffer4.
-        // Keep this separate from run_model_once(), which is shared by normal generation.
+        // Keep this separate from RunModelOnce(), which is shared by normal generation.
         const auto input = DecodeEmbedding(input_token_id);
 
         if (UsesPerLayerInputs())

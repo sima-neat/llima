@@ -42,7 +42,7 @@
 namespace simaai::llima
 {
 
-    // Measures elapsed time from start(). stop() returns seconds unless a unit is supplied.
+    // Measures elapsed time from Start(). Stop() returns seconds unless a unit is supplied.
     class ChronoTimer
     {
     public:

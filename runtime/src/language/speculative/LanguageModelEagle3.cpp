@@ -162,7 +162,7 @@ namespace simaai::llima
             freq_imag_buf.UploadRaw(m_Assets->GlobalFreqHost.Im.data(), 0, freq_bytes);
         }
 
-        // Default mask is all-ones; tree overlay applied by prepare_attention_mask.
+        // Default mask is all-ones; tree overlay applied by PrepareAttentionMask.
         if (!attention_mask.has_value())
         {
             attention_mask = std::vector<uint8_t>(seq_len_with_past, 1);
@@ -491,7 +491,7 @@ namespace simaai::llima
     }
 
 
-    // Wraps run_eagle3_target_verify with the position_ids shift and the
+    // Wraps RunEagle3TargetVerify with the position_ids shift and the
     // retrieve_indices logit gather. `this` is the target.
     LanguageModel::TreeDecodingResult LanguageModel::DecodeTree(
         const EagleProposalTree&  tree,
@@ -558,7 +558,7 @@ namespace simaai::llima
 
 
     // Per-iteration update after target verify + accept/reject. `this` is the
-    // target; `draft_lm` is the draft (for the next topk_generate call).
+    // target; `draft_lm` is the draft (for the next GenerateTopK call).
     EagleProposalTree LanguageModel::UpdateInferenceInputs(
         LanguageModel&                           draft_lm,
         std::vector<uint32_t>&                   input_ids,
@@ -604,8 +604,8 @@ namespace simaai::llima
                 3 * hidden_size * sizeof(Eigen::bfloat16));
         }
 
-        // Inject bonus_token into topk_generate only; persisting it in input_ids
-        // would shift next tree_decoding's RoPE and break topk_generate's slice.
+        // Inject bonus_token into GenerateTopK only; persisting it in input_ids
+        // would shift next DecodeTree's RoPE and break GenerateTopK's slice.
         std::vector<uint32_t> input_ids_with_bonus = input_ids;
         input_ids_with_bonus.push_back(bonus_token);
 
@@ -618,7 +618,7 @@ namespace simaai::llima
             /*is_prefill=*/false);
 
         // Cache for next-turn prefix matching. input_ids excludes the bonus, so
-        // it matches target's _active_cache->kv_cache_len after compact_kv_after_accept.
+        // it matches target's m_ActiveCache->GetKvCacheLen after CompactKvAfterAccept.
         m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), input_ids.end());
         draft_lm.m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), input_ids.end());
 
@@ -1158,7 +1158,7 @@ namespace simaai::llima
 
 
     // Target prefill (per-layer loop with hidden-state captures at layers
-    // 2, N/2, N-3) followed by topk_generate to seed the initial draft tree.
+    // 2, N/2, N-3) followed by GenerateTopK to seed the initial draft tree.
     // `this` is the target; `draft_lm` is the draft.
     LanguageModel::InitTreeResult LanguageModel::InitializeTree(
         LanguageModel&               draft_lm,
@@ -1174,7 +1174,7 @@ namespace simaai::llima
         UploadRopeTables(m_Assets->GlobalFreqHost);
 
         // Uploads token embeds and returns the prefix-match length against
-        // _active_cache->cached_token_ids.
+        // m_ActiveCache->cached_token_ids.
         uint16_t prefix_cached = SetInputTextEmbeds(input_ids);
 
         // Full-match early-out: every input token and the prompt length match the
@@ -1225,7 +1225,7 @@ namespace simaai::llima
                 break;
             }
             // Skip chunks fully covered by the prefix cache; lm_head row comes
-            // from the last RUN chunk (draft mirrors this in topk_generate).
+            // from the last RUN chunk (draft mirrors this in GenerateTopK).
             if (static_cast<size_t>(offset) + num_tokens
                 <= static_cast<size_t>(prefix_cached))
             {
@@ -1313,8 +1313,8 @@ namespace simaai::llima
         NotifyCacheFull();
     }
 
-    // EAGLE3 speculative-decoding driver. Loops initialize_tree → tree_decoding →
-    // update_inference_inputs while streaming accepted tokens. Caller serializes
+    // EAGLE3 speculative-decoding driver. Loops InitializeTree → DecodeTree →
+    // UpdateInferenceInputs while streaming accepted tokens. Caller serializes
     // invocations (VLM wrapper holds the run mutex).
     std::optional<std::vector<uint32_t>> LanguageModel::RunModelEagle3SpeculativeDecoding(
         LanguageModel&               draft_lm,
@@ -1330,8 +1330,8 @@ namespace simaai::llima
             m_Cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget;
 
         // Pre-check: if the input itself already leaves no room for a verify
-        // dispatch, bail out before initialize_tree. Going further would lead to
-        // topk_generate's cross-round decode using a token_idx beyond the
+        // dispatch, bail out before InitializeTree. Going further would lead to
+        // GenerateTopK's cross-round decode using a token_idx beyond the
         // registered range, throwing map::at.
         if (input_len + spec_budget > max_length)
         {
@@ -1366,11 +1366,11 @@ namespace simaai::llima
             performance_result->GeneratedTokens = 1;
         }
 
-        // Loop-carried state: seeded from initialize_tree, rebound each iter by
-        // update_inference_inputs.
+        // Loop-carried state: seeded from InitializeTree, rebound each iter by
+        // UpdateInferenceInputs.
         auto tree = std::move(init.Tree);
 
-        // The root was already streamed by initialize_tree. Include the initial
+        // The root was already streamed by InitializeTree. Include the initial
         // draft-tree construction in the time to the next streamed token.
         const auto run_model_begin = init.RootReadyTime;
         auto       iter_begin      = run_model_begin;
@@ -1380,7 +1380,7 @@ namespace simaai::llima
         size_t idx = 0;
         for (; idx < max_length; ++idx)
         {
-            // Cache-full guard up front: tree_decoding would otherwise dispatch
+            // Cache-full guard up front: DecodeTree would otherwise dispatch
             // with token_idx >= max_num_tokens for which no model_key is
             // registered, leading to a map::at throw.
             if (input_ids.size() + spec_budget > max_length)
@@ -1471,7 +1471,7 @@ namespace simaai::llima
             }
 
             // Stream the newly-accepted tokens. The first round's root was already
-            // emitted by initialize_tree, so skip it here.
+            // emitted by InitializeTree, so skip it here.
             const auto   iter_end      = std::chrono::steady_clock::now();
             const double iter_duration = std::chrono::duration<double>(
                                              iter_end - iter_begin)
@@ -1482,7 +1482,7 @@ namespace simaai::llima
             for (size_t i = stream_begin; i < input_ids.size(); ++i)
             {
                 // Offset 0 is the target-generated tree seed. It is skipped in
-                // round 1 because initialize_tree already emitted that root;
+                // round 1 because InitializeTree already emitted that root;
                 // offsets 1..accept_length are draft-accepted tokens.
                 const size_t offset     = i - prev_size;
                 const bool   from_draft = (offset > 0) && (offset <= post.AcceptLength);

@@ -111,29 +111,29 @@ tools, the Python API, compiled models and their configuration files are unchang
 
 Standalone LLiMa CLI, web mode, and ZMQ use the unnamed context.
 
-C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
-(default one) and select a context with `GenerationOptions.cache_id`:
+C++ applications can load a bounded pool with `ModelOptions.MaxCacheSlots`
+(default one) and select a context with `GenerationOptions.CacheId`:
 
 ```cpp
 #include <sima_lmm/VisionLanguageModel.hpp>
 
-simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
-auto chat = model.create_chat();
-chat.add_query("Hello");
+simaai::llima::VisionLanguageModel model(model_dir, {.MaxCacheSlots = 4});
+auto chat = model.CreateChat();
+chat.AddQuery("Hello");
 simaai::llima::GenerationOptions options;
-options.cache_id = "assistant";
-auto result = model.generate(chat, options);
-model.remove_cache("assistant");
+options.CacheId = "assistant";
+auto result = model.Generate(chat, options);
+model.RemoveCache("assistant");
 ```
 
 Send the complete prompt/history every time. IDs select reusable prefix state;
 they do not store application messages. The unnamed context also consumes
 a slot. Device cache storage is allocated on first use; weights and execution
-workspace are shared. `cache_bytes_per_slot()` reports device bytes per slot
-and `cache_count()` counts assigned IDs, including the unnamed context.
-`remove_cache()` releases a named association, and `clear_caches()` releases
+workspace are shared. `GetCacheBytesPerSlot()` reports device bytes per slot
+and `GetCacheCount()` counts assigned IDs, including the unnamed context.
+`RemoveCache()` releases a named association, and `ClearCaches()` releases
 all associations while retaining physical allocations. New IDs at capacity raise
-`CacheCapacityError`; there is no automatic eviction. `cache_count()` is available
+`CacheCapacityError`; there is no automatic eviction. `GetCacheCount()` is available
 during generation. Removing or clearing caches requires an idle model. Cancellation invalidates
 the selected context; changing LoRA invalidates all contexts. Only the speculative
 target needs a slot limit. A draft allocates its corresponding slots on demand
@@ -146,7 +146,7 @@ unnamed context, discard its reusable state, and need a slot available to it.
 Chat and Whisper report cancellation as `FinishReason::Cancelled`. Raw-token
 generation, scoring, and timing throw `RequestCancelledError`. Chat output and
 performance summaries are opt-in. Pass fresh and encoded images in placeholder
-order through `GenerationOptions.images`.
+order through `GenerationOptions.Images`.
 
 A stop requested from the final callback still cancels the request. Cancelled
 chat results have empty text and token IDs. Text already sent to callbacks

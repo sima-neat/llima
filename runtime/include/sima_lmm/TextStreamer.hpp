@@ -153,8 +153,8 @@ namespace simaai::llima
         uint32_t              m_PrintLen { 0 };
         std::atomic<bool>     m_IsEnabled; // Gate for starting streams and accepting events.
         // from_draft flag for the tokens currently buffered in
-        // _cached_token_ids. Set when the buffer transitions from empty to
-        // non-empty; used to color the next emit. put() force-flushes the
+        // m_CachedTokenIds. Set when the buffer transitions from empty to
+        // non-empty; used to color the next emit. Put() force-flushes the
         // buffer when an incoming token's from_draft differs, so a single
         // emitted chunk is always all-draft or all-target.
         bool m_ChunkFromDraft = false;
@@ -162,22 +162,22 @@ namespace simaai::llima
         // construction from SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT; default off.
         bool m_HighlightDraftTokens = false;
         // Count of tokens accepted from the draft model this generation;
-        // reported in end()'s stats and reset there.
+        // reported in End()'s stats and reset there.
         uint32_t m_DraftTokenCount = 0;
 
         double              m_TimeToFirstToken { -1 };
         std::vector<double> m_TimeToNextTokenVec;
 
         std::queue<DecodeCallbackData> m_Queue;
-        bool                           m_CompletionQueued = true; // finish() queues an end event only when this is false.
+        bool                           m_CompletionQueued = true; // Finish() queues an end event only when this is false.
         std::exception_ptr             m_CallbackError;
         std::mutex                     m_Mutex;
         std::condition_variable_any    m_Cv;
 
         Settings m_Defaults;
         Settings m_Request;
-        // begin_request() selects Explicit or Muted. finish() returns the mode to Idle.
-        // The worker clears _is_streaming after the end callback, independently of the mode.
+        // BeginRequest() selects Explicit or Muted. Finish() returns the mode to Idle.
+        // The worker clears m_IsStreaming after the end callback, independently of the mode.
         RequestMode       m_Mode        = RequestMode::Idle;
         std::atomic<bool> m_IsStreaming = false;
         std::jthread      m_PopThread;

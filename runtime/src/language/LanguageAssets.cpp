@@ -123,10 +123,10 @@ namespace simaai::llima
                 const auto embeddings_bin = GetModelAssetName(Cfg.language_model_name, "embeddings.bin");
                 // The .bin file is optional. Use exists() to check softly: if it
                 // is there, exists() pulls it and we use it; if it is missing we
-                // fall back to the required .npy below with get_path(), which
+                // fall back to the required .npy below with GetPath(), which
                 // pulls it and fails loudly if it is not there either. Both go
                 // through package->files, so PCIe and disk take the same path. Do NOT use
-                // get_path() for the optional check — it throws when the file is
+                // GetPath() for the optional check — it throws when the file is
                 // missing.
                 if (Package->Files->Exists(embeddings_bin))
                 {

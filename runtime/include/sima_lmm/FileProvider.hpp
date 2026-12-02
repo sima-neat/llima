@@ -10,8 +10,8 @@ namespace simaai::llima
 {
 
     // Model assets use root-relative names, e.g. "devkit/vlm_config.json".
-    // get_path() supplies a local file for path-based readers; open_stream()
-    // supplies a byte stream. release() permits removal of a fetched temporary file.
+    // GetPath() supplies a local file for path-based readers; OpenStream()
+    // supplies a byte stream. Release() permits removal of a fetched temporary file.
     class FileProvider
     {
     public:
@@ -30,13 +30,13 @@ namespace simaai::llima
         }
 
         // Name a path without fetching it. Deferred providers must override this.
-        // reserve("elf_files") must match the constructor's model_path/elf_files.
+        // Reserve("elf_files") must match the constructor's model_path/elf_files.
         virtual std::filesystem::path Reserve(std::string_view name)
         {
             return GetPath(name);
         }
 
-        // Load-time hooks using paths returned by reserve()/get_path().
+        // Load-time hooks using paths returned by Reserve()/GetPath().
         // Disk providers retain files; deferred providers fetch and evict them.
         virtual void Fetch(const std::filesystem::path& path) { (void) path; }
         virtual void Evict(const std::filesystem::path& path) { (void) path; }
@@ -45,7 +45,7 @@ namespace simaai::llima
         [[nodiscard]] virtual bool PullsFiles() const { return false; }
     };
 
-    // Local or NFS-backed assets; release(), fetch(), and evict() are no-ops.
+    // Local or NFS-backed assets; Release(), Fetch(), and Evict() are no-ops.
     class DiskFileProvider : public FileProvider
     {
     public:

@@ -281,7 +281,7 @@ namespace simaai::llima
         uint16_t           MaxNumTokens;
     };
 
-    // Legacy stop_model() is called by the CLI's SIGINT handler. A request observes
+    // Legacy StopModel() is called by the CLI's SIGINT handler. A request observes
     // only interrupts delivered during its lifetime. Caller-owned tokens can be stopped earlier.
     using InterruptCounter = std::atomic<uint64_t>;
     static_assert(InterruptCounter::is_always_lock_free);
@@ -334,7 +334,7 @@ namespace simaai::llima
         TokenLimits      Defaults;
         TextStreamer&    Streamer;
         InterruptCounter Interrupts { 0 };
-        // Only the serialized execution thread uses this pointer. stop_model() touches only interrupts.
+        // Only the serialized execution thread uses this pointer. StopModel() touches only interrupts.
         RequestState* Active = nullptr;
     };
 
