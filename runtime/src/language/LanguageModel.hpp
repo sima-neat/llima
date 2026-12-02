@@ -99,10 +99,6 @@ namespace simaai::llima
         std::optional<std::vector<uint32_t>> run_model(std::span<const uint32_t> input_token_ids,
                                                        const TokenRunOptions& options = {},
                                                        LanguageModel* draft           = nullptr);
-        LogLikelihoodResult run_model_for_loglikelihood(std::span<const uint32_t> input_token_ids,
-                                                        size_t continuation_start,
-                                                        std::span<const uint32_t> continuation_token_ids,
-                                                        bool use_group_prefill = true);
         void attach_draft(LanguageModel& draft);
         [[nodiscard]] size_t get_shared_resource_bytes() const;
         [[nodiscard]] size_t get_workspace_memory_bytes() const;
