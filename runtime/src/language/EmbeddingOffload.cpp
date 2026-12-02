@@ -18,41 +18,23 @@ namespace simaai::llima
 
     EmbeddingOffloadMode get_embedding_offload_mode()
     {
-        const char*       value = std::getenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD");
-        const std::string mode  = value ? value : "auto";
-        if (mode == "auto")
-        {
-            return EmbeddingOffloadMode::Auto;
-        }
-        if (mode == "off")
-        {
-            return EmbeddingOffloadMode::Off;
-        }
-        if (mode == "on")
-        {
-            return EmbeddingOffloadMode::On;
-        }
+        const char* value      = std::getenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD");
+        const std::string mode = value ? value : "auto";
+        if (mode == "auto") { return EmbeddingOffloadMode::Auto; }
+        if (mode == "off") { return EmbeddingOffloadMode::Off; }
+        if (mode == "on") { return EmbeddingOffloadMode::On; }
         throw std::runtime_error("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD must be auto, off or on");
     }
 
     bool is_embedding_device_on_nvme(const std::filesystem::path& device)
     {
         std::error_code ec;
-        auto            disk = std::filesystem::canonical(device, ec);
-        if (ec)
-        {
-            return false;
-        }
-        if (std::filesystem::exists(disk / "partition", ec))
-        {
-            disk = disk.parent_path();
-        }
+        auto disk = std::filesystem::canonical(device, ec);
+        if (ec) { return false; }
+        if (std::filesystem::exists(disk / "partition", ec)) { disk = disk.parent_path(); }
         // Check the kernel's device class and transport, not a mount/disk name.
         const auto subsystem = std::filesystem::canonical(disk / "device/subsystem", ec);
-        if (ec || subsystem.filename() != "nvme")
-        {
-            return false;
-        }
+        if (ec || subsystem.filename() != "nvme") { return false; }
         std::string transport;
         std::ifstream(disk / "device/transport") >> transport;
         return transport == "pcie";
@@ -62,18 +44,13 @@ namespace simaai::llima
     {
         struct stat st
         {};
-        if (stat(path.c_str(), &st) || !S_ISREG(st.st_mode))
-        {
-            return false;
-        }
+        if (stat(path.c_str(), &st) || !S_ISREG(st.st_mode)) { return false; }
         return is_embedding_device_on_nvme(
-            std::filesystem::path("/sys/dev/block") / (std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev))));
+            std::filesystem::path("/sys/dev/block")
+            / (std::to_string(major(st.st_dev)) + ":" + std::to_string(minor(st.st_dev))));
     }
 
-    DiskEmbeddingTable::DiskEmbeddingTable(
-        const std::filesystem::path& path,
-        size_t                       rows,
-        size_t                       row_bytes) :
+    DiskEmbeddingTable::DiskEmbeddingTable(const std::filesystem::path& path, size_t rows, size_t row_bytes) :
         rows_(rows), row_bytes_(row_bytes), path_(path)
     {
         if (!rows || !row_bytes || row_bytes > static_cast<size_t>(std::numeric_limits<off_t>::max()) / rows)
@@ -81,18 +58,12 @@ namespace simaai::llima
             throw std::runtime_error("Invalid embedding table dimensions");
         }
         fd_ = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (fd_ < 0)
-        {
-            throw std::system_error(errno, std::generic_category(), "Open embedding " + path.string());
-        }
+        if (fd_ < 0) { throw std::system_error(errno, std::generic_category(), "Open embedding " + path.string()); }
         try
         {
             struct stat st
             {};
-            if (fstat(fd_, &st))
-            {
-                throw std::system_error(errno, std::generic_category(), "fstat embedding");
-            }
+            if (fstat(fd_, &st)) { throw std::system_error(errno, std::generic_category(), "fstat embedding"); }
             if (!S_ISREG(st.st_mode) || st.st_size < 0 || static_cast<uint64_t>(st.st_size) != rows * row_bytes)
             {
                 throw std::runtime_error("Invalid embedding file size: " + path.string());
@@ -108,10 +79,7 @@ namespace simaai::llima
 
     DiskEmbeddingTable::~DiskEmbeddingTable()
     {
-        if (fd_ >= 0)
-        {
-            close(fd_);
-        }
+        if (fd_ >= 0) { close(fd_); }
     }
 
     void DiskEmbeddingTable::gather(std::span<const uint32_t> ids, void* destination, size_t stride)
@@ -122,30 +90,21 @@ namespace simaai::llima
         }
         for (auto id : ids)
         {
-            if (id >= rows_)
-            {
-                throw std::out_of_range("Embedding token ID exceeds vocabulary");
-            }
+            if (id >= rows_) { throw std::out_of_range("Embedding token ID exceeds vocabulary"); }
         }
-        auto* dst      = static_cast<uint8_t*>(destination);
-        auto  read_row = [this](uint32_t id, uint8_t* row) {
+        auto* dst     = static_cast<uint8_t*>(destination);
+        auto read_row = [this](uint32_t id, uint8_t* row) {
             const size_t offset = static_cast<size_t>(id) * row_bytes_;
-            size_t       done   = 0;
+            size_t done         = 0;
             while (done < row_bytes_)
             {
                 const auto n = pread(fd_, row + done, row_bytes_ - done, offset + done);
-                if (n < 0 && errno == EINTR)
-                {
-                    continue;
-                }
+                if (n < 0 && errno == EINTR) { continue; }
                 if (n < 0)
                 {
                     throw std::system_error(errno, std::generic_category(), "Read embedding " + path_.string());
                 }
-                if (n == 0)
-                {
-                    throw std::runtime_error("Short embedding read: " + path_.string());
-                }
+                if (n == 0) { throw std::runtime_error("Short embedding read: " + path_.string()); }
                 done += static_cast<size_t>(n);
             }
         };
@@ -161,10 +120,7 @@ namespace simaai::llima
         unique_rows.reserve(ids.size());
         for (size_t i = 0; i < ids.size(); ++i)
         {
-            if (seen.emplace(ids[i], i).second)
-            {
-                unique_rows.push_back(i);
-            }
+            if (seen.emplace(ids[i], i).second) { unique_rows.push_back(i); }
         }
         std::exception_ptr error;
 // Reuse the runtime's OpenMP pool. Reads target disjoint staging rows;
@@ -182,24 +138,15 @@ namespace simaai::llima
             {
 #pragma omp critical(llima_embedding_read_error)
                 {
-                    if (!error)
-                    {
-                        error = std::current_exception();
-                    }
+                    if (!error) { error = std::current_exception(); }
                 }
             }
         }
-        if (error)
-        {
-            std::rethrow_exception(error);
-        }
+        if (error) { std::rethrow_exception(error); }
         for (size_t i = 0; i < ids.size(); ++i)
         {
             const size_t source = seen.at(ids[i]);
-            if (source != i)
-            {
-                std::memcpy(dst + i * stride, dst + source * stride, row_bytes_);
-            }
+            if (source != i) { std::memcpy(dst + i * stride, dst + source * stride, row_bytes_); }
         }
     }
 

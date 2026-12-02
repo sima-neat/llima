@@ -21,10 +21,14 @@ int main()
         require(a.assigned_new_id && b.assigned_new_id && a.index != b.index, "Roles share a physical slot");
         for (int i = 0; i < 100; ++i)
         {
-            require(slots.acquire("jarvic:router").index == a.index && !slots.acquire("jarvic:planning").assigned_new_id, "Role identity changed on reuse");
+            require(slots.acquire("jarvic:router").index == a.index
+                        && !slots.acquire("jarvic:planning").assigned_new_id,
+                    "Role identity changed on reuse");
         }
-        require_throws<CacheCapacityError>([&] { slots.acquire("jarvic:overflow"); }, "A named context bypassed the slot capacity");
-        require_throws<CacheCapacityError>([&] { slots.acquire(std::nullopt); }, "The unnamed context bypassed the slot capacity");
+        require_throws<CacheCapacityError>([&] { slots.acquire("jarvic:overflow"); },
+                                           "A named context bypassed the slot capacity");
+        require_throws<CacheCapacityError>([&] { slots.acquire(std::nullopt); },
+                                           "The unnamed context bypassed the slot capacity");
         require(slots.count() == 2 && slots.acquire("jarvic:router").index == a.index,
                 "Capacity failure evicted an existing context");
         require(slots.remove("jarvic:router") == a.index && !slots.remove("missing"),

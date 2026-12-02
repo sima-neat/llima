@@ -22,40 +22,30 @@ int main()
 {
     try
     {
-        const std::filesystem::path model_dir =
-            simaai::llima::test::resolve_model_dir(
-                ModelEnv,
-                simaai::llima::test::DefaultVlmModelName,
-                "LLiMa VLM",
-                "devkit/vlm_config.json");
-        const std::filesystem::path image =
-            simaai::llima::test::resolve_asset("sjc.jpg");
+        const std::filesystem::path model_dir = simaai::llima::test::resolve_model_dir(
+            ModelEnv, simaai::llima::test::DefaultVlmModelName, "LLiMa VLM", "devkit/vlm_config.json");
+        const std::filesystem::path image = simaai::llima::test::resolve_asset("sjc.jpg");
         std::cout << "LLIMA_VLM model_dir=" << model_dir << '\n';
         std::cout << "LLIMA_VLM image=" << image << '\n';
 
-        simaai::llima::test::Connection connection(
-            "/tmp/sima_lmm_vision_generation_test.log",
-            spdlog::level::info);
+        simaai::llima::test::Connection connection("/tmp/sima_lmm_vision_generation_test.log", spdlog::level::info);
 
         std::string response;
         {
             simaai::llima::VisionLanguageModel model(model_dir);
-            if (!model.supports_image())
-            {
-                throw std::runtime_error("VLM model does not support images");
-            }
+            if (!model.supports_image()) { throw std::runtime_error("VLM model does not support images"); }
 
             auto chat = model.create_chat();
             chat.add_image(image);
             chat.add_query("Describe this image in a short phrase.");
             cv::Mat rgb;
             cv::cvtColor(cv::imread(image.string()), rgb, cv::COLOR_BGR2RGB);
-            cv::Mat                                red(rgb.size(), CV_8UC3, cv::Scalar(255, 0, 0));
+            cv::Mat red(rgb.size(), CV_8UC3, cv::Scalar(255, 0, 0));
             std::vector<simaai::llima::ImageInput> images { red };
-            simaai::llima::GenerationOptions       options { .max_new_tokens = 48, .images = images };
-            const auto                             reference_red = model.generate(chat, options).token_ids;
-            images[0]                                            = rgb;
-            auto result                                          = model.generate(chat, { .max_new_tokens = 48 });
+            simaai::llima::GenerationOptions options { .max_new_tokens = 48, .images = images };
+            const auto reference_red = model.generate(chat, options).token_ids;
+            images[0]                = rgb;
+            auto result              = model.generate(chat, { .max_new_tokens = 48 });
             if (result.finish == simaai::llima::FinishReason::Cancelled)
             {
                 throw std::runtime_error("Vision generation was interrupted");
@@ -77,12 +67,13 @@ int main()
             pair_chat.add_image(image);
             pair_chat.add_query("Describe these images in a short phrase.");
             const std::vector<cv::Mat> originals { rgb, red };
-            const auto                 workspace_bytes = model.get_workspace_memory_bytes();
-            auto                       invalid_options = options;
-            invalid_options.cache_id                   = "mismatched-images";
-            const bool rejected_count                  = simaai::llima::test::throws<std::invalid_argument>(
-                [&] { model.generate(pair_chat, invalid_options); });
-            if (!rejected_count || model.get_workspace_memory_bytes() != workspace_bytes || model.get_cache_count() != 1)
+            const auto workspace_bytes = model.get_workspace_memory_bytes();
+            auto invalid_options       = options;
+            invalid_options.cache_id   = "mismatched-images";
+            const bool rejected_count =
+                simaai::llima::test::throws<std::invalid_argument>([&] { model.generate(pair_chat, invalid_options); });
+            if (!rejected_count || model.get_workspace_memory_bytes() != workspace_bytes
+                || model.get_cache_count() != 1)
             {
                 throw std::runtime_error("Mismatched image count changed request state");
             }
@@ -120,10 +111,7 @@ int main()
             }
 
             response = simaai::llima::test::trim(result.text);
-            if (response.empty())
-            {
-                throw std::runtime_error("Vision generation returned empty text");
-            }
+            if (response.empty()) { throw std::runtime_error("Vision generation returned empty text"); }
         }
 
         connection.close();

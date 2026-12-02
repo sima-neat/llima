@@ -14,39 +14,38 @@ namespace simaai::llima
 
     namespace
     {
-        Eigen::ArrayXf calc_rope_scaling_llama3(
-            const Eigen::ArrayXf&    inv_freq,
-            const RopeScalingConfig& rope_scaling_cfg)
+        Eigen::ArrayXf calc_rope_scaling_llama3(const Eigen::ArrayXf& inv_freq,
+                                                const RopeScalingConfig& rope_scaling_cfg)
         {
             const auto& factor                           = rope_scaling_cfg.factor;
             const auto& low_freq_factor                  = rope_scaling_cfg.low_freq_factor;
             const auto& high_freq_factor                 = rope_scaling_cfg.high_freq_factor;
             const auto& original_max_position_embeddings = (rope_scaling_cfg.original_max_position_embeddings);
-            double      low_freq_wavelen                 = original_max_position_embeddings / low_freq_factor;
-            double      high_freq_wavelen                = original_max_position_embeddings / high_freq_factor;
-            auto        wavelen                          = (2 * std::numbers::pi) / inv_freq;
+            double low_freq_wavelen                      = original_max_position_embeddings / low_freq_factor;
+            double high_freq_wavelen                     = original_max_position_embeddings / high_freq_factor;
+            auto wavelen                                 = (2 * std::numbers::pi) / inv_freq;
             // wavelen < high_freq_wavelen: do nothing
             // wavelen > low_freq_wavelen: divide by factor
             // otherwise: interpolate between the two, using a smooth factor
-            Eigen::ArrayXf smooth_factor     = ((original_max_position_embeddings / wavelen - low_freq_factor)
-                                            / (high_freq_factor - low_freq_factor));
+            Eigen::ArrayXf smooth_factor =
+                ((original_max_position_embeddings / wavelen - low_freq_factor) / (high_freq_factor - low_freq_factor));
             Eigen::ArrayXf smoothed_inv_freq = ((1 - smooth_factor) * inv_freq / factor + smooth_factor * inv_freq);
-            Eigen::ArrayXf inv_freq_llama    = (wavelen < high_freq_wavelen).select(inv_freq, (wavelen > low_freq_wavelen).select(inv_freq / factor, smoothed_inv_freq));
+            Eigen::ArrayXf inv_freq_llama =
+                (wavelen < high_freq_wavelen)
+                    .select(inv_freq, (wavelen > low_freq_wavelen).select(inv_freq / factor, smoothed_inv_freq));
             return inv_freq_llama;
         }
 
 
-        Eigen::ArrayXf calc_rope_scaling_longrope(
-            const Eigen::ArrayXf&    inv_freq,
-            const RopeScalingConfig& rope_scaling_cfg,
-            uint16_t                 max_num_tokens)
+        Eigen::ArrayXf calc_rope_scaling_longrope(const Eigen::ArrayXf& inv_freq,
+                                                  const RopeScalingConfig& rope_scaling_cfg,
+                                                  uint16_t max_num_tokens)
         {
             if (max_num_tokens > rope_scaling_cfg.original_max_position_embeddings)
             {
                 assert(rope_scaling_cfg.long_factor.has_value());
-                auto long_factor = Eigen::Map<const Eigen::ArrayXd>(
-                                       rope_scaling_cfg.long_factor.value().data(),
-                                       rope_scaling_cfg.long_factor.value().size())
+                auto long_factor = Eigen::Map<const Eigen::ArrayXd>(rope_scaling_cfg.long_factor.value().data(),
+                                                                    rope_scaling_cfg.long_factor.value().size())
                                        .cast<float>();
                 assert(long_factor.size() <= inv_freq.size());
                 return inv_freq.segment(0, long_factor.size()) / long_factor;
@@ -54,9 +53,8 @@ namespace simaai::llima
             else
             {
                 assert(rope_scaling_cfg.short_factor.has_value());
-                auto short_factor = Eigen::Map<const Eigen::ArrayXd>(
-                                        rope_scaling_cfg.short_factor.value().data(),
-                                        rope_scaling_cfg.short_factor.value().size())
+                auto short_factor = Eigen::Map<const Eigen::ArrayXd>(rope_scaling_cfg.short_factor.value().data(),
+                                                                     rope_scaling_cfg.short_factor.value().size())
                                         .cast<float>();
                 assert(short_factor.size() <= inv_freq.size());
                 return inv_freq.segment(0, short_factor.size()) / short_factor;
@@ -73,10 +71,7 @@ namespace simaai::llima
     {
         double get_yarn_attention_factor(double factor)
         {
-            if (factor <= 1.0)
-            {
-                return 1.0;
-            }
+            if (factor <= 1.0) { return 1.0; }
             return 0.1 * std::log(factor) + 1.0;
         }
     } // namespace
@@ -86,19 +81,17 @@ namespace simaai::llima
     // Mirrors HF _compute_yarn_parameters (find_correction_range + ramp).
     namespace
     {
-        Eigen::ArrayXf calc_rope_scaling_yarn(
-            const Eigen::ArrayXf&    inv_freq,
-            const RopeScalingConfig& cfg,
-            double                   base,
-            uint16_t                 rope_dimension_count)
+        Eigen::ArrayXf calc_rope_scaling_yarn(const Eigen::ArrayXf& inv_freq,
+                                              const RopeScalingConfig& cfg,
+                                              double base,
+                                              uint16_t rope_dimension_count)
         {
             const double factor   = cfg.factor;
             const double orig_max = static_cast<double>(cfg.original_max_position_embeddings);
-            const int    dim      = rope_dimension_count;
+            const int dim         = rope_dimension_count;
 
             auto find_correction_dim = [&](double num_rotations) {
-                return (dim * std::log(orig_max / (num_rotations * 2.0 * std::numbers::pi)))
-                       / (2.0 * std::log(base));
+                return (dim * std::log(orig_max / (num_rotations * 2.0 * std::numbers::pi))) / (2.0 * std::log(base));
             };
             double low  = find_correction_dim(cfg.beta_fast);
             double high = find_correction_dim(cfg.beta_slow);
@@ -109,13 +102,10 @@ namespace simaai::llima
             }
             low  = std::max(low, 0.0);
             high = std::min(high, static_cast<double>(dim - 1));
-            if (high == low)
-            {
-                high += 0.001;
-            }
+            if (high == low) { high += 0.001; }
 
             const Eigen::Index n = inv_freq.size(); // = dim / 2
-            Eigen::ArrayXf     ramp =
+            Eigen::ArrayXf ramp =
                 ((Eigen::ArrayXf::LinSpaced(n, 0, static_cast<float>(n - 1)) - static_cast<float>(low))
                  / static_cast<float>(high - low))
                     .cwiseMax(0.0f)
@@ -128,20 +118,19 @@ namespace simaai::llima
     } // namespace
 
 
-    RopeTable calc_freq_real_imag(
-        uint16_t                 max_num_tokens,
-        const std::string&       rope_type,
-        double                   theta,
-        uint16_t                 rope_dimension_count,
-        uint16_t                 layer_head_dim,
-        const RopeScalingConfig& rope_scaling_cfg)
+    RopeTable calc_freq_real_imag(uint16_t max_num_tokens,
+                                  const std::string& rope_type,
+                                  double theta,
+                                  uint16_t rope_dimension_count,
+                                  uint16_t layer_head_dim,
+                                  const RopeScalingConfig& rope_scaling_cfg)
     {
         assert(rope_dimension_count % 2 == 0);
         assert(layer_head_dim % 2 == 0);
-        uint16_t       freq_dim              = rope_dimension_count / 2;
-        uint16_t       frequency_denominator = (rope_type == "proportional" ? layer_head_dim : rope_dimension_count);
-        auto           inv_freq_seq          = Eigen::ArrayXd::LinSpaced(freq_dim, 0, rope_dimension_count - 2);
-        Eigen::ArrayXf inv_freq              = Eigen::pow(theta, inv_freq_seq / frequency_denominator).inverse().cast<float>();
+        uint16_t freq_dim              = rope_dimension_count / 2;
+        uint16_t frequency_denominator = (rope_type == "proportional" ? layer_head_dim : rope_dimension_count);
+        auto inv_freq_seq              = Eigen::ArrayXd::LinSpaced(freq_dim, 0, rope_dimension_count - 2);
+        Eigen::ArrayXf inv_freq = Eigen::pow(theta, inv_freq_seq / frequency_denominator).inverse().cast<float>();
         Eigen::ArrayXf scaled_inv_freq;
         // YaRN scales cos/sin by an attention factor (mscale); 1.0 for every other type.
         float yarn_attention_factor = 1.0f;
@@ -149,14 +138,8 @@ namespace simaai::llima
         {
             scaled_inv_freq = inv_freq;
         }
-        else if (rope_type == "linear")
-        {
-            scaled_inv_freq = inv_freq / rope_scaling_cfg.factor;
-        }
-        else if (rope_type == "llama3")
-        {
-            scaled_inv_freq = calc_rope_scaling_llama3(inv_freq, rope_scaling_cfg);
-        }
+        else if (rope_type == "linear") { scaled_inv_freq = inv_freq / rope_scaling_cfg.factor; }
+        else if (rope_type == "llama3") { scaled_inv_freq = calc_rope_scaling_llama3(inv_freq, rope_scaling_cfg); }
         else if (rope_type == "longrope")
         {
             scaled_inv_freq = calc_rope_scaling_longrope(inv_freq, rope_scaling_cfg, max_num_tokens);
@@ -165,13 +148,10 @@ namespace simaai::llima
         {
             scaled_inv_freq = calc_rope_scaling_yarn(inv_freq, rope_scaling_cfg, theta, rope_dimension_count);
             // An explicitly configured attention_factor overrides the derived mscale.
-            yarn_attention_factor = static_cast<float>(rope_scaling_cfg.attention_factor.value_or(
-                get_yarn_attention_factor(rope_scaling_cfg.factor)));
+            yarn_attention_factor = static_cast<float>(
+                rope_scaling_cfg.attention_factor.value_or(get_yarn_attention_factor(rope_scaling_cfg.factor)));
         }
-        else
-        {
-            throw std::runtime_error(fmt::format("{} rope type is not supported", rope_type));
-        }
+        else { throw std::runtime_error(fmt::format("{} rope type is not supported", rope_type)); }
 
         auto num_scaled_freq = scaled_inv_freq.size();
         auto token_idx_seq   = Eigen::ArrayXf::LinSpaced(max_num_tokens, 0, max_num_tokens - 1);
@@ -215,23 +195,22 @@ namespace simaai::llima
     }
 
 
-    RopeTable calc_mrope_with_image(
-        const VlmConfig&          vlm_cfg,
-        const RopeTable&          master_rope_table,
-        uint32_t                  image_token_id,
-        std::span<const uint32_t> input_token_ids)
+    RopeTable calc_mrope_with_image(const VlmConfig& vlm_cfg,
+                                    const RopeTable& master_rope_table,
+                                    uint32_t image_token_id,
+                                    std::span<const uint32_t> input_token_ids)
     {
         // Map the pre-calculated rope table in std::vector back to Eigen array.
-        const auto&                 max_num_tokens = vlm_cfg.pipeline_cfg.max_num_tokens;
-        uint16_t                    freq_dim       = master_rope_table.re.size() / max_num_tokens;
+        const auto& max_num_tokens = vlm_cfg.pipeline_cfg.max_num_tokens;
+        uint16_t freq_dim          = master_rope_table.re.size() / max_num_tokens;
         Eigen::Map<const ArrayXXbf> master_re(master_rope_table.re.data(), max_num_tokens, freq_dim);
         Eigen::Map<const ArrayXXbf> master_im(master_rope_table.im.data(), max_num_tokens, freq_dim);
 
         // Since image size is fixed at the compile time, so the number of patches (or grids) per each
         // side is fixed.
         const auto& vm_cfg              = vlm_cfg.vm_cfg.value();
-        size_t      num_grids_h         = vm_cfg.num_spatial_patches[0] / vm_cfg.spatial_merge_size;
-        size_t      num_grids_w         = vm_cfg.num_spatial_patches[1] / vm_cfg.spatial_merge_size;
+        size_t num_grids_h              = vm_cfg.num_spatial_patches[0] / vm_cfg.spatial_merge_size;
+        size_t num_grids_w              = vm_cfg.num_spatial_patches[1] / vm_cfg.spatial_merge_size;
         const auto& mm_tokens_per_image = vlm_cfg.mm_cfg.value().mm_tokens_per_image;
         assert(num_grids_h * num_grids_w == mm_tokens_per_image);
         size_t max_num_grids_hw = std::max(num_grids_h, num_grids_w);
@@ -257,30 +236,20 @@ namespace simaai::llima
             assert(token_idx <= input_token_ids.size());
 
             // Find the first image token.
-            auto it = std::find(
-                input_token_ids.begin() + token_idx,
-                input_token_ids.end(),
-                image_token_id);
+            auto it = std::find(input_token_ids.begin() + token_idx, input_token_ids.end(), image_token_id);
 
             // Fill the table for text tokens.
             size_t num_text_tokens;
-            if (it == input_token_ids.end())
-            {
-                num_text_tokens = max_num_tokens - token_idx;
-            }
-            else
-            {
-                num_text_tokens = std::distance(input_token_ids.begin(), it) - token_idx;
-            }
+            if (it == input_token_ids.end()) { num_text_tokens = max_num_tokens - token_idx; }
+            else { num_text_tokens = std::distance(input_token_ids.begin(), it) - token_idx; }
             if (num_text_tokens > 0)
             {
-                updated_re.block(token_idx, 0, num_text_tokens, freq_dim) = (master_re.block(pos_idx, 0, num_text_tokens, freq_dim));
-                updated_im.block(token_idx, 0, num_text_tokens, freq_dim) = (master_im.block(pos_idx, 0, num_text_tokens, freq_dim));
+                updated_re.block(token_idx, 0, num_text_tokens, freq_dim) =
+                    (master_re.block(pos_idx, 0, num_text_tokens, freq_dim));
+                updated_im.block(token_idx, 0, num_text_tokens, freq_dim) =
+                    (master_im.block(pos_idx, 0, num_text_tokens, freq_dim));
 
-                if (it == input_token_ids.end())
-                {
-                    break;
-                }
+                if (it == input_token_ids.end()) { break; }
 
                 pos_idx += num_text_tokens;
                 token_idx += num_text_tokens;
@@ -288,15 +257,13 @@ namespace simaai::llima
 
             if (token_idx + mm_tokens_per_image > input_token_ids.size())
             {
-                throw std::runtime_error(
-                    "Not enough of input tokens for image " + std::to_string(image_idx));
+                throw std::runtime_error("Not enough of input tokens for image " + std::to_string(image_idx));
             }
 
             // Fill the table for image tokens.
             if (mrope_interleaved)
             {
-                assert(
-                    mrope_sections[0] >= mrope_sections[1] && mrope_sections[0] >= mrope_sections[2]);
+                assert(mrope_sections[0] >= mrope_sections[1] && mrope_sections[0] >= mrope_sections[2]);
                 size_t temporal_offset = 0;
                 size_t height_offset   = mrope_sections[0];
                 size_t width_offset    = height_offset + mrope_sections[1];
@@ -345,11 +312,14 @@ namespace simaai::llima
                     for (size_t j = 0; j < num_grids_w; ++j)
                     {
                         // Temporal.
-                        updated_re.block(curr_token_idx, temporal_offset, 1, mrope_sections[0]) = (master_re.block(pos_idx, temporal_offset, 1, mrope_sections[0]));
+                        updated_re.block(curr_token_idx, temporal_offset, 1, mrope_sections[0]) =
+                            (master_re.block(pos_idx, temporal_offset, 1, mrope_sections[0]));
                         // Height.
-                        updated_re.block(curr_token_idx, height_offset, 1, mrope_sections[1]) = (master_re.block(pos_idx + i, height_offset, 1, mrope_sections[1]));
+                        updated_re.block(curr_token_idx, height_offset, 1, mrope_sections[1]) =
+                            (master_re.block(pos_idx + i, height_offset, 1, mrope_sections[1]));
                         // Width.
-                        updated_re.block(curr_token_idx, width_offset, 1, mrope_sections[2]) = (master_re.block(pos_idx + j, width_offset, 1, mrope_sections[2]));
+                        updated_re.block(curr_token_idx, width_offset, 1, mrope_sections[2]) =
+                            (master_re.block(pos_idx + j, width_offset, 1, mrope_sections[2]));
                         ++curr_token_idx;
                     }
                 }
@@ -359,11 +329,14 @@ namespace simaai::llima
                     for (size_t j = 0; j < num_grids_w; ++j)
                     {
                         // Temporal.
-                        updated_im.block(curr_token_idx, temporal_offset, 1, mrope_sections[0]) = (master_im.block(pos_idx, temporal_offset, 1, mrope_sections[0]));
+                        updated_im.block(curr_token_idx, temporal_offset, 1, mrope_sections[0]) =
+                            (master_im.block(pos_idx, temporal_offset, 1, mrope_sections[0]));
                         // Height.
-                        updated_im.block(curr_token_idx, height_offset, 1, mrope_sections[1]) = (master_im.block(pos_idx + i, height_offset, 1, mrope_sections[1]));
+                        updated_im.block(curr_token_idx, height_offset, 1, mrope_sections[1]) =
+                            (master_im.block(pos_idx + i, height_offset, 1, mrope_sections[1]));
                         // Width.
-                        updated_im.block(curr_token_idx, width_offset, 1, mrope_sections[2]) = (master_im.block(pos_idx + j, width_offset, 1, mrope_sections[2]));
+                        updated_im.block(curr_token_idx, width_offset, 1, mrope_sections[2]) =
+                            (master_im.block(pos_idx + j, width_offset, 1, mrope_sections[2]));
                         ++curr_token_idx;
                     }
                 }

@@ -49,21 +49,15 @@ namespace simaai::llima
 
         explicit ChronoTimer(bool start_now = false)
         {
-            if (start_now)
-            {
-                start();
-            }
-            else
-            {
-                begin_ = {};
-            }
+            if (start_now) { start(); }
+            else { begin_ = {}; }
         };
         void start() { begin_ = std::chrono::steady_clock::now(); };
 
         template <typename T_Type = std::ratio<1, 1>>
         double stop(bool restart = false)
         {
-            auto   end      = std::chrono::steady_clock::now();
+            auto end        = std::chrono::steady_clock::now();
             double duration = std::chrono::duration<double, T_Type>(end - begin_).count();
             if (SIMA_PERF_PROFILE)
             {
@@ -72,10 +66,7 @@ namespace simaai::llima
                     spdlog::info("[PERF PROFILE] Duration: {:.5f}s", duration);
                 }
             }
-            if (restart)
-            {
-                begin_ = end;
-            }
+            if (restart) { begin_ = end; }
             return duration;
         };
 
@@ -104,55 +95,44 @@ namespace simaai::llima
 
     // Return {maximum value, lowest index containing it}. Modalix always takes the
     // AArch64 path; the scalar fallback keeps host-side builds usable.
-    inline std::pair<float, uint32_t> argmax_bf16(
-        const Eigen::bfloat16* values,
-        uint32_t               size)
+    inline std::pair<float, uint32_t> argmax_bf16(const Eigen::bfloat16* values, uint32_t size)
     {
-        if (size == 0)
-        {
-            throw std::invalid_argument("argmax_bf16 requires at least one value");
-        }
+        if (size == 0) { throw std::invalid_argument("argmax_bf16 requires at least one value"); }
 
         const float first = static_cast<float>(values[0]);
 #if defined(__aarch64__)
-        float32x4_t best_lo   = vdupq_n_f32(first);
-        float32x4_t best_hi   = best_lo;
-        uint32x4_t  index_lo  = vdupq_n_u32(0);
-        uint32x4_t  index_hi  = index_lo;
-        uint32x4_t  positions = { 0, 1, 2, 3 };
-        uint32_t    i         = 0;
+        float32x4_t best_lo  = vdupq_n_f32(first);
+        float32x4_t best_hi  = best_lo;
+        uint32x4_t index_lo  = vdupq_n_u32(0);
+        uint32x4_t index_hi  = index_lo;
+        uint32x4_t positions = { 0, 1, 2, 3 };
+        uint32_t i           = 0;
         for (; size - i >= 8; i += 8)
         {
             uint16x8_t bits;
             std::memcpy(&bits, values + i, sizeof(bits));
-            const float32x4_t lo = vreinterpretq_f32_u32(
-                vshll_n_u16(vget_low_u16(bits), 16));
-            const float32x4_t hi = vreinterpretq_f32_u32(
-                vshll_n_u16(vget_high_u16(bits), 16));
+            const float32x4_t lo        = vreinterpretq_f32_u32(vshll_n_u16(vget_low_u16(bits), 16));
+            const float32x4_t hi        = vreinterpretq_f32_u32(vshll_n_u16(vget_high_u16(bits), 16));
             const uint32x4_t replace_lo = vcgtq_f32(lo, best_lo);
             const uint32x4_t replace_hi = vcgtq_f32(hi, best_hi);
             best_lo                     = vbslq_f32(replace_lo, lo, best_lo);
             best_hi                     = vbslq_f32(replace_hi, hi, best_hi);
             index_lo                    = vbslq_u32(replace_lo, positions, index_lo);
-            index_hi                    = vbslq_u32(
-                replace_hi,
-                vaddq_u32(positions, vdupq_n_u32(4)),
-                index_hi);
-            positions = vaddq_u32(positions, vdupq_n_u32(8));
+            index_hi                    = vbslq_u32(replace_hi, vaddq_u32(positions, vdupq_n_u32(4)), index_hi);
+            positions                   = vaddq_u32(positions, vdupq_n_u32(8));
         }
 
-        float    maxima[8];
+        float maxima[8];
         uint32_t indices[8];
         vst1q_f32(maxima, best_lo);
         vst1q_f32(maxima + 4, best_hi);
         vst1q_u32(indices, index_lo);
         vst1q_u32(indices + 4, index_hi);
-        float    best  = first;
+        float best     = first;
         uint32_t index = 0;
         for (uint32_t lane = 0; lane < 8; ++lane)
         {
-            if (maxima[lane] > best
-                || (maxima[lane] == best && indices[lane] < index))
+            if (maxima[lane] > best || (maxima[lane] == best && indices[lane] < index))
             {
                 best  = maxima[lane];
                 index = indices[lane];
@@ -169,7 +149,7 @@ namespace simaai::llima
         }
         return { best, index };
 #else
-        float    best  = first;
+        float best     = first;
         uint32_t index = 0;
         for (uint32_t i = 1; i < size; ++i)
         {
@@ -191,10 +171,7 @@ namespace simaai::llima
             return std::isspace(c);
         };
 
-        auto view = in
-                    | std::views::drop_while(is_space)
-                    | std::views::reverse
-                    | std::views::drop_while(is_space)
+        auto view = in | std::views::drop_while(is_space) | std::views::reverse | std::views::drop_while(is_space)
                     | std::views::reverse;
         return { view.begin(), view.end() };
     }
@@ -206,27 +183,22 @@ namespace simaai::llima
     inline size_t count_regular_files(const std::filesystem::path& dir_path)
     {
         auto it = std::filesystem::directory_iterator(dir_path);
-        return std::count_if(std::filesystem::begin(it), std::filesystem::end(it), [](const auto& entry) {
-            return entry.is_regular_file();
-        });
+        return std::count_if(std::filesystem::begin(it), std::filesystem::end(it),
+                             [](const auto& entry) { return entry.is_regular_file(); });
     }
 
 
     inline bool get_env_flag(const std::string& name, bool default_value = false)
     {
         auto var_ptr = std::getenv(name.c_str());
-        if (var_ptr == nullptr)
-        {
-            return default_value;
-        }
+        if (var_ptr == nullptr) { return default_value; }
         auto var = std::strcmp(var_ptr, "true") == 0 || std::strcmp(var_ptr, "1") == 0;
 
         if (var)
         {
             auto msg = fmt::format("{}: {}", name, var);
             spdlog::info(msg);
-            std::cout << msg << '\n'
-                      << std::flush;
+            std::cout << msg << '\n' << std::flush;
         }
         return var;
     }
@@ -235,17 +207,13 @@ namespace simaai::llima
     inline std::string get_env_string(const std::string& name, std::string default_value = "")
     {
         auto var_ptr = std::getenv(name.c_str());
-        if (var_ptr == nullptr)
-        {
-            return default_value;
-        }
+        if (var_ptr == nullptr) { return default_value; }
         std::string var(var_ptr);
         if (!var.empty())
         {
             auto msg = fmt::format("{}: {}", name, var);
             spdlog::info(msg);
-            std::cout << msg << '\n'
-                      << std::flush;
+            std::cout << msg << '\n' << std::flush;
         }
         return var;
     }
@@ -270,7 +238,7 @@ namespace simaai::llima
     template <typename T_Type>
     struct TopKResult
     {
-        std::vector<std::vector<T_Type>>  values;
+        std::vector<std::vector<T_Type>> values;
         std::vector<std::vector<int32_t>> indices;
     };
 
@@ -279,11 +247,7 @@ namespace simaai::llima
     template <typename T_Type>
     TopKResult<T_Type> top_k(const T_Type* input, size_t rows, size_t cols, int k)
     {
-        if (k < 1 || k > 32)
-        {
-            throw std::runtime_error(
-                "topk: k out of supported range [1, 32]");
-        }
+        if (k < 1 || k > 32) { throw std::runtime_error("topk: k out of supported range [1, 32]"); }
         TopKResult<T_Type> result;
         result.values.resize(rows);
         result.indices.resize(rows);
@@ -293,7 +257,7 @@ namespace simaai::llima
         {
             const T_Type* row = input + i * cols;
 
-            T_Type  heap_vals[32];
+            T_Type heap_vals[32];
             int32_t heap_idx[32];
 
             for (int j = 0; j < k; ++j)
@@ -306,14 +270,8 @@ namespace simaai::llima
                 while (2 * root + 1 < k)
                 {
                     int child = 2 * root + 1;
-                    if (child + 1 < k && heap_vals[child] > heap_vals[child + 1])
-                    {
-                        child++;
-                    }
-                    if (!(heap_vals[root] > heap_vals[child]))
-                    {
-                        return;
-                    }
+                    if (child + 1 < k && heap_vals[child] > heap_vals[child + 1]) { child++; }
+                    if (!(heap_vals[root] > heap_vals[child])) { return; }
                     T_Type tv        = heap_vals[root];
                     heap_vals[root]  = heap_vals[child];
                     heap_vals[child] = tv;
@@ -323,10 +281,7 @@ namespace simaai::llima
                     root             = child;
                 }
             };
-            for (int j = k / 2 - 1; j >= 0; --j)
-            {
-                sift_down(j);
-            }
+            for (int j = k / 2 - 1; j >= 0; --j) { sift_down(j); }
 
             for (size_t j = static_cast<size_t>(k); j < cols; ++j)
             {
@@ -345,10 +300,7 @@ namespace simaai::llima
                 int max_i = a;
                 for (int b = a + 1; b < k; ++b)
                 {
-                    if (heap_vals[b] > heap_vals[max_i])
-                    {
-                        max_i = b;
-                    }
+                    if (heap_vals[b] > heap_vals[max_i]) { max_i = b; }
                 }
                 result.values[i][a]  = heap_vals[max_i];
                 result.indices[i][a] = heap_idx[max_i];
@@ -365,21 +317,12 @@ namespace simaai::llima
     inline std::vector<float> log_softmax(const T_Type* values, size_t n)
     {
         float max_v = -std::numeric_limits<float>::infinity();
-        for (size_t i = 0; i < n; ++i)
-        {
-            max_v = std::max(max_v, static_cast<float>(values[i]));
-        }
+        for (size_t i = 0; i < n; ++i) { max_v = std::max(max_v, static_cast<float>(values[i])); }
         float sum = 0.0f;
-        for (size_t i = 0; i < n; ++i)
-        {
-            sum += std::exp(static_cast<float>(values[i]) - max_v);
-        }
-        const float        log_sum = std::log(sum) + max_v;
+        for (size_t i = 0; i < n; ++i) { sum += std::exp(static_cast<float>(values[i]) - max_v); }
+        const float log_sum = std::log(sum) + max_v;
         std::vector<float> out(n);
-        for (size_t i = 0; i < n; ++i)
-        {
-            out[i] = static_cast<float>(values[i]) - log_sum;
-        }
+        for (size_t i = 0; i < n; ++i) { out[i] = static_cast<float>(values[i]) - log_sum; }
         return out;
     }
 

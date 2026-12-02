@@ -27,10 +27,7 @@ NB_MODULE(cpp_ext, m)
 
     m.def(
         "connect_cpp",
-        [](
-            const std::vector<std::string>& mla_rt_args,
-            const std::string&              log_file_name,
-            int                             log_level) {
+        [](const std::vector<std::string>& mla_rt_args, const std::string& log_file_name, int log_level) {
             // Convert python logging level to spdlog logging level.
             // logging.CRITICAL	50	spdlog::level::critical
             spdlog::level::level_enum spdlog_log_level;
@@ -61,58 +58,33 @@ NB_MODULE(cpp_ext, m)
                     spdlog_log_level = spdlog::level::critical;
                     break;
                 default:
-                    std::runtime_error(
-                        "Unable to convert python logging level to spdlog logging level: "
-                        + std::to_string(log_level));
+                    std::runtime_error("Unable to convert python logging level to spdlog logging level: "
+                                       + std::to_string(log_level));
             }
             connect(mla_rt_args, log_file_name, spdlog_log_level);
         },
-        nb::arg("mla_rt_args"),
-        nb::arg("log_file_name"),
-        nb::arg("log_level") = 0);
+        nb::arg("mla_rt_args"), nb::arg("log_file_name"), nb::arg("log_level") = 0);
     m.def("disconnect_cpp", &disconnect);
 
     nb::class_<Cli>(m, "CLI")
-        .def(
-            nb::init<
-                std::filesystem::path,
-                std::optional<std::filesystem::path>,
-                std::optional<std::filesystem::path>,
-                std::optional<std::string>,
-                std::optional<std::string>>(),
-            nb::arg("model_path"),
-            nb::arg("whisper_model_path") = nb::none(),
-            nb::arg("draft_model_path")   = nb::none(),
-            nb::arg("system_prompt")      = nb::none(),
-            nb::arg("chat_template")      = nb::none())
+        .def(nb::init<std::filesystem::path, std::optional<std::filesystem::path>, std::optional<std::filesystem::path>,
+                      std::optional<std::string>, std::optional<std::string>>(),
+             nb::arg("model_path"), nb::arg("whisper_model_path") = nb::none(),
+             nb::arg("draft_model_path") = nb::none(), nb::arg("system_prompt") = nb::none(),
+             nb::arg("chat_template") = nb::none())
         .def("run", &Cli::run);
 
     nb::class_<Web>(m, "WEB")
-        .def(
-            nb::init<
-                std::filesystem::path,
-                std::optional<std::filesystem::path>,
-                std::optional<std::filesystem::path>,
-                std::optional<std::string>,
-                std::optional<std::string>,
-                bool>(),
-            nb::arg("model_path"),
-            nb::arg("whisper_model_path") = nb::none(),
-            nb::arg("draft_model_path")   = nb::none(),
-            nb::arg("system_prompt")      = nb::none(),
-            nb::arg("chat_template")      = nb::none(),
-            nb::arg("enable_thinking")    = false)
+        .def(nb::init<std::filesystem::path, std::optional<std::filesystem::path>, std::optional<std::filesystem::path>,
+                      std::optional<std::string>, std::optional<std::string>, bool>(),
+             nb::arg("model_path"), nb::arg("whisper_model_path") = nb::none(),
+             nb::arg("draft_model_path") = nb::none(), nb::arg("system_prompt") = nb::none(),
+             nb::arg("chat_template") = nb::none(), nb::arg("enable_thinking") = false)
         .def("run", &Web::run);
 
     nb::class_<ZmqServer>(m, "ZMQServer")
-        .def(
-            nb::init<
-                const std::filesystem::path&,
-                uint32_t,
-                std::optional<std::filesystem::path>>(),
-            nb::arg("model_path"),
-            nb::arg("port"),
-            nb::arg("draft_model_path") = nb::none())
+        .def(nb::init<const std::filesystem::path&, uint32_t, std::optional<std::filesystem::path>>(),
+             nb::arg("model_path"), nb::arg("port"), nb::arg("draft_model_path") = nb::none())
         .def("run", &ZmqServer::run)
         .def("stop", &ZmqServer::stop);
 }

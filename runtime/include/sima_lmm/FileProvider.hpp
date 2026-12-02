@@ -18,23 +18,17 @@ namespace simaai::llima
 
         virtual ~FileProvider() = default;
 
-        virtual std::filesystem::path         get_path(std::string_view name)    = 0;
+        virtual std::filesystem::path get_path(std::string_view name)            = 0;
         virtual std::unique_ptr<std::istream> open_stream(std::string_view name) = 0;
-        virtual void                          release(std::string_view name) { (void) name; }
+        virtual void release(std::string_view name) { (void) name; }
 
         // Probe optional assets. Deferred providers must distinguish missing
         // files from transfer errors; required reads must fail when unavailable.
-        virtual bool exists(std::string_view name)
-        {
-            return std::filesystem::exists(get_path(name));
-        }
+        virtual bool exists(std::string_view name) { return std::filesystem::exists(get_path(name)); }
 
         // Name a path without fetching it. Deferred providers must override this.
         // Reserve("elf_files") must match the constructor's model_path/elf_files.
-        virtual std::filesystem::path reserve(std::string_view name)
-        {
-            return get_path(name);
-        }
+        virtual std::filesystem::path reserve(std::string_view name) { return get_path(name); }
 
         // Load-time hooks using paths returned by Reserve()/GetPath().
         // Disk providers retain files; deferred providers fetch and evict them.
@@ -52,7 +46,7 @@ namespace simaai::llima
 
         explicit DiskFileProvider(std::filesystem::path root);
 
-        std::filesystem::path         get_path(std::string_view name) override;
+        std::filesystem::path get_path(std::string_view name) override;
         std::unique_ptr<std::istream> open_stream(std::string_view name) override;
 
     private:

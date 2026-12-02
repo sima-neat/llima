@@ -40,8 +40,7 @@ int main()
             disconnect_mla_rt();
         }
         catch (...)
-        {
-        }
+        {}
         return 1;
     }
 

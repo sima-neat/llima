@@ -25,21 +25,12 @@ namespace simaai::llima
         static CacheLayerBuffers make_for_layer(const VlmConfig& cfg, uint8_t layer, T_Lookup lookup)
         {
             CacheLayerBuffers buffers;
-            const auto&       model = cfg.lm_cfg;
-            const auto        type  = model.layer_types.at(layer);
-            if (!is_attention_layer(type))
-            {
-                return buffers;
-            }
-            if (model.uses_attention_sinks())
-            {
-                buffers.sinks = lookup(fmt::format("sinks_l{}", layer));
-            }
+            const auto& model = cfg.lm_cfg;
+            const auto type   = model.layer_types.at(layer);
+            if (!is_attention_layer(type)) { return buffers; }
+            if (model.uses_attention_sinks()) { buffers.sinks = lookup(fmt::format("sinks_l{}", layer)); }
             // Shared assistant inputs are supplied by the paired target at execution.
-            if (model.is_gemma4_mtp_draft() && model.is_kv_shared_layer(layer))
-            {
-                return buffers;
-            }
+            if (model.is_gemma4_mtp_draft() && model.is_kv_shared_layer(layer)) { return buffers; }
 
             const auto source = model.get_kv_source_layer(layer);
             buffers.key       = lookup(fmt::format("cache_key_l{}", source));
@@ -77,10 +68,10 @@ namespace simaai::llima
     {
         static constexpr uint8_t Query = 0;
         static constexpr uint8_t Key   = 1;
-        std::optional<uint8_t>   key_scale, mask, sinks, value_scale;
-        uint8_t                  value;
-        uint8_t                  count;
-        CacheMaskLayout          mask_kind { CacheMaskLayout::None };
+        std::optional<uint8_t> key_scale, mask, sinks, value_scale;
+        uint8_t value;
+        uint8_t count;
+        CacheMaskLayout mask_kind { CacheMaskLayout::None };
 
         CachePorts(const VlmConfig& config, uint16_t queries, uint16_t mask_size)
         {
@@ -92,28 +83,13 @@ namespace simaai::llima
                     mask_kind = language.is_spec_decode() ? CacheMaskLayout::Speculative : CacheMaskLayout::Single;
                 }
             }
-            else if (mask_size > queries)
-            {
-                mask_kind = CacheMaskLayout::Group;
-            }
+            else if (mask_size > queries) { mask_kind = CacheMaskLayout::Group; }
             uint8_t next = Key + 1;
-            if (config.pipeline_cfg.quantize_kv_cache)
-            {
-                key_scale = next++;
-            }
-            if (mask_kind != CacheMaskLayout::None)
-            {
-                mask = next++;
-            }
-            if (language.uses_attention_sinks())
-            {
-                sinks = next++;
-            }
+            if (config.pipeline_cfg.quantize_kv_cache) { key_scale = next++; }
+            if (mask_kind != CacheMaskLayout::None) { mask = next++; }
+            if (language.uses_attention_sinks()) { sinks = next++; }
             value = next++;
-            if (config.pipeline_cfg.quantize_kv_cache)
-            {
-                value_scale = next++;
-            }
+            if (config.pipeline_cfg.quantize_kv_cache) { value_scale = next++; }
             count = next;
         }
 
@@ -126,12 +102,16 @@ namespace simaai::llima
         // The builder materializes slices. The executor can update just pointers and offsets.
         using Dimensions = std::initializer_list<uint32_t>;
         template <class T_Bind>
-        void bind_layer(const CacheLayerBuffers& buffers, const VlmConfig& config, LayerType type, CacheWindow window, T_Bind bind) const
+        void bind_layer(const CacheLayerBuffers& buffers,
+                        const VlmConfig& config,
+                        LayerType type,
+                        CacheWindow window,
+                        T_Bind bind) const
         {
-            const auto&    attention = config.lm_cfg.attn_cfg;
-            const uint32_t heads     = attention.num_key_value_heads;
-            const uint32_t capacity  = config.pipeline_cfg.max_num_tokens;
-            auto           bind_pair = [&](Dimensions offset, Dimensions shape) {
+            const auto& attention   = config.lm_cfg.attn_cfg;
+            const uint32_t heads    = attention.num_key_value_heads;
+            const uint32_t capacity = config.pipeline_cfg.max_num_tokens;
+            auto bind_pair          = [&](Dimensions offset, Dimensions shape) {
                 bind(Key, buffers.key, offset, shape);
                 bind(value, buffers.value, offset, shape);
             };
@@ -139,19 +119,13 @@ namespace simaai::llima
             {
                 bind_pair({ 0, window.begin, 0 }, { heads, capacity, attention.get_head_dim(type) });
             }
-            else
-            {
-                bind_pair({ window.begin, 0 }, { window.compiled_width, attention.get_kv_size(type) });
-            }
+            else { bind_pair({ window.begin, 0 }, { window.compiled_width, attention.get_kv_size(type) }); }
             if (key_scale)
             {
                 bind(*key_scale, buffers.key_scale, { 0, window.begin, 0 }, { heads, capacity, 1 });
                 bind(*value_scale, buffers.value_scale, { 0, window.begin, 0 }, { heads, capacity, 1 });
             }
-            if (sinks)
-            {
-                bind(*sinks, buffers.sinks, { 0, 0 }, { window.queries, attention.num_attention_heads });
-            }
+            if (sinks) { bind(*sinks, buffers.sinks, { 0, 0 }, { window.queries, attention.num_attention_heads }); }
         }
 
         template <class T_Bind>
@@ -159,8 +133,7 @@ namespace simaai::llima
         {
             switch (mask_kind)
             {
-                case CacheMaskLayout::None:
-                    break;
+                case CacheMaskLayout::None: break;
                 case CacheMaskLayout::Group:
                     bind(*mask, buffer, { 0 }, { window.queries * window.compiled_width });
                     break;
@@ -169,7 +142,8 @@ namespace simaai::llima
                     break;
                 case CacheMaskLayout::Speculative:
                     // DFlash and MTP upload packed rows relative to the bound KV slice.
-                    bind(*mask, buffer, { 0, packed_rows ? 0u : window.begin }, { window.queries, window.compiled_width });
+                    bind(*mask, buffer, { 0, packed_rows ? 0u : window.begin },
+                         { window.queries, window.compiled_width });
                     break;
             }
         }

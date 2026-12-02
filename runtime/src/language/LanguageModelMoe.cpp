@@ -8,7 +8,7 @@ namespace simaai::llima
 
     void LanguageModel::init_moe_host_cache()
     {
-        const auto&    moe         = cfg_.lm_cfg.moe_cfg.value();
+        const auto& moe            = cfg_.lm_cfg.moe_cfg.value();
         const uint16_t num_experts = moe.num_experts;
         const uint16_t top_k       = moe.num_experts_per_tok;
 
@@ -38,12 +38,9 @@ namespace simaai::llima
                 for (uint16_t slot = 0; slot < top_k; ++slot)
                 {
                     mh.slot_ofm[slot].emplace(
-                        std::piecewise_construct,
-                        std::forward_as_tuple(0),
-                        std::forward_as_tuple(
-                            mh.expert_out[slot],
-                            std::vector<uint32_t> { 0, 0 },
-                            std::vector<uint32_t> { 1, cfg_.lm_cfg.hidden_size }));
+                        std::piecewise_construct, std::forward_as_tuple(0),
+                        std::forward_as_tuple(mh.expert_out[slot], std::vector<uint32_t> { 0, 0 },
+                                              std::vector<uint32_t> { 1, cfg_.lm_cfg.hidden_size }));
                 }
             }
             mh.values_scratch.resize(static_cast<size_t>(nt) * top_k);
@@ -60,25 +57,18 @@ namespace simaai::llima
         // At most two entries (single-token and group), so a scan beats any container.
         for (auto& mh : moe_host_)
         {
-            if (mh.num_tokens == moe_nt)
-            {
-                return mh;
-            }
+            if (mh.num_tokens == moe_nt) { return mh; }
         }
-        throw std::runtime_error(
-            fmt::format("No MoE host cache defined for num_tokens = {}", moe_nt));
+        throw std::runtime_error(fmt::format("No MoE host cache defined for num_tokens = {}", moe_nt));
     }
 
 
-    void LanguageModel::run_moe_post(
-        std::map<uint8_t, MlaBufferSlice>* ifm_map,
-        uint16_t                           num_tokens,
-        uint8_t                            layer_idx)
+    void LanguageModel::run_moe_post(std::map<uint8_t, MlaBufferSlice>* ifm_map, uint16_t num_tokens, uint8_t layer_idx)
     {
-        const auto&    moe         = cfg_.lm_cfg.moe_cfg.value();
+        const auto& moe            = cfg_.lm_cfg.moe_cfg.value();
         const uint16_t num_experts = moe.num_experts;
         const uint16_t top_k       = moe.num_experts_per_tok;
-        const bool     is_last     = (layer_idx == cfg_.lm_cfg.num_hidden_layers - 1);
+        const bool is_last         = (layer_idx == cfg_.lm_cfg.num_hidden_layers - 1);
         // The last layer processes only the last token (n1), like the non-MoE last post.
         const uint16_t moe_nt = (is_last && !cfg_.lm_cfg.is_spec_decode()) ? 1 : num_tokens;
 
@@ -91,11 +81,11 @@ namespace simaai::llima
         MlaModelWithBuffer::run_queue();
 
         // Host: scatter the k weights into dense router_weights (indices are int32 from the MLA).
-        MoeHostCache& mh        = get_moe_host(moe_nt);
-        auto&         values    = mh.values_scratch;
-        auto&         indices   = mh.indices_scratch;
-        auto&         weights   = mh.weights_scratch;
-        auto&         activated = mh.activated_scratch;
+        MoeHostCache& mh = get_moe_host(moe_nt);
+        auto& values     = mh.values_scratch;
+        auto& indices    = mh.indices_scratch;
+        auto& weights    = mh.weights_scratch;
+        auto& activated  = mh.activated_scratch;
         mh.values->download(values.data());
         mh.indices->download(indices.data());
         std::fill(weights.begin(), weights.end(), Eigen::bfloat16(0.0f));
@@ -106,17 +96,14 @@ namespace simaai::llima
         {
             for (uint16_t j = 0; j < top_k; ++j)
             {
-                const size_t  sel    = static_cast<size_t>(r) * top_k + j;
+                const size_t sel     = static_cast<size_t>(r) * top_k + j;
                 const int32_t expert = indices[sel];
                 if (expert < 0 || expert >= num_experts)
                 {
-                    throw std::runtime_error(fmt::format(
-                        "MoE router emitted out-of-range expert index {} at selection {} "
-                        "(layer {}, num_experts {})",
-                        expert,
-                        sel,
-                        layer_idx,
-                        num_experts));
+                    throw std::runtime_error(
+                        fmt::format("MoE router emitted out-of-range expert index {} at selection {} "
+                                    "(layer {}, num_experts {})",
+                                    expert, sel, layer_idx, num_experts));
                 }
                 weights[static_cast<size_t>(r) * num_experts + expert] = values[sel];
                 activated[expert]                                      = 1;
@@ -130,14 +117,8 @@ namespace simaai::llima
         {
             for (uint16_t e = 0; e < num_experts; ++e)
             {
-                if (activated[e])
-                {
-                    workspace_->stages.experts.at({ num_tokens, layer_idx, e }).add_to_queue();
-                }
-                else
-                {
-                    mh.expert_out[e]->clear();
-                }
+                if (activated[e]) { workspace_->stages.experts.at({ num_tokens, layer_idx, e }).add_to_queue(); }
+                else { mh.expert_out[e]->clear(); }
             }
         }
         else
@@ -146,8 +127,7 @@ namespace simaai::llima
             {
                 const uint16_t e = static_cast<uint16_t>(indices[slot]); // moe_nt==1 row 0
                 // Route this expert's output into combine slot `slot` (prebuilt override).
-                workspace_->stages.experts.at({ num_tokens, layer_idx, e })
-                    .add_to_queue(nullptr, &mh.slot_ofm[slot]);
+                workspace_->stages.experts.at({ num_tokens, layer_idx, e }).add_to_queue(nullptr, &mh.slot_ofm[slot]);
             }
         }
 

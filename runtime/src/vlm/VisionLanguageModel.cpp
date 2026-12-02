@@ -24,33 +24,37 @@ namespace simaai::llima
     struct EncodedImageData
     {
         std::weak_ptr<ModelResources<VlmConfig>> resources;
-        std::string                              identity;
-        std::vector<std::vector<std::byte>>      outputs;
+        std::string identity;
+        std::vector<std::vector<std::byte>> outputs;
     };
 
     // CPU-prepared prompt and the image identity associated with its cached state.
     struct VisionLanguageModel::PreparedChatInputs
     {
         PreprocessedChat prompt;
-        std::string      image_identity;
+        std::string image_identity;
     };
 
     // Shared language model, prompt helper, streamer and request lock.
     // Targets retain an attached draft's runtime after the draft wrapper is destroyed.
     struct LanguageRuntime
     {
-        LanguageRuntime(const std::filesystem::path& path, std::shared_ptr<FileProvider> provider, const std::optional<std::string>& system, std::optional<std::string> chat_template) :
+        LanguageRuntime(const std::filesystem::path& path,
+                        std::shared_ptr<FileProvider> provider,
+                        const std::optional<std::string>& system,
+                        std::optional<std::string> chat_template) :
             resources(ModelResources<VlmConfig>::acquire(path, std::move(provider))),
             helper(resources->cfg, *resources->files, system, std::move(chat_template)),
-            streamer(helper.get_tokenizer(), std::nullopt, [](const std::string&, bool, bool) {}) {}
-        PreservedTokens                            get_structural_tokens(const Chat& chat);
+            streamer(helper.get_tokenizer(), std::nullopt, [](const std::string&, bool, bool) {})
+        {}
+        PreservedTokens get_structural_tokens(const Chat& chat);
         std::shared_ptr<ModelResources<VlmConfig>> resources;
-        VlmHelper                                  helper;
-        TextStreamer                               streamer;
-        ToolCallFormat                             tool_format = ToolCallFormat::GenericJson;
-        std::unique_ptr<LanguageModel>             model;
-        std::mutex                                 run_mutex;
-        std::shared_ptr<LanguageRuntime>           draft;
+        VlmHelper helper;
+        TextStreamer streamer;
+        ToolCallFormat tool_format = ToolCallFormat::GenericJson;
+        std::unique_ptr<LanguageModel> model;
+        std::mutex run_mutex;
+        std::shared_ptr<LanguageRuntime> draft;
     };
 
     namespace
@@ -69,8 +73,8 @@ namespace simaai::llima
 
             std::shared_ptr<LanguageRuntime> target_;
             std::shared_ptr<LanguageRuntime> draft_;
-            std::unique_lock<std::mutex>     target_lock_;
-            std::unique_lock<std::mutex>     draft_lock_;
+            std::unique_lock<std::mutex> target_lock_;
+            std::unique_lock<std::mutex> draft_lock_;
         };
 
         ModelLock::ModelLock(std::shared_ptr<LanguageRuntime> target) :
@@ -80,28 +84,20 @@ namespace simaai::llima
             {
                 target_lock_.lock();
                 draft_ = target_->draft;
-                if (!draft_)
-                {
-                    break;
-                }
+                if (!draft_) { break; }
                 draft_lock_ = std::unique_lock(draft_->run_mutex, std::defer_lock);
                 target_lock_.unlock();
                 std::lock(target_lock_, draft_lock_);
-                if (target_->draft == draft_)
-                {
-                    break;
-                }
+                if (target_->draft == draft_) { break; }
                 draft_lock_.unlock();
                 target_lock_.unlock();
             }
         }
 
-        std::optional<uint16_t> get_context_limit(size_t prompt_size, std::optional<uint16_t> max_new_tokens, uint16_t capacity)
+        std::optional<uint16_t>
+        get_context_limit(size_t prompt_size, std::optional<uint16_t> max_new_tokens, uint16_t capacity)
         {
-            if (!max_new_tokens)
-            {
-                return std::nullopt;
-            }
+            if (!max_new_tokens) { return std::nullopt; }
             return std::min<size_t>(capacity, prompt_size + *max_new_tokens);
         }
     } // namespace
@@ -111,8 +107,7 @@ namespace simaai::llima
         std::string compute_image_digest(const std::vector<Eigen::bfloat16>& tensor)
         {
             unsigned char digest[SHA256_DIGEST_LENGTH];
-            SHA256(reinterpret_cast<const unsigned char*>(tensor.data()),
-                   tensor.size() * sizeof(Eigen::bfloat16),
+            SHA256(reinterpret_cast<const unsigned char*>(tensor.data()), tensor.size() * sizeof(Eigen::bfloat16),
                    digest);
             return { reinterpret_cast<const char*>(digest), sizeof(digest) };
         }
@@ -154,11 +149,9 @@ namespace simaai::llima
 
     VisionLanguageModel::VisionLanguageModel(std::filesystem::path model_path, ModelOptions options) :
         language_([&] {
-            if (!options.max_cache_slots)
-            {
-                throw std::invalid_argument("max_cache_slots must be positive");
-            }
-            return std::make_shared<LanguageRuntime>(model_path, options.files, options.system_prompt, options.chat_template);
+            if (!options.max_cache_slots) { throw std::invalid_argument("max_cache_slots must be positive"); }
+            return std::make_shared<LanguageRuntime>(model_path, options.files, options.system_prompt,
+                                                     options.chat_template);
         }())
     {
         language_->tool_format = get_tool_call_format_for_model(language_->resources->cfg.model_type);
@@ -169,14 +162,10 @@ namespace simaai::llima
             // (fetch -> load -> evict), one ELF on disk at a time.
             vision_model_ = std::make_unique<VisionModel>(model_path, language_->resources->files);
         }
-        language_->model = std::make_unique<LanguageModel>(
-            model_path,
-            language_->helper.get_stop_token_ids(),
-            language_->helper.get_image_token_id(),
-            language_->helper.get_pad_token_id(),
-            language_->streamer,
-            language_->resources->files,
-            options.max_cache_slots);
+        language_->model = std::make_unique<LanguageModel>(model_path, language_->helper.get_stop_token_ids(),
+                                                           language_->helper.get_image_token_id(),
+                                                           language_->helper.get_pad_token_id(), language_->streamer,
+                                                           language_->resources->files, options.max_cache_slots);
 
         // Dummy-query warmup. Skipped in spec mode: drafts have no standalone
         // RunModel path.
@@ -188,10 +177,7 @@ namespace simaai::llima
                 chat.add_image(s_sample_image_file_name.value());
                 chat.add_query("Describe what's in the image");
             }
-            else
-            {
-                chat.add_query("Hi");
-            }
+            else { chat.add_query("Hi"); }
             generate(chat, { .max_new_tokens = 2 });
         }
 
@@ -204,11 +190,8 @@ namespace simaai::llima
 
     std::vector<EncodedImage> VisionLanguageModel::encode_images(std::span<const cv::Mat> images)
     {
-        if (!vision_model_)
-        {
-            throw std::logic_error("Model does not support images");
-        }
-        std::lock_guard           lock(language_->run_mutex);
+        if (!vision_model_) { throw std::logic_error("Model does not support images"); }
+        std::lock_guard lock(language_->run_mutex);
         std::vector<EncodedImage> encoded;
         encoded.reserve(images.size());
         for (const auto& pixels : images)
@@ -230,13 +213,11 @@ namespace simaai::llima
         return generate_chat(chat, options, nullptr);
     }
 
-    ChatResult VisionLanguageModel::generate_chat(
-        const Chat&              chat,
-        const GenerationOptions& options,
-        ChatBenchmark*           benchmark)
+    ChatResult
+    VisionLanguageModel::generate_chat(const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark)
     {
         ChatResult result;
-        ModelLock  models(language_);
+        ModelLock models(language_);
         if (options.stop.stop_requested())
         {
             result.finish = FinishReason::Cancelled;
@@ -244,15 +225,14 @@ namespace simaai::llima
         }
 
         auto markers = language_->get_structural_tokens(chat);
-        if (!options.preserve_structural_tokens)
-        {
-            markers.clear();
-        }
-        const bool   streaming = options.callbacks.info || options.callbacks.text || options.performance_summary;
-        RequestScope request(models.get_target(), models.get_draft(), { options.callbacks, markers, options.performance_summary, streaming }, options.stop, options.stop_token_ids, options.cache_id);
+        if (!options.preserve_structural_tokens) { markers.clear(); }
+        const bool streaming = options.callbacks.info || options.callbacks.text || options.performance_summary;
+        RequestScope request(models.get_target(), models.get_draft(),
+                             { options.callbacks, markers, options.performance_summary, streaming }, options.stop,
+                             options.stop_token_ids, options.cache_id);
 
         ChronoTimer timer_ttft(true);
-        auto        input = prepare_chat_inputs(request, chat, options, benchmark);
+        auto input = prepare_chat_inputs(request, chat, options, benchmark);
         if (request.is_cancelled())
         {
             result.finish = FinishReason::Cancelled;
@@ -268,8 +248,10 @@ namespace simaai::llima
         request.set_image_identity(std::move(input.image_identity));
         stage_chat_inputs(request, input, options.images);
 
-        const auto limit = get_context_limit(input.prompt.input_token_ids.size(), options.max_new_tokens, get_config().pipeline_cfg.max_num_tokens);
-        auto       ids   = models.get_target().generate_tokens(request, input.prompt.input_token_ids, limit, timer_ttft, &result.performance, input.prompt.stable_prefix_token_count);
+        const auto limit = get_context_limit(input.prompt.input_token_ids.size(), options.max_new_tokens,
+                                             get_config().pipeline_cfg.max_num_tokens);
+        auto ids         = models.get_target().generate_tokens(request, input.prompt.input_token_ids, limit, timer_ttft,
+                                                               &result.performance, input.prompt.stable_prefix_token_count);
         request.finish(&result.performance);
 
         if (request.is_cancelled())
@@ -278,24 +260,19 @@ namespace simaai::llima
             result.performance = {};
             return result;
         }
-        if (request.is_length_limit_reached() || !ids)
-        {
-            result.finish = FinishReason::Length;
-        }
+        if (request.is_length_limit_reached() || !ids) { result.finish = FinishReason::Length; }
         if (ids)
         {
             result.token_ids                    = std::move(*ids);
             result.performance.generated_tokens = result.token_ids.size();
             // Profiling measures sampled tokens. Chat reports only returned tokens.
             auto& timings = result.performance.token_durations;
-            if (timings.size() > result.token_ids.size())
-            {
-                timings.resize(result.token_ids.size());
-            }
+            if (timings.size() > result.token_ids.size()) { timings.resize(result.token_ids.size()); }
             if (!benchmark)
             {
                 auto& tokenizer = *language_->helper.get_tokenizer();
-                result.text     = markers.empty() ? tokenizer.decode(result.token_ids, true) : decode_tool_call_output(tokenizer, result.token_ids, markers);
+                result.text     = markers.empty() ? tokenizer.decode(result.token_ids, true) :
+                                                    decode_tool_call_output(tokenizer, result.token_ids, markers);
             }
         }
         return result;
@@ -309,17 +286,13 @@ namespace simaai::llima
     PreservedTokens LanguageRuntime::get_structural_tokens(const Chat& chat)
     {
         PreservedTokens preserved_tokens;
-        auto*           tokenizer = helper.get_tokenizer();
-        if (chat.has_tools())
-        {
-            preserved_tokens = resolve_tool_call_special_tokens(tool_format, *tokenizer);
-        }
-        const auto& model_type       = resources->cfg.model_type;
-        const auto  reasoning_format = get_reasoning_format_for_model(model_type);
+        auto* tokenizer = helper.get_tokenizer();
+        if (chat.has_tools()) { preserved_tokens = resolve_tool_call_special_tokens(tool_format, *tokenizer); }
+        const auto& model_type      = resources->cfg.model_type;
+        const auto reasoning_format = get_reasoning_format_for_model(model_type);
         if (chat.is_thinking_enabled() && reasoning_format == ReasoningFormat::None)
         {
-            throw std::invalid_argument(
-                "Thinking is not supported for model type '" + model_type + "'");
+            throw std::invalid_argument("Thinking is not supported for model type '" + model_type + "'");
         }
         // gpt_oss always emits harmony channel tokens; preserve them even with
         // thinking off so the parser can strip to the final channel.
@@ -329,39 +302,30 @@ namespace simaai::llima
             {
                 try
                 {
-                    preserved_tokens.emplace_back(
-                        tokenizer->token_to_id(std::string(marker)),
-                        marker);
+                    preserved_tokens.emplace_back(tokenizer->token_to_id(std::string(marker)), marker);
                 }
                 catch (const std::exception&)
                 {
-                    throw std::runtime_error(
-                        "Reasoning token '" + std::string(marker) + "' is missing from the tokenizer");
+                    throw std::runtime_error("Reasoning token '" + std::string(marker)
+                                             + "' is missing from the tokenizer");
                 }
             }
         }
         return preserved_tokens;
     }
 
-    VisionLanguageModel::PreparedChatInputs VisionLanguageModel::prepare_chat_inputs(
-        const RequestScope&      request,
-        const Chat&              chat,
-        const GenerationOptions& options,
-        ChatBenchmark*           benchmark)
+    VisionLanguageModel::PreparedChatInputs VisionLanguageModel::prepare_chat_inputs(const RequestScope& request,
+                                                                                     const Chat& chat,
+                                                                                     const GenerationOptions& options,
+                                                                                     ChatBenchmark* benchmark)
     {
-        if (request.is_cancelled())
-        {
-            return {};
-        }
+        if (request.is_cancelled()) { return {}; }
         ChronoTimer timer_preprocess(true);
-        if (!benchmark)
-        {
-            language_->resources->logger->info("Chat:\n{}", chat.get_messages().dump(4));
-        }
-        const bool         supplied_images = !options.images.empty();
+        if (!benchmark) { language_->resources->logger->info("Chat:\n{}", chat.get_messages().dump(4)); }
+        const bool supplied_images = !options.images.empty();
         PreparedChatInputs input { language_->helper.preprocess(chat, !supplied_images), {} };
-        auto&              prompt      = input.prompt;
-        const auto         prompt_size = prompt.input_token_ids.size();
+        auto& prompt           = input.prompt;
+        const auto prompt_size = prompt.input_token_ids.size();
         if (options.reject_oversized_prompt)
         {
             const auto context_size = language_->resources->cfg.pipeline_cfg.max_num_tokens;
@@ -369,8 +333,7 @@ namespace simaai::llima
             {
                 throw std::length_error(fmt::format(
                     "Prompt uses {} tokens; model context is {}. Start a new conversation or shorten the input.",
-                    prompt_size,
-                    context_size));
+                    prompt_size, context_size));
             }
             if (options.max_new_tokens && prompt_size + *options.max_new_tokens > UINT16_MAX)
             {
@@ -383,10 +346,7 @@ namespace simaai::llima
             {
                 throw std::invalid_argument("Supplied image count must match the chat image placeholders");
             }
-            if (!vision_model_)
-            {
-                throw std::invalid_argument("Model does not support images");
-            }
+            if (!vision_model_) { throw std::invalid_argument("Model does not support images"); }
             prompt.image_tensors.resize(options.images.size());
         }
         if (benchmark)
@@ -396,30 +356,24 @@ namespace simaai::llima
                 throw std::invalid_argument("Requested context exceeds the compiled model context");
             }
             const size_t input_tokens = prompt.input_token_ids.size();
-            if (!options.max_new_tokens || *options.max_new_tokens == 0 || input_tokens == 0 || input_tokens + *options.max_new_tokens > benchmark->max_context)
+            if (!options.max_new_tokens || *options.max_new_tokens == 0 || input_tokens == 0
+                || input_tokens + *options.max_new_tokens > benchmark->max_context)
             {
-                throw std::invalid_argument("Image/text prompt plus output budget exceeds context; no truncation applied");
+                throw std::invalid_argument(
+                    "Image/text prompt plus output budget exceeds context; no truncation applied");
             }
             benchmark->input_tokens     = input_tokens;
             benchmark->formatted_prompt = std::move(prompt.formatted_prompt);
-            language_->resources->logger->info("Benchmark prompt: {} input tokens, {} images", input_tokens, prompt.image_count);
+            language_->resources->logger->info("Benchmark prompt: {} input tokens, {} images", input_tokens,
+                                               prompt.image_count);
         }
-        else
-        {
-            language_->resources->logger->info("Formatted prompt: {}", prompt.formatted_prompt);
-        }
+        else { language_->resources->logger->info("Formatted prompt: {}", prompt.formatted_prompt); }
         // Placeholder IDs alone do not identify the pixels encoded into the cache.
         for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
         {
-            if (request.is_cancelled())
-            {
-                return input;
-            }
+            if (request.is_cancelled()) { return input; }
             auto& tensor = prompt.image_tensors[i];
-            if (!supplied_images)
-            {
-                input.image_identity += compute_image_digest(tensor);
-            }
+            if (!supplied_images) { input.image_identity += compute_image_digest(tensor); }
             else if (const auto* pixels = std::get_if<cv::Mat>(&options.images[i]))
             {
                 tensor = language_->helper.preprocess_image(*pixels);
@@ -439,33 +393,25 @@ namespace simaai::llima
         return input;
     }
 
-    void VisionLanguageModel::stage_chat_inputs(
-        const RequestScope&         request,
-        const PreparedChatInputs&   input,
-        std::span<const ImageInput> images)
+    void VisionLanguageModel::stage_chat_inputs(const RequestScope& request,
+                                                const PreparedChatInputs& input,
+                                                std::span<const ImageInput> images)
     {
-        if (request.is_cancelled())
-        {
-            return;
-        }
+        if (request.is_cancelled()) { return; }
         const auto& prompt = input.prompt;
 
         // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
         // vision models.
-        auto vision_ofm_maps = language_->model->create_input_buffers(
-            prompt.input_token_ids);
+        auto vision_ofm_maps = language_->model->create_input_buffers(prompt.input_token_ids);
 
         // Encode the image tensors to embeddings. The image embeddings are directly written to the
         // input embeddings for the language models.
         ChronoTimer timer_image_encode(true);
         for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
         {
-            if (request.is_cancelled())
-            {
-                return;
-            }
-            auto&       destinations = vision_ofm_maps.at(i);
-            const auto* encoded      = images.empty() ? nullptr : std::get_if<EncodedImage>(&images[i]);
+            if (request.is_cancelled()) { return; }
+            auto& destinations  = vision_ofm_maps.at(i);
+            const auto* encoded = images.empty() ? nullptr : std::get_if<EncodedImage>(&images[i]);
             if (!encoded)
             {
                 vision_model_->run_model(prompt.image_tensors[i], &destinations);
@@ -478,8 +424,8 @@ namespace simaai::llima
             }
             for (const auto& [port, slice] : destinations)
             {
-                auto*       buffer = slice.get_buf_ptr();
-                const auto& bytes  = outputs.at(port);
+                auto* buffer      = slice.get_buf_ptr();
+                const auto& bytes = outputs.at(port);
                 if (bytes.size() != buffer->get_buf_len(slice.get_buf_shapes()))
                 {
                     throw std::invalid_argument("Encoded image output shape mismatch");
@@ -491,29 +437,29 @@ namespace simaai::llima
     }
 
 
-    std::vector<uint32_t> VisionLanguageModel::run_model(
-        std::span<const uint32_t>     input_token_ids,
-        const TokenGenerationOptions& options)
+    std::vector<uint32_t> VisionLanguageModel::run_model(std::span<const uint32_t> input_token_ids,
+                                                         const TokenGenerationOptions& options)
     {
-        ModelLock    models(language_);
-        const bool   streaming = options.callbacks.info.has_value() || options.callbacks.text.has_value();
-        RequestScope request(models.get_target(), models.get_draft(), { options.callbacks, {}, false, streaming }, options.stop, options.stop_token_ids, options.cache_id);
+        ModelLock models(language_);
+        const bool streaming = options.callbacks.info.has_value() || options.callbacks.text.has_value();
+        RequestScope request(models.get_target(), models.get_draft(), { options.callbacks, {}, false, streaming },
+                             options.stop, options.stop_token_ids, options.cache_id);
         request.start_token_request();
         auto& language = models.get_target();
         language.create_input_buffers(input_token_ids);
-        const auto limit  = get_context_limit(input_token_ids.size(), options.max_new_tokens, get_config().pipeline_cfg.max_num_tokens);
-        auto       output = language.generate_tokens(request, input_token_ids, limit, {}, nullptr, 0);
+        const auto limit =
+            get_context_limit(input_token_ids.size(), options.max_new_tokens, get_config().pipeline_cfg.max_num_tokens);
+        auto output = language.generate_tokens(request, input_token_ids, limit, {}, nullptr, 0);
         request.finish();
         request.throw_if_cancelled();
         return output.value_or(std::vector<uint32_t>());
     }
 
 
-    std::vector<Eigen::bfloat16> VisionLanguageModel::run_model_for_logits(
-        std::span<const uint32_t> input_token_ids,
-        std::stop_token           stop)
+    std::vector<Eigen::bfloat16> VisionLanguageModel::run_model_for_logits(std::span<const uint32_t> input_token_ids,
+                                                                           std::stop_token stop)
     {
-        ModelLock    models(language_);
+        ModelLock models(language_);
         RequestScope request(models.get_target(), models.get_draft(), { .streaming = false }, std::move(stop));
         request.start_token_request();
         auto& language = models.get_target();
@@ -530,18 +476,19 @@ namespace simaai::llima
     }
 
 
-    LogLikelihoodResult VisionLanguageModel::run_model_for_loglikelihood(
-        std::span<const uint32_t>   input_token_ids,
-        size_t                      continuation_start,
-        std::span<const uint32_t>   continuation_token_ids,
-        const LogLikelihoodOptions& options)
+    LogLikelihoodResult
+    VisionLanguageModel::run_model_for_loglikelihood(std::span<const uint32_t> input_token_ids,
+                                                     size_t continuation_start,
+                                                     std::span<const uint32_t> continuation_token_ids,
+                                                     const LogLikelihoodOptions& options)
     {
-        ModelLock    models(language_);
+        ModelLock models(language_);
         RequestScope request(models.get_target(), models.get_draft(), { .streaming = false }, options.stop);
         request.start_token_request();
         auto& language = models.get_target();
         request.invalidate_prompt_reuse();
-        auto result = language.score(input_token_ids, continuation_start, continuation_token_ids, options.use_group_prefill);
+        auto result =
+            language.score(input_token_ids, continuation_start, continuation_token_ids, options.use_group_prefill);
         request.invalidate_prompt_reuse();
         request.finish();
         request.throw_if_cancelled();
@@ -549,27 +496,25 @@ namespace simaai::llima
     }
 
 
-    GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(
-        std::span<const uint32_t> input_token_ids,
-        const TimingOptions&      options)
+    GenerationPerformanceResult VisionLanguageModel::run_model_for_ttnt(std::span<const uint32_t> input_token_ids,
+                                                                        const TimingOptions& options)
     {
-        ModelLock    models(language_);
-        RequestScope request(models.get_target(), models.get_draft(), { .streaming = false }, options.stop, options.stop_token_ids);
+        ModelLock models(language_);
+        RequestScope request(models.get_target(), models.get_draft(), { .streaming = false }, options.stop,
+                             options.stop_token_ids);
         request.start_token_request();
         auto& language = models.get_target();
         request.invalidate_prompt_reuse();
         language.create_input_buffers(input_token_ids);
         GenerationPerformanceResult result;
-        const auto                  limit  = get_context_limit(input_token_ids.size(), options.max_new_tokens, get_config().pipeline_cfg.max_num_tokens);
-        auto                        output = language.generate_tokens(request, input_token_ids, limit, ChronoTimer(true), &result, 0);
+        const auto limit =
+            get_context_limit(input_token_ids.size(), options.max_new_tokens, get_config().pipeline_cfg.max_num_tokens);
+        auto output = language.generate_tokens(request, input_token_ids, limit, ChronoTimer(true), &result, 0);
         // Profiling requests leave no reusable sequence state behind.
         request.invalidate_prompt_reuse();
         request.finish(&result);
         request.throw_if_cancelled();
-        if (!output)
-        {
-            throw std::runtime_error("Performance request has insufficient token capacity");
-        }
+        if (!output) { throw std::runtime_error("Performance request has insufficient token capacity"); }
         return result;
     }
 
@@ -582,24 +527,15 @@ namespace simaai::llima
     void VisionLanguageModel::set_draft_vlm(VisionLanguageModel* draft)
     {
         auto lock = acquire_idle_lock(language_->run_mutex, "Model settings");
-        if (draft == this)
-        {
-            throw std::invalid_argument("A model cannot draft for itself");
-        }
+        if (draft == this) { throw std::invalid_argument("A model cannot draft for itself"); }
         const auto next = draft ? draft->language_ : nullptr;
-        if (language_->draft == next)
-        {
-            return;
-        }
+        if (language_->draft == next) { return; }
         if (next)
         {
             auto next_lock = acquire_idle_lock(next->run_mutex, "Model settings");
             language_->model->attach_draft(*next->model);
         }
-        else
-        {
-            language_->model->invalidate_all_prompt_reuse();
-        }
+        else { language_->model->invalidate_all_prompt_reuse(); }
         language_->draft = next;
     }
 
@@ -624,24 +560,18 @@ namespace simaai::llima
 
     bool VisionLanguageModel::remove_cache(const std::string& id)
     {
-        auto                         lock = acquire_idle_lock(language_->run_mutex, "Model settings");
+        auto lock = acquire_idle_lock(language_->run_mutex, "Model settings");
         std::unique_lock<std::mutex> draft_lock;
-        if (language_->draft)
-        {
-            draft_lock = acquire_idle_lock(language_->draft->run_mutex, "Model settings");
-        }
+        if (language_->draft) { draft_lock = acquire_idle_lock(language_->draft->run_mutex, "Model settings"); }
         auto* draft = language_->draft ? language_->draft->model.get() : nullptr;
         return language_->model->remove_cache(id, draft);
     }
 
     void VisionLanguageModel::clear_caches()
     {
-        auto                         lock = acquire_idle_lock(language_->run_mutex, "Model settings");
+        auto lock = acquire_idle_lock(language_->run_mutex, "Model settings");
         std::unique_lock<std::mutex> draft_lock;
-        if (language_->draft)
-        {
-            draft_lock = acquire_idle_lock(language_->draft->run_mutex, "Model settings");
-        }
+        if (language_->draft) { draft_lock = acquire_idle_lock(language_->draft->run_mutex, "Model settings"); }
         auto* draft = language_->draft ? language_->draft->model.get() : nullptr;
         language_->model->clear_caches(draft);
     }

@@ -19,14 +19,13 @@ namespace simaai::llima
     {
     public:
 
-        ImageProcessor(
-            const VlmConfig&       vlm_cfg,
-            bool                   do_pad_to_square,
-            bool                   do_center_crop,
-            cv::InterpolationFlags interpolation,
-            double                 rescale_factor,
-            std::vector<double>    image_mean,
-            std::vector<double>    image_std);
+        ImageProcessor(const VlmConfig& vlm_cfg,
+                       bool do_pad_to_square,
+                       bool do_center_crop,
+                       cv::InterpolationFlags interpolation,
+                       double rescale_factor,
+                       std::vector<double> image_mean,
+                       std::vector<double> image_std);
 
         std::vector<Eigen::bfloat16> preprocess(const std::filesystem::path& image_path);
         std::vector<Eigen::bfloat16> preprocess(const std::vector<uint8_t>& image_path);
@@ -35,9 +34,8 @@ namespace simaai::llima
         static void read_env_vars()
         {
             // Set the debug info from env variables.
-            s_do_save_preprocessed_images = get_env_flag(
-                "SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES",
-                s_do_save_preprocessed_images);
+            s_do_save_preprocessed_images =
+                get_env_flag("SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES", s_do_save_preprocessed_images);
             if (s_do_save_preprocessed_images)
             {
                 s_save_image_dir = get_env_string("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", s_save_image_dir);
@@ -47,24 +45,24 @@ namespace simaai::llima
     private:
 
         std::vector<Eigen::bfloat16> preprocess_image(cv::Mat image);
-        cv::Mat                      convert_to_rgb(cv::Mat image);
-        cv::Mat                      pad_to_square(cv::Mat image);
+        cv::Mat convert_to_rgb(cv::Mat image);
+        cv::Mat pad_to_square(cv::Mat image);
         std::vector<Eigen::bfloat16> cast_and_patchify(const cv::Mat& image);
         std::vector<Eigen::bfloat16> cast_and_patchify_lfm2_gemma4(const cv::Mat& image);
         std::vector<Eigen::bfloat16> cast_and_patchify_qwen(const cv::Mat& image);
 
-        const VlmConfig&       vlm_cfg_;
-        size_t                 target_height_;
-        size_t                 target_width_;
-        bool                   do_pad_to_square_;
-        bool                   do_center_crop_;
+        const VlmConfig& vlm_cfg_;
+        size_t target_height_;
+        size_t target_width_;
+        bool do_pad_to_square_;
+        bool do_center_crop_;
         cv::InterpolationFlags interpolation_;
-        double                 rescale_factor_;
-        std::vector<double>    image_mean_;
-        std::vector<double>    image_std_;
+        double rescale_factor_;
+        std::vector<double> image_mean_;
+        std::vector<double> image_std_;
 
-        inline static bool                  s_do_save_preprocessed_images = false;
-        inline static std::filesystem::path s_save_image_dir              = "debug/preproc_images";
+        inline static bool s_do_save_preprocessed_images     = false;
+        inline static std::filesystem::path s_save_image_dir = "debug/preproc_images";
     };
 
 } // namespace simaai::llima

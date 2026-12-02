@@ -30,21 +30,17 @@ namespace simaai::llima
         GptOss,
     };
 
-    ToolCallFormat           get_tool_call_format_for_model(std::string_view model_type);
+    ToolCallFormat get_tool_call_format_for_model(std::string_view model_type);
     std::vector<std::string> get_tool_call_special_tokens(ToolCallFormat format);
-    PreservedTokens          resolve_tool_call_special_tokens(
-                 ToolCallFormat   format,
-                 const Tokenizer& tokenizer);
-    std::string decode_tool_call_output(
-        const Tokenizer&             tokenizer,
-        const std::vector<uint32_t>& token_ids,
-        const PreservedTokens&       preserved_tokens);
+    PreservedTokens resolve_tool_call_special_tokens(ToolCallFormat format, const Tokenizer& tokenizer);
+    std::string decode_tool_call_output(const Tokenizer& tokenizer,
+                                        const std::vector<uint32_t>& token_ids,
+                                        const PreservedTokens& preserved_tokens);
 
     // Parses a model-specific tool-call representation into OpenAI-style calls.
-    nlohmann::json try_parse_tool_calls(
-        ToolCallFormat                  format,
-        std::string_view                text,
-        const std::vector<std::string>& allowed_tool_names);
+    nlohmann::json try_parse_tool_calls(ToolCallFormat format,
+                                        std::string_view text,
+                                        const std::vector<std::string>& allowed_tool_names);
 
     // Buffers streamed output until it can separate ordinary text from model-specific
     // tool calls, then emits text chunks or parsed call lists.
@@ -56,7 +52,7 @@ namespace simaai::llima
         struct Content
         {
             std::string text;
-            bool        from_draft = false;
+            bool from_draft = false;
         };
         // Parsed OpenAI-style tool calls emitted as one stream event.
         struct ToolCalls
@@ -66,14 +62,9 @@ namespace simaai::llima
         using Event = std::variant<Content, ToolCalls>;
 
         explicit ToolCallStreamParser(ToolCallFormat format = ToolCallFormat::GenericJson);
-        ToolCallStreamParser(
-            ToolCallFormat           format,
-            std::vector<std::string> allowed_tool_names);
+        ToolCallStreamParser(ToolCallFormat format, std::vector<std::string> allowed_tool_names);
 
-        std::vector<Event> add(
-            std::string_view text,
-            bool             done       = false,
-            bool             from_draft = false);
+        std::vector<Event> add(std::string_view text, bool done = false, bool from_draft = false);
 
     private:
 
@@ -86,13 +77,13 @@ namespace simaai::llima
         };
 
         [[nodiscard]] Mode decide(bool done) const;
-        void               buffer_content(std::string_view text, bool from_draft);
+        void buffer_content(std::string_view text, bool from_draft);
         std::vector<Event> take_buffered_content();
 
-        Mode                                    mode_   = Mode::Undecided;
-        ToolCallFormat                          format_ = ToolCallFormat::GenericJson;
-        std::string                             buffer_;
-        std::vector<Content>                    content_buffer_;
+        Mode mode_             = Mode::Undecided;
+        ToolCallFormat format_ = ToolCallFormat::GenericJson;
+        std::string buffer_;
+        std::vector<Content> content_buffer_;
         std::optional<std::vector<std::string>> allowed_tool_names_;
     };
 

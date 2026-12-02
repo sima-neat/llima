@@ -25,12 +25,11 @@ namespace simaai::llima
     {
     public:
 
-        Cli(
-            const std::filesystem::path&         vlm_model_path,
+        Cli(const std::filesystem::path& vlm_model_path,
             std::optional<std::filesystem::path> whisper_model_path,
             std::optional<std::filesystem::path> draft_model_path,
-            std::optional<std::string>           system_prompt,
-            std::optional<std::string>           chat_template);
+            std::optional<std::string> system_prompt,
+            std::optional<std::string> chat_template);
         ~Cli();
 
         void run();
@@ -41,8 +40,8 @@ namespace simaai::llima
         static const std::string Commands;
 
         SingleInstance<Cli> instance_; // First: claimed before any model loads.
-        FrontendModels      models_;
-        SigintStop<Cli>     sigint_; // Last: see SigintStop.
+        FrontendModels models_;
+        SigintStop<Cli> sigint_; // Last: see SigintStop.
     };
 
 

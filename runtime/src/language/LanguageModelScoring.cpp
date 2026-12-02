@@ -12,20 +12,15 @@ namespace simaai::llima
     namespace
     {
 
-        LogLikelihoodResult score_logits(
-            std::span<const Eigen::bfloat16> logits,
-            uint32_t                         target_token_id)
+        LogLikelihoodResult score_logits(std::span<const Eigen::bfloat16> logits, uint32_t target_token_id)
         {
             if (target_token_id >= logits.size())
             {
-                throw std::runtime_error(
-                    fmt::format(
-                        "Target token id {} is outside logits vocabulary size {}",
-                        target_token_id,
-                        logits.size()));
+                throw std::runtime_error(fmt::format("Target token id {} is outside logits vocabulary size {}",
+                                                     target_token_id, logits.size()));
             }
 
-            double   max_logit       = -std::numeric_limits<double>::infinity();
+            double max_logit         = -std::numeric_limits<double>::infinity();
             uint32_t argmax_token_id = 0;
             for (size_t i = 0; i < logits.size(); ++i)
             {
@@ -38,25 +33,18 @@ namespace simaai::llima
             }
 
             double exp_sum = 0.0;
-            for (const auto logit : logits)
-            {
-                exp_sum += std::exp(static_cast<float>(logit) - max_logit);
-            }
+            for (const auto logit : logits) { exp_sum += std::exp(static_cast<float>(logit) - max_logit); }
 
             const double target_logit = static_cast<float>(logits[target_token_id]);
-            return {
-                target_logit - (max_logit + std::log(exp_sum)),
-                argmax_token_id == target_token_id
-            };
+            return { target_logit - (max_logit + std::log(exp_sum)), argmax_token_id == target_token_id };
         }
 
     } // namespace
 
-    LogLikelihoodResult LanguageModel::run_model_for_loglikelihood(
-        std::span<const uint32_t> input_token_ids,
-        size_t                    continuation_start,
-        std::span<const uint32_t> continuation_token_ids,
-        bool                      use_group_prefill)
+    LogLikelihoodResult LanguageModel::run_model_for_loglikelihood(std::span<const uint32_t> input_token_ids,
+                                                                   size_t continuation_start,
+                                                                   std::span<const uint32_t> continuation_token_ids,
+                                                                   bool use_group_prefill)
     {
         RequestScope request(*this);
         request.start();
@@ -65,18 +53,16 @@ namespace simaai::llima
         return result;
     }
 
-    LogLikelihoodResult LanguageModel::score(
-        std::span<const uint32_t> input_token_ids,
-        size_t                    continuation_start,
-        std::span<const uint32_t> continuation_token_ids,
-        bool                      use_group_prefill)
+    LogLikelihoodResult LanguageModel::score(std::span<const uint32_t> input_token_ids,
+                                             size_t continuation_start,
+                                             std::span<const uint32_t> continuation_token_ids,
+                                             bool use_group_prefill)
     {
         request_control_->require_active_request();
         if (!cfg_.pipeline_cfg.return_logits)
         {
-            throw std::runtime_error(
-                "model not compiled with --return_logits; "
-                "accuracy/loglikelihood tasks are unsupported");
+            throw std::runtime_error("model not compiled with --return_logits; "
+                                     "accuracy/loglikelihood tasks are unsupported");
         }
         if (input_token_ids.empty())
         {
@@ -84,11 +70,9 @@ namespace simaai::llima
         }
         if (input_token_ids.size() > request_control_->get_limits().max_num_tokens)
         {
-            throw std::runtime_error(
-                fmt::format(
-                    "Loglikelihood input length {} exceeds max_num_tokens {}",
-                    input_token_ids.size(),
-                    request_control_->get_limits().max_num_tokens));
+            throw std::runtime_error(fmt::format("Loglikelihood input length {} exceeds max_num_tokens {}",
+                                                 input_token_ids.size(),
+                                                 request_control_->get_limits().max_num_tokens));
         }
         if (continuation_token_ids.empty())
         {
@@ -96,42 +80,33 @@ namespace simaai::llima
         }
         if (continuation_start > input_token_ids.size())
         {
-            throw std::runtime_error(
-                fmt::format(
-                    "Continuation start {} exceeds input length {}",
-                    continuation_start,
-                    input_token_ids.size()));
+            throw std::runtime_error(fmt::format("Continuation start {} exceeds input length {}", continuation_start,
+                                                 input_token_ids.size()));
         }
         if (continuation_start + continuation_token_ids.size() > input_token_ids.size())
         {
-            throw std::runtime_error(
-                fmt::format(
-                    "Continuation span [{}:{}) exceeds input length {}",
-                    continuation_start,
-                    continuation_start + continuation_token_ids.size(),
-                    input_token_ids.size()));
+            throw std::runtime_error(fmt::format("Continuation span [{}:{}) exceeds input length {}",
+                                                 continuation_start, continuation_start + continuation_token_ids.size(),
+                                                 input_token_ids.size()));
         }
 
-        double       total_logprob    = 0.0;
-        bool         is_greedy        = true;
+        double total_logprob          = 0.0;
+        bool is_greedy                = true;
         const size_t continuation_end = continuation_start + continuation_token_ids.size();
-        size_t       token_idx_begin  = 0;
+        size_t token_idx_begin        = 0;
 
         auto score_current_logits = [this](uint32_t target_token_id) -> LogLikelihoodResult {
             MlaBuffer* buf_ptr = &get_buffer("n1_buffer4");
-            buf_ptr->invalidate_cache(
-                0,
-                static_cast<size_t>(cfg_.lm_cfg.token_cfg.vocab_size) * sizeof(Eigen::bfloat16));
+            buf_ptr->invalidate_cache(0,
+                                      static_cast<size_t>(cfg_.lm_cfg.token_cfg.vocab_size) * sizeof(Eigen::bfloat16));
 
-            const auto* logits_ptr = reinterpret_cast<const Eigen::bfloat16*>(
-                buf_ptr->get_virtual_addr());
-            return score_logits(
-                std::span<const Eigen::bfloat16>(logits_ptr, cfg_.lm_cfg.token_cfg.vocab_size),
-                target_token_id);
+            const auto* logits_ptr = reinterpret_cast<const Eigen::bfloat16*>(buf_ptr->get_virtual_addr());
+            return score_logits(std::span<const Eigen::bfloat16>(logits_ptr, cfg_.lm_cfg.token_cfg.vocab_size),
+                                target_token_id);
         };
 
-        const size_t group_size           = cfg_.pipeline_cfg.input_token_group_size;
-        const bool   should_group_prefill = (use_group_prefill && use_group_token_models_ && group_size > 1);
+        const size_t group_size         = cfg_.pipeline_cfg.input_token_group_size;
+        const bool should_group_prefill = (use_group_prefill && use_group_token_models_ && group_size > 1);
         if (!should_group_prefill)
         {
             // Single-token scoring rewrites the model cache from token zero without going
@@ -145,10 +120,8 @@ namespace simaai::llima
 
             // Include the final context token so the grouped prefill output scores the first
             // continuation token, matching normal generation prefill behavior for short prompts.
-            const size_t              prefill_token_count = continuation_start + 1;
-            std::span<const uint32_t> prefill_input_tokens(
-                input_token_ids.data(),
-                prefill_token_count);
+            const size_t prefill_token_count = continuation_start + 1;
+            std::span<const uint32_t> prefill_input_tokens(input_token_ids.data(), prefill_token_count);
             auto num_cached_tokens = set_input_text_embeds(prefill_input_tokens);
             if (num_cached_tokens >= prefill_token_count && prefill_token_count > 0)
             {
@@ -175,31 +148,26 @@ namespace simaai::llima
             }
             if (token_idx >= continuation_start && token_idx < continuation_end)
             {
-                const auto token_score = run_model_once_for_loglikelihood(
-                    static_cast<uint16_t>(token_idx),
-                    input_token_ids[token_idx],
-                    continuation_token_ids[token_idx - continuation_start]);
+                const auto token_score =
+                    run_model_once_for_loglikelihood(static_cast<uint16_t>(token_idx), input_token_ids[token_idx],
+                                                     continuation_token_ids[token_idx - continuation_start]);
                 total_logprob += token_score.logprob;
                 is_greedy = is_greedy && token_score.is_greedy;
             }
             else
             {
-                run_model_once_for_loglikelihood_logits(
-                    static_cast<uint16_t>(token_idx),
-                    input_token_ids[token_idx]);
+                run_model_once_for_loglikelihood_logits(static_cast<uint16_t>(token_idx), input_token_ids[token_idx]);
             }
         }
         return { total_logprob, is_greedy };
     }
 
 
-    void LanguageModel::run_model_once_for_loglikelihood_logits(
-        uint16_t token_idx,
-        uint32_t input_token_id)
+    void LanguageModel::run_model_once_for_loglikelihood_logits(uint16_t token_idx, uint32_t input_token_id)
     {
-        auto               execution      = LayerExecutor::lock_execution();
-        constexpr uint16_t num_tokens     = 1;
-        const uint16_t     next_token_idx = token_idx + 1;
+        auto execution                = LayerExecutor::lock_execution();
+        constexpr uint16_t num_tokens = 1;
+        const uint16_t next_token_idx = token_idx + 1;
         // GenerationTrace tests parse this message prefix.
         logger_->info("Processing token no. {}-{}", token_idx, next_token_idx);
 
@@ -209,7 +177,8 @@ namespace simaai::llima
 
         if (uses_per_layer_inputs())
         {
-            auto inputs = LayerExecutor::make_per_layer_inputs(*this, input.values, input.scales, input.row, 1, input_token_id);
+            auto inputs =
+                LayerExecutor::make_per_layer_inputs(*this, input.values, input.scales, input.row, 1, input_token_id);
             workspace_->stages.per_layer.at({ num_tokens, 0 }).add_to_queue(&inputs);
         }
 
@@ -220,8 +189,10 @@ namespace simaai::llima
             {
                 inputs.emplace(0, MlaBufferSlice { input.values, { input.row, 0 }, { 1, cfg_.lm_cfg.hidden_size } });
             }
-            const auto output = layer + 1 == cfg_.lm_cfg.num_hidden_layers ? LayerExecutor::LayerOutput::LogitsRow : LayerExecutor::LayerOutput::AllRows;
-            LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer, input.scales, input.row, { .input = &inputs, .post_input = &inputs }, output);
+            const auto output = layer + 1 == cfg_.lm_cfg.num_hidden_layers ? LayerExecutor::LayerOutput::LogitsRow :
+                                                                             LayerExecutor::LayerOutput::AllRows;
+            LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer, input.scales, input.row,
+                                       { .input = &inputs, .post_input = &inputs }, output);
         }
 
         MlaModelWithBuffer::run_queue();
@@ -229,36 +200,31 @@ namespace simaai::llima
         {
             if (cfg_.lm_cfg.layer_types[layer_idx] == LayerType::LinearAttention)
             {
-                get_buffer(fmt::format("linear_delta_state_history_l{}", layer_idx)).swap_storage(get_buffer(fmt::format("linear_delta_state_history_alt_l{}", layer_idx)));
+                get_buffer(fmt::format("linear_delta_state_history_l{}", layer_idx))
+                    .swap_storage(get_buffer(fmt::format("linear_delta_state_history_alt_l{}", layer_idx)));
             }
         }
     }
 
 
-    LogLikelihoodResult LanguageModel::run_model_once_for_loglikelihood(
-        uint16_t token_idx,
-        uint32_t input_token_id,
-        uint32_t target_token_id)
+    LogLikelihoodResult LanguageModel::run_model_once_for_loglikelihood(uint16_t token_idx,
+                                                                        uint32_t input_token_id,
+                                                                        uint32_t target_token_id)
     {
         if (!cfg_.pipeline_cfg.return_logits)
         {
-            throw std::runtime_error(
-                "model not compiled with --return_logits; "
-                "accuracy/loglikelihood tasks are unsupported");
+            throw std::runtime_error("model not compiled with --return_logits; "
+                                     "accuracy/loglikelihood tasks are unsupported");
         }
 
         run_model_once_for_loglikelihood_logits(token_idx, input_token_id);
 
         MlaBuffer* buf_ptr = &get_buffer("n1_buffer4");
-        buf_ptr->invalidate_cache(
-            0,
-            static_cast<size_t>(cfg_.lm_cfg.token_cfg.vocab_size) * sizeof(Eigen::bfloat16));
+        buf_ptr->invalidate_cache(0, static_cast<size_t>(cfg_.lm_cfg.token_cfg.vocab_size) * sizeof(Eigen::bfloat16));
 
-        const auto* logits_ptr = reinterpret_cast<const Eigen::bfloat16*>(
-            buf_ptr->get_virtual_addr());
-        return score_logits(
-            std::span<const Eigen::bfloat16>(logits_ptr, cfg_.lm_cfg.token_cfg.vocab_size),
-            target_token_id);
+        const auto* logits_ptr = reinterpret_cast<const Eigen::bfloat16*>(buf_ptr->get_virtual_addr());
+        return score_logits(std::span<const Eigen::bfloat16>(logits_ptr, cfg_.lm_cfg.token_cfg.vocab_size),
+                            target_token_id);
     }
 
 } // namespace simaai::llima

@@ -29,24 +29,19 @@ help               : print this page.
 )";
 
 
-    Cli::Cli(
-        const std::filesystem::path&         vlm_model_path,
-        std::optional<std::filesystem::path> whisper_model_path,
-        std::optional<std::filesystem::path> draft_model_path,
-        std::optional<std::string>           system_prompt,
-        std::optional<std::string>           chat_template) :
+    Cli::Cli(const std::filesystem::path& vlm_model_path,
+             std::optional<std::filesystem::path> whisper_model_path,
+             std::optional<std::filesystem::path> draft_model_path,
+             std::optional<std::string> system_prompt,
+             std::optional<std::string> chat_template) :
         instance_("CLI"),
-        models_(
-            vlm_model_path,
-            draft_model_path,
-            whisper_model_path,
-            ModelOptions { .system_prompt = std::move(system_prompt), .chat_template = std::move(chat_template) }),
+        models_(vlm_model_path,
+                draft_model_path,
+                whisper_model_path,
+                ModelOptions { .system_prompt = std::move(system_prompt), .chat_template = std::move(chat_template) }),
         sigint_(*this)
     {
-        if (models_.whisper)
-        {
-            models_.whisper->set_performance_summary_enabled(true);
-        }
+        if (models_.whisper) { models_.whisper->set_performance_summary_enabled(true); }
     }
 
 
@@ -58,28 +53,22 @@ help               : print this page.
 
     void Cli::run()
     {
-        std::string language        = "en";
-        auto        chat            = models_.target->create_chat();
-        const bool  highlight_draft = []() {
+        std::string language       = "en";
+        auto chat                  = models_.target->create_chat();
+        const bool highlight_draft = []() {
             const char* value = std::getenv("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT");
             return value != nullptr && (std::strcmp(value, "true") == 0 || std::strcmp(value, "1") == 0);
         }();
-        std::string     command;
+        std::string command;
         ReadlineSupport readline_support;
         while (true)
         {
             auto maybe_command = ReadlineSupport::read_line(">>> ");
-            if (!maybe_command)
-            {
-                break;
-            }
+            if (!maybe_command) { break; }
             std::string command = std::move(*maybe_command);
             readline_support.add_to_history(command);
 
-            if (command == "quit")
-            {
-                break;
-            }
+            if (command == "quit") { break; }
             else if (command == "help")
             {
                 std::cout << Commands << '\n';
@@ -87,8 +76,8 @@ help               : print this page.
             }
             else if (command.starts_with("set lora "))
             {
-                constexpr auto pos       = std::string("set lora ").length();
-                std::string    lora_name = command.substr(pos);
+                constexpr auto pos    = std::string("set lora ").length();
+                std::string lora_name = command.substr(pos);
                 try
                 {
                     models_.target->set_reloc(lora_name);
@@ -110,8 +99,7 @@ help               : print this page.
             }
             else if (command == "enable-thinking")
             {
-                if (get_reasoning_format_for_model(models_.target->get_model_type())
-                    == ReasoningFormat::None)
+                if (get_reasoning_format_for_model(models_.target->get_model_type()) == ReasoningFormat::None)
                 {
                     std::cout << "Thinking is not supported for this model." << '\n';
                     continue;
@@ -130,8 +118,8 @@ help               : print this page.
             }
             else if (command.starts_with("set effort "))
             {
-                constexpr auto pos    = std::string("set effort ").length();
-                std::string    effort = command.substr(pos);
+                constexpr auto pos = std::string("set effort ").length();
+                std::string effort = command.substr(pos);
                 if (effort != "low" && effort != "medium" && effort != "high")
                 {
                     std::cout << "Reasoning effort must be low, medium or high." << '\n';
@@ -139,8 +127,7 @@ help               : print this page.
                 }
                 chat.set_reasoning_effort(effort);
                 chat.clear_history();
-                std::cout << "Set reasoning effort to " << effort << " and cleared chat history."
-                          << '\n';
+                std::cout << "Set reasoning effort to " << effort << " and cleared chat history." << '\n';
                 continue;
             }
             else if (command == "set language")
@@ -156,7 +143,7 @@ help               : print this page.
             }
             else if (command.starts_with("add image "))
             {
-                constexpr auto        pos             = std::string("add image ").length();
+                constexpr auto pos                    = std::string("add image ").length();
                 std::filesystem::path image_file_name = command.substr(pos);
                 if (!models_.target->supports_image())
                 {
@@ -166,16 +153,12 @@ help               : print this page.
                 {
                     std::cout << "Image file not found: " << image_file_name << '\n';
                 }
-                else
-                {
-                    chat.add_image(image_file_name);
-                }
+                else { chat.add_image(image_file_name); }
                 continue;
             }
             else if (command == "clear image")
             {
-                std::cout << "The clear image command is not supported; use clear history instead."
-                          << '\n';
+                std::cout << "The clear image command is not supported; use clear history instead." << '\n';
                 continue;
             }
             else if (command.starts_with("set system "))
@@ -204,7 +187,7 @@ help               : print this page.
             }
             else if (command.starts_with("set audio "))
             {
-                constexpr auto        pos             = std::string("set audio ").length();
+                constexpr auto pos                    = std::string("set audio ").length();
                 std::filesystem::path audio_file_name = command.substr(pos);
                 if (!models_.whisper)
                 {
@@ -221,10 +204,7 @@ help               : print this page.
                 options.language       = language;
                 options.callbacks.text = [](const std::string& text, bool stream_end, bool) {
                     std::cout << text << std::flush;
-                    if (stream_end)
-                    {
-                        std::cout << '\n';
-                    }
+                    if (stream_end) { std::cout << '\n'; }
                 };
                 auto result = models_.whisper->transcribe(audio_file_name, options);
                 if (result.finish == FinishReason::Cancelled)
@@ -239,22 +219,15 @@ help               : print this page.
                 std::cout << "Query: " << command << '\n';
                 chat.add_query(command);
             }
-            ReasoningStreamParser reasoning_parser(
-                get_reasoning_format_for_model(models_.target->get_model_type()),
-                chat.is_thinking_enabled());
+            ReasoningStreamParser reasoning_parser(get_reasoning_format_for_model(models_.target->get_model_type()),
+                                                   chat.is_thinking_enabled());
             std::string final_response;
-            bool        saw_reasoning = false;
-            bool        saw_content   = false;
+            bool saw_reasoning = false;
+            bool saw_content   = false;
 
             const auto print_text = [&](const std::string& text, bool from_draft) {
-                if (from_draft && highlight_draft && !text.empty())
-                {
-                    std::cout << "\033[32m" << text << "\033[0m";
-                }
-                else
-                {
-                    std::cout << text;
-                }
+                if (from_draft && highlight_draft && !text.empty()) { std::cout << "\033[32m" << text << "\033[0m"; }
+                else { std::cout << text; }
                 std::cout << std::flush;
             };
 
@@ -284,10 +257,7 @@ help               : print this page.
                 }
                 if (stream_end)
                 {
-                    if (!saw_reasoning && !saw_content)
-                    {
-                        std::cout << "Assistant: ";
-                    }
+                    if (!saw_reasoning && !saw_content) { std::cout << "Assistant: "; }
                     std::cout << '\n';
                 }
             };
@@ -300,10 +270,7 @@ help               : print this page.
                     chat.clear_history();
                     std::cout << "No final answer generated. Cleared chat history." << '\n';
                 }
-                else
-                {
-                    chat.add_response(std::move(answer));
-                }
+                else { chat.add_response(std::move(answer)); }
             }
             else
             {

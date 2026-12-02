@@ -30,12 +30,8 @@ namespace simaai::llima
         Conv
     };
 
-    inline constexpr std::array<std::string_view, 4> LayerTypeNames {
-        "full_attention",
-        "sliding_attention",
-        "linear_attention",
-        "conv"
-    };
+    inline constexpr std::array<std::string_view, 4> LayerTypeNames { "full_attention", "sliding_attention",
+                                                                      "linear_attention", "conv" };
 
     inline std::string_view get_layer_type_name(LayerType type)
     {
@@ -56,10 +52,7 @@ namespace simaai::llima
     inline void to_json(nlohmann::json& j, const LayerTypes& layers)
     {
         j = nlohmann::json::array();
-        for (auto type : layers)
-        {
-            j.push_back(get_layer_type_name(type));
-        }
+        for (auto type : layers) { j.push_back(get_layer_type_name(type)); }
     }
 
     inline void from_json(const nlohmann::json& j, LayerTypes& layers)
@@ -71,13 +64,15 @@ namespace simaai::llima
             {
                 if (!entry.is_string())
                 {
-                    throw std::invalid_argument(fmt::format("Expected a string at layer_types[{}], got {}", parsed.size(), entry.dump()));
+                    throw std::invalid_argument(
+                        fmt::format("Expected a string at layer_types[{}], got {}", parsed.size(), entry.dump()));
                 }
-                const auto& name  = entry.get_ref<const std::string&>();
-                const auto  found = std::find(LayerTypeNames.begin(), LayerTypeNames.end(), name);
+                const auto& name = entry.get_ref<const std::string&>();
+                const auto found = std::find(LayerTypeNames.begin(), LayerTypeNames.end(), name);
                 if (found == LayerTypeNames.end())
                 {
-                    throw std::invalid_argument(fmt::format("Unknown layer_types[{}]: {}", parsed.size(), entry.dump()));
+                    throw std::invalid_argument(
+                        fmt::format("Unknown layer_types[{}]: {}", parsed.size(), entry.dump()));
                 }
                 parsed.push_back(static_cast<LayerType>(found - LayerTypeNames.begin()));
             }
@@ -88,13 +83,13 @@ namespace simaai::llima
     // Compiled image sizes, patch layout and vision-encoder feature dimensions.
     struct VisionModelConfig
     {
-        std::vector<uint16_t> image_sizes;              // NOLINT(readability-identifier-naming): JSON key
-        bool                  cls_embed;                // NOLINT(readability-identifier-naming): JSON key
-        uint16_t              temporal_patch_size;      // NOLINT(readability-identifier-naming): JSON key
-        uint16_t              spatial_patch_size;       // NOLINT(readability-identifier-naming): JSON key
-        uint16_t              spatial_merge_size;       // NOLINT(readability-identifier-naming): JSON key
-        uint32_t              hidden_size;              // NOLINT(readability-identifier-naming): JSON key
-        std::vector<uint8_t>  deepstack_visual_indexes; // NOLINT(readability-identifier-naming): JSON key
+        std::vector<uint16_t> image_sizes;             // NOLINT(readability-identifier-naming): JSON key
+        bool cls_embed;                                // NOLINT(readability-identifier-naming): JSON key
+        uint16_t temporal_patch_size;                  // NOLINT(readability-identifier-naming): JSON key
+        uint16_t spatial_patch_size;                   // NOLINT(readability-identifier-naming): JSON key
+        uint16_t spatial_merge_size;                   // NOLINT(readability-identifier-naming): JSON key
+        uint32_t hidden_size;                          // NOLINT(readability-identifier-naming): JSON key
+        std::vector<uint8_t> deepstack_visual_indexes; // NOLINT(readability-identifier-naming): JSON key
 
         std::vector<uint16_t> num_spatial_patches; // NOLINT(readability-identifier-naming): JSON key
     };
@@ -102,14 +97,8 @@ namespace simaai::llima
 
     inline void to_json(nlohmann::json& j, const VisionModelConfig& v)
     {
-        if (v.image_sizes[0] == v.image_sizes[1])
-        {
-            j["image_size"] = v.image_sizes[0];
-        }
-        else
-        {
-            j["image_size"] = v.image_sizes;
-        }
+        if (v.image_sizes[0] == v.image_sizes[1]) { j["image_size"] = v.image_sizes[0]; }
+        else { j["image_size"] = v.image_sizes; }
         j["patch_size"]               = v.spatial_patch_size;
         j["temporal_patch_size"]      = v.temporal_patch_size;
         j["hidden_size"]              = v.hidden_size;
@@ -127,27 +116,12 @@ namespace simaai::llima
                 uint16_t image_size = image_size_json.get<uint16_t>();
                 v.image_sizes       = std::vector<uint16_t> { image_size, image_size };
             }
-            else if (image_size_json.is_array())
-            {
-                v.image_sizes = image_size_json.get<std::vector<uint16_t>>();
-            }
-            else
-            {
-                throw std::runtime_error("Failed to parse image size: " + image_size_json.dump());
-            }
+            else if (image_size_json.is_array()) { v.image_sizes = image_size_json.get<std::vector<uint16_t>>(); }
+            else { throw std::runtime_error("Failed to parse image size: " + image_size_json.dump()); }
         }
-        else
-        {
-            throw std::runtime_error("Cannot find image_size in json");
-        }
-        if (j.contains("patch_size"))
-        {
-            v.spatial_patch_size = j["patch_size"].get<uint16_t>();
-        }
-        else
-        {
-            throw std::runtime_error("Cannot find patch_size in json");
-        }
+        else { throw std::runtime_error("Cannot find image_size in json"); }
+        if (j.contains("patch_size")) { v.spatial_patch_size = j["patch_size"].get<uint16_t>(); }
+        else { throw std::runtime_error("Cannot find patch_size in json"); }
         v.temporal_patch_size = j.value("temporal_patch_size", 1);
         v.cls_embed           = j.value("cls_embed", false);
         v.spatial_merge_size  = j.value("spatial_merge_size", 1);
@@ -158,10 +132,8 @@ namespace simaai::llima
             v.deepstack_visual_indexes = j["deepstack_visual_indexes"].get<std::vector<uint8_t>>();
         }
 
-        v.num_spatial_patches = {
-            static_cast<uint16_t>(v.image_sizes[0] / v.spatial_patch_size),
-            static_cast<uint16_t>(v.image_sizes[1] / v.spatial_patch_size)
-        };
+        v.num_spatial_patches = { static_cast<uint16_t>(v.image_sizes[0] / v.spatial_patch_size),
+                                  static_cast<uint16_t>(v.image_sizes[1] / v.spatial_patch_size) };
     }
 
 
@@ -184,46 +156,45 @@ namespace simaai::llima
     // Model-specific scaling parameters used to build rotary position tables.
     struct RopeScalingConfig
     {
-        double                             factor;                           // NOLINT(readability-identifier-naming): JSON key
-        double                             low_freq_factor;                  // NOLINT(readability-identifier-naming): JSON key
-        double                             high_freq_factor;                 // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                           original_max_position_embeddings; // NOLINT(readability-identifier-naming): JSON key
-        std::optional<double>              attention_factor;                 // NOLINT(readability-identifier-naming): JSON key
-        std::optional<std::vector<double>> long_factor;                      // NOLINT(readability-identifier-naming): JSON key
-        std::optional<std::vector<double>> short_factor;                     // NOLINT(readability-identifier-naming): JSON key
-        std::string                        rope_type;                        // NOLINT(readability-identifier-naming): JSON key
-        std::optional<std::vector<size_t>> mrope_section;                    // NOLINT(readability-identifier-naming): JSON key
-        bool                               mrope_interleaved = false;        // NOLINT(readability-identifier-naming): JSON key
+        double factor;                                    // NOLINT(readability-identifier-naming): JSON key
+        double low_freq_factor;                           // NOLINT(readability-identifier-naming): JSON key
+        double high_freq_factor;                          // NOLINT(readability-identifier-naming): JSON key
+        uint32_t original_max_position_embeddings;        // NOLINT(readability-identifier-naming): JSON key
+        std::optional<double> attention_factor;           // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<double>> long_factor;   // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<double>> short_factor;  // NOLINT(readability-identifier-naming): JSON key
+        std::string rope_type;                            // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<size_t>> mrope_section; // NOLINT(readability-identifier-naming): JSON key
+        bool mrope_interleaved = false;                   // NOLINT(readability-identifier-naming): JSON key
         // YaRN parameters (rope_type == "yarn"). Defaults match the HF fallbacks.
         double beta_fast = 32.0; // NOLINT(readability-identifier-naming): JSON key
         double beta_slow = 1.0;  // NOLINT(readability-identifier-naming): JSON key
-        bool   truncate  = true; // NOLINT(readability-identifier-naming): JSON key
+        bool truncate    = true; // NOLINT(readability-identifier-naming): JSON key
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        RopeScalingConfig,
-        factor,
-        low_freq_factor,
-        high_freq_factor,
-        original_max_position_embeddings,
-        attention_factor,
-        long_factor,
-        short_factor,
-        rope_type,
-        mrope_section,
-        mrope_interleaved,
-        beta_fast,
-        beta_slow,
-        truncate)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RopeScalingConfig,
+                                                    factor,
+                                                    low_freq_factor,
+                                                    high_freq_factor,
+                                                    original_max_position_embeddings,
+                                                    attention_factor,
+                                                    long_factor,
+                                                    short_factor,
+                                                    rope_type,
+                                                    mrope_section,
+                                                    mrope_interleaved,
+                                                    beta_fast,
+                                                    beta_slow,
+                                                    truncate)
 
 
     // Rotary frequencies and dimensions for full and sliding attention layers.
     struct RopeConfig
     {
-        double                  rope_theta;                   // NOLINT(readability-identifier-naming): JSON key
-        double                  rope_local_base_freq;         // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                rope_dimension_count = 0;     // NOLINT(readability-identifier-naming): JSON key
+        double rope_theta;                                    // NOLINT(readability-identifier-naming): JSON key
+        double rope_local_base_freq;                          // NOLINT(readability-identifier-naming): JSON key
+        uint32_t rope_dimension_count = 0;                    // NOLINT(readability-identifier-naming): JSON key
         std::optional<uint32_t> sliding_rope_dimension_count; // NOLINT(readability-identifier-naming): JSON key
-        RopeScalingConfig       rope_scaling;                 // NOLINT(readability-identifier-naming): JSON key
+        RopeScalingConfig rope_scaling;                       // NOLINT(readability-identifier-naming): JSON key
 
         [[nodiscard]] uint32_t get_rope_dimension_count(LayerType layer_type) const
         {
@@ -234,26 +205,26 @@ namespace simaai::llima
             return rope_dimension_count;
         }
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        RopeConfig,
-        rope_theta,
-        rope_local_base_freq,
-        rope_dimension_count,
-        sliding_rope_dimension_count,
-        rope_scaling)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(RopeConfig,
+                                                    rope_theta,
+                                                    rope_local_base_freq,
+                                                    rope_dimension_count,
+                                                    sliding_rope_dimension_count,
+                                                    rope_scaling)
 
 
     // Attention head dimensions, KV layout and sliding-window settings.
     struct AttentionBlockConfig
     {
-        uint8_t                 num_attention_heads;      // NOLINT(readability-identifier-naming): JSON key
-        uint8_t                 num_key_value_heads;      // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                head_dim;                 // NOLINT(readability-identifier-naming): JSON key
-        std::optional<uint32_t> sliding_head_dim;         // NOLINT(readability-identifier-naming): JSON key
-        bool                    swa_enable;               // NOLINT(readability-identifier-naming): JSON key
-        uint8_t                 swa_ratio = 0;            // Deprecated in 2.1. NOLINT(readability-identifier-naming): JSON key
-        std::optional<uint32_t> sliding_window;           // NOLINT(readability-identifier-naming): JSON key
-        bool                    attn_output_gate = false; // Qwen3.5: per-head sigmoid gate on attention output. NOLINT(readability-identifier-naming): JSON key
+        uint8_t num_attention_heads;              // NOLINT(readability-identifier-naming): JSON key
+        uint8_t num_key_value_heads;              // NOLINT(readability-identifier-naming): JSON key
+        uint32_t head_dim;                        // NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint32_t> sliding_head_dim; // NOLINT(readability-identifier-naming): JSON key
+        bool swa_enable;                          // NOLINT(readability-identifier-naming): JSON key
+        uint8_t swa_ratio = 0;                    // Deprecated in 2.1. NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint32_t> sliding_window;   // NOLINT(readability-identifier-naming): JSON key
+        bool attn_output_gate = false;            // Qwen3.5: per-head sigmoid gate on attention output.
+                                                  // NOLINT(readability-identifier-naming): JSON key
 
 
         [[nodiscard]] uint32_t get_head_dim(LayerType layer_type) const
@@ -273,16 +244,15 @@ namespace simaai::llima
             return num_key_value_heads * get_head_dim(layer_type);
         }
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        AttentionBlockConfig,
-        num_attention_heads,
-        num_key_value_heads,
-        head_dim,
-        sliding_head_dim,
-        swa_enable,
-        swa_ratio,
-        sliding_window,
-        attn_output_gate)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(AttentionBlockConfig,
+                                                    num_attention_heads,
+                                                    num_key_value_heads,
+                                                    head_dim,
+                                                    sliding_head_dim,
+                                                    swa_enable,
+                                                    swa_ratio,
+                                                    sliding_window,
+                                                    attn_output_gate)
 
     // Dimensions of linear-attention heads, convolution history and recurrent state.
     struct LinearAttentionConfig
@@ -301,43 +271,41 @@ namespace simaai::llima
             return num_value_heads * key_head_dim * value_head_dim;
         }
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        LinearAttentionConfig,
-        conv_kernel_dim,
-        key_head_dim,
-        value_head_dim,
-        num_key_heads,
-        num_value_heads)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(LinearAttentionConfig,
+                                                    conv_kernel_dim,
+                                                    key_head_dim,
+                                                    value_head_dim,
+                                                    num_key_heads,
+                                                    num_value_heads)
 
     // Compiled speculative method, target/draft role and method-specific dimensions.
     struct SpeculativeDecodingConfig
     {
-        std::string method                      = "eagle3"; // NOLINT(readability-identifier-naming): JSON key
-        bool        is_draft                    = false;    // NOLINT(readability-identifier-naming): JSON key
-        uint16_t    speculative_budget          = 16;       // NOLINT(readability-identifier-naming): JSON key
-        uint32_t    backbone_hidden_size        = 0;        // NOLINT(readability-identifier-naming): JSON key
-        bool        use_ordered_embeddings      = false;    // NOLINT(readability-identifier-naming): JSON key
-        uint32_t    num_centroids               = 0;        // NOLINT(readability-identifier-naming): JSON key
-        uint32_t    centroid_intermediate_top_k = 0;        // NOLINT(readability-identifier-naming): JSON key
+        std::string method                   = "eagle3"; // NOLINT(readability-identifier-naming): JSON key
+        bool is_draft                        = false;    // NOLINT(readability-identifier-naming): JSON key
+        uint16_t speculative_budget          = 16;       // NOLINT(readability-identifier-naming): JSON key
+        uint32_t backbone_hidden_size        = 0;        // NOLINT(readability-identifier-naming): JSON key
+        bool use_ordered_embeddings          = false;    // NOLINT(readability-identifier-naming): JSON key
+        uint32_t num_centroids               = 0;        // NOLINT(readability-identifier-naming): JSON key
+        uint32_t centroid_intermediate_top_k = 0;        // NOLINT(readability-identifier-naming): JSON key
 
-        std::vector<uint8_t> target_layer_ids;   // NOLINT(readability-identifier-naming): JSON key
-        int32_t              mask_token_id = -1; // NOLINT(readability-identifier-naming): JSON key
+        std::vector<uint8_t> target_layer_ids; // NOLINT(readability-identifier-naming): JSON key
+        int32_t mask_token_id = -1;            // NOLINT(readability-identifier-naming): JSON key
 
         [[nodiscard]] bool is_dflash() const { return method == "dflash"; }
         [[nodiscard]] bool is_eagle3() const { return method == "eagle3"; }
         [[nodiscard]] bool is_gemma4_mtp() const { return method == "gemma4_mtp"; }
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        SpeculativeDecodingConfig,
-        method,
-        is_draft,
-        speculative_budget,
-        backbone_hidden_size,
-        use_ordered_embeddings,
-        num_centroids,
-        centroid_intermediate_top_k,
-        target_layer_ids,
-        mask_token_id)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(SpeculativeDecodingConfig,
+                                                    method,
+                                                    is_draft,
+                                                    speculative_budget,
+                                                    backbone_hidden_size,
+                                                    use_ordered_embeddings,
+                                                    num_centroids,
+                                                    centroid_intermediate_top_k,
+                                                    target_layer_ids,
+                                                    mask_token_id)
 
     // Total expert count and the number selected for each token.
     struct MixtureOfExpertsConfig
@@ -345,33 +313,31 @@ namespace simaai::llima
         uint16_t num_experts;         // NOLINT(readability-identifier-naming): JSON key
         uint16_t num_experts_per_tok; // NOLINT(readability-identifier-naming): JSON key
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        MixtureOfExpertsConfig,
-        num_experts,
-        num_experts_per_tok)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(MixtureOfExpertsConfig, num_experts, num_experts_per_tok)
 
 
     // Compiled language architecture and layer layout used to choose programs and buffers.
     struct LanguageModelConfig
     {
-        TokenEmbedConfig                         token_cfg;                                  // NOLINT(readability-identifier-naming): JSON key
-        RopeConfig                               rope_cfg;                                   // NOLINT(readability-identifier-naming): JSON key
-        AttentionBlockConfig                     attn_cfg;                                   // NOLINT(readability-identifier-naming): JSON key
-        std::optional<LinearAttentionConfig>     linear_attn_cfg;                            // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                                 hidden_size;                                // NOLINT(readability-identifier-naming): JSON key
-        uint8_t                                  num_hidden_layers;                          // NOLINT(readability-identifier-naming): JSON key
-        uint16_t                                 lm_head_num_splits;                         // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                                 lm_head_split_dim;                          // NOLINT(readability-identifier-naming): JSON key
-        LayerTypes                               layer_types                 = {};           // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                                 conv_L_cache                = 3;            // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                                 hidden_size_per_layer_input = 0;            // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                                 num_kv_shared_layers        = 0;            // NOLINT(readability-identifier-naming): JSON key
-        double                                   rms_norm_eps                = 1e-05;        // NOLINT(readability-identifier-naming): JSON key
-        bool                                     rms_norm_unit_offset        = false;        // NOLINT(readability-identifier-naming): JSON key
-        uint32_t                                 draft_vocab_size            = 0;            // NOLINT(readability-identifier-naming): JSON key
-        std::optional<SpeculativeDecodingConfig> speculative_decoding_cfg    = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
-        std::string                              arch;                                       // NOLINT(readability-identifier-naming): JSON key
-        std::optional<MixtureOfExpertsConfig>    moe_cfg = std::nullopt;                     // NOLINT(readability-identifier-naming): JSON key
+        TokenEmbedConfig token_cfg;                           // NOLINT(readability-identifier-naming): JSON key
+        RopeConfig rope_cfg;                                  // NOLINT(readability-identifier-naming): JSON key
+        AttentionBlockConfig attn_cfg;                        // NOLINT(readability-identifier-naming): JSON key
+        std::optional<LinearAttentionConfig> linear_attn_cfg; // NOLINT(readability-identifier-naming): JSON key
+        uint32_t hidden_size;                                 // NOLINT(readability-identifier-naming): JSON key
+        uint8_t num_hidden_layers;                            // NOLINT(readability-identifier-naming): JSON key
+        uint16_t lm_head_num_splits;                          // NOLINT(readability-identifier-naming): JSON key
+        uint32_t lm_head_split_dim;                           // NOLINT(readability-identifier-naming): JSON key
+        LayerTypes layer_types               = {};            // NOLINT(readability-identifier-naming): JSON key
+        uint32_t conv_L_cache                = 3;             // NOLINT(readability-identifier-naming): JSON key
+        uint32_t hidden_size_per_layer_input = 0;             // NOLINT(readability-identifier-naming): JSON key
+        uint32_t num_kv_shared_layers        = 0;             // NOLINT(readability-identifier-naming): JSON key
+        double rms_norm_eps                  = 1e-05;         // NOLINT(readability-identifier-naming): JSON key
+        bool rms_norm_unit_offset            = false;         // NOLINT(readability-identifier-naming): JSON key
+        uint32_t draft_vocab_size            = 0;             // NOLINT(readability-identifier-naming): JSON key
+        std::optional<SpeculativeDecodingConfig> speculative_decoding_cfg =
+            std::nullopt;                                             // NOLINT(readability-identifier-naming): JSON key
+        std::string arch;                                             // NOLINT(readability-identifier-naming): JSON key
+        std::optional<MixtureOfExpertsConfig> moe_cfg = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
 
         // Mixture-of-Experts: the post block is replaced by router + experts + weighted-sum.
         [[nodiscard]] bool is_moe() const { return moe_cfg.has_value(); }
@@ -387,16 +353,10 @@ namespace simaai::llima
 
         [[nodiscard]] uint8_t get_kv_source_layer(uint8_t layer_idx) const
         {
-            if (!is_kv_shared_layer(layer_idx))
-            {
-                return layer_idx;
-            }
+            if (!is_kv_shared_layer(layer_idx)) { return layer_idx; }
             for (int idx = num_hidden_layers - num_kv_shared_layers - 1; idx >= 0; --idx)
             {
-                if (layer_types[idx] == layer_types[layer_idx])
-                {
-                    return static_cast<uint8_t>(idx);
-                }
+                if (layer_types[idx] == layer_types[layer_idx]) { return static_cast<uint8_t>(idx); }
             }
             return layer_idx;
         }
@@ -404,37 +364,22 @@ namespace simaai::llima
         [[nodiscard]] uint16_t get_single_num_tokens() const
         {
             const auto& spec = speculative_decoding_cfg;
-            if (spec && !(spec->is_gemma4_mtp() && spec->is_draft))
-            {
-                return spec->speculative_budget;
-            }
+            if (spec && !(spec->is_gemma4_mtp() && spec->is_draft)) { return spec->speculative_budget; }
             return 1;
         }
 
-        [[nodiscard]] bool is_spec_decode() const
-        {
-            return speculative_decoding_cfg.has_value();
-        }
+        [[nodiscard]] bool is_spec_decode() const { return speculative_decoding_cfg.has_value(); }
 
-        [[nodiscard]] bool is_dflash() const
-        {
-            return is_spec_decode() && speculative_decoding_cfg->is_dflash();
-        }
+        [[nodiscard]] bool is_dflash() const { return is_spec_decode() && speculative_decoding_cfg->is_dflash(); }
 
         [[nodiscard]] bool is_speculative_draft() const
         {
             return is_spec_decode() && speculative_decoding_cfg.value().is_draft;
         }
 
-        [[nodiscard]] bool is_dflash_draft() const
-        {
-            return is_dflash() && speculative_decoding_cfg->is_draft;
-        }
+        [[nodiscard]] bool is_dflash_draft() const { return is_dflash() && speculative_decoding_cfg->is_draft; }
 
-        [[nodiscard]] bool is_dflash_target() const
-        {
-            return is_dflash() && !speculative_decoding_cfg->is_draft;
-        }
+        [[nodiscard]] bool is_dflash_target() const { return is_dflash() && !speculative_decoding_cfg->is_draft; }
 
         [[nodiscard]] bool is_eagle3_draft() const
         {
@@ -443,8 +388,7 @@ namespace simaai::llima
 
         [[nodiscard]] bool is_eagle3_target() const
         {
-            return is_spec_decode() && speculative_decoding_cfg->is_eagle3()
-                   && !speculative_decoding_cfg->is_draft;
+            return is_spec_decode() && speculative_decoding_cfg->is_eagle3() && !speculative_decoding_cfg->is_draft;
         }
 
         [[nodiscard]] bool is_gemma4_mtp_draft() const
@@ -454,69 +398,65 @@ namespace simaai::llima
 
         [[nodiscard]] bool is_gemma4_mtp_target() const
         {
-            return is_spec_decode() && speculative_decoding_cfg->is_gemma4_mtp()
-                   && !speculative_decoding_cfg->is_draft;
+            return is_spec_decode() && speculative_decoding_cfg->is_gemma4_mtp() && !speculative_decoding_cfg->is_draft;
         }
 
         [[nodiscard]] uint32_t get_lm_head_output_size() const
         {
-            if (is_speculative_draft() && !is_dflash() && draft_vocab_size > 0)
-            {
-                return draft_vocab_size;
-            }
+            if (is_speculative_draft() && !is_dflash() && draft_vocab_size > 0) { return draft_vocab_size; }
             return token_cfg.vocab_size;
         }
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        LanguageModelConfig,
-        token_cfg,
-        rope_cfg,
-        attn_cfg,
-        num_hidden_layers,
-        hidden_size,
-        lm_head_num_splits,
-        lm_head_split_dim,
-        layer_types,
-        conv_L_cache,
-        hidden_size_per_layer_input,
-        num_kv_shared_layers,
-        rms_norm_eps,
-        rms_norm_unit_offset,
-        linear_attn_cfg,
-        draft_vocab_size,
-        speculative_decoding_cfg,
-        arch,
-        moe_cfg)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(LanguageModelConfig,
+                                                    token_cfg,
+                                                    rope_cfg,
+                                                    attn_cfg,
+                                                    num_hidden_layers,
+                                                    hidden_size,
+                                                    lm_head_num_splits,
+                                                    lm_head_split_dim,
+                                                    layer_types,
+                                                    conv_L_cache,
+                                                    hidden_size_per_layer_input,
+                                                    num_kv_shared_layers,
+                                                    rms_norm_eps,
+                                                    rms_norm_unit_offset,
+                                                    linear_attn_cfg,
+                                                    draft_vocab_size,
+                                                    speculative_decoding_cfg,
+                                                    arch,
+                                                    moe_cfg)
 
 
     // Compiled context capacity, prefill block sizes, output mode and tensor layouts.
     struct PipelineConfig
     {
-        std::optional<std::string>           system_prompt;                                      // NOLINT(readability-identifier-naming): JSON key
-        std::optional<std::string>           chat_template;                                      // NOLINT(readability-identifier-naming): JSON key
-        uint16_t                             max_num_tokens;                                     // NOLINT(readability-identifier-naming): JSON key
-        uint16_t                             input_token_group_size;                             // NOLINT(readability-identifier-naming): JSON key
-        std::optional<std::vector<uint16_t>> input_token_group_offsets;                          // NOLINT(readability-identifier-naming): JSON key
-        uint16_t                             future_token_mask_size;                             // NOLINT(readability-identifier-naming): JSON key
-        std::optional<uint16_t>              long_context_future_token_mask_size = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
-        bool                                 return_logits;                                      // NOLINT(readability-identifier-naming): JSON key
-        bool                                 use_strided_kv_cache = true;                        // NOLINT(readability-identifier-naming): JSON key
-        bool                                 quantize_embeddings  = false;                       // NOLINT(readability-identifier-naming): JSON key
-        bool                                 quantize_kv_cache    = false;                       // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::string> system_prompt; // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::string> chat_template; // NOLINT(readability-identifier-naming): JSON key
+        uint16_t max_num_tokens;                  // NOLINT(readability-identifier-naming): JSON key
+        uint16_t input_token_group_size;          // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<uint16_t>>
+            input_token_group_offsets;   // NOLINT(readability-identifier-naming): JSON key
+        uint16_t future_token_mask_size; // NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint16_t> long_context_future_token_mask_size =
+            std::nullopt;                  // NOLINT(readability-identifier-naming): JSON key
+        bool return_logits;                // NOLINT(readability-identifier-naming): JSON key
+        bool use_strided_kv_cache = true;  // NOLINT(readability-identifier-naming): JSON key
+        bool quantize_embeddings  = false; // NOLINT(readability-identifier-naming): JSON key
+        bool quantize_kv_cache    = false; // NOLINT(readability-identifier-naming): JSON key
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        PipelineConfig,
-        system_prompt,
-        chat_template,
-        max_num_tokens,
-        input_token_group_size,
-        input_token_group_offsets,
-        future_token_mask_size,
-        long_context_future_token_mask_size,
-        return_logits,
-        use_strided_kv_cache,
-        quantize_embeddings,
-        quantize_kv_cache)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(PipelineConfig,
+                                                    system_prompt,
+                                                    chat_template,
+                                                    max_num_tokens,
+                                                    input_token_group_size,
+                                                    input_token_group_offsets,
+                                                    future_token_mask_size,
+                                                    long_context_future_token_mask_size,
+                                                    return_logits,
+                                                    use_strided_kv_cache,
+                                                    quantize_embeddings,
+                                                    quantize_kv_cache)
 
 
     // Vision program names. Accepts one name or an array in the package JSON.
@@ -528,32 +468,16 @@ namespace simaai::llima
 
     inline void to_json(nlohmann::json& j, const VisionModelNames& names)
     {
-        if (names.size() == 1)
-        {
-            j = names.front();
-        }
-        else
-        {
-            j = static_cast<const std::vector<std::string>&>(names);
-        }
+        if (names.size() == 1) { j = names.front(); }
+        else { j = static_cast<const std::vector<std::string>&>(names); }
     }
 
 
     inline void from_json(const nlohmann::json& j, VisionModelNames& names)
     {
-        if (j.is_string())
-        {
-            names = VisionModelNames { j.get<std::string>() };
-        }
-        else if (j.is_array())
-        {
-            j.get_to(static_cast<std::vector<std::string>&>(names));
-        }
-        else
-        {
-            throw std::runtime_error(
-                "vision_model_name must be a string or an array of strings");
-        }
+        if (j.is_string()) { names = VisionModelNames { j.get<std::string>() }; }
+        else if (j.is_array()) { j.get_to(static_cast<std::vector<std::string>&>(names)); }
+        else { throw std::runtime_error("vision_model_name must be a string or an array of strings"); }
     }
 
 
@@ -561,36 +485,33 @@ namespace simaai::llima
     // its model components, program names and pipeline settings.
     struct VlmConfig
     {
-        std::string                       model_name;             // NOLINT(readability-identifier-naming): JSON key
-        std::string                       model_type;             // NOLINT(readability-identifier-naming): JSON key
-        std::optional<VisionModelConfig>  vm_cfg;                 // NOLINT(readability-identifier-naming): JSON key
-        std::optional<MmConnectionConfig> mm_cfg;                 // NOLINT(readability-identifier-naming): JSON key
-        LanguageModelConfig               lm_cfg;                 // NOLINT(readability-identifier-naming): JSON key
-        PipelineConfig                    pipeline_cfg;           // NOLINT(readability-identifier-naming): JSON key
-        VisionModelNames                  vision_model_name = {}; // NOLINT(readability-identifier-naming): JSON key
-        std::string                       language_model_name;    // NOLINT(readability-identifier-naming): JSON key
-        std::string                       gguf_file_name;         // NOLINT(readability-identifier-naming): JSON key
+        std::string model_name;                   // NOLINT(readability-identifier-naming): JSON key
+        std::string model_type;                   // NOLINT(readability-identifier-naming): JSON key
+        std::optional<VisionModelConfig> vm_cfg;  // NOLINT(readability-identifier-naming): JSON key
+        std::optional<MmConnectionConfig> mm_cfg; // NOLINT(readability-identifier-naming): JSON key
+        LanguageModelConfig lm_cfg;               // NOLINT(readability-identifier-naming): JSON key
+        PipelineConfig pipeline_cfg;              // NOLINT(readability-identifier-naming): JSON key
+        VisionModelNames vision_model_name = {};  // NOLINT(readability-identifier-naming): JSON key
+        std::string language_model_name;          // NOLINT(readability-identifier-naming): JSON key
+        std::string gguf_file_name;               // NOLINT(readability-identifier-naming): JSON key
 
         [[nodiscard]] bool is_multimodal() const { return vm_cfg.has_value(); }
         [[nodiscard]] bool supports_image() const
         {
             static bool s_disable_vision = get_env_flag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
-            return (
-                is_multimodal()
-                && !(model_type == "vlm-gemma3" && vm_cfg.value().image_sizes[0] > 448)
-                && !s_disable_vision);
+            return (is_multimodal() && !(model_type == "vlm-gemma3" && vm_cfg.value().image_sizes[0] > 448)
+                    && !s_disable_vision);
         }
     };
-    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-        VlmConfig,
-        model_name,
-        model_type,
-        vm_cfg,
-        mm_cfg,
-        lm_cfg,
-        pipeline_cfg,
-        vision_model_name,
-        language_model_name,
-        gguf_file_name)
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(VlmConfig,
+                                                    model_name,
+                                                    model_type,
+                                                    vm_cfg,
+                                                    mm_cfg,
+                                                    lm_cfg,
+                                                    pipeline_cfg,
+                                                    vision_model_name,
+                                                    language_model_name,
+                                                    gguf_file_name)
 
 } // namespace simaai::llima

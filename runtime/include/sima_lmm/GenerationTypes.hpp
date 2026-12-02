@@ -48,17 +48,17 @@ namespace simaai::llima
     struct LogLikelihoodResult
     {
         double logprob;
-        bool   is_greedy;
+        bool is_greedy;
     };
 
     // Timing and token counts collected for one generation, including draft acceptance.
     struct GenerationPerformanceResult
     {
-        std::vector<double>     token_durations;
-        uint32_t                generated_tokens = 0;
+        std::vector<double> token_durations;
+        uint32_t generated_tokens = 0;
         std::optional<uint32_t> accepted_draft_tokens;
-        uint32_t                cached_prompt_tokens = 0;
-        bool                    cache_created        = false;
+        uint32_t cached_prompt_tokens = 0;
+        bool cache_created            = false;
     };
 
     enum class FinishReason
@@ -71,9 +71,9 @@ namespace simaai::llima
     // Completed generation output: token IDs, decoded text, finish reason and performance.
     struct ChatResult
     {
-        std::vector<uint32_t>       token_ids;
-        std::string                 text;
-        FinishReason                finish = FinishReason::Stop;
+        std::vector<uint32_t> token_ids;
+        std::string text;
+        FinishReason finish = FinishReason::Stop;
         GenerationPerformanceResult performance;
     };
 

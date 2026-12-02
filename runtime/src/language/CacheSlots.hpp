@@ -23,26 +23,23 @@ namespace simaai::llima
         struct Selection
         {
             size_t index;
-            bool   assigned_new_id;
+            bool assigned_new_id;
         };
-        explicit CacheSlots(size_t capacity) :
-            used_(validate_capacity(capacity), false) {}
+        explicit CacheSlots(size_t capacity) : used_(validate_capacity(capacity), false) {}
 
         void check_available(const std::optional<std::string>& id) const
         {
             validate(id);
             if (!assigned_.contains(id) && assigned_.size() == used_.size())
             {
-                throw CacheCapacityError("All " + std::to_string(used_.size()) + " cache slots are assigned; remove a context before using another");
+                throw CacheCapacityError("All " + std::to_string(used_.size())
+                                         + " cache slots are assigned; remove a context before using another");
             }
         }
         Selection acquire(const std::optional<std::string>& id)
         {
             check_available(id);
-            if (const auto found = assigned_.find(id); found != assigned_.end())
-            {
-                return { found->second, false };
-            }
+            if (const auto found = assigned_.find(id); found != assigned_.end()) { return { found->second, false }; }
             const auto free  = std::find(used_.begin(), used_.end(), false);
             const auto index = static_cast<size_t>(free - used_.begin());
             assigned_.emplace(id, index);
@@ -54,10 +51,7 @@ namespace simaai::llima
         {
             validate(id);
             const auto found = assigned_.find(id);
-            if (found == assigned_.end())
-            {
-                return std::nullopt;
-            }
+            if (found == assigned_.end()) { return std::nullopt; }
             const auto index = found->second;
             assigned_.erase(found);
             used_[index] = false;
@@ -77,22 +71,16 @@ namespace simaai::llima
 
         static size_t validate_capacity(size_t capacity)
         {
-            if (!capacity)
-            {
-                throw std::invalid_argument("max_cache_slots must be positive");
-            }
+            if (!capacity) { throw std::invalid_argument("max_cache_slots must be positive"); }
             return capacity;
         }
         static void validate(const std::optional<std::string>& id)
         {
-            if (id && id->empty())
-            {
-                throw std::invalid_argument("cache_id must be non-empty or omitted");
-            }
+            if (id && id->empty()) { throw std::invalid_argument("cache_id must be non-empty or omitted"); }
         }
-        std::vector<bool>                            used_;
+        std::vector<bool> used_;
         std::map<std::optional<std::string>, size_t> assigned_;
-        std::atomic_size_t                           count_ { 0 };
+        std::atomic_size_t count_ { 0 };
     };
 
 } // namespace simaai::llima

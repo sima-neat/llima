@@ -20,14 +20,13 @@ namespace simaai::llima
     // that the target uses for speculative decoding. The draft is destroyed first.
     struct FrontendModels
     {
-        FrontendModels(
-            const std::filesystem::path&                model_path,
-            const std::optional<std::filesystem::path>& draft_model_path,
-            const std::optional<std::filesystem::path>& whisper_model_path = std::nullopt,
-            const ModelOptions&                         options            = {});
+        FrontendModels(const std::filesystem::path& model_path,
+                       const std::optional<std::filesystem::path>& draft_model_path,
+                       const std::optional<std::filesystem::path>& whisper_model_path = std::nullopt,
+                       const ModelOptions& options                                    = {});
 
         std::unique_ptr<VisionLanguageModel> target;
-        std::unique_ptr<WhisperModel>        whisper;
+        std::unique_ptr<WhisperModel> whisper;
         std::unique_ptr<VisionLanguageModel> draft;
     };
 
@@ -48,10 +47,7 @@ namespace simaai::llima
             }
         }
 
-        ~SingleInstance()
-        {
-            s_taken = false;
-        }
+        ~SingleInstance() { s_taken = false; }
 
         SingleInstance(const SingleInstance&)            = delete;
         SingleInstance& operator=(const SingleInstance&) = delete;
@@ -94,14 +90,11 @@ namespace simaai::llima
 
         static void handle_sigint(int /*signal*/)
         {
-            if (T_Owner* owner = s_owner.load())
-            {
-                owner->stop();
-            }
+            if (T_Owner* owner = s_owner.load()) { owner->stop(); }
         }
 
-        inline static std::atomic<T_Owner*> s_owner     = nullptr;
-        struct sigaction                    old_action_ = {};
+        inline static std::atomic<T_Owner*> s_owner = nullptr;
+        struct sigaction old_action_                = {};
     };
 
 } // namespace simaai::llima

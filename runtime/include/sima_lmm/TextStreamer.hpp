@@ -41,9 +41,9 @@ namespace simaai::llima
     struct DecodeCallbackData
     {
         DecodeCallbackType type;
-        uint32_t           token_id;
-        double             duration;
-        bool               from_draft = false;
+        uint32_t token_id;
+        double duration;
+        bool from_draft = false;
     };
 
 
@@ -56,17 +56,16 @@ namespace simaai::llima
         // Per-request overrides for callbacks, preserved markers, reporting and streaming.
         struct RequestOptions
         {
-            StreamCallbacks                callbacks;
+            StreamCallbacks callbacks;
             std::optional<PreservedTokens> preserved_markers;
-            std::optional<bool>            performance_summary;
-            bool                           streaming = true;
+            std::optional<bool> performance_summary;
+            bool streaming = true;
         };
 
         // Defaults to writing text to stdout and printing a performance summary.
-        explicit TextStreamer(
-            Tokenizer*                         tokenizer_ptr,
-            const std::optional<InfoCallback>& info_callback = std::nullopt,
-            const std::optional<TextCallback>& text_callback = std::nullopt);
+        explicit TextStreamer(Tokenizer* tokenizer_ptr,
+                              const std::optional<InfoCallback>& info_callback = std::nullopt,
+                              const std::optional<TextCallback>& text_callback = std::nullopt);
         ~TextStreamer();
 
         void begin();
@@ -78,11 +77,7 @@ namespace simaai::llima
         {
             push({ type, token_id, duration, false });
         }
-        void push(
-            DecodeCallbackType type,
-            uint32_t           token_id,
-            double             duration,
-            bool               from_draft)
+        void push(DecodeCallbackType type, uint32_t token_id, double duration, bool from_draft)
         {
             push({ type, token_id, duration, from_draft });
         }
@@ -105,8 +100,7 @@ namespace simaai::llima
             defaults_.text = std::move(callback);
         }
 
-        void set_preserved_token_ids(
-            std::vector<std::pair<uint32_t, std::string>> tokens);
+        void set_preserved_token_ids(std::vector<std::pair<uint32_t, std::string>> tokens);
         void set_performance_summary_enabled(bool enabled)
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -117,9 +111,9 @@ namespace simaai::llima
         void end();
 
         [[nodiscard]] bool is_enabled() const { return is_enabled_; }
-        void               enable() { is_enabled_ = true; }
-        void               disable() { is_enabled_ = false; }
-        void               wait_streaming();
+        void enable() { is_enabled_ = true; }
+        void disable() { is_enabled_ = false; }
+        void wait_streaming();
 
     private:
 
@@ -127,10 +121,10 @@ namespace simaai::llima
         // Resolved callbacks and output settings used as defaults or for the active request.
         struct Settings
         {
-            InfoCallback                                  info;
-            TextCallback                                  text;
+            InfoCallback info;
+            TextCallback text;
             std::vector<std::pair<uint32_t, std::string>> preserved_markers;
-            bool                                          performance_summary = true;
+            bool performance_summary = true;
         };
         // Tracks who owns completion, including explicit requests with streaming disabled.
         enum class RequestMode : uint8_t
@@ -144,14 +138,14 @@ namespace simaai::llima
         void wait_for_completion(bool owner);
         // Direct put/end callers are synchronous and use the current defaults.
         [[nodiscard]] const Settings& get_settings() const { return is_streaming_ ? request_ : defaults_; }
-        void                          on_finalized_text(const std::string& text, bool stream_end = false);
-        void                          flush_cached_text(bool stream_end = false);
-        bool                          ends_with_chinese_char(const std::string& text);
+        void on_finalized_text(const std::string& text, bool stream_end = false);
+        void flush_cached_text(bool stream_end = false);
+        bool ends_with_chinese_char(const std::string& text);
 
-        Tokenizer*            tokenizer_ptr_;
+        Tokenizer* tokenizer_ptr_;
         std::vector<uint32_t> cached_token_ids_;
-        uint32_t              print_len_ { 0 };
-        std::atomic<bool>     is_enabled_; // Gate for starting streams and accepting events.
+        uint32_t print_len_ { 0 };
+        std::atomic<bool> is_enabled_; // Gate for starting streams and accepting events.
         // from_draft flag for the tokens currently buffered in
         // cached_token_ids_. Set when the buffer transitions from empty to
         // non-empty; used to color the next emit. Put() force-flushes the
@@ -165,22 +159,22 @@ namespace simaai::llima
         // reported in End()'s stats and reset there.
         uint32_t draft_token_count_ = 0;
 
-        double              time_to_first_token_ { -1 };
+        double time_to_first_token_ { -1 };
         std::vector<double> time_to_next_token_vec_;
 
         std::queue<DecodeCallbackData> queue_;
-        bool                           completion_queued_ = true; // Finish() queues an end event only when this is false.
-        std::exception_ptr             callback_error_;
-        std::mutex                     mutex_;
-        std::condition_variable_any    cv_;
+        bool completion_queued_ = true; // Finish() queues an end event only when this is false.
+        std::exception_ptr callback_error_;
+        std::mutex mutex_;
+        std::condition_variable_any cv_;
 
         Settings defaults_;
         Settings request_;
         // BeginRequest() selects Explicit or Muted. Finish() returns the mode to Idle.
         // The worker clears is_streaming_ after the end callback, independently of the mode.
-        RequestMode       mode_         = RequestMode::Idle;
+        RequestMode mode_               = RequestMode::Idle;
         std::atomic<bool> is_streaming_ = false;
-        std::jthread      pop_thread_;
+        std::jthread pop_thread_;
 
         std::shared_ptr<spdlog::logger> logger_;
     };

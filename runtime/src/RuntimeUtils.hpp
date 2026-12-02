@@ -15,10 +15,7 @@ namespace simaai::llima
     inline std::unique_lock<std::mutex> acquire_idle_lock(std::mutex& mutex, std::string_view settings)
     {
         std::unique_lock lock(mutex, std::try_to_lock);
-        if (!lock.owns_lock())
-        {
-            throw std::logic_error(std::string(settings) + " cannot change during a request");
-        }
+        if (!lock.owns_lock()) { throw std::logic_error(std::string(settings) + " cannot change during a request"); }
         return lock;
     }
 

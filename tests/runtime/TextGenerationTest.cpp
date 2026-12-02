@@ -20,25 +20,16 @@ int main()
 {
     try
     {
-        const std::filesystem::path model_dir =
-            simaai::llima::test::resolve_model_dir(
-                ModelEnv,
-                simaai::llima::test::DefaultTextModelName,
-                "LLiMa text",
-                "devkit/vlm_config.json");
+        const std::filesystem::path model_dir = simaai::llima::test::resolve_model_dir(
+            ModelEnv, simaai::llima::test::DefaultTextModelName, "LLiMa text", "devkit/vlm_config.json");
         std::cout << "LLIMA_LLM model_dir=" << model_dir << '\n';
 
-        simaai::llima::test::Connection connection(
-            "/tmp/sima_lmm_text_generation_test.log",
-            spdlog::level::info);
+        simaai::llima::test::Connection connection("/tmp/sima_lmm_text_generation_test.log", spdlog::level::info);
 
         std::string response;
         {
             simaai::llima::VisionLanguageModel model(model_dir);
-            if (model.supports_image())
-            {
-                throw std::runtime_error("Text-only model unexpectedly supports images");
-            }
+            if (model.supports_image()) { throw std::runtime_error("Text-only model unexpectedly supports images"); }
 
             auto chat = model.create_chat();
             chat.set_system_prompt("You are concise.");
@@ -54,11 +45,7 @@ int main()
         connection.close();
 
         std::cout << "LLIMA_LLM text=" << response << '\n';
-        if (response != ExpectedText)
-        {
-            throw std::runtime_error(
-                "Unexpected generated text: " + response);
-        }
+        if (response != ExpectedText) { throw std::runtime_error("Unexpected generated text: " + response); }
     }
     catch (const std::exception& error)
     {

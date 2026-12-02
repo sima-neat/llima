@@ -25,10 +25,7 @@ namespace simaai::llima
 
             llama_log_set(
                 [](enum ggml_log_level level, const char* text, void* user_data) {
-                    if (!text || !s_llama_logger || !s_llama_logger->should_log(spdlog::level::debug))
-                    {
-                        return;
-                    }
+                    if (!text || !s_llama_logger || !s_llama_logger->should_log(spdlog::level::debug)) { return; }
 
                     spdlog::level::level_enum msg_level;
                     switch (level)
@@ -41,10 +38,7 @@ namespace simaai::llima
                     }
 
                     std::string msg(text);
-                    if (!msg.empty() && msg.back() == '\n')
-                    {
-                        msg.pop_back();
-                    }
+                    if (!msg.empty() && msg.back() == '\n') { msg.pop_back(); }
                     s_llama_logger->log(msg_level, "{}", msg);
                 },
                 nullptr);
@@ -54,16 +48,10 @@ namespace simaai::llima
     void set_log_level(spdlog::level::level_enum log_level)
     {
         spdlog::set_level(log_level);
-        if (auto default_logger = spdlog::default_logger())
-        {
-            default_logger->set_level(log_level);
-        }
+        if (auto default_logger = spdlog::default_logger()) { default_logger->set_level(log_level); }
         for (const char* logger_name : { "llima", "VLM", "STREAM", "llama", "Whisper" })
         {
-            if (auto logger = spdlog::get(logger_name))
-            {
-                logger->set_level(log_level);
-            }
+            if (auto logger = spdlog::get(logger_name)) { logger->set_level(log_level); }
         }
     }
 
@@ -74,10 +62,9 @@ namespace simaai::llima
         set_sample_audio_file_name(assets_dir / "why_is_the_sky_blue.wav");
     }
 
-    void connect(
-        const std::vector<std::string>& mla_rt_args,
-        const std::filesystem::path&    log_file_name,
-        const spdlog::level::level_enum log_level)
+    void connect(const std::vector<std::string>& mla_rt_args,
+                 const std::filesystem::path& log_file_name,
+                 const spdlog::level::level_enum log_level)
     {
         // Setup logger. Disable the logger if no file name provided.
         auto logger = spdlog::basic_logger_mt<spdlog::async_factory>("llima", log_file_name, true);

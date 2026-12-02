@@ -14,35 +14,26 @@ using simaai::llima::test::require_throws;
 int main(int argc, char** argv)
 {
     using namespace simaai::llima;
-    char       temp[] = "/tmp/llima-embedding-unit-XXXXXX";
-    const auto name   = mkdtemp(temp);
-    if (!name)
-    {
-        return 1;
-    }
+    char temp[]     = "/tmp/llima-embedding-unit-XXXXXX";
+    const auto name = mkdtemp(temp);
+    if (!name) { return 1; }
     const std::filesystem::path root(name);
     try
     {
         for (const auto bytes : { 3u, 1536u, 2560u, 8960u, 10752u })
         {
-            constexpr size_t     rows = 257;
+            constexpr size_t rows = 257;
             std::vector<uint8_t> input(rows * bytes);
-            for (size_t i = 0; i < input.size(); ++i)
-            {
-                input[i] = (i * 31 + i / bytes) % 251;
-            }
+            for (size_t i = 0; i < input.size(); ++i) { input[i] = (i * 31 + i / bytes) % 251; }
             const auto file = root / "rows.bin";
             {
                 std::ofstream out(file, std::ios::binary);
                 out.write(reinterpret_cast<char*>(input.data()), input.size());
             }
-            DiskEmbeddingTable    table(file, rows, bytes);
-            const size_t          stride = bytes + 16;
+            DiskEmbeddingTable table(file, rows, bytes);
+            const size_t stride = bytes + 16;
             std::vector<uint32_t> ids(128);
-            for (size_t i = 0; i < ids.size(); ++i)
-            {
-                ids[i] = i * 17 % rows;
-            }
+            for (size_t i = 0; i < ids.size(); ++i) { ids[i] = i * 17 % rows; }
             ids[1] = ids[0];
             ids[2] = rows - 1;
             std::vector<uint8_t> output(ids.size() * stride, 0xFE);
@@ -63,12 +54,17 @@ int main(int argc, char** argv)
             }
             table.gather({}, nullptr, stride);
             const uint32_t invalid = rows;
-            require_throws([&] { table.gather({ &invalid, 1 }, output.data(), stride); }, "Out-of-range row ID was accepted");
-            require_throws([&] { table.gather(ids, output.data(), bytes - 1); }, "Output stride shorter than a row was accepted");
-            require_throws([&] { DiskEmbeddingTable wrong(file, rows + 1, bytes); }, "Table larger than its file was accepted");
+            require_throws([&] { table.gather({ &invalid, 1 }, output.data(), stride); },
+                           "Out-of-range row ID was accepted");
+            require_throws([&] { table.gather(ids, output.data(), bytes - 1); },
+                           "Output stride shorter than a row was accepted");
+            require_throws([&] { DiskEmbeddingTable wrong(file, rows + 1, bytes); },
+                           "Table larger than its file was accepted");
             std::filesystem::resize_file(file, 0);
-            require_throws([&] { table.gather(std::span<const uint32_t>(ids).first(1), output.data(), stride); }, "Gathering one row from a truncated file succeeded");
-            require_throws([&] { table.gather(ids, output.data(), stride); }, "Gathering rows from a truncated file succeeded");
+            require_throws([&] { table.gather(std::span<const uint32_t>(ids).first(1), output.data(), stride); },
+                           "Gathering one row from a truncated file succeeded");
+            require_throws([&] { table.gather(ids, output.data(), stride); },
+                           "Gathering rows from a truncated file succeeded");
         }
         unsetenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD");
         require(get_embedding_offload_mode() == EmbeddingOffloadMode::Auto, "default auto mode");
@@ -107,10 +103,7 @@ int main(int argc, char** argv)
         require(!is_embedding_device_on_nvme(root / "absent"), "Unknown storage is not verified NVMe");
         require(!is_embedding_file_on_nvme(root / "absent"), "Missing file detection");
         // Optional DevKit checks: one NVMe file followed by non-NVMe files.
-        if (argc > 1)
-        {
-            require(is_embedding_file_on_nvme(argv[1]), "Expected real NVMe file");
-        }
+        if (argc > 1) { require(is_embedding_file_on_nvme(argv[1]), "Expected real NVMe file"); }
         for (int i = 2; i < argc; ++i)
         {
             require(!is_embedding_file_on_nvme(argv[i]), "Unexpected NVMe detection on non-NVMe file");

@@ -9,15 +9,11 @@ namespace simaai::llima
 
 
     Chat::Chat(VlmHelper& vlm_helper) :
-        is_multimodal_(vlm_helper.is_multimodal()),
-        enable_thinking_(vlm_helper.is_thinking_enabled()),
+        is_multimodal_(vlm_helper.is_multimodal()), enable_thinking_(vlm_helper.is_thinking_enabled()),
         reasoning_effort_(vlm_helper.get_reasoning_effort())
     {
         auto system_prompt = vlm_helper.get_system_prompt().value_or("");
-        if (!system_prompt.empty())
-        {
-            set_system_prompt(system_prompt);
-        }
+        if (!system_prompt.empty()) { set_system_prompt(system_prompt); }
     }
 
 
@@ -39,10 +35,7 @@ namespace simaai::llima
 
     void Chat::clear_system_prompt()
     {
-        if (!messages_.empty() && messages_[0]["role"] == "system")
-        {
-            messages_.erase(messages_.begin());
-        }
+        if (!messages_.empty() && messages_[0]["role"] == "system") { messages_.erase(messages_.begin()); }
         clear_history();
     }
 
@@ -60,16 +53,10 @@ namespace simaai::llima
         for (const auto& message : messages_)
         {
             const auto& content = message["content"];
-            if (!content.is_array())
-            {
-                continue;
-            }
+            if (!content.is_array()) { continue; }
             for (const auto& item : content)
             {
-                if (item.at("type") == "image")
-                {
-                    ++num_images_in_messages;
-                }
+                if (item.at("type") == "image") { ++num_images_in_messages; }
             }
         }
 
@@ -94,16 +81,10 @@ namespace simaai::llima
             {
                 for (const auto& item : messages_.back()["content"])
                 {
-                    if (item["type"] == "text")
-                    {
-                        return item["text"];
-                    }
+                    if (item["type"] == "text") { return item["text"]; }
                 }
             }
-            else
-            {
-                return messages_.back()["content"];
-            }
+            else { return messages_.back()["content"]; }
         }
         throw std::runtime_error("Unable to find the last query");
     }
@@ -138,14 +119,8 @@ namespace simaai::llima
     {
         nlohmann::ordered_json message;
         message["role"] = "assistant";
-        if (is_multimodal_)
-        {
-            message["content"].push_back({ { "type", "text" }, { "text", std::move(response) } });
-        }
-        else
-        {
-            message["content"] = std::move(response);
-        }
+        if (is_multimodal_) { message["content"].push_back({ { "type", "text" }, { "text", std::move(response) } }); }
+        else { message["content"] = std::move(response); }
         messages_.push_back(message);
     }
 
@@ -167,14 +142,8 @@ namespace simaai::llima
 
     void Chat::clear_messages()
     {
-        if (messages_.empty() || messages_[0]["role"] != "system")
-        {
-            messages_.clear();
-        }
-        else
-        {
-            messages_.erase(messages_.begin() + 1, messages_.end());
-        }
+        if (messages_.empty() || messages_[0]["role"] != "system") { messages_.clear(); }
+        else { messages_.erase(messages_.begin() + 1, messages_.end()); }
     }
 
 

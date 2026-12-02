@@ -18,8 +18,8 @@ namespace simaai::llima
         On
     };
     EmbeddingOffloadMode get_embedding_offload_mode();
-    bool                 is_embedding_file_on_nvme(const std::filesystem::path& path);
-    bool                 is_embedding_device_on_nvme(const std::filesystem::path& device);
+    bool is_embedding_file_on_nvme(const std::filesystem::path& path);
+    bool is_embedding_device_on_nvme(const std::filesystem::path& device);
 
     // Owns an open embedding file and gathers requested rows into caller-provided memory.
     class DiskEmbeddingTable
@@ -36,9 +36,9 @@ namespace simaai::llima
 
     private:
 
-        int                   fd_ = -1;
-        size_t                rows_;
-        size_t                row_bytes_;
+        int fd_ = -1;
+        size_t rows_;
+        size_t row_bytes_;
         std::filesystem::path path_;
     };
 

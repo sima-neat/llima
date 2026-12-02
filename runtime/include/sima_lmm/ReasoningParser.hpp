@@ -19,7 +19,7 @@ namespace simaai::llima
         GptOss,
     };
 
-    ReasoningFormat                 get_reasoning_format_for_model(std::string_view model_type);
+    ReasoningFormat get_reasoning_format_for_model(std::string_view model_type);
     std::array<std::string_view, 2> get_reasoning_special_tokens(ReasoningFormat format);
 
     // Tracks model-specific reasoning markers across streamed chunks.
@@ -32,19 +32,13 @@ namespace simaai::llima
         struct Event
         {
             std::string text;
-            bool        reasoning  = false;
-            bool        from_draft = false;
+            bool reasoning  = false;
+            bool from_draft = false;
         };
 
-        ReasoningStreamParser(
-            ReasoningFormat format,
-            bool            enabled,
-            bool            prompt_opens_reasoning = false);
+        ReasoningStreamParser(ReasoningFormat format, bool enabled, bool prompt_opens_reasoning = false);
 
-        std::vector<Event> add(
-            std::string_view text,
-            bool             done       = false,
-            bool             from_draft = false);
+        std::vector<Event> add(std::string_view text, bool done = false, bool from_draft = false);
 
     private:
 
@@ -58,21 +52,17 @@ namespace simaai::llima
             Done,
         };
 
-        void emit(
-            std::vector<Event>& events,
-            std::string         text,
-            bool                reasoning,
-            bool                from_draft);
+        void emit(std::vector<Event>& events, std::string text, bool reasoning, bool from_draft);
         [[nodiscard]] size_t get_partial_marker_size(std::string_view marker) const;
 
         std::string_view start_marker_;
         std::string_view end_marker_;
-        Mode             mode_           = Mode::Content;
-        bool             optional_start_ = false;
+        Mode mode_           = Mode::Content;
+        bool optional_start_ = false;
         // gpt-oss ends a message at any channel header, not one fixed marker.
-        bool        channel_headers_ = false;
+        bool channel_headers_ = false;
         std::string pending_;
-        bool        pending_from_draft_ = false;
+        bool pending_from_draft_ = false;
     };
 
 } // namespace simaai::llima

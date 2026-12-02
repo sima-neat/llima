@@ -16,10 +16,7 @@ namespace simaai::llima::test
     // Hard check: throws std::runtime_error(message) when ok is false.
     inline void require(bool ok, std::string_view message)
     {
-        if (!ok)
-        {
-            throw std::runtime_error(std::string(message));
-        }
+        if (!ok) { throw std::runtime_error(std::string(message)); }
     }
 
     // Whether fn throws T_Error. Any other exception propagates.

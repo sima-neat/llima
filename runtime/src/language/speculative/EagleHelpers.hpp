@@ -56,27 +56,22 @@ namespace simaai::llima::eagle_helpers
     };
 
     // Record the current beams as one-based parents in the flattened tree, then advance them.
-    inline void advance_tree_beams(
-        std::vector<int32_t>&              beam_indices,
-        std::vector<int32_t>               next_indices,
-        int                                width,
-        int                                level,
-        std::vector<std::vector<int32_t>>& parents)
+    inline void advance_tree_beams(std::vector<int32_t>& beam_indices,
+                                   std::vector<int32_t> next_indices,
+                                   int width,
+                                   int level,
+                                   std::vector<std::vector<int32_t>>& parents)
     {
-        const int32_t offset         = 1 + width * width * std::max(0, level - 1) + (level > 0 ? width : 0);
-        auto&         parent_indices = parents.emplace_back(beam_indices);
-        for (auto& index : parent_indices)
-        {
-            index += offset;
-        }
+        const int32_t offset = 1 + width * width * std::max(0, level - 1) + (level > 0 ? width : 0);
+        auto& parent_indices = parents.emplace_back(beam_indices);
+        for (auto& index : parent_indices) { index += offset; }
         beam_indices = std::move(next_indices);
     }
 
     // Keep each selected parent's visibility and append the new level's identity mask.
-    inline EagleTreeMask grow_tree_mask(
-        const EagleTreeMask&     tree_mask,
-        const EagleTreeMask&     identity_mask,
-        std::span<const int32_t> parent_rows)
+    inline EagleTreeMask grow_tree_mask(const EagleTreeMask& tree_mask,
+                                        const EagleTreeMask& identity_mask,
+                                        std::span<const int32_t> parent_rows)
     {
         EagleTreeMask result;
         result.data.resize(1);
@@ -98,54 +93,42 @@ namespace simaai::llima::eagle_helpers
     // Build a causal attention mask of shape (tgt_len, past_kv_len + tgt_len) in bfloat16.
     // Past KV columns are all 0 (visible). Among the tgt_len new positions, position i can
     // attend to positions [0, i] within the new block (lower triangular); rest is -inf.
-    inline std::vector<Eigen::bfloat16> make_causal_mask(
-        size_t tgt_len,
-        size_t past_kv_len)
+    inline std::vector<Eigen::bfloat16> make_causal_mask(size_t tgt_len, size_t past_kv_len)
     {
-        const size_t                 total_cols = past_kv_len + tgt_len;
+        const size_t total_cols = past_kv_len + tgt_len;
         std::vector<Eigen::bfloat16> mask(tgt_len * total_cols);
-        const Eigen::bfloat16        zero { 0.0f };
-        const Eigen::bfloat16        neg_inf { -std::numeric_limits<float>::infinity() };
+        const Eigen::bfloat16 zero { 0.0f };
+        const Eigen::bfloat16 neg_inf { -std::numeric_limits<float>::infinity() };
 
         for (size_t i = 0; i < tgt_len; ++i)
         {
-            Eigen::bfloat16* row         = mask.data() + i * total_cols;
-            const size_t     allowed_end = past_kv_len + i + 1; // exclusive upper bound
-            for (size_t j = 0; j < allowed_end; ++j)
-            {
-                row[j] = zero;
-            }
-            for (size_t j = allowed_end; j < total_cols; ++j)
-            {
-                row[j] = neg_inf;
-            }
+            Eigen::bfloat16* row     = mask.data() + i * total_cols;
+            const size_t allowed_end = past_kv_len + i + 1; // exclusive upper bound
+            for (size_t j = 0; j < allowed_end; ++j) { row[j] = zero; }
+            for (size_t j = allowed_end; j < total_cols; ++j) { row[j] = neg_inf; }
         }
         return mask;
     }
 
     // Overlay a tree mask onto the bottom-right (tree_rows × tree_cols) region of
     // `mask`. Wherever tree[r,c] == 0, the corresponding mask slot is set to -inf.
-    inline void apply_tree_mask(
-        std::vector<Eigen::bfloat16>& mask,
-        size_t                        mask_rows,
-        size_t                        mask_cols,
-        const uint8_t*                tree,
-        size_t                        tree_rows,
-        size_t                        tree_cols)
+    inline void apply_tree_mask(std::vector<Eigen::bfloat16>& mask,
+                                size_t mask_rows,
+                                size_t mask_cols,
+                                const uint8_t* tree,
+                                size_t tree_rows,
+                                size_t tree_cols)
     {
         const Eigen::bfloat16 neg_inf { -std::numeric_limits<float>::infinity() };
-        const size_t          row_offset = mask_rows - tree_rows;
-        const size_t          col_offset = mask_cols - tree_cols;
+        const size_t row_offset = mask_rows - tree_rows;
+        const size_t col_offset = mask_cols - tree_cols;
         for (size_t r = 0; r < tree_rows; ++r)
         {
             Eigen::bfloat16* mask_row = mask.data() + (row_offset + r) * mask_cols;
-            const uint8_t*   tree_row = tree + r * tree_cols;
+            const uint8_t* tree_row   = tree + r * tree_cols;
             for (size_t c = 0; c < tree_cols; ++c)
             {
-                if (tree_row[c] == 0)
-                {
-                    mask_row[col_offset + c] = neg_inf;
-                }
+                if (tree_row[c] == 0) { mask_row[col_offset + c] = neg_inf; }
             }
         }
     }
@@ -155,59 +138,45 @@ namespace simaai::llima::eagle_helpers
     //   2. Apply explicit attention_mask: cols with mask[c]==0 → -inf in every row.
     //   3. Overlay tree_mask at the bottom-right (reads from [0][0][r][c]).
     // Does NOT pad to (num_tokens, ...); caller pads per-stage.
-    inline std::vector<Eigen::bfloat16> prepare_attention_mask(
-        const std::optional<std::vector<uint8_t>>& attention_mask,
-        size_t                                     seq_length,
-        size_t                                     past_key_values_length,
-        const std::shared_ptr<EagleTreeMask>&      tree_mask)
+    inline std::vector<Eigen::bfloat16>
+    prepare_attention_mask(const std::optional<std::vector<uint8_t>>& attention_mask,
+                           size_t seq_length,
+                           size_t past_key_values_length,
+                           const std::shared_ptr<EagleTreeMask>& tree_mask)
     {
         const size_t seq_len_with_past = past_key_values_length + seq_length;
 
         std::vector<Eigen::bfloat16> mask;
-        if (seq_length > 1)
-        {
-            mask = make_causal_mask(seq_length, past_key_values_length);
-        }
-        else
-        {
-            mask.assign(seq_length * seq_len_with_past, Eigen::bfloat16 { 0.0f });
-        }
+        if (seq_length > 1) { mask = make_causal_mask(seq_length, past_key_values_length); }
+        else { mask.assign(seq_length * seq_len_with_past, Eigen::bfloat16 { 0.0f }); }
 
         if (attention_mask.has_value())
         {
             const Eigen::bfloat16 neg_inf { -std::numeric_limits<float>::infinity() };
-            const auto&           am      = attention_mask.value();
-            const size_t          src_len = am.size(); // expected == seq_len_with_past
+            const auto& am       = attention_mask.value();
+            const size_t src_len = am.size(); // expected == seq_len_with_past
             for (size_t r = 0; r < seq_length; ++r)
             {
                 for (size_t c = 0; c < src_len; ++c)
                 {
-                    if (am[c] == 0)
-                    {
-                        mask[r * seq_len_with_past + c] = neg_inf;
-                    }
+                    if (am[c] == 0) { mask[r * seq_len_with_past + c] = neg_inf; }
                 }
             }
         }
 
-        if (tree_mask && !tree_mask->data.empty()
-            && !tree_mask->data[0].empty()
-            && !tree_mask->data[0][0].empty())
+        if (tree_mask && !tree_mask->data.empty() && !tree_mask->data[0].empty() && !tree_mask->data[0][0].empty())
         {
-            const auto&           tm2d      = tree_mask->data[0][0]; // (rows, cols)
-            const size_t          tree_rows = tm2d.size();
-            const size_t          tree_cols = tm2d[0].size();
+            const auto& tm2d       = tree_mask->data[0][0]; // (rows, cols)
+            const size_t tree_rows = tm2d.size();
+            const size_t tree_cols = tm2d[0].size();
             const Eigen::bfloat16 neg_inf { -std::numeric_limits<float>::infinity() };
-            const size_t          row_offset = seq_length - tree_rows;
-            const size_t          col_offset = seq_len_with_past - tree_cols;
+            const size_t row_offset = seq_length - tree_rows;
+            const size_t col_offset = seq_len_with_past - tree_cols;
             for (size_t r = 0; r < tree_rows; ++r)
             {
                 for (size_t c = 0; c < tree_cols; ++c)
                 {
-                    if (tm2d[r][c] == 0)
-                    {
-                        mask[(row_offset + r) * seq_len_with_past + (col_offset + c)] = neg_inf;
-                    }
+                    if (tm2d[r][c] == 0) { mask[(row_offset + r) * seq_len_with_past + (col_offset + c)] = neg_inf; }
                 }
             }
         }
@@ -221,16 +190,13 @@ namespace simaai::llima::eagle_helpers
     // target prediction at the rejection (or last) position is the bonus token.
     struct EvaluatePosteriorResult
     {
-        size_t   best_candidate;
-        int32_t  accept_length;
+        size_t best_candidate;
+        int32_t accept_length;
         uint32_t bonus_token;
     };
 
-    inline EvaluatePosteriorResult evaluate_posterior(
-        const int32_t* next_token_ids,
-        const int32_t* candidates,
-        size_t         num_paths,
-        size_t         candidate_len)
+    inline EvaluatePosteriorResult
+    evaluate_posterior(const int32_t* next_token_ids, const int32_t* candidates, size_t num_paths, size_t candidate_len)
     {
         std::vector<int32_t> accept_lengths(num_paths, 0);
         for (size_t c = 0; c < num_paths; ++c)
@@ -240,16 +206,13 @@ namespace simaai::llima::eagle_helpers
                 const int32_t arg       = next_token_ids[c * candidate_len + i];
                 const int32_t cand_next = candidates[c * candidate_len + (i + 1)];
                 // -1 in candidates means "this path ends here" — treat as mismatch.
-                if (cand_next < 0 || arg != cand_next)
-                {
-                    break;
-                }
+                if (cand_next < 0 || arg != cand_next) { break; }
                 accept_lengths[c]++;
             }
         }
 
         int32_t max_accept = 0;
-        size_t  best_c     = 0;
+        size_t best_c      = 0;
         for (size_t c = 0; c < num_paths; ++c)
         {
             if (accept_lengths[c] > max_accept)
@@ -262,8 +225,7 @@ namespace simaai::llima::eagle_helpers
         EvaluatePosteriorResult result;
         result.best_candidate = best_c;
         result.accept_length  = max_accept;
-        result.bonus_token    = static_cast<uint32_t>(
-            next_token_ids[best_c * candidate_len + max_accept]);
+        result.bonus_token    = static_cast<uint32_t>(next_token_ids[best_c * candidate_len + max_accept]);
         return result;
     }
 
@@ -271,15 +233,14 @@ namespace simaai::llima::eagle_helpers
     // sorted. `right=false` uses std::lower_bound semantics; `right=true` uses
     // std::upper_bound.
     template <typename T_Type>
-    std::vector<size_t> search_sorted(
-        const std::vector<T_Type>& sorted_arr,
-        const std::vector<T_Type>& queries,
-        bool                       right = false)
+    std::vector<size_t>
+    search_sorted(const std::vector<T_Type>& sorted_arr, const std::vector<T_Type>& queries, bool right = false)
     {
         std::vector<size_t> result(queries.size());
         for (size_t i = 0; i < queries.size(); ++i)
         {
-            auto it   = right ? std::upper_bound(sorted_arr.begin(), sorted_arr.end(), queries[i]) : std::lower_bound(sorted_arr.begin(), sorted_arr.end(), queries[i]);
+            auto it   = right ? std::upper_bound(sorted_arr.begin(), sorted_arr.end(), queries[i]) :
+                                std::lower_bound(sorted_arr.begin(), sorted_arr.end(), queries[i]);
             result[i] = static_cast<size_t>(std::distance(sorted_arr.begin(), it));
         }
         return result;

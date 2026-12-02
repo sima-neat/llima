@@ -14,15 +14,13 @@ namespace
 
     struct ParsedText
     {
-        std::string       reasoning;
-        std::string       content;
+        std::string reasoning;
+        std::string content;
         std::vector<bool> reasoning_provenance;
         std::vector<bool> content_provenance;
     };
 
-    void append_events(
-        ParsedText&                                      parsed,
-        const std::vector<ReasoningStreamParser::Event>& events)
+    void append_events(ParsedText& parsed, const std::vector<ReasoningStreamParser::Event>& events)
     {
         for (auto& event : events)
         {
@@ -63,7 +61,7 @@ namespace
     void test_qwen_generated_open_and_split_close()
     {
         ReasoningStreamParser parser(ReasoningFormat::Qwen, true);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, parser.add("\n<thi"));
         append_events(parsed, parser.add("nk>reasoning </thi", false, true));
         append_events(parsed, parser.add("nk>final", true));
@@ -78,7 +76,7 @@ namespace
     void test_qwen_prompt_opened_and_truncated()
     {
         ReasoningStreamParser complete(ReasoningFormat::Qwen, true);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, complete.add("reasoning", false, true));
         append_events(parsed, complete.add("</think>answer", true, false));
         assert(parsed.reasoning == "reasoning");
@@ -87,7 +85,7 @@ namespace
         assert(parsed.content_provenance == std::vector<bool>({ false }));
 
         ReasoningStreamParser truncated(ReasoningFormat::Qwen, true);
-        ParsedText            truncated_text;
+        ParsedText truncated_text;
         append_events(truncated_text, truncated.add("unfinished</thi", true));
         assert(truncated_text.reasoning == "unfinished");
         assert(truncated_text.content.empty());
@@ -97,7 +95,7 @@ namespace
     void test_gemma_generated_and_prompt_opened_boundaries()
     {
         ReasoningStreamParser generated(ReasoningFormat::Gemma4, true);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, generated.add("\n<|channel>tho"));
         append_events(parsed, generated.add("ught\nreason", false, true));
         append_events(parsed, generated.add("ing<channel"));
@@ -108,7 +106,7 @@ namespace
         assert_no_markers(parsed);
 
         ReasoningStreamParser prompt_opened(ReasoningFormat::Gemma4, true, true);
-        ParsedText            continued;
+        ParsedText continued;
         append_events(continued, prompt_opened.add("tool result reasoning<channel|>done", true));
         assert(continued.reasoning == "tool result reasoning");
         assert(continued.content == "done");
@@ -120,7 +118,7 @@ namespace
     void test_gptoss_analysis_to_final()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, true);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, parser.add("<|channel|>analysis<|message|>Need answer."));
         // The role arrives before the header it belongs to, in its own chunk.
         append_events(parsed, parser.add("assistant"));
@@ -134,7 +132,7 @@ namespace
     void test_gptoss_commentary_is_hidden_but_final_survives()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, true);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, parser.add("<|channel|>analysis<|message|>thinking."));
         append_events(parsed, parser.add("<|channel|>commentary<|message|>aside."));
         append_events(parsed, parser.add("<|channel|>final<|message|>answer.", true));
@@ -148,7 +146,7 @@ namespace
     void test_gptoss_tool_call_commentary_is_shown()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, true);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, parser.add("<|channel|>analysis<|message|>pick a tool."));
         append_events(
             parsed,
@@ -161,7 +159,7 @@ namespace
     void test_gptoss_hidden_reasoning_still_yields_final()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, false);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, parser.add("<|channel|>analysis<|message|>thinking."));
         append_events(parsed, parser.add("<|channel|>commentary<|message|>aside."));
         append_events(parsed, parser.add("<|cha"));
@@ -178,7 +176,7 @@ namespace
     void test_gptoss_tool_call_commentary_without_final()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, false);
-        ParsedText            parsed;
+        ParsedText parsed;
         append_events(parsed, parser.add("<|channel|>analysis<|message|>pick a tool."));
         append_events(
             parsed,

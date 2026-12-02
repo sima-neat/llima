@@ -15,12 +15,15 @@ namespace
     void check_cancellation()
     {
         InterruptCounter target { 0 }, draft { 0 };
-        auto             request = [&](std::stop_token token) {
-            return RequestState { { {}, 32 }, std::move(token), RequestState::Interrupt(target), RequestState::Interrupt(draft) };
+        auto request = [&](std::stop_token token) {
+            return RequestState { { {}, 32 },
+                                  std::move(token),
+                                  RequestState::Interrupt(target),
+                                  RequestState::Interrupt(draft) };
         };
         std::stop_source first, second;
-        auto             a = request(first.get_token());
-        auto             b = request(second.get_token());
+        auto a = request(first.get_token());
+        auto b = request(second.get_token());
         first.request_stop();
         require(a.is_cancelled() && !b.is_cancelled(), "A late stop reached the next request");
         require(request(first.get_token()).is_cancelled(), "A stop issued before admission was lost");
@@ -31,9 +34,10 @@ namespace
         ++target;
         require(next.is_cancelled(), "Stopping the target did not interrupt its request");
 
-        TextStreamer   stream(nullptr);
+        TextStreamer stream(nullptr);
         RequestControl control({}, 32, stream);
-        require_throws<std::logic_error>([&] { control.get_limits(); }, "Reading limits without a request was accepted");
+        require_throws<std::logic_error>([&] { control.get_limits(); },
+                                         "Reading limits without a request was accepted");
         require_throws<std::logic_error>([&] { static_cast<void>(control.is_cancelled()); },
                                          "Checking cancellation without a request was accepted");
         control.active = &next;
@@ -46,8 +50,8 @@ namespace
         // The only input token is a preserved marker. It never needs a tokenizer or model.
         TextStreamer stream(nullptr);
         stream.set_performance_summary_enabled(false);
-        std::string                  text;
-        bool                         ended = false;
+        std::string text;
+        bool ended = false;
         TextStreamer::RequestOptions options;
         options.preserved_markers = PreservedTokens { { 42, "<tool>" } };
         options.callbacks.text    = [&](const std::string& chunk, bool end, bool) {
@@ -78,10 +82,7 @@ namespace
 
         int completions = 0;
         stream.set_text_callback([&](const std::string&, bool end, bool) {
-            if (end)
-            {
-                ++completions;
-            }
+            if (end) { ++completions; }
         });
         TextStreamer::RequestOptions muted;
         muted.streaming = false;

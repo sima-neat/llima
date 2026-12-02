@@ -13,26 +13,14 @@ namespace nlohmann
     {
         static void to_json(json& j, const std::optional<T_Type>& value)
         {
-            if (value.has_value())
-            {
-                j = *value;
-            }
-            else
-            {
-                j = nullptr;
-            }
+            if (value.has_value()) { j = *value; }
+            else { j = nullptr; }
         }
 
         static void from_json(const json& j, std::optional<T_Type>& value)
         {
-            if (j.is_null())
-            {
-                value = std::nullopt;
-            }
-            else
-            {
-                value = j.get<T_Type>();
-            }
+            if (j.is_null()) { value = std::nullopt; }
+            else { value = j.get<T_Type>(); }
         }
     };
 

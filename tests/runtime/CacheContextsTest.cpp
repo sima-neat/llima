@@ -25,19 +25,19 @@ namespace
         }
         require(model.get_cache_count() == 0, "construction retained a warmup context");
         require(model.get_cache_bytes_per_slot() > 0, "missing per-slot memory accounting");
-        auto        chat          = model.create_chat();
+        auto chat                 = model.create_chat();
         std::string system_prompt = "You are concise.";
-        for (int i = 0; i < 80; ++i)
-        {
-            system_prompt += " Use precise words.";
-        }
+        for (int i = 0; i < 80; ++i) { system_prompt += " Use precise words."; }
         chat.set_system_prompt(system_prompt);
         chat.add_query("What is the capital of Germany?");
         auto other = model.create_chat();
         other.set_system_prompt("Answer briefly. " + system_prompt);
         other.add_query("What is the capital of France?");
-        GenerationOptions oversized { .max_new_tokens = UINT16_MAX, .reject_oversized_prompt = true, .cache_id = "rejected" };
-        require(test::throws<std::length_error>([&] { model.generate(chat, oversized); }) && model.get_cache_count() == 0,
+        GenerationOptions oversized { .max_new_tokens          = UINT16_MAX,
+                                      .reject_oversized_prompt = true,
+                                      .cache_id                = "rejected" };
+        require(test::throws<std::length_error>([&] { model.generate(chat, oversized); })
+                    && model.get_cache_count() == 0,
                 "Invalid first use claimed a slot");
         auto run = [&](const Chat& prompt, std::optional<std::string> id, bool created, bool warm) {
             GenerationOptions options;
@@ -62,7 +62,8 @@ namespace
         }
         for (const auto id : { std::optional<std::string> { "c" }, std::optional<std::string> {} })
         {
-            require_throws<CacheCapacityError>([&] { run(chat, id, true, false); }, "new context bypassed capacity limit");
+            require_throws<CacheCapacityError>([&] { run(chat, id, true, false); },
+                                               "new context bypassed capacity limit");
         }
         require_throws<CacheCapacityError>([&] { model.run_model_for_logits(a.first); },
                                            "An unnamed scoring request bypassed cache capacity");
@@ -89,20 +90,16 @@ namespace
         cancelled.cache_id       = "a";
         cancelled.stop           = stop.get_token();
         cancelled.max_new_tokens = 24;
-        require(model.generate(chat, cancelled).finish == FinishReason::Cancelled,
-                "pre-cancelled request completed");
+        require(model.generate(chat, cancelled).finish == FinishReason::Cancelled, "pre-cancelled request completed");
         require(run(other, "b", false, true) == b, "cancelling A invalidated B");
         require(run(chat, "a", false, true) == a, "pre-cancelled A lost its cache");
         GenerationOptions active_cancel;
         active_cancel.max_new_tokens = 512;
         active_cancel.cache_id       = "a";
-        bool   busy_rejected         = false;
+        bool busy_rejected           = false;
         size_t workspace_bytes       = 0;
         active_cancel.callbacks.info = [&](const std::string& key, double) {
-            if (key != "ttft")
-            {
-                return;
-            }
+            if (key != "ttft") { return; }
             require(model.get_cache_count() == 2, "cache count is unavailable during generation");
             workspace_bytes = model.get_workspace_memory_bytes();
             busy_rejected   = test::throws<std::logic_error>([&] { model.clear_caches(); });
@@ -110,8 +107,7 @@ namespace
         };
         auto story = model.create_chat();
         story.add_query("Write a long detailed story about a journey through space.");
-        require(model.generate(story, active_cancel).finish == FinishReason::Cancelled,
-                "active cancellation failed");
+        require(model.generate(story, active_cancel).finish == FinishReason::Cancelled, "active cancellation failed");
         require(busy_rejected, "cache control from a callback did not reject the busy model");
         require(workspace_bytes > 0 && workspace_bytes == model.get_workspace_memory_bytes(),
                 "workspace memory snapshot changed after cancellation");
@@ -123,13 +119,13 @@ namespace
                 "first-use cancellation failed");
         require(model.get_cache_count() == 1, "cancelled first use claimed a slot");
         require(run(other, "b", false, true) == b, "first-use cancellation invalidated B");
-        std::stop_source  stop_at_end;
-        GenerationOptions terminal_cancel { .max_new_tokens = 24, .stop = stop_at_end.get_token(), .performance_summary = false, .cache_id = "terminal-cancelled" };
+        std::stop_source stop_at_end;
+        GenerationOptions terminal_cancel { .max_new_tokens      = 24,
+                                            .stop                = stop_at_end.get_token(),
+                                            .performance_summary = false,
+                                            .cache_id            = "terminal-cancelled" };
         terminal_cancel.callbacks.info = [&](const std::string& key, double) {
-            if (key == "END" || key == "FULL")
-            {
-                stop_at_end.request_stop();
-            }
+            if (key == "END" || key == "FULL") { stop_at_end.request_stop(); }
         };
         require(model.generate(chat, terminal_cancel).finish == FinishReason::Cancelled,
                 "terminal callback cancelled too late to affect the result");
@@ -145,10 +141,8 @@ int main(int argc, char** argv)
     try
     {
         const auto path = argc > 1 ? std::filesystem::path(argv[1]) :
-                                     test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL",
-                                                             test::DefaultTextModelName,
-                                                             "text",
-                                                             "devkit/vlm_config.json");
+                                     test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName,
+                                                             "text", "devkit/vlm_config.json");
 
         test::Connection connection("/tmp/sima_lmm_cache_contexts_test.log", spdlog::level::info);
         exercise(path, argc > 2 ? argv[2] : nullptr);
