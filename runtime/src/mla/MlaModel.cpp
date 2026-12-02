@@ -8,6 +8,7 @@
 #include <mutex>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <unordered_map>
 #include <utility>
@@ -27,6 +28,12 @@ namespace simaai::llima
 {
     namespace
     {
+
+        // "rc=<rc> (<errno text>)"; MLA-RT returns errno values with either sign.
+        std::string DescribeRc(int rc)
+        {
+            return fmt::format("rc={} ({})", rc, std::strerror(rc < 0 ? -rc : rc));
+        }
 
         // Owns a submitted run's program, relocations and buffer imports until execution or discard.
         struct QueuedRun
@@ -110,10 +117,7 @@ namespace simaai::llima
                 nullptr);
             if (rc != 0)
             {
-                throw std::runtime_error(fmt::format(
-                    "MLA-RT failed to import DMA-BUF: rc={} ({})",
-                    rc,
-                    std::strerror(rc < 0 ? -rc : rc)));
+                throw std::runtime_error("MLA-RT failed to import DMA-BUF: " + DescribeRc(rc));
             }
             return state.ImportedBuffers.emplace(generation,
                                                  std::shared_ptr<RuntimeBufferImport>(new RuntimeBufferImport { &state, id, state.ConnectionGeneration }))
@@ -313,9 +317,7 @@ namespace simaai::llima
                                               binding->Ports.data());
         if (rc != 0)
         {
-            throw std::runtime_error(fmt::format("MLA-RT relocation failed for {}: rc={}",
-                                                 GetPathFor(Index),
-                                                 rc));
+            throw std::runtime_error(fmt::format("MLA-RT relocation failed for {}: {}", GetPathFor(Index), DescribeRc(rc)));
         }
         ActiveReloc = desired;
         if (desired)
@@ -369,7 +371,7 @@ namespace simaai::llima
         if (rc != 0)
         {
             Context->FailedBufferReleases.push_back(Id);
-            spdlog::error("MLA-RT DMA import release failed: id={}, rc={}", Id, rc);
+            spdlog::error("MLA-RT DMA import release failed: id={}, {}", Id, DescribeRc(rc));
         }
     }
 
@@ -480,10 +482,7 @@ namespace simaai::llima
         {
             mla_free_handle(state.Handle);
             state.Handle = nullptr;
-            throw std::runtime_error(fmt::format(
-                "MLA-RT failed to read back context priority: rc={} ({})",
-                cfg_rc,
-                std::strerror(cfg_rc < 0 ? -cfg_rc : cfg_rc)));
+            throw std::runtime_error("MLA-RT failed to read back context priority: " + DescribeRc(cfg_rc));
         }
         ++state.ConnectionGeneration;
         spdlog::info("MLA-RT context group priority: {}", applied_cfg.group_prio);
@@ -519,7 +518,7 @@ namespace simaai::llima
             const int rc = mla_release_dmabuf(state.Handle, id);
             if (rc != 0)
             {
-                spdlog::error("MLA-RT DMA import release retry failed: id={}, rc={}", id, rc);
+                spdlog::error("MLA-RT DMA import release retry failed: id={}, {}", id, DescribeRc(rc));
             }
         }
         state.FailedBufferReleases.clear();
@@ -589,22 +588,14 @@ namespace simaai::llima
             &job);
         if (rc != 0)
         {
-            throw std::runtime_error(fmt::format(
-                "MLA-RT submit failed for {}: rc={} ({})",
-                GetPathFor(m_Program->Index),
-                rc,
-                std::strerror(rc < 0 ? -rc : rc)));
+            throw std::runtime_error(fmt::format("MLA-RT submit failed for {}: {}", GetPathFor(m_Program->Index), DescribeRc(rc)));
         }
         uint64_t tile_us           = 0;
         uint64_t submit_to_reap_us = 0;
         rc                         = mla_wait(job, &tile_us, &submit_to_reap_us);
         if (rc != 0)
         {
-            throw std::runtime_error(fmt::format(
-                "MLA-RT wait failed for {}: rc={} ({})",
-                GetPathFor(m_Program->Index),
-                rc,
-                std::strerror(rc < 0 ? -rc : rc)));
+            throw std::runtime_error(fmt::format("MLA-RT wait failed for {}: {}", GetPathFor(m_Program->Index), DescribeRc(rc)));
         }
         if (s_Profile)
         {
@@ -728,11 +719,7 @@ namespace simaai::llima
                     &job);
                 if (rc != 0)
                 {
-                    first_error = fmt::format(
-                        "MLA-RT queued submit failed for {}: rc={} ({})",
-                        GetPathFor(queued.Program->Index),
-                        rc,
-                        std::strerror(rc < 0 ? -rc : rc));
+                    first_error = fmt::format("MLA-RT queued submit failed for {}: {}", GetPathFor(queued.Program->Index), DescribeRc(rc));
                     break;
                 }
                 inflight.emplace_back(job, queued.Program->Index);
@@ -749,11 +736,7 @@ namespace simaai::llima
             const int rc      = mla_wait(job, &tile_us, nullptr);
             if (rc != 0 && first_error.empty())
             {
-                first_error = fmt::format(
-                    "MLA-RT queued wait failed for {}: rc={} ({})",
-                    GetPathFor(model_index),
-                    rc,
-                    std::strerror(rc < 0 ? -rc : rc));
+                first_error = fmt::format("MLA-RT queued wait failed for {}: {}", GetPathFor(model_index), DescribeRc(rc));
             }
             total_tile_us += tile_us;
         }
