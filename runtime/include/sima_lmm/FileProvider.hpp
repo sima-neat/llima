@@ -15,26 +15,26 @@ class FileProvider {
     public:
         virtual ~FileProvider() = default;
 
-        virtual std::filesystem::path get_path(std::string_view name) = 0;
-        virtual std::unique_ptr<std::istream> open_stream(std::string_view name) = 0;
-        virtual void release(std::string_view name) { (void)name; }
+        virtual std::filesystem::path GetPath(std::string_view name) = 0;
+        virtual std::unique_ptr<std::istream> OpenStream(std::string_view name) = 0;
+        virtual void Release(std::string_view name) { (void)name; }
 
         // Probe optional assets. Deferred providers must distinguish missing
         // files from transfer errors; required reads must fail when unavailable.
         virtual bool Exists(std::string_view name) {
-            return std::filesystem::exists(get_path(name));
+            return std::filesystem::exists(GetPath(name));
         }
 
         // Name a path without fetching it. Deferred providers must override this.
         // reserve("elf_files") must match the constructor's model_path/elf_files.
-        virtual std::filesystem::path reserve(std::string_view name) {
-            return get_path(name);
+        virtual std::filesystem::path Reserve(std::string_view name) {
+            return GetPath(name);
         }
 
         // Load-time hooks using paths returned by reserve()/get_path().
         // Disk providers retain files; deferred providers fetch and evict them.
-        virtual void fetch(const std::filesystem::path& path) { (void)path; }
-        virtual void evict(const std::filesystem::path& path) { (void)path; }
+        virtual void Fetch(const std::filesystem::path& path) { (void)path; }
+        virtual void Evict(const std::filesystem::path& path) { (void)path; }
 
         // Deferred assets require serial fetch -> MLA load -> evict.
         virtual bool PullsFiles() const { return false; }
@@ -45,11 +45,11 @@ class DiskFileProvider : public FileProvider {
     public:
         explicit DiskFileProvider(std::filesystem::path root);
 
-        std::filesystem::path get_path(std::string_view name) override;
-        std::unique_ptr<std::istream> open_stream(std::string_view name) override;
+        std::filesystem::path GetPath(std::string_view name) override;
+        std::unique_ptr<std::istream> OpenStream(std::string_view name) override;
 
     private:
-        std::filesystem::path _root;
+        std::filesystem::path m_Root;
 };
 
 }  // namespace llima

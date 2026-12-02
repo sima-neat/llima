@@ -11,12 +11,12 @@ namespace llima {
 
 // Host-side real and imaginary rotary position values indexed by token position.
 struct RopeTable {
-    std::vector<Eigen::bfloat16> re;
-    std::vector<Eigen::bfloat16> im;
+    std::vector<Eigen::bfloat16> Re;
+    std::vector<Eigen::bfloat16> Im;
 };
 
 
-RopeTable calc_freq_real_imag(
+RopeTable CalcFreqRealImag(
     uint16_t max_num_tokens,
     const std::string& rope_type,
     double theta,
@@ -26,7 +26,7 @@ RopeTable calc_freq_real_imag(
 );
 
 
-RopeTable calc_mrope_with_image(
+RopeTable CalcMropeWithImage(
     const VlmConfig& vlm_cfg,
     const RopeTable& master_rope_table,
     uint32_t image_token_id,

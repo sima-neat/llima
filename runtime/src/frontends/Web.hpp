@@ -42,33 +42,33 @@ class SIMA_LLIMA_EXPORT Web {
         );
         ~Web();
 
-        void run();
-        void stop();
+        void Run();
+        void Stop();
 
     private:
-        std::stop_token _begin_chat();
-        void _stop_chat();
-        ChatResult _run_chat(const Chat& chat, const GenerationOptions& options);
-        void _handle_stop(const httplib::Request& req, httplib::Response& res);
-        void _handle_set_lora(const httplib::Request& req, httplib::Response& res);
-        void _handle_unset_lora(const httplib::Request& req, httplib::Response& res);
+        std::stop_token BeginChat();
+        void StopChat();
+        ChatResult RunChat(const Chat& chat, const GenerationOptions& options);
+        void HandleStop(const httplib::Request& req, httplib::Response& res);
+        void HandleSetLora(const httplib::Request& req, httplib::Response& res);
+        void HandleUnsetLora(const httplib::Request& req, httplib::Response& res);
 
         // Endpoints Handlers
-        void _handle_chat_completions(
+        void HandleChatCompletions(
             const httplib::Request& req,
             httplib::Response& res,
             ChatProtocol protocol
         );
-        void _handle_audio_transcriptions(
+        void HandleAudioTranscriptions(
             const httplib::Request& req,
             httplib::Response& res,
             const std::string& task
         );
 
         // Helpers
-        void _set_cors_headers(httplib::Response& res);
-        nlohmann::ordered_json _parse_endpoint_messages(const nlohmann::json& messages);
-        std::string _format_openai_sse_chunk(
+        void SetCorsHeaders(httplib::Response& res);
+        nlohmann::ordered_json ParseEndpointMessages(const nlohmann::json& messages);
+        std::string FormatOpenaiSseChunk(
             const std::string& content,
             const std::string& model,
             const std::string& completion_id,
@@ -80,7 +80,7 @@ class SIMA_LLIMA_EXPORT Web {
             bool from_draft = false,
             bool reasoning = false
         );
-        std::string _format_ollama_ndjson_chunk(
+        std::string FormatOllamaNdjsonChunk(
             const std::string& content,
             const std::string& model,
             ChatProtocol protocol,
@@ -91,7 +91,7 @@ class SIMA_LLIMA_EXPORT Web {
             bool from_draft = false,
             bool reasoning = false
         );
-        std::string _format_audio_sse_chunk(
+        std::string FormatAudioSseChunk(
             const std::string& text,
             const std::string& event_task,
             bool finished,
@@ -105,7 +105,7 @@ class SIMA_LLIMA_EXPORT Web {
         );
 
         // Helpers for chat completion
-        std::optional<Chat> _prepare_chat_context(
+        std::optional<Chat> PrepareChatContext(
             const httplib::Request& req,
             httplib::Response& res,
             std::string& model,
@@ -113,43 +113,43 @@ class SIMA_LLIMA_EXPORT Web {
             ChatProtocol protocol
         );
 
-        void _execute_streaming_chat(
+        void ExecuteStreamingChat(
             httplib::Response& res, 
             Chat& chat, 
             const std::string& model, 
             ChatProtocol protocol, std::stop_token stop
         );
 
-        void _execute_normal_chat(
+        void ExecuteNormalChat(
             httplib::Response& res, 
             Chat& chat, 
             const std::string& model, 
             ChatProtocol protocol, std::stop_token stop
         );
-        void _execute_streaming_audio_transcription(
+        void ExecuteStreamingAudioTranscription(
             httplib::Response& res,
             const std::string& language,
             const std::string& task
         );
-        std::unique_ptr<VisionLanguageModel> _vision_language_model_ptr;
-        std::unique_ptr<VisionLanguageModel> _vision_language_draft_model_ptr;
-        std::unique_ptr<WhisperModel> _whisper_model_ptr;
-        bool _enable_thinking;
-        std::mutex _stop_mutex;
-        std::stop_source _chat_stop{std::nostopstate};
-        std::mutex _generation_mutex;  // Serialize generation with HTTP adapter changes.
+        std::unique_ptr<VisionLanguageModel> m_VisionLanguageModelPtr;
+        std::unique_ptr<VisionLanguageModel> m_VisionLanguageDraftModelPtr;
+        std::unique_ptr<WhisperModel> m_WhisperModelPtr;
+        bool m_EnableThinking;
+        std::mutex m_StopMutex;
+        std::stop_source m_ChatStop{std::nostopstate};
+        std::mutex m_GenerationMutex;  // Serialize generation with HTTP adapter changes.
 
         // HTTP server. For HTTPS, use SSLServer and define CPPHTTPLIB_OPENSSL_SUPPORT before
         // including the httplib.h header.
-        httplib::Server _http_server;
+        httplib::Server m_HttpServer;
 
         // Logging.
-        std::shared_ptr<spdlog::logger> _logger;
+        std::shared_ptr<spdlog::logger> m_Logger;
 
-        inline static const uint32_t _SERVER_PORT = 9998;
-        inline static const std::string _AUDIO_FILE_NAME = "/tmp/audio.webm";
-        inline static Web* _singleton_ptr = nullptr;
-        inline static struct sigaction _old_sigint_action = {};
+        inline static const uint32_t ServerPort = 9998;
+        inline static const std::string AudioFileName = "/tmp/audio.webm";
+        inline static Web* s_SingletonPtr = nullptr;
+        inline static struct sigaction s_OldSigintAction = {};
 
 };
 

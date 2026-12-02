@@ -13,7 +13,7 @@
 
 #include "Utils.hpp"
 
-typedef struct simaai_dmabuf simaai_dmabuf_t;
+typedef struct simaai_dmabuf SimaaiDmabufT;
 
 namespace simaai {
 namespace llima {
@@ -33,48 +33,48 @@ class MlaBuffer {
         MlaBuffer& operator=(const MlaBuffer&) = delete;
         MlaBuffer(MlaBuffer&&) = delete;
         MlaBuffer& operator=(MlaBuffer&&) = delete;
-        void allocate();
-        void try_allocate() { if (!_simaai_dmabuf_ptr) allocate(); }
-        void free();
-        void clear(bool flush = true);
+        void Allocate();
+        void TryAllocate() { if (!m_SimaaiDmabufPtr) Allocate(); }
+        void Free();
+        void Clear(bool flush = true);
         // Load exactly one raw, unpadded tensor payload from a file.
-        void load_file(const std::filesystem::path& file_name);
+        void LoadFile(const std::filesystem::path& file_name);
         // Load the next raw, unpadded tensor payload from a stream.
         // MLA row padding is inserted when this buffer requires it.
-        void load_stream(std::istream& stream);
-        void upload(
+        void LoadStream(std::istream& stream);
+        void Upload(
             const void* data, size_t data_begin = 0, size_t data_size = 0, bool flush = true
         );
-        void upload_raw(
+        void UploadRaw(
             const void* data, size_t destination_offset, size_t size, bool flush = true
         );
-        void download(void* data) const;
-        uint64_t get_buf_addr_offset(
+        void Download(void* data) const;
+        uint64_t GetBufAddrOffset(
             const std::optional<std::vector<uint32_t>>& begin = std::nullopt
         ) const;
-        uint64_t get_buf_addr(
+        uint64_t GetBufAddr(
             const std::optional<std::vector<uint32_t>>& begin = std::nullopt
         ) const;
-        uint64_t get_buf_len(
+        uint64_t GetBufLen(
             const std::optional<std::vector<uint32_t>>& shape = std::nullopt
         ) const;
-        void flush_cache() const;
-        void flush_cache(size_t offset, size_t size) const;
-        void invalidate_cache() const;
-        void invalidate_cache(size_t offset, size_t size) const;
-        void swap_storage(MlaBuffer& other);
+        void FlushCache() const;
+        void FlushCache(size_t offset, size_t size) const;
+        void InvalidateCache() const;
+        void InvalidateCache(size_t offset, size_t size) const;
+        void SwapStorage(MlaBuffer& other);
 
-        const std::string& get_name() const { return _name; }
-        const std::string& get_dtype() const { return _dtype; }
-        uint8_t get_elem_size() const { return _elem_size; }
-        const std::vector<size_t>& get_shape() const { return _shape; }
-        size_t get_num_elems() const { return _size / _elem_size; }
-        size_t get_allocation_size() const { return _size_padded; }
-        void* get_virtual_addr() const { return _virtual_addr; }
-        uint64_t get_allocation_generation() const { return _allocation_generation; }
-        int get_dmabuf_fd() const;
+        const std::string& GetName() const { return m_Name; }
+        const std::string& GetDtype() const { return m_Dtype; }
+        uint8_t GetElemSize() const { return m_ElemSize; }
+        const std::vector<size_t>& GetShape() const { return m_Shape; }
+        size_t GetNumElems() const { return m_Size / m_ElemSize; }
+        size_t GetAllocationSize() const { return m_SizePadded; }
+        void* GetVirtualAddr() const { return m_VirtualAddr; }
+        uint64_t GetAllocationGeneration() const { return m_AllocationGeneration; }
+        int GetDmabufFd() const;
 
-        void print(
+        void Print(
             std::ostream& s,
             const std::optional<std::vector<uint32_t>>& override_begin = std::nullopt,
             const std::optional<std::vector<uint32_t>>& override_shape = std::nullopt
@@ -82,31 +82,31 @@ class MlaBuffer {
 
     private:
         template<typename T_Type>
-        void print_content(
+        void PrintContent(
             std::ostream& s, uint32_t level, const T_Type* curr_ptr, const std::vector<uint32_t>& begin,
             const std::vector<uint32_t>& shape
         ) const;
 
-        std::string _name;
-        std::vector<size_t> _shape;
-        std::string _dtype;
-        uint8_t _elem_size;
-        bool _align_last_dim;
+        std::string m_Name;
+        std::vector<size_t> m_Shape;
+        std::string m_Dtype;
+        uint8_t m_ElemSize;
+        bool m_AlignLastDim;
 
-        size_t _size;
-        size_t _size_padded;
+        size_t m_Size;
+        size_t m_SizePadded;
         // Physical element strides.  These include MLA row padding and are
         // unsigned because a negative tensor stride is never valid here.
-        std::vector<uint64_t> _stride;
-        simaai_dmabuf_t* _simaai_dmabuf_ptr;
-        uint64_t _allocation_generation = 0;
-        uint64_t _physical_addr = 0;
-        void* _virtual_addr;
+        std::vector<uint64_t> m_Stride;
+        SimaaiDmabufT* m_SimaaiDmabufPtr;
+        uint64_t m_AllocationGeneration = 0;
+        uint64_t m_PhysicalAddr = 0;
+        void* m_VirtualAddr;
 };
 
 
 inline std::ostream& operator<<(std::ostream& s, const MlaBuffer& buf) {
-    buf.print(s);
+    buf.Print(s);
     return s;
 }
 
@@ -124,29 +124,29 @@ class MlaBufferSlice {
         );
         ~MlaBufferSlice() {}
 
-        MlaBuffer* get_buf_ptr() const { return _buf_ptr; }
-        uint64_t get_buf_addr() const;
-        uint64_t get_buf_addr(const std::optional<std::vector<uint32_t>>& begins) const;
-        const auto& get_buf_begins() const { return _begins; }
-        const auto& get_buf_shapes() const { return _shapes; }
-        uint64_t get_byte_offset() const;
+        MlaBuffer* GetBufPtr() const { return m_BufPtr; }
+        uint64_t GetBufAddr() const;
+        uint64_t GetBufAddr(const std::optional<std::vector<uint32_t>>& begins) const;
+        const auto& GetBufBegins() const { return m_Begins; }
+        const auto& GetBufShapes() const { return m_Shapes; }
+        uint64_t GetByteOffset() const;
 
         void WriteToFile(const std::filesystem::path& file_name) const;
 
     private:
-        void _bind(
+        void Bind(
             MlaBuffer* buf_ptr,
             std::initializer_list<uint32_t> begins
         );
 
-        MlaBuffer* _buf_ptr;
-        std::optional<std::vector<uint32_t>> _begins;
-        std::optional<std::vector<uint32_t>> _shapes;
+        MlaBuffer* m_BufPtr;
+        std::optional<std::vector<uint32_t>> m_Begins;
+        std::optional<std::vector<uint32_t>> m_Shapes;
 };
 
 
 inline std::ostream& operator<<(std::ostream& s, const MlaBufferSlice& buf) {
-    buf.get_buf_ptr()->print(s, buf.get_buf_begins(), buf.get_buf_shapes());
+    buf.GetBufPtr()->Print(s, buf.GetBufBegins(), buf.GetBufShapes());
     return s;
 }
 

@@ -26,9 +26,9 @@ class ReasoningStreamParser {
     public:
         // One parsed text chunk, labeled as reasoning or answer and as target or draft output.
         struct Event {
-            std::string text;
-            bool reasoning = false;
-            bool from_draft = false;
+            std::string Text;
+            bool Reasoning = false;
+            bool FromDraft = false;
         };
 
         ReasoningStreamParser(
@@ -37,7 +37,7 @@ class ReasoningStreamParser {
             bool prompt_opens_reasoning = false
         );
 
-        std::vector<Event> add(
+        std::vector<Event> Add(
             std::string_view text,
             bool done = false,
             bool from_draft = false
@@ -53,7 +53,7 @@ class ReasoningStreamParser {
             Done,
         };
 
-        void emit(
+        void Emit(
             std::vector<Event>& events,
             std::string text,
             bool reasoning,
@@ -61,14 +61,14 @@ class ReasoningStreamParser {
         );
         size_t GetPartialMarkerSize(std::string_view marker) const;
 
-        std::string_view _start_marker;
-        std::string_view _end_marker;
-        Mode _mode = Mode::Content;
-        bool _optional_start = false;
+        std::string_view m_StartMarker;
+        std::string_view m_EndMarker;
+        Mode m_Mode = Mode::Content;
+        bool m_OptionalStart = false;
         // gpt-oss ends a message at any channel header, not one fixed marker.
-        bool _channel_headers = false;
-        std::string _pending;
-        bool _pending_from_draft = false;
+        bool m_ChannelHeaders = false;
+        std::string m_Pending;
+        bool m_PendingFromDraft = false;
 };
 
 } // namespace llima

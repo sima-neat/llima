@@ -14,7 +14,7 @@ static uint8_t GetTargetKvLayer(const LanguageModelConfig& model, LayerType laye
     for (int idx = static_cast<int>(model.num_hidden_layers) - 1; idx >= 0; --idx) {
         const auto layer_idx = static_cast<uint8_t>(idx);
         if (
-            !model.is_kv_shared_layer(layer_idx)
+            !model.IsKvSharedLayer(layer_idx)
             && model.layer_types[layer_idx] == layer_type
         ) {
             return layer_idx;
@@ -25,7 +25,7 @@ static uint8_t GetTargetKvLayer(const LanguageModelConfig& model, LayerType laye
     ));
 }
 
-std::vector<uint8_t> resolve_target_kv_layers(
+std::vector<uint8_t> ResolveTargetKvLayers(
     const VlmConfig& target, const VlmConfig& assistant
 ) {
     if (assistant.pipeline_cfg.use_strided_kv_cache != target.pipeline_cfg.use_strided_kv_cache) {
@@ -50,8 +50,8 @@ std::vector<uint8_t> resolve_target_kv_layers(
             throw std::runtime_error("Gemma4 MTP draft supports attention-only assistant layers");
         }
         const uint8_t source_layer = GetTargetKvLayer(target.lm_cfg, layer_type);
-        const uint32_t source_head_dim = target.lm_cfg.attn_cfg.get_head_dim(layer_type);
-        const uint32_t consumer_head_dim = assistant.lm_cfg.attn_cfg.get_head_dim(layer_type);
+        const uint32_t source_head_dim = target.lm_cfg.attn_cfg.GetHeadDim(layer_type);
+        const uint32_t consumer_head_dim = assistant.lm_cfg.attn_cfg.GetHeadDim(layer_type);
         if (source_head_dim != consumer_head_dim || source_kv_heads != consumer_kv_heads) {
             throw std::runtime_error(fmt::format(
                 "Gemma4 MTP shared KV shape mismatch for {}: target {}x{}, draft {}x{}",
@@ -100,7 +100,7 @@ uint16_t GetDraftVisibleSharedKvLen(
     return static_cast<uint16_t>(std::min(input_length, available_shared_kv_len));
 }
 
-std::vector<Eigen::bfloat16> build_causal_mask(
+std::vector<Eigen::bfloat16> BuildCausalMask(
     uint16_t num_tokens,
     uint16_t first_visible_token_count,
     uint16_t valid_tokens,
@@ -132,7 +132,7 @@ std::vector<Eigen::bfloat16> build_causal_mask(
     return mask;
 }
 
-std::vector<std::pair<uint32_t, bool>> resolve_draft_tokens(
+std::vector<std::pair<uint32_t, bool>> ResolveDraftTokens(
     std::span<const uint32_t> draft_token_ids,
     std::span<const uint32_t> target_next_token_ids
 ) {
@@ -164,7 +164,7 @@ std::vector<std::pair<uint32_t, bool>> resolve_draft_tokens(
     );
 }
 
-std::vector<uint32_t> select_candidate_tokens(
+std::vector<uint32_t> SelectCandidateTokens(
     std::span<const Eigen::bfloat16> centroid_logits,
     std::span<const uint32_t> token_ordering,
     uint32_t top_k_centroids

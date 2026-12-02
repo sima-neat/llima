@@ -27,39 +27,39 @@ class ImageProcessor {
         );
         ~ImageProcessor() {}
 
-        std::vector<Eigen::bfloat16> preprocess(const std::filesystem::path image_path);
-        std::vector<Eigen::bfloat16> preprocess(const std::vector<uint8_t>& image_path);
-        std::vector<Eigen::bfloat16> preprocess(const cv::Mat& rgb_image);
+        std::vector<Eigen::bfloat16> Preprocess(const std::filesystem::path image_path);
+        std::vector<Eigen::bfloat16> Preprocess(const std::vector<uint8_t>& image_path);
+        std::vector<Eigen::bfloat16> Preprocess(const cv::Mat& rgb_image);
 
-        static void read_env_vars() {
+        static void ReadEnvVars() {
             // Set the debug info from env variables.
-            _do_save_preprocessed_images = GetEnvFlag(
-                "SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES", _do_save_preprocessed_images
+            s_DoSavePreprocessedImages = GetEnvFlag(
+                "SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES", s_DoSavePreprocessedImages
             );
-            if (_do_save_preprocessed_images)
-                _save_image_dir = GetEnvString("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", _save_image_dir);
+            if (s_DoSavePreprocessedImages)
+                s_SaveImageDir = GetEnvString("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", s_SaveImageDir);
         }
 
     private:
         std::vector<Eigen::bfloat16> PreprocessImage(cv::Mat image);
-        cv::Mat _convert_to_rgb(cv::Mat image);
-        cv::Mat _pad_to_square(cv::Mat image);
-        std::vector<Eigen::bfloat16> _cast_and_patchify(cv::Mat image);
-        std::vector<Eigen::bfloat16> _cast_and_patchify_lfm2_gemma4(cv::Mat image);
-        std::vector<Eigen::bfloat16> _cast_and_patchify_qwen(cv::Mat image);
+        cv::Mat ConvertToRgb(cv::Mat image);
+        cv::Mat PadToSquare(cv::Mat image);
+        std::vector<Eigen::bfloat16> CastAndPatchify(cv::Mat image);
+        std::vector<Eigen::bfloat16> CastAndPatchifyLfm2Gemma4(cv::Mat image);
+        std::vector<Eigen::bfloat16> CastAndPatchifyQwen(cv::Mat image);
 
-        const VlmConfig& _vlm_cfg;
-        size_t _target_height;
-        size_t _target_width;
-        bool _do_pad_to_square;
-        bool _do_center_crop;
-        cv::InterpolationFlags _interpolation;
-        double _rescale_factor;
-        std::vector<double> _image_mean;
-        std::vector<double> _image_std;
+        const VlmConfig& m_VlmCfg;
+        size_t m_TargetHeight;
+        size_t m_TargetWidth;
+        bool m_DoPadToSquare;
+        bool m_DoCenterCrop;
+        cv::InterpolationFlags m_Interpolation;
+        double m_RescaleFactor;
+        std::vector<double> m_ImageMean;
+        std::vector<double> m_ImageStd;
 
-        inline static bool _do_save_preprocessed_images = false;
-        inline static std::filesystem::path _save_image_dir = "debug/preproc_images";
+        inline static bool s_DoSavePreprocessedImages = false;
+        inline static std::filesystem::path s_SaveImageDir = "debug/preproc_images";
 };
 
 }

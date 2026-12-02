@@ -14,23 +14,23 @@ namespace llima {
 
 // One node in the CLI completion grammar, with child commands or a path argument.
 struct CompletionNode {
-    std::string token;
-    std::vector<CompletionNode> children;
-    bool expects_path = false;
+    std::string Token;
+    std::vector<CompletionNode> Children;
+    bool ExpectsPath = false;
 };
 
 // Installs CLI completion callbacks and loads/saves readline history for its lifetime.
 class ReadlineSupport {
 public:
-    static constexpr size_t DEFAULT_MAX_ENTRIES = 1000;
-    static constexpr char* HISTORY_FILENAME = ".llima_history";
+    static constexpr size_t DefaultMaxEntries = 1000;
+    static constexpr char* HistoryFilename = ".llima_history";
 
-    explicit ReadlineSupport (size_t max_entries = DEFAULT_MAX_ENTRIES)
-        : _max_entries(max_entries) {
-        _instance = this;
-        _path = GetHistoryPath();
+    explicit ReadlineSupport (size_t max_entries = DefaultMaxEntries)
+        : m_MaxEntries(max_entries) {
+        s_Instance = this;
+        m_Path = GetHistoryPath();
 
-        _grammar = {
+        m_Grammar = {
             {"add",    {{"image",    {}, true}}},
             {"clear",  {{"image",    {}},
                         {"system",   {}},
@@ -45,8 +45,8 @@ public:
             {"quit",   {}},
         };
 
-        if (std::filesystem::is_regular_file(_path)) {
-            read_history(_path.c_str());
+        if (std::filesystem::is_regular_file(m_Path)) {
+            read_history(m_Path.c_str());
         }
 
         rl_attempted_completion_function = OnCompletion;
@@ -54,15 +54,15 @@ public:
     }
 
     ~ReadlineSupport() {
-        write_history(_path.c_str());
-        history_truncate_file(_path.c_str(), _max_entries);
-        _instance = nullptr;
+        write_history(m_Path.c_str());
+        history_truncate_file(m_Path.c_str(), m_MaxEntries);
+        s_Instance = nullptr;
     }
 
     ReadlineSupport(const ReadlineSupport&)            = delete;
     ReadlineSupport& operator=(const ReadlineSupport&) = delete;
 
-    static std::optional<std::string> read_line(const std::string& prompt) {
+    static std::optional<std::string> ReadLine(const std::string& prompt) {
         char* raw = readline(prompt.c_str());
         if (!raw) return std::nullopt;
         std::string result(raw);
@@ -70,38 +70,38 @@ public:
         return result;
     }
 
-    void add_to_history(const std::string& line) {
+    void AddToHistory(const std::string& line) {
         if (line.empty()) return;
 
         HIST_ENTRY* prev = history_get(history_length);
         if (prev && prev->line && line == prev->line) return;
 
         add_history(line.c_str());
-        append_history(1, _path.c_str());
+        append_history(1, m_Path.c_str());
     }
 
 private:
-    size_t _max_entries;
-    std::filesystem::path        _path;
-    std::vector<CompletionNode>  _grammar;
+    size_t m_MaxEntries;
+    std::filesystem::path        m_Path;
+    std::vector<CompletionNode>  m_Grammar;
 
     // Singleton pointer so the static readline callback can reach us.
-    static inline ReadlineSupport* _instance = nullptr;
+    static inline ReadlineSupport* s_Instance = nullptr;
 
     static inline std::filesystem::path GetHistoryPath() {
         const char * home = std::getenv("HOME");
         if (!home || !*home) home = "."; // Chose the current-dir
-        return std::filesystem::path(home) / HISTORY_FILENAME;
+        return std::filesystem::path(home) / HistoryFilename;
     }
 
     static char** OnCompletion(const char* text, int start, int end) {
         (void) end;
-        if (!_instance) return nullptr;
-        return _instance->generate_completions(text, start);
+        if (!s_Instance) return nullptr;
+        return s_Instance->GenerateCompletions(text, start);
     }
 
     // Generates auto completion with the gnu-readline backed technique
-    char** generate_completions(const char* text, int start) const {
+    char** GenerateCompletions(const char* text, int start) const {
         std::string buffer(rl_line_buffer, start);
 
         std::vector<std::string> tokens;
@@ -117,13 +117,13 @@ private:
             }
         }
 
-        const std::vector<CompletionNode>* candidates = &_grammar;
+        const std::vector<CompletionNode>* candidates = &m_Grammar;
         bool should_complete_path = false;
 
         for (size_t i = 0; i < tokens.size() && candidates; ++i) {
             const CompletionNode* matched = nullptr;
             for (const auto& node : *candidates) {
-                if (node.token == tokens[i]) {
+                if (node.Token == tokens[i]) {
                     matched = &node;
                     break;
                 }
@@ -132,8 +132,8 @@ private:
                 candidates = nullptr;
                 break;
             }
-            should_complete_path = matched->expects_path;
-            candidates = &matched->children;
+            should_complete_path = matched->ExpectsPath;
+            candidates = &matched->Children;
         }
 
         if (should_complete_path || (candidates && candidates->empty() && should_complete_path)) {
@@ -147,8 +147,8 @@ private:
         std::string prefix(text);
         std::vector<std::string> matches;
         for (auto& node : *candidates) {
-            if (node.token.compare(0, prefix.size(), prefix) == 0) {
-                matches.push_back(node.token);
+            if (node.Token.compare(0, prefix.size(), prefix) == 0) {
+                matches.push_back(node.Token);
             }
         }
 

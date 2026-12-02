@@ -32,35 +32,35 @@ using TextCallback = std::function<void(const std::string&, bool, bool)>;
 // those locks, such as generation on the same model or another target sharing
 // its draft. Callbacks can request cancellation. Exceptions fail the request.
 struct StreamCallbacks {
-    std::optional<InfoCallback> info;
-    std::optional<TextCallback> text;
+    std::optional<InfoCallback> Info;
+    std::optional<TextCallback> Text;
 };
 
 using PreservedTokens = std::vector<std::pair<uint32_t, std::string>>;
 
 // Log-probability of the continuation and whether greedy decoding would produce every scored token.
 struct LogLikelihoodResult {
-    double logprob;
-    bool is_greedy;
+    double Logprob;
+    bool IsGreedy;
 };
 
 // Timing and token counts collected for one generation, including draft acceptance.
 struct GenerationPerformanceResult {
-    std::vector<double> token_durations;
-    uint32_t generated_tokens = 0;
-    std::optional<uint32_t> accepted_draft_tokens;
-    uint32_t cached_prompt_tokens = 0;
-    bool cache_created = false;
+    std::vector<double> TokenDurations;
+    uint32_t GeneratedTokens = 0;
+    std::optional<uint32_t> AcceptedDraftTokens;
+    uint32_t CachedPromptTokens = 0;
+    bool CacheCreated = false;
 };
 
 enum class FinishReason { Stop, Length, Cancelled };
 
 // Completed generation output: token IDs, decoded text, finish reason and performance.
 struct ChatResult {
-    std::vector<uint32_t> token_ids;
-    std::string text;
-    FinishReason finish = FinishReason::Stop;
-    GenerationPerformanceResult performance;
+    std::vector<uint32_t> TokenIds;
+    std::string Text;
+    FinishReason Finish = FinishReason::Stop;
+    GenerationPerformanceResult Performance;
 };
 
 } // namespace simaai::llima

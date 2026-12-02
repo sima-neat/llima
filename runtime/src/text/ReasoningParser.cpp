@@ -7,18 +7,18 @@ namespace llima {
 
 namespace {
 
-constexpr std::string_view think_open = "<think>";
-constexpr std::string_view think_close = "</think>";
-constexpr std::string_view gemma_reasoning_open = "<|channel>thought\n";
-constexpr std::string_view gemma_reasoning_close = "<channel|>";
-constexpr std::string_view gptoss_start = "<|start|>";
-constexpr std::string_view gptoss_channel = "<|channel|>";
-constexpr std::string_view gptoss_message = "<|message|>";
+constexpr std::string_view ThinkOpen = "<think>";
+constexpr std::string_view ThinkClose = "</think>";
+constexpr std::string_view GemmaReasoningOpen = "<|channel>thought\n";
+constexpr std::string_view GemmaReasoningClose = "<channel|>";
+constexpr std::string_view GptossStart = "<|start|>";
+constexpr std::string_view GptossChannel = "<|channel|>";
+constexpr std::string_view GptossMessage = "<|message|>";
 
 // The generation prompt already supplies "assistant"; later messages have a start marker.
 // Hold the whole header so a recipient preceding the channel is not emitted as reasoning.
 bool IsGptossHeaderPrefix(std::string_view text) {
-    for (const auto prefix : {gptoss_start, gptoss_channel, std::string_view("assistant"),
+    for (const auto prefix : {GptossStart, GptossChannel, std::string_view("assistant"),
                               std::string_view("to=")}) {
         if (prefix.starts_with(text) || text.starts_with(prefix)) return true;
     }
@@ -26,9 +26,9 @@ bool IsGptossHeaderPrefix(std::string_view text) {
 }
 
 bool IsGptossChannelVisible(std::string_view header) {
-    const auto pos = header.find(gptoss_channel);
+    const auto pos = header.find(GptossChannel);
     if (pos == std::string_view::npos) return false;
-    auto channel = header.substr(pos + gptoss_channel.size());
+    auto channel = header.substr(pos + GptossChannel.size());
     channel = channel.substr(0, channel.find_first_of(" \t\r\n"));
     return channel == "final" || (channel == "commentary" &&
         (header.find("to=") != std::string_view::npos ||
@@ -63,9 +63,9 @@ std::array<std::string_view, 2> GetReasoningSpecialTokens(ReasoningFormat format
     switch (format) {
         case ReasoningFormat::Qwen:
         case ReasoningFormat::Lfm2:
-            return {think_open, think_close};
+            return {ThinkOpen, ThinkClose};
         case ReasoningFormat::Gemma4:
-            return {"<|channel>", gemma_reasoning_close};
+            return {"<|channel>", GemmaReasoningClose};
         case ReasoningFormat::GptOss:
             return {"<|channel|>", "<|message|>"};
         case ReasoningFormat::None:
@@ -81,158 +81,158 @@ ReasoningStreamParser::ReasoningStreamParser(
 ) {
     if (format == ReasoningFormat::Lfm2) {
         // LFM2 Thinking always reasons; disabling only hides its reasoning output.
-        _start_marker = think_open;
-        _end_marker = think_close;
-        _mode = enabled ? Mode::AwaitingStart : Mode::AwaitingHiddenStart;
+        m_StartMarker = ThinkOpen;
+        m_EndMarker = ThinkClose;
+        m_Mode = enabled ? Mode::AwaitingStart : Mode::AwaitingHiddenStart;
     } else if (format == ReasoningFormat::GptOss) {
         // Harmony always emits channels; analysis = reasoning, final = answer.
         // Parse even when thinking is off so only the final channel shows.
-        _start_marker = gptoss_channel;
-        _end_marker = gptoss_channel;
-        _channel_headers = true;
-        _mode = enabled ? Mode::AwaitingStart : Mode::AwaitingHiddenStart;
+        m_StartMarker = GptossChannel;
+        m_EndMarker = GptossChannel;
+        m_ChannelHeaders = true;
+        m_Mode = enabled ? Mode::AwaitingStart : Mode::AwaitingHiddenStart;
     } else if (!enabled || format == ReasoningFormat::None) {
-        _mode = Mode::Content;
+        m_Mode = Mode::Content;
     } else if (format == ReasoningFormat::Qwen) {
-        _start_marker = think_open;
-        _end_marker = think_close;
-        _mode = Mode::Reasoning;
-        _optional_start = true;
+        m_StartMarker = ThinkOpen;
+        m_EndMarker = ThinkClose;
+        m_Mode = Mode::Reasoning;
+        m_OptionalStart = true;
     } else {
-        _start_marker = gemma_reasoning_open;
-        _end_marker = gemma_reasoning_close;
-        _mode = prompt_opens_reasoning ? Mode::Reasoning : Mode::AwaitingStart;
+        m_StartMarker = GemmaReasoningOpen;
+        m_EndMarker = GemmaReasoningClose;
+        m_Mode = prompt_opens_reasoning ? Mode::Reasoning : Mode::AwaitingStart;
     }
 }
 
-std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::add(
+std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::Add(
     std::string_view text,
     bool done,
     bool from_draft
 ) {
     std::vector<Event> events;
-    if (_mode == Mode::Done) return events;
+    if (m_Mode == Mode::Done) return events;
 
-    if (_pending.empty()) _pending_from_draft = from_draft;
-    _pending.append(text);
+    if (m_Pending.empty()) m_PendingFromDraft = from_draft;
+    m_Pending.append(text);
 
-    while (_mode != Mode::Done) {
+    while (m_Mode != Mode::Done) {
         if (
-            _mode == Mode::AwaitingStart || _mode == Mode::AwaitingHiddenStart ||
-            (_mode == Mode::Reasoning && _optional_start)
+            m_Mode == Mode::AwaitingStart || m_Mode == Mode::AwaitingHiddenStart ||
+            (m_Mode == Mode::Reasoning && m_OptionalStart)
         ) {
-            const auto first_non_whitespace = _pending.find_first_not_of(" \t\r\n");
-            _pending.erase(0, first_non_whitespace);
+            const auto first_non_whitespace = m_Pending.find_first_not_of(" \t\r\n");
+            m_Pending.erase(0, first_non_whitespace);
         }
 
-        if (_mode == Mode::Content) {
-            emit(events, std::move(_pending), false, _pending_from_draft);
-            _pending.clear();
-            if (done) _mode = Mode::Done;
+        if (m_Mode == Mode::Content) {
+            Emit(events, std::move(m_Pending), false, m_PendingFromDraft);
+            m_Pending.clear();
+            if (done) m_Mode = Mode::Done;
             break;
         }
 
-        if (_mode == Mode::AwaitingStart || _mode == Mode::AwaitingHiddenStart) {
-            const bool hide_reasoning = _mode == Mode::AwaitingHiddenStart;
-            if (_channel_headers && IsGptossHeaderPrefix(_pending)) {
-                const auto message_pos = _pending.find(gptoss_message);
+        if (m_Mode == Mode::AwaitingStart || m_Mode == Mode::AwaitingHiddenStart) {
+            const bool hide_reasoning = m_Mode == Mode::AwaitingHiddenStart;
+            if (m_ChannelHeaders && IsGptossHeaderPrefix(m_Pending)) {
+                const auto message_pos = m_Pending.find(GptossMessage);
                 if (message_pos == std::string::npos) {
                     if (done) {
-                        _pending.clear();
-                        _mode = Mode::Done;
+                        m_Pending.clear();
+                        m_Mode = Mode::Done;
                     }
                     break;
                 }
-                const std::string_view header(_pending.data(), message_pos);
-                _mode = IsGptossChannelVisible(header) ? Mode::Content
+                const std::string_view header(m_Pending.data(), message_pos);
+                m_Mode = IsGptossChannelVisible(header) ? Mode::Content
                     : hide_reasoning ? Mode::HiddenReasoning : Mode::Reasoning;
-                if (_mode == Mode::Content && header.find("to=") != std::string_view::npos) {
+                if (m_Mode == Mode::Content && header.find("to=") != std::string_view::npos) {
                     // The tool parser needs the recipient as well as the JSON arguments.
-                    emit(events, _pending.substr(0, message_pos + gptoss_message.size()),
-                         false, _pending_from_draft);
+                    Emit(events, m_Pending.substr(0, message_pos + GptossMessage.size()),
+                         false, m_PendingFromDraft);
                 }
-                _pending.erase(0, message_pos + gptoss_message.size());
-                _pending_from_draft = from_draft;
+                m_Pending.erase(0, message_pos + GptossMessage.size());
+                m_PendingFromDraft = from_draft;
                 continue;
             }
-            if (_pending.starts_with(_start_marker)) {
-                _pending.erase(0, _start_marker.size());
-                _pending_from_draft = from_draft;
-                _mode = hide_reasoning ? Mode::HiddenReasoning : Mode::Reasoning;
+            if (m_Pending.starts_with(m_StartMarker)) {
+                m_Pending.erase(0, m_StartMarker.size());
+                m_PendingFromDraft = from_draft;
+                m_Mode = hide_reasoning ? Mode::HiddenReasoning : Mode::Reasoning;
                 continue;
             }
-            if (_start_marker.starts_with(_pending)) {
+            if (m_StartMarker.starts_with(m_Pending)) {
                 if (done) {
-                    _pending.clear();
-                    _mode = Mode::Done;
+                    m_Pending.clear();
+                    m_Mode = Mode::Done;
                 }
                 break;
             }
-            _mode = Mode::Content;
+            m_Mode = Mode::Content;
             continue;
         }
 
-        if (_mode == Mode::Reasoning && _optional_start) {
-            if (_pending.starts_with(_start_marker)) {
-                _pending.erase(0, _start_marker.size());
-                _pending_from_draft = from_draft;
-                _optional_start = false;
-            } else if (_start_marker.starts_with(_pending)) {
+        if (m_Mode == Mode::Reasoning && m_OptionalStart) {
+            if (m_Pending.starts_with(m_StartMarker)) {
+                m_Pending.erase(0, m_StartMarker.size());
+                m_PendingFromDraft = from_draft;
+                m_OptionalStart = false;
+            } else if (m_StartMarker.starts_with(m_Pending)) {
                 if (done) {
-                    _pending.clear();
-                    _mode = Mode::Done;
+                    m_Pending.clear();
+                    m_Mode = Mode::Done;
                 }
                 break;
             } else {
-                _optional_start = false;
+                m_OptionalStart = false;
             }
         }
 
-        auto close_pos = _pending.find(_end_marker);
-        if (_channel_headers) close_pos = std::min(close_pos, _pending.find(gptoss_start));
-        if (close_pos != std::string::npos && _channel_headers) {
-            const std::string_view before(_pending.data(), close_pos);
+        auto close_pos = m_Pending.find(m_EndMarker);
+        if (m_ChannelHeaders) close_pos = std::min(close_pos, m_Pending.find(GptossStart));
+        if (close_pos != std::string::npos && m_ChannelHeaders) {
+            const std::string_view before(m_Pending.data(), close_pos);
             const size_t body_size = close_pos -
-                (_pending.compare(close_pos, gptoss_start.size(), gptoss_start) == 0
+                (m_Pending.compare(close_pos, GptossStart.size(), GptossStart) == 0
                     ? 0 : GetGptossRoleSuffixSize(before));
-            if (_mode == Mode::Reasoning) {
-                emit(events, _pending.substr(0, body_size), true, _pending_from_draft);
+            if (m_Mode == Mode::Reasoning) {
+                Emit(events, m_Pending.substr(0, body_size), true, m_PendingFromDraft);
             }
-            _pending.erase(0, body_size);
-            _mode = _mode == Mode::HiddenReasoning ? Mode::AwaitingHiddenStart
+            m_Pending.erase(0, body_size);
+            m_Mode = m_Mode == Mode::HiddenReasoning ? Mode::AwaitingHiddenStart
                                                    : Mode::AwaitingStart;
             continue;
         }
         if (close_pos != std::string::npos) {
-            if (_mode == Mode::Reasoning) {
-                emit(events, _pending.substr(0, close_pos), true, _pending_from_draft);
+            if (m_Mode == Mode::Reasoning) {
+                Emit(events, m_Pending.substr(0, close_pos), true, m_PendingFromDraft);
             }
-            _pending.erase(0, close_pos + _end_marker.size());
-            _pending_from_draft = from_draft;
-            _mode = Mode::Content;
+            m_Pending.erase(0, close_pos + m_EndMarker.size());
+            m_PendingFromDraft = from_draft;
+            m_Mode = Mode::Content;
             continue;
         }
 
-        size_t retained = GetPartialMarkerSize(_end_marker);
-        if (_channel_headers) {
+        size_t retained = GetPartialMarkerSize(m_EndMarker);
+        if (m_ChannelHeaders) {
             // The role name reaches us before the header it belongs to, so hold it
             // back until the next chunk shows whether a header follows.
-            retained = std::max({retained, GetPartialMarkerSize(gptoss_start),
-                                 GetGptossRoleSuffixSize(_pending)});
+            retained = std::max({retained, GetPartialMarkerSize(GptossStart),
+                                 GetGptossRoleSuffixSize(m_Pending)});
         }
-        if (_mode == Mode::Reasoning) {
-            emit(
+        if (m_Mode == Mode::Reasoning) {
+            Emit(
                 events,
-                _pending.substr(0, _pending.size() - retained),
+                m_Pending.substr(0, m_Pending.size() - retained),
                 true,
-                _pending_from_draft
+                m_PendingFromDraft
             );
         }
-        _pending.erase(0, _pending.size() - retained);
-        if (!_pending.empty()) _pending_from_draft = from_draft;
+        m_Pending.erase(0, m_Pending.size() - retained);
+        if (!m_Pending.empty()) m_PendingFromDraft = from_draft;
         if (done) {
-            _pending.clear();
-            _mode = Mode::Done;
+            m_Pending.clear();
+            m_Mode = Mode::Done;
         }
         break;
     }
@@ -240,7 +240,7 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::add(
     return events;
 }
 
-void ReasoningStreamParser::emit(
+void ReasoningStreamParser::Emit(
     std::vector<Event>& events,
     std::string text,
     bool reasoning,
@@ -252,10 +252,10 @@ void ReasoningStreamParser::emit(
 
 size_t ReasoningStreamParser::GetPartialMarkerSize(std::string_view marker) const {
     const size_t max_size = std::min(
-        _pending.size(), marker.empty() ? size_t{0} : marker.size() - 1
+        m_Pending.size(), marker.empty() ? size_t{0} : marker.size() - 1
     );
     for (size_t size = max_size; size > 0; --size) {
-        if (_pending.compare(_pending.size() - size, size, marker, 0, size) == 0) {
+        if (m_Pending.compare(m_Pending.size() - size, size, marker, 0, size) == 0) {
             return size;
         }
     }

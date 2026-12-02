@@ -15,7 +15,7 @@ inline constexpr const char* DefaultAsrModelName =
     "whisper-small-a16w8";
 inline constexpr const char* DefaultAssetsPath = "/usr/share/sima_lmm/assets";
 
-inline std::string trim(std::string value) {
+inline std::string Trim(std::string value) {
     const auto first = value.find_first_not_of(" \t\r\n");
     if (first == std::string::npos) {
         return {};
@@ -26,10 +26,10 @@ inline std::string trim(std::string value) {
 
 inline std::string GetEnvValue(const char* name) {
     const char* value = std::getenv(name);
-    return value == nullptr ? std::string{} : trim(value);
+    return value == nullptr ? std::string{} : Trim(value);
 }
 
-inline std::filesystem::path resolve_model_dir(
+inline std::filesystem::path ResolveModelDir(
     const char* model_env,
     const char* default_model_name,
     const char* model_kind,
@@ -65,7 +65,7 @@ inline std::filesystem::path resolve_model_dir(
     return model_dir;
 }
 
-inline std::filesystem::path resolve_asset(const char* file_name) {
+inline std::filesystem::path ResolveAsset(const char* file_name) {
     std::string assets_root = GetEnvValue("SIMA_LMM_TEST_ASSETS_PATH");
     if (assets_root.empty()) {
         assets_root = DefaultAssetsPath;

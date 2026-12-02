@@ -30,18 +30,18 @@ enum class ToolCallFormat {
 
 ToolCallFormat GetToolCallFormatForModel(std::string_view model_type);
 std::vector<std::string> GetToolCallSpecialTokens(ToolCallFormat format);
-PreservedTokens resolve_tool_call_special_tokens(
+PreservedTokens ResolveToolCallSpecialTokens(
     ToolCallFormat format,
     const Tokenizer& tokenizer
 );
-std::string decode_tool_call_output(
+std::string DecodeToolCallOutput(
     const Tokenizer& tokenizer,
     const std::vector<uint32_t>& token_ids,
     const PreservedTokens& preserved_tokens
 );
 
 // Parses a model-specific tool-call representation into OpenAI-style calls.
-nlohmann::json try_parse_tool_calls(
+nlohmann::json TryParseToolCalls(
     ToolCallFormat format,
     std::string_view text,
     const std::vector<std::string>& allowed_tool_names
@@ -53,12 +53,12 @@ class ToolCallStreamParser {
     public:
         // Ordinary text with a flag indicating whether it came from the draft model.
         struct Content {
-            std::string text;
-            bool from_draft = false;
+            std::string Text;
+            bool FromDraft = false;
         };
         // Parsed OpenAI-style tool calls emitted as one stream event.
         struct ToolCalls {
-            nlohmann::json calls;
+            nlohmann::json Calls;
         };
         using Event = std::variant<Content, ToolCalls>;
 
@@ -68,7 +68,7 @@ class ToolCallStreamParser {
             std::vector<std::string> allowed_tool_names
         );
 
-        std::vector<Event> add(
+        std::vector<Event> Add(
             std::string_view text,
             bool done = false,
             bool from_draft = false
@@ -82,15 +82,15 @@ class ToolCallStreamParser {
             Done,
         };
 
-        Mode decide(bool done) const;
-        void buffer_content(std::string_view text, bool from_draft);
-        std::vector<Event> take_buffered_content();
+        Mode Decide(bool done) const;
+        void BufferContent(std::string_view text, bool from_draft);
+        std::vector<Event> TakeBufferedContent();
 
-        Mode _mode = Mode::Undecided;
-        ToolCallFormat _format = ToolCallFormat::GenericJson;
-        std::string _buffer;
-        std::vector<Content> _content_buffer;
-        std::optional<std::vector<std::string>> _allowed_tool_names;
+        Mode m_Mode = Mode::Undecided;
+        ToolCallFormat m_Format = ToolCallFormat::GenericJson;
+        std::string m_Buffer;
+        std::vector<Content> m_ContentBuffer;
+        std::optional<std::vector<std::string>> m_AllowedToolNames;
 };
 
 } // namespace llima

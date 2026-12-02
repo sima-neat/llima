@@ -23,12 +23,12 @@ namespace llima {
 
 enum class LayerType { FullAttention, SlidingAttention, LinearAttention, Conv };
 
-inline constexpr std::array<std::string_view, 4> layer_type_names{
+inline constexpr std::array<std::string_view, 4> LayerTypeNames{
     "full_attention", "sliding_attention", "linear_attention", "conv"
 };
 
 inline std::string_view GetLayerTypeName(LayerType type) {
-    return layer_type_names.at(static_cast<size_t>(type));
+    return LayerTypeNames.at(static_cast<size_t>(type));
 }
 
 // Layer kinds read from the compiled package's JSON string list.
@@ -47,10 +47,10 @@ inline void from_json(const nlohmann::json& j, LayerTypes& layers) {
             if (!entry.is_string())
                 throw std::invalid_argument(fmt::format("Expected a string at layer_types[{}], got {}", parsed.size(), entry.dump()));
             const auto& name = entry.get_ref<const std::string&>();
-            const auto found = std::find(layer_type_names.begin(), layer_type_names.end(), name);
-            if (found == layer_type_names.end())
+            const auto found = std::find(LayerTypeNames.begin(), LayerTypeNames.end(), name);
+            if (found == LayerTypeNames.end())
                 throw std::invalid_argument(fmt::format("Unknown layer_types[{}]: {}", parsed.size(), entry.dump()));
-            parsed.push_back(static_cast<LayerType>(found - layer_type_names.begin()));
+            parsed.push_back(static_cast<LayerType>(found - LayerTypeNames.begin()));
         }
     }
     layers = std::move(parsed);
@@ -163,7 +163,7 @@ struct RopeConfig {
     std::optional<uint32_t> sliding_rope_dimension_count; // NOLINT(readability-identifier-naming): JSON key
     RopeScalingConfig rope_scaling; // NOLINT(readability-identifier-naming): JSON key
 
-    uint32_t get_rope_dimension_count(LayerType layer_type) const {
+    uint32_t GetRopeDimensionCount(LayerType layer_type) const {
         if (layer_type == LayerType::SlidingAttention && sliding_rope_dimension_count.has_value()) {
             return sliding_rope_dimension_count.value();
         }
@@ -188,17 +188,17 @@ struct AttentionBlockConfig {
     bool attn_output_gate = false;  // Qwen3.5: per-head sigmoid gate on attention output. NOLINT(readability-identifier-naming): JSON key
 
 
-    uint32_t get_head_dim(LayerType layer_type) const {
+    uint32_t GetHeadDim(LayerType layer_type) const {
         if (layer_type == LayerType::SlidingAttention && sliding_head_dim.has_value()) {
             return sliding_head_dim.value();
         }
         return head_dim;
     }
-    uint32_t get_q_size(LayerType layer_type) const {
-        return num_attention_heads * get_head_dim(layer_type);
+    uint32_t GetQSize(LayerType layer_type) const {
+        return num_attention_heads * GetHeadDim(layer_type);
     }
-    uint32_t get_kv_size(LayerType layer_type) const {
-        return num_key_value_heads * get_head_dim(layer_type);
+    uint32_t GetKvSize(LayerType layer_type) const {
+        return num_key_value_heads * GetHeadDim(layer_type);
     }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -214,10 +214,10 @@ struct LinearAttentionConfig {
     uint32_t num_key_heads = 0; // NOLINT(readability-identifier-naming): JSON key
     uint32_t num_value_heads = 0; // NOLINT(readability-identifier-naming): JSON key
 
-    uint32_t get_key_dim() const { return num_key_heads * key_head_dim; }
-    uint32_t get_value_dim() const { return num_value_heads * value_head_dim; }
-    uint32_t get_conv_dim() const { return 2 * get_key_dim() + get_value_dim(); }
-    uint32_t get_recurrent_state_size() const {
+    uint32_t GetKeyDim() const { return num_key_heads * key_head_dim; }
+    uint32_t GetValueDim() const { return num_value_heads * value_head_dim; }
+    uint32_t GetConvDim() const { return 2 * GetKeyDim() + GetValueDim(); }
+    uint32_t GetRecurrentStateSize() const {
         return num_value_heads * key_head_dim * value_head_dim;
     }
 };
@@ -239,9 +239,9 @@ struct SpeculativeDecodingConfig {
     std::vector<uint8_t> target_layer_ids = {}; // NOLINT(readability-identifier-naming): JSON key
     int32_t mask_token_id = -1; // NOLINT(readability-identifier-naming): JSON key
 
-    bool is_dflash() const { return method == "dflash"; }
-    bool is_eagle3() const { return method == "eagle3"; }
-    bool is_gemma4_mtp() const { return method == "gemma4_mtp"; }
+    bool IsDflash() const { return method == "dflash"; }
+    bool IsEagle3() const { return method == "eagle3"; }
+    bool IsGemma4Mtp() const { return method == "gemma4_mtp"; }
 };
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
     SpeculativeDecodingConfig, method, is_draft, speculative_budget,
@@ -282,18 +282,18 @@ struct LanguageModelConfig {
     std::optional<MixtureOfExpertsConfig> moe_cfg = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
 
     // Mixture-of-Experts: the post block is replaced by router + experts + weighted-sum.
-    bool is_moe() const { return moe_cfg.has_value(); }
+    bool IsMoe() const { return moe_cfg.has_value(); }
     // gpt_oss feeds a per-head "sink" logit into the attention softmax as an extra
     // per-layer input to the (shared) cache model.
     bool UsesAttentionSinks() const { return arch == "gpt_oss"; }
 
-    bool is_kv_shared_layer(uint8_t layer_idx) const {
+    bool IsKvSharedLayer(uint8_t layer_idx) const {
         uint8_t first_shared_layer = num_hidden_layers - num_kv_shared_layers;
         return num_kv_shared_layers > 0 && layer_idx >= first_shared_layer;
     }
 
-    uint8_t get_kv_source_layer(uint8_t layer_idx) const {
-        if (!is_kv_shared_layer(layer_idx)) {
+    uint8_t GetKvSourceLayer(uint8_t layer_idx) const {
+        if (!IsKvSharedLayer(layer_idx)) {
             return layer_idx;
         }
         for (int idx = num_hidden_layers - num_kv_shared_layers - 1; idx >= 0; --idx) {
@@ -304,41 +304,41 @@ struct LanguageModelConfig {
         return layer_idx;
     }
 
-    uint16_t get_single_num_tokens() const {
+    uint16_t GetSingleNumTokens() const {
         const auto& spec = speculative_decoding_cfg;
-        if (spec && !(spec->is_gemma4_mtp() && spec->is_draft)) {
+        if (spec && !(spec->IsGemma4Mtp() && spec->is_draft)) {
             return spec->speculative_budget;
         }
         return 1;
     }
 
-    bool is_spec_decode() const {
+    bool IsSpecDecode() const {
         return speculative_decoding_cfg.has_value();
     }
 
-    bool is_dflash() const {
-        return is_spec_decode() && speculative_decoding_cfg->is_dflash();
+    bool IsDflash() const {
+        return IsSpecDecode() && speculative_decoding_cfg->IsDflash();
     }
 
-    bool is_speculative_draft() const {
-        return is_spec_decode() && speculative_decoding_cfg.value().is_draft;
+    bool IsSpeculativeDraft() const {
+        return IsSpecDecode() && speculative_decoding_cfg.value().is_draft;
     }
 
-    bool is_eagle3_draft() const {
-        return is_speculative_draft() && speculative_decoding_cfg.value().is_eagle3();
+    bool IsEagle3Draft() const {
+        return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsEagle3();
     }
 
-    bool is_gemma4_mtp_draft() const {
-        return is_speculative_draft() && speculative_decoding_cfg.value().is_gemma4_mtp();
+    bool IsGemma4MtpDraft() const {
+        return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsGemma4Mtp();
     }
 
-    bool is_gemma4_mtp_target() const {
-        return is_spec_decode() && speculative_decoding_cfg->is_gemma4_mtp()
+    bool IsGemma4MtpTarget() const {
+        return IsSpecDecode() && speculative_decoding_cfg->IsGemma4Mtp()
             && !speculative_decoding_cfg->is_draft;
     }
 
-    uint32_t get_lm_head_output_size() const {
-        if (is_speculative_draft() && !is_dflash() && draft_vocab_size > 0) {
+    uint32_t GetLmHeadOutputSize() const {
+        if (IsSpeculativeDraft() && !IsDflash() && draft_vocab_size > 0) {
             return draft_vocab_size;
         }
         return token_cfg.vocab_size;
@@ -417,13 +417,13 @@ struct VlmConfig {
     std::string language_model_name; // NOLINT(readability-identifier-naming): JSON key
     std::string gguf_file_name = ""; // NOLINT(readability-identifier-naming): JSON key
 
-    bool is_multimodal() const { return vm_cfg.has_value(); }
+    bool IsMultimodal() const { return vm_cfg.has_value(); }
     bool SupportsImage() const {
-        static bool disable_vision = GetEnvFlag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
+        static bool s_DisableVision = GetEnvFlag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
         return (
-            is_multimodal()
+            IsMultimodal()
             && !(model_type == "vlm-gemma3" && vm_cfg.value().image_sizes[0] > 448)
-            && !disable_vision
+            && !s_DisableVision
         );
     }
 };

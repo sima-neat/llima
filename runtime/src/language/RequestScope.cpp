@@ -6,86 +6,86 @@ RequestScope::RequestScope(LanguageModel& target, LanguageModel* draft,
                            TextStreamer::RequestOptions stream, std::stop_token stop,
                            std::optional<std::set<uint32_t>> stop_ids,
                            std::optional<std::string> cache_id)
-    : _target(target), _draft(draft),
-      _request{{stop_ids ? std::move(*stop_ids) : target._request_control->defaults.stop_token_ids,
-                target._request_control->defaults.max_num_tokens}, std::move(stop),
-               RequestState::Interrupt(target._request_control->interrupts), std::nullopt},
-      _cache_id(std::move(cache_id)), _stream(std::move(stream)) {
-    if (target._request_control->active || (draft && draft->_request_control->active))
+    : m_Target(target), m_Draft(draft),
+      m_Request{{stop_ids ? std::move(*stop_ids) : target.m_RequestControl->Defaults.StopTokenIds,
+                target.m_RequestControl->Defaults.MaxNumTokens}, std::move(stop),
+               RequestState::Interrupt(target.m_RequestControl->Interrupts), std::nullopt},
+      m_CacheId(std::move(cache_id)), m_Stream(std::move(stream)) {
+    if (target.m_RequestControl->Active || (draft && draft->m_RequestControl->Active))
         throw std::logic_error("Language model already has an active request");
-    if (draft) _request.draft_interrupt.emplace(draft->_request_control->interrupts);
+    if (draft) m_Request.DraftInterrupt.emplace(draft->m_RequestControl->Interrupts);
 }
 
-void RequestScope::start() {
-    const auto selection = _target._select_cache(_cache_id, _draft);
+void RequestScope::Start() {
+    const auto selection = m_Target.SelectCache(m_CacheId, m_Draft);
     try {
-        _target._request_control->Streamer.begin_request(std::move(_stream));
+        m_Target.m_RequestControl->Streamer.BeginRequest(std::move(m_Stream));
     } catch (...) {
-        if (selection.assigned_new_id) _target.RemoveCache(_cache_id, _draft);
+        if (selection.AssignedNewId) m_Target.RemoveCache(m_CacheId, m_Draft);
         throw;
     }
-    _target._request_control->active = &_request;
-    if (_draft) _draft->_request_control->active = &_request;
-    _selection = selection;
+    m_Target.m_RequestControl->Active = &m_Request;
+    if (m_Draft) m_Draft->m_RequestControl->Active = &m_Request;
+    m_Selection = selection;
 }
 
-void RequestScope::start_token_request() {
-    throw_if_cancelled();
-    start();
-    set_image_identity({});
+void RequestScope::StartTokenRequest() {
+    ThrowIfCancelled();
+    Start();
+    SetImageIdentity({});
 }
 
-void RequestScope::set_image_identity(std::string identity) {
-    if (_draft) _draft->set_image_identity(identity);
-    _target.set_image_identity(std::move(identity));
+void RequestScope::SetImageIdentity(std::string identity) {
+    if (m_Draft) m_Draft->SetImageIdentity(identity);
+    m_Target.SetImageIdentity(std::move(identity));
 }
 
-void RequestScope::invalidate_prompt_reuse() {
-    _target.invalidate_prompt_reuse();
-    if (_draft) _draft->invalidate_prompt_reuse();
+void RequestScope::InvalidatePromptReuse() {
+    m_Target.InvalidatePromptReuse();
+    if (m_Draft) m_Draft->InvalidatePromptReuse();
 }
 
-void RequestScope::throw_if_cancelled() const {
+void RequestScope::ThrowIfCancelled() const {
     if (IsCancelled()) throw RequestCancelledError("Request was interrupted");
 }
 
-void RequestScope::finish(GenerationPerformanceResult* performance) {
-    if (_completed) return;
-    if (!_selection) {
-        _cancelled_at_finish = _request.IsCancelled();
-        _completed = true;
+void RequestScope::Finish(GenerationPerformanceResult* performance) {
+    if (m_Completed) return;
+    if (!m_Selection) {
+        m_CancelledAtFinish = m_Request.IsCancelled();
+        m_Completed = true;
         return;
     }
-    _target._request_control->Streamer.finish();
-    const bool has_cache = !_target._active_cache->cached_token_ids.empty();
-    _cancelled_at_finish = _request.IsCancelled();
-    const bool retain_cache = !_cancelled_at_finish && has_cache;
+    m_Target.m_RequestControl->Streamer.Finish();
+    const bool has_cache = !m_Target.m_ActiveCache->CachedTokenIds.empty();
+    m_CancelledAtFinish = m_Request.IsCancelled();
+    const bool retain_cache = !m_CancelledAtFinish && has_cache;
     if (performance) {
-        performance->cache_created = retain_cache && _selection->assigned_new_id;
-        if (_cancelled_at_finish) performance->cached_prompt_tokens = 0;
+        performance->CacheCreated = retain_cache && m_Selection->AssignedNewId;
+        if (m_CancelledAtFinish) performance->CachedPromptTokens = 0;
     }
-    close(retain_cache, _cancelled_at_finish);
-    _completed = true;
+    Close(retain_cache, m_CancelledAtFinish);
+    m_Completed = true;
 }
 
 RequestScope::~RequestScope() {
-    if (!_selection) return;
-    MlaModelWithBuffer::discard_queue();
+    if (!m_Selection) return;
+    MlaModelWithBuffer::DiscardQueue();
     // Preserve the original exception while releasing request callbacks.
-    try { _target._request_control->Streamer.finish(); } catch (...) {}
-    close(false, true);
+    try { m_Target.m_RequestControl->Streamer.Finish(); } catch (...) {}
+    Close(false, true);
 }
 
-void RequestScope::close(bool retain_cache, bool invalidate_cache) {
-    if (!retain_cache && _selection->assigned_new_id) {
-        _target.RemoveCache(_cache_id, _draft);
+void RequestScope::Close(bool retain_cache, bool invalidate_cache) {
+    if (!retain_cache && m_Selection->AssignedNewId) {
+        m_Target.RemoveCache(m_CacheId, m_Draft);
     } else if (invalidate_cache) {
-        invalidate_prompt_reuse();
+        InvalidatePromptReuse();
     }
-    _target._workspace->checkpoints = {};
-    _target._request_control->active = nullptr;
-    if (_draft) _draft->_request_control->active = nullptr;
-    _selection.reset();
+    m_Target.m_Workspace->Checkpoints = {};
+    m_Target.m_RequestControl->Active = nullptr;
+    if (m_Draft) m_Draft->m_RequestControl->Active = nullptr;
+    m_Selection.reset();
 }
 
 } // namespace simaai::llima

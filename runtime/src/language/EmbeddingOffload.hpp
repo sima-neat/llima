@@ -24,18 +24,18 @@ public:
     DiskEmbeddingTable& operator=(const DiskEmbeddingTable&) = delete;
     // Copies only requested rows; caller owns MLA cache maintenance. Repeated
     // token IDs within a gather reuse the first destination row.
-    void gather(std::span<const uint32_t> ids, void* destination, size_t stride);
+    void Gather(std::span<const uint32_t> ids, void* destination, size_t stride);
 private:
-    int _fd = -1;
-    size_t _rows;
-    size_t _row_bytes;
-    std::filesystem::path _path;
+    int m_Fd = -1;
+    size_t m_Rows;
+    size_t m_RowBytes;
+    std::filesystem::path m_Path;
 };
 
 // Owns the disk-backed token and optional per-layer embedding tables shared by a model.
 struct EmbeddingOffload {
-    std::unique_ptr<DiskEmbeddingTable> normal;
-    std::unique_ptr<DiskEmbeddingTable> per_layer;
+    std::unique_ptr<DiskEmbeddingTable> Normal;
+    std::unique_ptr<DiskEmbeddingTable> PerLayer;
 };
 
 } // namespace simaai::llima

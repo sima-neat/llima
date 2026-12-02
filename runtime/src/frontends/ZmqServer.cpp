@@ -28,8 +28,8 @@ TimingOptions MakeTimingOptions(const ZmqRequestMetadata& metadata, size_t promp
     TimingOptions options;
     // MoLE sends the total context budget, including the prompt.
     if (const auto total = metadata.max_num_tokens)
-        options.max_new_tokens = *total - std::min<size_t>(*total, prompt_size);
-    options.stop_token_ids = metadata.stop_token_ids;
+        options.MaxNewTokens = *total - std::min<size_t>(*total, prompt_size);
+    options.StopTokenIds = metadata.stop_token_ids;
     return options;
 }
 
@@ -37,45 +37,45 @@ TimingOptions MakeTimingOptions(const ZmqRequestMetadata& metadata, size_t promp
 
 
 std::string ZmqServer::FormatMultimodalInfo() {
-    if (_multimodal_identity.has_value())
-        return _multimodal_identity.value();
-    auto& model = *_vision_language_model_ptr;
+    if (m_MultimodalIdentity.has_value())
+        return m_MultimodalIdentity.value();
+    auto& model = *m_VisionLanguageModelPtr;
     if (!model.SupportsImage())
         throw std::invalid_argument("Image benchmarking requires a VLM");
     const auto& config = model.GetConfig();
     nlohmann::ordered_json info = {
         {"protocol_version", 1}, {"model_type", config.model_type},
-        {"model_name", config.model_name}, {"model_path", _model_path.string()},
+        {"model_name", config.model_name}, {"model_path", m_ModelPath.string()},
         {"runtime_version", SIMA_LMM_PACKAGE_VERSION},
         {"max_num_tokens", config.pipeline_cfg.max_num_tokens},
         {"decoding", "greedy"}, {"image_transport", "lossless-png"},
         {"multi_image", true},
-        {"speculative_decoding", _vision_language_draft_model_ptr != nullptr},
+        {"speculative_decoding", m_VisionLanguageDraftModelPtr != nullptr},
         {"speculative_method", config.lm_cfg.speculative_decoding_cfg
             ? nlohmann::ordered_json(config.lm_cfg.speculative_decoding_cfg->method)
             : nlohmann::ordered_json(nullptr)}
     };
-    if (_vision_language_draft_model_ptr != nullptr)
-        info["draft_model_name"] = _vision_language_draft_model_ptr->GetConfig().model_name;
+    if (m_VisionLanguageDraftModelPtr != nullptr)
+        info["draft_model_name"] = m_VisionLanguageDraftModelPtr->GetConfig().model_name;
     for (const auto& name : {"vlm_config.json", "preprocessor_config.json", "processor_config.json",
                              "tokenizer_config.json"}) {
-        const auto file = _model_path / "devkit" / name;
+        const auto file = m_ModelPath / "devkit" / name;
         if (std::filesystem::is_regular_file(file)) {
             std::ifstream input(file);
             info[name] = nlohmann::ordered_json::parse(input);
         }
     }
-    _multimodal_identity = info.dump();
-    return _multimodal_identity.value();
+    m_MultimodalIdentity = info.dump();
+    return m_MultimodalIdentity.value();
 }
 
 
-std::string ZmqServer::_generate_multimodal(
+std::string ZmqServer::GenerateMultimodal(
     const ZmqRequestMetadata& metadata, const std::string& payload,
     ZmqResponseMetadata& response, bool for_performance
 ) {
     FormatMultimodalInfo();  // Validate capabilities before handling any images.
-    const bool speculative = _vision_language_draft_model_ptr != nullptr;
+    const bool speculative = m_VisionLanguageDraftModelPtr != nullptr;
     if (speculative && !for_performance)
         throw std::invalid_argument("Image accuracy requires a non-speculative VLM");
     if (!metadata.max_num_tokens || !metadata.max_new_tokens
@@ -115,53 +115,53 @@ std::string ZmqServer::_generate_multimodal(
     }
     if (!image_count)
         throw std::invalid_argument("Image benchmarking requires at least one image");
-    auto& model = *_vision_language_model_ptr;
-    auto chat = model.create_chat();
+    auto& model = *m_VisionLanguageModelPtr;
+    auto chat = model.CreateChat();
     auto effective_messages = messages;
-    const auto& defaults = chat.get_messages();
+    const auto& defaults = chat.GetMessages();
     if (messages.front().at("role") != "system" && defaults.is_array() && !defaults.empty()
         && defaults.front().at("role") == "system") {
         effective_messages.insert(effective_messages.begin(), defaults.front());
     }
-    chat.set_messages(std::move(effective_messages));
-    chat.set_enable_thinking(metadata.enable_thinking);
+    chat.SetMessages(std::move(effective_messages));
+    chat.SetEnableThinking(metadata.enable_thinking);
     ReasoningStreamParser parser(GetReasoningFormatForModel(model.GetModelType()), metadata.enable_thinking);
     std::string raw;
     std::string answer;
     std::vector<double> timings;
     GenerationOptions options;
-    options.max_new_tokens = metadata.max_new_tokens;
+    options.MaxNewTokens = metadata.max_new_tokens;
     // ZMQ measures native token events, including EOS and end-to-end TTFT.
-    options.callbacks.info = [&timings](const std::string& event, double value) {
+    options.Callbacks.Info = [&timings](const std::string& event, double value) {
         if (event == "ttft") timings.push_back(value);
         else if (event == "tps") timings.push_back(1.0 / value);
     };
-    options.callbacks.text = [&, for_performance](const std::string& text, bool end, bool from_draft) {
+    options.Callbacks.Text = [&, for_performance](const std::string& text, bool end, bool from_draft) {
         if (for_performance)
             return;
         raw += text;
-        for (const auto& event : parser.add(text, end, from_draft)) {
-            if (!event.reasoning)
-                answer += event.text;
+        for (const auto& event : parser.Add(text, end, from_draft)) {
+            if (!event.Reasoning)
+                answer += event.Text;
         }
     };
     VisionLanguageModel::ChatBenchmark benchmark{metadata.max_num_tokens.value()};
-    const auto result = model.generate_chat(chat, options, &benchmark);
-    if (result.finish == FinishReason::Cancelled)
+    const auto result = model.GenerateChat(chat, options, &benchmark);
+    if (result.Finish == FinishReason::Cancelled)
         throw RequestCancelledError("Image generation was interrupted");
     if (timings.empty()) throw std::runtime_error("Image generation produced no samples");
     if (timings.size() > *metadata.max_new_tokens)
         throw std::runtime_error("Image generation exceeded its output budget");
-    response.input_tokens = benchmark.input_tokens;
+    response.input_tokens = benchmark.InputTokens;
     response.generated_tokens = timings.size();
-    response.finish_reason = result.finish == FinishReason::Length ? "length" : "stop";
+    response.finish_reason = result.Finish == FinishReason::Length ? "length" : "stop";
     response.raw_answer = std::move(raw);
-    response.prompt_sha256 = Sha256(benchmark.formatted_prompt);
+    response.prompt_sha256 = Sha256(benchmark.FormattedPrompt);
     if (for_performance) {
-        response.accepted_draft_tokens = result.performance.accepted_draft_tokens;
+        response.accepted_draft_tokens = result.Performance.AcceptedDraftTokens;
         return nlohmann::ordered_json{
             {"token_durations", timings},
-            {"input_tokens", benchmark.input_tokens},
+            {"input_tokens", benchmark.InputTokens},
             {"generated_tokens", timings.size()},
             {"accepted_draft_tokens", response.accepted_draft_tokens
                 ? nlohmann::ordered_json(*response.accepted_draft_tokens)
@@ -176,24 +176,24 @@ ZmqServer::ZmqServer(
     const std::filesystem::path& model_path,
     uint32_t port,
     std::optional<std::filesystem::path> draft_model_path
-) : _model_path(model_path), _port(port), _zmq_ctx(1),
-    _zmq_socket(_zmq_ctx, zmq::socket_type::rep), _is_running(false) {
-    if (_singleton_ptr)
+) : m_ModelPath(model_path), m_Port(port), m_ZmqCtx(1),
+    m_ZmqSocket(m_ZmqCtx, zmq::socket_type::rep), m_IsRunning(false) {
+    if (s_SingletonPtr)
         throw std::runtime_error("Only one ZMQServer instance can be created");
-    _singleton_ptr = this;
+    s_SingletonPtr = this;
 
     // Create local logger.
     auto llima_logger = spdlog::get("llima");
-    _logger = llima_logger? llima_logger->clone("ZMQ") : spdlog::default_logger();
+    m_Logger = llima_logger? llima_logger->clone("ZMQ") : spdlog::default_logger();
 
     // Create the vlm model.
-    _vision_language_model_ptr = std::make_unique<VisionLanguageModel>(model_path);
+    m_VisionLanguageModelPtr = std::make_unique<VisionLanguageModel>(model_path);
     if (draft_model_path.has_value()) {
-        _vision_language_draft_model_ptr = std::make_unique<VisionLanguageModel>(
+        m_VisionLanguageDraftModelPtr = std::make_unique<VisionLanguageModel>(
             draft_model_path.value()
         );
-        _vision_language_model_ptr->set_draft_vlm(
-            _vision_language_draft_model_ptr.get()
+        m_VisionLanguageModelPtr->SetDraftVlm(
+            m_VisionLanguageDraftModelPtr.get()
         );
     }
 
@@ -201,47 +201,47 @@ ZmqServer::ZmqServer(
     struct sigaction new_sigint_action;
     new_sigint_action.sa_handler = [](int sig) {
         assert(sig == SIGINT);
-        if (_singleton_ptr) {
-            _singleton_ptr->stop();
+        if (s_SingletonPtr) {
+            s_SingletonPtr->Stop();
         }
     };
     sigemptyset(&new_sigint_action.sa_mask);
     new_sigint_action.sa_flags = 0;
-    sigaction(SIGINT, &new_sigint_action, &_old_sigint_action);
+    sigaction(SIGINT, &new_sigint_action, &s_OldSigintAction);
 
     // Start the zmq server.
-    _zmq_socket.set(zmq::sockopt::curve_secretkey, "+ZyM3eTG#JY(P)U75QLd<jK&f>ZL0/4XSO.M(+]8");
-    _zmq_socket.set(zmq::sockopt::curve_server, 1);
+    m_ZmqSocket.set(zmq::sockopt::curve_secretkey, "+ZyM3eTG#JY(P)U75QLd<jK&f>ZL0/4XSO.M(+]8");
+    m_ZmqSocket.set(zmq::sockopt::curve_server, 1);
 }
 
 
 ZmqServer::~ZmqServer() {
-    _zmq_socket.close();
-    _zmq_ctx.close();
-    sigaction(SIGINT, &_old_sigint_action, nullptr);
-    _logger->info("ZMQ server desctructed");
+    m_ZmqSocket.close();
+    m_ZmqCtx.close();
+    sigaction(SIGINT, &s_OldSigintAction, nullptr);
+    m_Logger->info("ZMQ server desctructed");
 }
 
 
-void ZmqServer::run() {
-    auto uri = fmt::format("tcp://*:{}", _port);
-    _zmq_socket.bind(uri);
-    _logger->info("ZMQ server listening on port {} to receive requests", uri);
-    _is_running = true;
+void ZmqServer::Run() {
+    auto uri = fmt::format("tcp://*:{}", m_Port);
+    m_ZmqSocket.bind(uri);
+    m_Logger->info("ZMQ server listening on port {} to receive requests", uri);
+    m_IsRunning = true;
     try {
-        while (_is_running) {
+        while (m_IsRunning) {
             // Receive the request messages.
             std::vector<zmq::message_t> request_messages;
-            const auto ret = zmq::recv_multipart(_zmq_socket, std::back_inserter(request_messages));
+            const auto ret = zmq::recv_multipart(m_ZmqSocket, std::back_inserter(request_messages));
             if (!ret.has_value()) {
                 // The server is terminated.
                 break;
             } else if (ret.value() == 1 && request_messages[0].to_string() == "stop") {
                 // Client requests to stop the server.
-                _logger->info("ZMQ client requested stop");
+                m_Logger->info("ZMQ client requested stop");
                 break;
             }
-            _logger->info("Received a request");
+            m_Logger->info("Received a request");
 
             ZmqResponseMetadata response_metadata;
             std::array<zmq::message_t, 2> response_messages;
@@ -259,7 +259,7 @@ void ZmqServer::run() {
                     || request_metadata.type == "generate_multimodal_for_perf") {
                     auto result = request_metadata.type == "multimodal_info"
                         ? FormatMultimodalInfo()
-                        : _generate_multimodal(
+                        : GenerateMultimodal(
                             request_metadata, request_messages[1].to_string(), response_metadata,
                             request_metadata.type == "generate_multimodal_for_perf"
                         );
@@ -283,7 +283,7 @@ void ZmqServer::run() {
                     if (request_messages[1].size() % sizeof(uint32_t) != 0
                         || request_metadata.tensor_shape[1] != request_messages[1].size() / sizeof(uint32_t))
                         throw std::invalid_argument("Token frame size does not match tensor shape");
-                    _logger->info(
+                    m_Logger->info(
                         "type: {}, dtype: {}, shape: {}, max_num_tokens: {}, stop_token_ids: {}, "
                         "continuation_start: {}, continuation_tokens: {}, use_group_prefill: {}",
                         request_metadata.type,
@@ -297,7 +297,7 @@ void ZmqServer::run() {
                     );
 
                     if (
-                        _vision_language_draft_model_ptr != nullptr
+                        m_VisionLanguageDraftModelPtr != nullptr
                         && (
                             request_metadata.type == "generate"
                             || request_metadata.type == "model_call"
@@ -319,9 +319,9 @@ void ZmqServer::run() {
                     if (request_metadata.type == "generate") {
                         // Given a list of input token ids, return the list of generated token ids.
                         auto limits = MakeTimingOptions(request_metadata, input_token_ids.size());
-                        auto result = _vision_language_model_ptr->run_model(input_token_ids, {
-                            .max_new_tokens = limits.max_new_tokens,
-                            .stop_token_ids = std::move(limits.stop_token_ids)
+                        auto result = m_VisionLanguageModelPtr->RunModel(input_token_ids, {
+                            .MaxNewTokens = limits.MaxNewTokens,
+                            .StopTokenIds = std::move(limits.StopTokenIds)
                         });
                         response_metadata.tensor_dtype = "uint32";
                         response_metadata.tensor_shape = {1, result.size()};
@@ -346,12 +346,12 @@ void ZmqServer::run() {
                             const auto continuation_start = request_metadata.continuation_start.value_or(
                                 input_token_ids.size() - continuation_token_ids.size()
                             );
-                            auto result = _vision_language_model_ptr->run_model_for_loglikelihood(
+                            auto result = m_VisionLanguageModelPtr->RunModelForLoglikelihood(
                                 input_token_ids, continuation_start, continuation_token_ids,
-                                {.use_group_prefill = request_metadata.use_group_prefill}
+                                {.UseGroupPrefill = request_metadata.use_group_prefill}
                             );
                             std::array<double, 2> response_data{
-                                result.logprob, result.is_greedy? 1.0 : 0.0
+                                result.Logprob, result.IsGreedy? 1.0 : 0.0
                             };
                             response_metadata.tensor_dtype = "float64";
                             response_metadata.tensor_shape = {1, response_data.size()};
@@ -361,7 +361,7 @@ void ZmqServer::run() {
                             };
                         } else {
                             // Given a list of input token ids, return the list of computed logits.
-                            auto result = _vision_language_model_ptr->run_model_for_logits(
+                            auto result = m_VisionLanguageModelPtr->RunModelForLogits(
                                 input_token_ids
                             );
                             response_metadata.tensor_dtype = "bfloat16";
@@ -374,17 +374,17 @@ void ZmqServer::run() {
                         }
                     } else if (request_metadata.type == "generate_for_perf") {
                         // The first duration is TTFT. Its token counts toward max_num_tokens.
-                        auto result = _vision_language_model_ptr->run_model_for_ttnt(
+                        auto result = m_VisionLanguageModelPtr->RunModelForTtnt(
                             input_token_ids, MakeTimingOptions(request_metadata, input_token_ids.size())
                         );
                         response_metadata.result_type = "token_durations";
                         response_metadata.tensor_dtype = "float64";
-                        response_metadata.tensor_shape = {1, result.token_durations.size()};
-                        response_metadata.generated_tokens = result.generated_tokens;
-                        response_metadata.accepted_draft_tokens = result.accepted_draft_tokens;
+                        response_metadata.tensor_shape = {1, result.TokenDurations.size()};
+                        response_metadata.generated_tokens = result.GeneratedTokens;
+                        response_metadata.accepted_draft_tokens = result.AcceptedDraftTokens;
                         response_messages[1] = {
-                            result.token_durations.data(),
-                            result.token_durations.size() * sizeof(double)
+                            result.TokenDurations.data(),
+                            result.TokenDurations.size() * sizeof(double)
                         };
                     } else {
                         throw std::runtime_error(
@@ -400,9 +400,9 @@ void ZmqServer::run() {
                     ? "interrupted" : dynamic_cast<const std::invalid_argument*>(&e)
                     ? "unsupported" : "runtime";
                 response_messages[1] = zmq::message_t();
-                _logger->error("Request failed: {}", e.what());
+                m_Logger->error("Request failed: {}", e.what());
             }
-            response_metadata.infer_time_ns = inference_timer.stop<std::nano>();
+            response_metadata.infer_time_ns = inference_timer.Stop<std::nano>();
 
             // Pack the metadata and send the response messages.
             msgpack::sbuffer response_metadata_sbuffer;
@@ -410,22 +410,22 @@ void ZmqServer::run() {
             response_messages[0] = {
                 response_metadata_sbuffer.data(), response_metadata_sbuffer.size()
             };
-            zmq::send_multipart(_zmq_socket, std::move(response_messages));
-            _logger->info("Sent response");
+            zmq::send_multipart(m_ZmqSocket, std::move(response_messages));
+            m_Logger->info("Sent response");
         }
     } catch (const zmq::error_t& e) {
         // When zmq recv or send function is in action and ctrl-c is triggered, cppzmq throws an
         // zmq::error exception. Nothing to be done.
     }
-    _is_running = false;
-    _logger->info("ZMQ server stopped");
+    m_IsRunning = false;
+    m_Logger->info("ZMQ server stopped");
 }
 
 
-void ZmqServer::stop() {
-    if (_is_running.exchange(false)) {
-        _logger->info("ZMQ server shutdown requested");
-        _zmq_ctx.shutdown();
+void ZmqServer::Stop() {
+    if (m_IsRunning.exchange(false)) {
+        m_Logger->info("ZMQ server shutdown requested");
+        m_ZmqCtx.shutdown();
     }
 }
 

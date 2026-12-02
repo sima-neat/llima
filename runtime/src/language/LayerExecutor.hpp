@@ -12,54 +12,54 @@ class LayerExecutor {
     using Overrides = std::map<uint8_t, MlaBufferSlice>;
     // Points to the embedding buffer and optional quantization scales used as layer inputs.
     struct EmbeddingInput {
-        MlaBuffer* values;
-        MlaBuffer* scales;
+        MlaBuffer* Values;
+        MlaBuffer* Scales;
     };
     // CacheOnly updates KV without computing logits. LogitsRow keeps one output row.
     enum class LayerOutput { AllRows, CacheOnly, LogitsRow };
     // Range of hidden-state rows the compiled post stage needs to produce a selected logits row.
     struct LogitsWindow {
-        uint16_t first;
-        uint16_t width;
+        uint16_t First;
+        uint16_t Width;
     };
     static LogitsWindow MakeLogitsWindow(const LanguageModelConfig& cfg, uint16_t width, uint16_t row);
     // References the pre, cache and post programs used for one attention layer.
     struct AttentionPrograms {
-        MlaModelWithBuffer& pre;
-        MlaModelWithBuffer& cache;
-        MlaModelWithBuffer& post;
+        MlaModelWithBuffer& Pre;
+        MlaModelWithBuffer& Cache;
+        MlaModelWithBuffer& Post;
     };
     // Optional input/output bindings for one layer call. Null pointers keep the existing bindings.
     struct LayerBindings {
-        Overrides* input = nullptr;
-        Overrides* cache = nullptr;
-        Overrides* post_input = nullptr;
-        Overrides* output = nullptr;
+        Overrides* Input = nullptr;
+        Overrides* Cache = nullptr;
+        Overrides* PostInput = nullptr;
+        Overrides* Output = nullptr;
     };
-    static EmbeddingInput stage_tokens(LanguageModel& model, LanguageModel& source,
+    static EmbeddingInput StageTokens(LanguageModel& model, LanguageModel& source,
                                        std::span<const uint32_t> ids, uint16_t width,
                                        MlaBuffer* floating_input = nullptr);
     static Overrides MakePerLayerInputs(LanguageModel& model, MlaBuffer* values, MlaBuffer* scales,
                                       uint32_t row, uint16_t rows,
                                       std::optional<uint32_t> token = std::nullopt);
-    static void bind_attention_inputs(LanguageModel& model, MlaModelWithBuffer& pre,
+    static void BindAttentionInputs(LanguageModel& model, MlaModelWithBuffer& pre,
                                       MlaModelWithBuffer& post, uint8_t layer, MlaBuffer* scales,
                                       uint32_t scale_row, uint16_t rope_row);
-    static void bind_kv_outputs(LanguageModel& model, MlaModelWithBuffer& pre, uint8_t layer,
+    static void BindKvOutputs(LanguageModel& model, MlaModelWithBuffer& pre, uint8_t layer,
                                 uint16_t position);
-    static void queue_attention(AttentionPrograms models,
+    static void QueueAttention(AttentionPrograms models,
                                 LayerBindings bindings);
-    static void queue_layer(LanguageModel& model, uint16_t width, uint16_t position, uint8_t layer,
+    static void QueueLayer(LanguageModel& model, uint16_t width, uint16_t position, uint8_t layer,
                             MlaBuffer* scales, uint32_t scale_row, LayerBindings bindings,
                             LayerOutput output = LayerOutput::AllRows, uint16_t logit_row = 0);
 
-    static std::unique_lock<std::recursive_mutex> lock_execution();
+    static std::unique_lock<std::recursive_mutex> LockExecution();
 
   private:
     static Overrides MakePostRows(LanguageModel& model, uint16_t width, uint8_t layer,
                                uint16_t position, uint32_t first, uint16_t rows,
                                MlaBuffer* hidden = nullptr);
-    static AttentionPrograms bind_attention(LanguageModel& model, uint16_t width, uint16_t position,
+    static AttentionPrograms BindAttention(LanguageModel& model, uint16_t width, uint16_t position,
                                             uint8_t layer, MlaBuffer* scales, uint32_t scale_row);
 };
 

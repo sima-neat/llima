@@ -11,81 +11,81 @@
 namespace simaai {
 namespace llima {
 
-void VisionModel::define_buffer(const std::string& name, const std::vector<size_t>& shape,
+void VisionModel::DefineBuffer(const std::string& name, const std::vector<size_t>& shape,
                                const std::string& dtype, bool align_last_dim) {
-    _buffers.try_emplace(name, name, shape, dtype, align_last_dim);
+    m_Buffers.try_emplace(name, name, shape, dtype, align_last_dim);
 }
-MlaBuffer& VisionModel::get_buffer(const std::string& name) { return _buffers.at(name); }
+MlaBuffer& VisionModel::GetBuffer(const std::string& name) { return m_Buffers.at(name); }
 
 VisionModel::VisionModel(
     std::filesystem::path model_path,
     std::shared_ptr<FileProvider> file_provider
-) : _resources(ModelResources<VlmConfig>::acquire(model_path, std::move(file_provider))),
-    _cfg(_resources->cfg),
-    _elf_dir(_resources->elf_dir),
-    _files(_resources->files),
-    _logger(_resources->logger),
-    _vm_cfg(_cfg.vm_cfg.value()),
-    _mm_cfg(_cfg.mm_cfg.value())
+) : m_Resources(ModelResources<VlmConfig>::Acquire(model_path, std::move(file_provider))),
+    m_Cfg(m_Resources->Cfg),
+    m_ElfDir(m_Resources->ElfDir),
+    m_Files(m_Resources->Files),
+    m_Logger(m_Resources->Logger),
+    m_VmCfg(m_Cfg.vm_cfg.value()),
+    m_MmCfg(m_Cfg.mm_cfg.value())
 {
-    _initialize();
+    Initialize();
 }
 
 
-void VisionModel::run_model(
+void VisionModel::RunModel(
     const std::vector<Eigen::bfloat16>& ifm_tensor, std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr
 ) {
-    _run_encoder(ifm_tensor, ofm_map_ptr);
+    RunEncoder(ifm_tensor, ofm_map_ptr);
     if (ofm_map_ptr) {
         // Image rows come from DMA. A later CPU write to an adjacent text or encoded-image
         // row must read the new edge cache line, especially for 16-byte embedding scales.
         for (const auto& [port, slice] : *ofm_map_ptr) {
-            auto* buffer = slice.get_buf_ptr();
-            const auto begin = slice.get_byte_offset();
-            const auto size = buffer->get_buf_len(slice.get_buf_shapes());
+            auto* buffer = slice.GetBufPtr();
+            const auto begin = slice.GetByteOffset();
+            const auto size = buffer->GetBufLen(slice.GetBufShapes());
             if (size) {
-                buffer->invalidate_cache(begin, 1);
-                buffer->invalidate_cache(begin + size - 1, 1);
+                buffer->InvalidateCache(begin, 1);
+                buffer->InvalidateCache(begin + size - 1, 1);
             }
         }
     }
 }
 
-std::vector<std::vector<std::byte>> VisionModel::encode(const std::vector<Eigen::bfloat16>& tensor) {
-    _run_encoder(tensor, nullptr);
+std::vector<std::vector<std::byte>> VisionModel::Encode(const std::vector<Eigen::bfloat16>& tensor) {
+    RunEncoder(tensor, nullptr);
 
     // Preserve the MLA row padding. The language model uploads these bytes into equal-shaped slices.
     std::vector<std::vector<std::byte>> outputs;
     auto copy_output = [&](const std::string& name) {
-        auto& buffer = get_buffer(name);
-        buffer.invalidate_cache();
-        const auto* bytes = static_cast<const std::byte*>(buffer.get_virtual_addr());
-        outputs.emplace_back(bytes, bytes + buffer.get_allocation_size());
+        auto& buffer = GetBuffer(name);
+        buffer.InvalidateCache();
+        const auto* bytes = static_cast<const std::byte*>(buffer.GetVirtualAddr());
+        outputs.emplace_back(bytes, bytes + buffer.GetAllocationSize());
     };
     copy_output("vision_ofm");
-    if (_cfg.pipeline_cfg.quantize_embeddings)
+    if (m_Cfg.pipeline_cfg.quantize_embeddings)
         copy_output("vision_ofm_scale");
-    for (size_t i = 0; i < _vm_cfg.deepstack_visual_indexes.size(); ++i)
+    for (size_t i = 0; i < m_VmCfg.deepstack_visual_indexes.size(); ++i)
         copy_output(fmt::format("deepstack_feature_l{}", i));
     return outputs;
 }
 
-void VisionModel::_run_encoder(
+void VisionModel::RunEncoder(
     const std::vector<Eigen::bfloat16>& ifm_tensor, std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr
 ) {
     // Upload the ifm.
-    get_buffer("vision_ifm").upload(ifm_tensor.data());
+    GetBuffer("vision_ifm").Upload(ifm_tensor.data());
 
-    if (_models.size() == 1) {
-        _models.front()->run(nullptr, ofm_map_ptr);
+    if (m_Models.size() == 1) {
+        m_Models.front()->Run(nullptr, ofm_map_ptr);
         return;
     }
 
     // Each layer is a separate MLA job so other MLA workloads can run
     // between dependent vision layers.
-    const uint8_t final_ofm_count = _cfg.pipeline_cfg.quantize_embeddings ? 2 : 1;
-    for (size_t layer_idx = 0; layer_idx < _models.size(); ++layer_idx) {
-        const bool is_last = layer_idx + 1 == _models.size();
+    const uint8_t final_ofm_count = m_Cfg.pipeline_cfg.quantize_embeddings ? 2 : 1;
+    for (size_t layer_idx = 0; layer_idx < m_Models.size(); ++layer_idx) {
+        const bool is_last = layer_idx + 1 == m_Models.size();
         std::map<uint8_t, MlaBufferSlice> layer_ofm_map;
 
         if (ofm_map_ptr != nullptr) {
@@ -98,9 +98,9 @@ void VisionModel::_run_encoder(
             }
 
             for (size_t deepstack_idx = 0;
-                 deepstack_idx < _vm_cfg.deepstack_visual_indexes.size();
+                 deepstack_idx < m_VmCfg.deepstack_visual_indexes.size();
                  ++deepstack_idx) {
-                if (_vm_cfg.deepstack_visual_indexes[deepstack_idx] == layer_idx) {
+                if (m_VmCfg.deepstack_visual_indexes[deepstack_idx] == layer_idx) {
                     const uint8_t layer_ofm_idx = is_last ? final_ofm_count : 1;
                     const uint8_t request_ofm_idx = final_ofm_count + deepstack_idx;
                     if (const auto it = ofm_map_ptr->find(request_ofm_idx);
@@ -112,114 +112,114 @@ void VisionModel::_run_encoder(
             }
         }
 
-        _models[layer_idx]->run(
+        m_Models[layer_idx]->Run(
             nullptr, layer_ofm_map.empty() ? nullptr : &layer_ofm_map
         );
     }
 }
 
 
-void VisionModel::_initialize() {
-    _logger->info("Vision model initialize starting ...");
-    _validate_model_names();
-    _define_buffers();
-    for (auto& [name, buffer] : _buffers) buffer.allocate();
-    _define_models();
-    for (const auto& model_name: _cfg.vision_model_name) {
-        MlaModelWithBuffer::load_all_models(_elf_dir / model_name, _files.get());
+void VisionModel::Initialize() {
+    m_Logger->info("Vision model initialize starting ...");
+    ValidateModelNames();
+    DefineBuffers();
+    for (auto& [name, buffer] : m_Buffers) buffer.Allocate();
+    DefineModels();
+    for (const auto& model_name: m_Cfg.vision_model_name) {
+        MlaModelWithBuffer::LoadAllModels(m_ElfDir / model_name, m_Files.get());
     }
-    _logger->info("Vision model initialize completed");
+    m_Logger->info("Vision model initialize completed");
 }
 
 
-void VisionModel::_define_buffers() {
+void VisionModel::DefineBuffers() {
     if (
-        _cfg.model_type.starts_with("vlm-lfm2")
-        || _cfg.model_type.starts_with("vlm-qwen")
-        || _cfg.model_type.starts_with("vlm-gemma4")
+        m_Cfg.model_type.starts_with("vlm-lfm2")
+        || m_Cfg.model_type.starts_with("vlm-qwen")
+        || m_Cfg.model_type.starts_with("vlm-gemma4")
     ) {
         // In Huggingface, the patchify step is implemented in the image preprocessor instead of the
         // model.
         size_t num_channels = 3;
         uint32_t patch_feature_size = (
-            _vm_cfg.temporal_patch_size * _vm_cfg.spatial_patch_size * _vm_cfg.spatial_patch_size
+            m_VmCfg.temporal_patch_size * m_VmCfg.spatial_patch_size * m_VmCfg.spatial_patch_size
             * num_channels
         );
         uint32_t seq_len = (
-            _vm_cfg.num_spatial_patches[0] * _vm_cfg.num_spatial_patches[1] + _vm_cfg.cls_embed
+            m_VmCfg.num_spatial_patches[0] * m_VmCfg.num_spatial_patches[1] + m_VmCfg.cls_embed
         );
-        define_buffer(
+        DefineBuffer(
             "vision_ifm",
             {seq_len, patch_feature_size},
             "bfloat16",
             false
         );
     } else {
-        define_buffer(
+        DefineBuffer(
             "vision_ifm",
-            {_vm_cfg.image_sizes[0], _vm_cfg.image_sizes[1], 3},
+            {m_VmCfg.image_sizes[0], m_VmCfg.image_sizes[1], 3},
             "bfloat16",
             false
         );
     }
 
-    define_buffer(
+    DefineBuffer(
         "vision_ofm",
-        {_mm_cfg.mm_tokens_per_image, _cfg.lm_cfg.hidden_size},
-        _cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16"
+        {m_MmCfg.mm_tokens_per_image, m_Cfg.lm_cfg.hidden_size},
+        m_Cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16"
     );
-    if (_cfg.pipeline_cfg.quantize_embeddings) {
-        define_buffer("vision_ofm_scale", {_mm_cfg.mm_tokens_per_image, 1});
+    if (m_Cfg.pipeline_cfg.quantize_embeddings) {
+        DefineBuffer("vision_ofm_scale", {m_MmCfg.mm_tokens_per_image, 1});
     }
-    if (_cfg.vision_model_name.size() > 1) {
+    if (m_Cfg.vision_model_name.size() > 1) {
         uint32_t seq_len = (
-            _vm_cfg.num_spatial_patches[0] * _vm_cfg.num_spatial_patches[1] + _vm_cfg.cls_embed
+            m_VmCfg.num_spatial_patches[0] * m_VmCfg.num_spatial_patches[1] + m_VmCfg.cls_embed
         );
         // Split ELFs are not compiled for in-place execution, so alternate between two buffers.
-        define_buffer("vision_hidden_0", {seq_len, _vm_cfg.hidden_size});
-        define_buffer("vision_hidden_1", {seq_len, _vm_cfg.hidden_size});
+        DefineBuffer("vision_hidden_0", {seq_len, m_VmCfg.hidden_size});
+        DefineBuffer("vision_hidden_1", {seq_len, m_VmCfg.hidden_size});
     }
-    for (size_t i = 0; i < _vm_cfg.deepstack_visual_indexes.size(); ++i) {
-        define_buffer(
+    for (size_t i = 0; i < m_VmCfg.deepstack_visual_indexes.size(); ++i) {
+        DefineBuffer(
             fmt::format("deepstack_feature_l{}", i),
-            {_mm_cfg.mm_tokens_per_image, _cfg.lm_cfg.hidden_size}
+            {m_MmCfg.mm_tokens_per_image, m_Cfg.lm_cfg.hidden_size}
         );
     }
 }
 
 
-void VisionModel::_define_models() {
-    for (size_t i = 0; i < _cfg.vision_model_name.size(); ++i) {
+void VisionModel::DefineModels() {
+    for (size_t i = 0; i < m_Cfg.vision_model_name.size(); ++i) {
         const bool is_first = i == 0;
-        const bool is_last = i + 1 == _cfg.vision_model_name.size();
-        auto& ifm = get_buffer(
+        const bool is_last = i + 1 == m_Cfg.vision_model_name.size();
+        auto& ifm = GetBuffer(
             is_first ? "vision_ifm" : fmt::format("vision_hidden_{}", (i - 1) % 2)
         );
         std::vector<MlaBufferSlice> ofms;
         if (is_last) {
-            ofms.emplace_back(&get_buffer("vision_ofm"));
-            if (_cfg.pipeline_cfg.quantize_embeddings) {
-                ofms.emplace_back(&get_buffer("vision_ofm_scale"));
+            ofms.emplace_back(&GetBuffer("vision_ofm"));
+            if (m_Cfg.pipeline_cfg.quantize_embeddings) {
+                ofms.emplace_back(&GetBuffer("vision_ofm_scale"));
             }
         } else {
-            ofms.emplace_back(&get_buffer(fmt::format("vision_hidden_{}", i % 2)));
+            ofms.emplace_back(&GetBuffer(fmt::format("vision_hidden_{}", i % 2)));
         }
         for (size_t deepstack_idx = 0;
-             deepstack_idx < _vm_cfg.deepstack_visual_indexes.size();
+             deepstack_idx < m_VmCfg.deepstack_visual_indexes.size();
              ++deepstack_idx) {
-            if (_cfg.vision_model_name.size() == 1
-                || _vm_cfg.deepstack_visual_indexes[deepstack_idx] == i) {
+            if (m_Cfg.vision_model_name.size() == 1
+                || m_VmCfg.deepstack_visual_indexes[deepstack_idx] == i) {
                 ofms.emplace_back(
-                    &get_buffer(fmt::format("deepstack_feature_l{}", deepstack_idx))
+                    &GetBuffer(fmt::format("deepstack_feature_l{}", deepstack_idx))
                 );
-                if (_cfg.vision_model_name.size() > 1) {
+                if (m_Cfg.vision_model_name.size() > 1) {
                     break;
                 }
             }
         }
-        auto elf_file_name = fmt::format("{}_stage1_mla.elf", _cfg.vision_model_name[i]);
-        _models.emplace_back(std::make_unique<MlaModelWithBuffer>(
-            _elf_dir / elf_file_name,
+        auto elf_file_name = fmt::format("{}_stage1_mla.elf", m_Cfg.vision_model_name[i]);
+        m_Models.emplace_back(std::make_unique<MlaModelWithBuffer>(
+            m_ElfDir / elf_file_name,
             std::vector<MlaBufferSlice>{&ifm},
             std::move(ofms)
         ));
@@ -227,13 +227,13 @@ void VisionModel::_define_models() {
 }
 
 
-void VisionModel::_validate_model_names() const {
-    if (_cfg.vision_model_name.empty()) {
+void VisionModel::ValidateModelNames() const {
+    if (m_Cfg.vision_model_name.empty()) {
         throw std::runtime_error("vision_model_name must contain at least one model");
     }
 
     const char* config_name = "devkit/vlm_config.json";
-    const auto config_json = nlohmann::json::parse(*_files->open_stream(config_name));
+    const auto config_json = nlohmann::json::parse(*m_Files->OpenStream(config_name));
     if (!config_json.contains("vm_cfg")
         || !config_json["vm_cfg"].contains("num_hidden_layers")) {
         throw std::runtime_error(fmt::format(
@@ -241,27 +241,27 @@ void VisionModel::_validate_model_names() const {
         ));
     }
     size_t expected_layers = config_json["vm_cfg"]["num_hidden_layers"].get<size_t>();
-    if (_cfg.model_type == "vlm-llava") {
+    if (m_Cfg.model_type == "vlm-llava") {
         if (expected_layers == 0) {
             throw std::runtime_error("LLaVA vision model must contain at least one layer");
         }
         --expected_layers;
     }
-    if (_cfg.vision_model_name.size() == 1) {
+    if (m_Cfg.vision_model_name.size() == 1) {
         // Preserve compatibility with existing monolithic vision repositories.
         return;
     }
-    if (_cfg.vision_model_name.size() != expected_layers) {
+    if (m_Cfg.vision_model_name.size() != expected_layers) {
         throw std::runtime_error(fmt::format(
             "Layered vision model requires {} ordered artifacts, but vision_model_name "
             "contains {}",
             expected_layers,
-            _cfg.vision_model_name.size()
+            m_Cfg.vision_model_name.size()
         ));
     }
 
     const std::string first_suffix = "_layer0";
-    const auto& first_name = _cfg.vision_model_name.front();
+    const auto& first_name = m_Cfg.vision_model_name.front();
     if (!first_name.ends_with(first_suffix)) {
         throw std::runtime_error(fmt::format(
             "Layered vision model must start with an artifact named '*{}', got '{}'",
@@ -272,12 +272,12 @@ void VisionModel::_validate_model_names() const {
     const auto base_name = first_name.substr(0, first_name.size() - first_suffix.size());
     for (size_t layer_idx = 0; layer_idx < expected_layers; ++layer_idx) {
         const auto expected_name = fmt::format("{}_layer{}", base_name, layer_idx);
-        if (_cfg.vision_model_name[layer_idx] != expected_name) {
+        if (m_Cfg.vision_model_name[layer_idx] != expected_name) {
             throw std::runtime_error(fmt::format(
                 "Layered vision artifact {} must be '{}', got '{}'",
                 layer_idx,
                 expected_name,
-                _cfg.vision_model_name[layer_idx]
+                m_Cfg.vision_model_name[layer_idx]
             ));
         }
     }

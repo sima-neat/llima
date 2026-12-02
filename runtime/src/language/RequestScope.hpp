@@ -17,28 +17,28 @@ class RequestScope {
     RequestScope& operator=(const RequestScope&) = delete;
 
     // Select the cache and start execution after validating inputs.
-    void start();
-    void start_token_request();
-    void set_image_identity(std::string identity);
-    void invalidate_prompt_reuse();
+    void Start();
+    void StartTokenRequest();
+    void SetImageIdentity(std::string identity);
+    void InvalidatePromptReuse();
     // Wait for callbacks before recording the final cancellation state.
-    void finish(GenerationPerformanceResult* performance = nullptr);
-    void throw_if_cancelled() const;
-    bool IsCancelled() const { return _completed ? _cancelled_at_finish : _request.IsCancelled(); }
-    bool IsLengthLimitReached() const { return _request.length_limit_reached; }
-    LanguageModel* GetDraft() const { return _draft; }
+    void Finish(GenerationPerformanceResult* performance = nullptr);
+    void ThrowIfCancelled() const;
+    bool IsCancelled() const { return m_Completed ? m_CancelledAtFinish : m_Request.IsCancelled(); }
+    bool IsLengthLimitReached() const { return m_Request.LengthLimitReached; }
+    LanguageModel* GetDraft() const { return m_Draft; }
 
   private:
-    void close(bool retain_cache, bool invalidate_cache);
+    void Close(bool retain_cache, bool invalidate_cache);
 
-    LanguageModel& _target;
-    LanguageModel* _draft;
-    RequestState _request;
-    std::optional<std::string> _cache_id;
-    TextStreamer::RequestOptions _stream;
-    std::optional<CacheSlots::Selection> _selection;
-    bool _completed = false;
-    bool _cancelled_at_finish = false;
+    LanguageModel& m_Target;
+    LanguageModel* m_Draft;
+    RequestState m_Request;
+    std::optional<std::string> m_CacheId;
+    TextStreamer::RequestOptions m_Stream;
+    std::optional<CacheSlots::Selection> m_Selection;
+    bool m_Completed = false;
+    bool m_CancelledAtFinish = false;
 };
 
 } // namespace simaai::llima

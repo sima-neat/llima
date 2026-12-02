@@ -51,11 +51,11 @@ namespace eagle_helpers {
 // EAGLE3 tree attention mask: 4D shape (dim0, dim1, rows, cols).
 // dim0 and dim1 are typically 1; the meaningful axes are rows (queries) x cols (keys)
 struct EagleTreeMask {
-    std::vector<std::vector<std::vector<std::vector<float>>>> data;
+    std::vector<std::vector<std::vector<std::vector<float>>>> Data;
 };
 
 // Record the current beams as one-based parents in the flattened tree, then advance them.
-inline void advance_tree_beams(
+inline void AdvanceTreeBeams(
     std::vector<int32_t>& beam_indices, std::vector<int32_t> next_indices,
     int width, int level, std::vector<std::vector<int32_t>>& parents
 ) {
@@ -67,18 +67,18 @@ inline void advance_tree_beams(
 }
 
 // Keep each selected parent's visibility and append the new level's identity mask.
-inline EagleTreeMask grow_tree_mask(
+inline EagleTreeMask GrowTreeMask(
     const EagleTreeMask& tree_mask, const EagleTreeMask& identity_mask,
     std::span<const int32_t> parent_rows
 ) {
     EagleTreeMask result;
-    result.data.resize(1);
-    result.data[0].resize(1);
-    auto& rows = result.data[0][0];
+    result.Data.resize(1);
+    result.Data[0].resize(1);
+    auto& rows = result.Data[0][0];
     rows.resize(parent_rows.size());
     for (size_t row = 0; row < rows.size(); ++row) {
-        const auto& prefix = tree_mask.data[0][0][parent_rows[row]];
-        const auto& suffix = identity_mask.data[0][0][row];
+        const auto& prefix = tree_mask.Data[0][0][parent_rows[row]];
+        const auto& suffix = identity_mask.Data[0][0][row];
         rows[row].reserve(prefix.size() + suffix.size());
         rows[row].insert(rows[row].end(), prefix.begin(), prefix.end());
         rows[row].insert(rows[row].end(), suffix.begin(), suffix.end());
@@ -90,7 +90,7 @@ inline EagleTreeMask grow_tree_mask(
 // Build a causal attention mask of shape (tgt_len, past_kv_len + tgt_len) in bfloat16.
 // Past KV columns are all 0 (visible). Among the tgt_len new positions, position i can
 // attend to positions [0, i] within the new block (lower triangular); rest is -inf.
-inline std::vector<Eigen::bfloat16> make_causal_mask(
+inline std::vector<Eigen::bfloat16> MakeCausalMask(
     size_t tgt_len, size_t past_kv_len
 ) {
     const size_t total_cols = past_kv_len + tgt_len;
@@ -109,7 +109,7 @@ inline std::vector<Eigen::bfloat16> make_causal_mask(
 
 // Overlay a tree mask onto the bottom-right (tree_rows × tree_cols) region of
 // `mask`. Wherever tree[r,c] == 0, the corresponding mask slot is set to -inf.
-inline void apply_tree_mask(
+inline void ApplyTreeMask(
     std::vector<Eigen::bfloat16>& mask,
     size_t mask_rows, size_t mask_cols,
     const uint8_t* tree, size_t tree_rows, size_t tree_cols
@@ -133,7 +133,7 @@ inline void apply_tree_mask(
 //   2. Apply explicit attention_mask: cols with mask[c]==0 → -inf in every row.
 //   3. Overlay tree_mask at the bottom-right (reads from [0][0][r][c]).
 // Does NOT pad to (num_tokens, ...); caller pads per-stage.
-inline std::vector<Eigen::bfloat16> prepare_attention_mask(
+inline std::vector<Eigen::bfloat16> PrepareAttentionMask(
     const std::optional<std::vector<uint8_t>>& attention_mask,
     size_t seq_length,
     size_t past_key_values_length,
@@ -143,7 +143,7 @@ inline std::vector<Eigen::bfloat16> prepare_attention_mask(
 
     std::vector<Eigen::bfloat16> mask;
     if (seq_length > 1) {
-        mask = make_causal_mask(seq_length, past_key_values_length);
+        mask = MakeCausalMask(seq_length, past_key_values_length);
     } else {
         mask.assign(seq_length * seq_len_with_past, Eigen::bfloat16{0.0f});
     }
@@ -161,10 +161,10 @@ inline std::vector<Eigen::bfloat16> prepare_attention_mask(
         }
     }
 
-    if (tree_mask && !tree_mask->data.empty()
-        && !tree_mask->data[0].empty()
-        && !tree_mask->data[0][0].empty()) {
-        const auto& tm2d = tree_mask->data[0][0];  // (rows, cols)
+    if (tree_mask && !tree_mask->Data.empty()
+        && !tree_mask->Data[0].empty()
+        && !tree_mask->Data[0][0].empty()) {
+        const auto& tm2d = tree_mask->Data[0][0];  // (rows, cols)
         const size_t tree_rows = tm2d.size();
         const size_t tree_cols = tm2d[0].size();
         const Eigen::bfloat16 neg_inf{-std::numeric_limits<float>::infinity()};
@@ -187,12 +187,12 @@ inline std::vector<Eigen::bfloat16> prepare_attention_mask(
 // where target's next_token_ids[i] == candidate[i+1]. Best path wins and the
 // target prediction at the rejection (or last) position is the bonus token.
 struct EvaluatePosteriorResult {
-    size_t best_candidate;
-    int32_t accept_length;
-    uint32_t bonus_token;
+    size_t BestCandidate;
+    int32_t AcceptLength;
+    uint32_t BonusToken;
 };
 
-inline EvaluatePosteriorResult evaluate_posterior(
+inline EvaluatePosteriorResult EvaluatePosterior(
     const int32_t* next_token_ids,
     const int32_t* candidates,
     size_t num_paths,
@@ -219,9 +219,9 @@ inline EvaluatePosteriorResult evaluate_posterior(
     }
 
     EvaluatePosteriorResult result;
-    result.best_candidate = best_c;
-    result.accept_length = max_accept;
-    result.bonus_token = static_cast<uint32_t>(
+    result.BestCandidate = best_c;
+    result.AcceptLength = max_accept;
+    result.BonusToken = static_cast<uint32_t>(
         next_token_ids[best_c * candidate_len + max_accept]
     );
     return result;

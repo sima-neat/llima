@@ -18,7 +18,7 @@
 namespace simaai {
 namespace llima {
 
-template<class Config> struct ModelResources;
+template<class T_Config> struct ModelResources;
 
 // Runs the compiled image encoder and projection into language-model inputs.
 // The facade serializes calls that use its encoder buffers.
@@ -30,35 +30,35 @@ class VisionModel {
             std::shared_ptr<FileProvider> file_provider
         );
 
-        void run_model(
+        void RunModel(
             const std::vector<Eigen::bfloat16>& ifm_tensor,
             std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr
         );
 
     private:
         friend class VisionLanguageModel;
-        std::shared_ptr<ModelResources<VlmConfig>> _resources;
-        const VlmConfig& _cfg;
-        const std::filesystem::path& _elf_dir;
-        const std::shared_ptr<FileProvider>& _files;
-        std::shared_ptr<spdlog::logger> _logger;
+        std::shared_ptr<ModelResources<VlmConfig>> m_Resources;
+        const VlmConfig& m_Cfg;
+        const std::filesystem::path& m_ElfDir;
+        const std::shared_ptr<FileProvider>& m_Files;
+        std::shared_ptr<spdlog::logger> m_Logger;
         // Programs borrow these buffers and are destroyed first.
-        std::map<std::string, MlaBuffer> _buffers;
-        std::vector<std::unique_ptr<MlaModelWithBuffer>> _models;
-        std::vector<std::vector<std::byte>> encode(const std::vector<Eigen::bfloat16>& tensor);
-        void _run_encoder(const std::vector<Eigen::bfloat16>& tensor,
+        std::map<std::string, MlaBuffer> m_Buffers;
+        std::vector<std::unique_ptr<MlaModelWithBuffer>> m_Models;
+        std::vector<std::vector<std::byte>> Encode(const std::vector<Eigen::bfloat16>& tensor);
+        void RunEncoder(const std::vector<Eigen::bfloat16>& tensor,
                          std::map<uint8_t, MlaBufferSlice>* outputs);
-        void define_buffer(const std::string& name, const std::vector<size_t>& shape,
+        void DefineBuffer(const std::string& name, const std::vector<size_t>& shape,
                            const std::string& dtype = "bfloat16", bool align_last_dim = true);
-        MlaBuffer& get_buffer(const std::string& name);
-        void _initialize();
+        MlaBuffer& GetBuffer(const std::string& name);
+        void Initialize();
 
-        void _define_buffers();
-        void _define_models();
-        void _validate_model_names() const;
+        void DefineBuffers();
+        void DefineModels();
+        void ValidateModelNames() const;
 
-        const VisionModelConfig& _vm_cfg;
-        const MmConnectionConfig& _mm_cfg;
+        const VisionModelConfig& m_VmCfg;
+        const MmConnectionConfig& m_MmCfg;
 };
 
 }

@@ -10,8 +10,8 @@ namespace simaai {
 namespace llima {
 
 
-std::optional<std::filesystem::path> sample_image_file_name = std::nullopt;
-std::optional<std::filesystem::path> sample_audio_file_name = std::nullopt;
+std::optional<std::filesystem::path> s_SampleImageFileName = std::nullopt;
+std::optional<std::filesystem::path> s_SampleAudioFileName = std::nullopt;
 
 std::vector<uint8_t> DecodeBase64(std::string_view base64_data) {
     // Decode base64 data.
@@ -32,16 +32,16 @@ std::vector<uint8_t> DecodeBase64(std::string_view base64_data) {
     return decoded_data;
 }
 
-void set_sample_image_file_name(std::filesystem::path file_name) {
+void SetSampleImageFileName(std::filesystem::path file_name) {
     if (std::filesystem::is_regular_file(file_name))
-        sample_image_file_name = file_name;
+        s_SampleImageFileName = file_name;
     else
         throw std::runtime_error("Specified image file name does not exist: " + file_name.string());
 }
 
-void set_sample_audio_file_name(std::filesystem::path file_name) {
+void SetSampleAudioFileName(std::filesystem::path file_name) {
     if (std::filesystem::is_regular_file(file_name))
-        sample_audio_file_name = file_name;
+        s_SampleAudioFileName = file_name;
     else
         throw std::runtime_error("Specified audio file name does not exist: " + file_name.string());
 }

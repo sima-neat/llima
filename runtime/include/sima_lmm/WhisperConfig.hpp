@@ -28,8 +28,8 @@ struct WhisperConfig{
     std::vector<uint32_t> language_token_ids; // NOLINT(readability-identifier-naming): JSON key
     std::vector<std::string> language_codes; // NOLINT(readability-identifier-naming): JSON key
 
-    uint32_t get_encoder_head_dim() const { return d_model / encoder_attention_heads; };
-    uint32_t get_decoder_head_dim() const { return d_model / decoder_attention_heads; };
+    uint32_t GetEncoderHeadDim() const { return d_model / encoder_attention_heads; };
+    uint32_t GetDecoderHeadDim() const { return d_model / decoder_attention_heads; };
 };
 
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(

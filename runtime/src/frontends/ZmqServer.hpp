@@ -74,29 +74,29 @@ class SIMA_LLIMA_EXPORT ZmqServer {
         );
         ~ZmqServer();
 
-        void run();
-        void stop();
+        void Run();
+        void Stop();
 
     private:
         std::string FormatMultimodalInfo();
-        std::string _generate_multimodal(
+        std::string GenerateMultimodal(
             const ZmqRequestMetadata& metadata, const std::string& payload,
             ZmqResponseMetadata& response, bool for_performance = false
         );
-        std::filesystem::path _model_path;
-        std::optional<std::string> _multimodal_identity;
-        uint32_t _port;
-        zmq::context_t _zmq_ctx;
-        zmq::socket_t _zmq_socket;
+        std::filesystem::path m_ModelPath;
+        std::optional<std::string> m_MultimodalIdentity;
+        uint32_t m_Port;
+        zmq::context_t m_ZmqCtx;
+        zmq::socket_t m_ZmqSocket;
 
-        std::unique_ptr<VisionLanguageModel> _vision_language_model_ptr;
-        std::unique_ptr<VisionLanguageModel> _vision_language_draft_model_ptr;
+        std::unique_ptr<VisionLanguageModel> m_VisionLanguageModelPtr;
+        std::unique_ptr<VisionLanguageModel> m_VisionLanguageDraftModelPtr;
 
-        std::shared_ptr<spdlog::logger> _logger;
-        std::atomic<bool> _is_running;
+        std::shared_ptr<spdlog::logger> m_Logger;
+        std::atomic<bool> m_IsRunning;
 
-        inline static ZmqServer* _singleton_ptr = nullptr;
-        inline static struct sigaction _old_sigint_action = {};
+        inline static ZmqServer* s_SingletonPtr = nullptr;
+        inline static struct sigaction s_OldSigintAction = {};
 };
 
 }

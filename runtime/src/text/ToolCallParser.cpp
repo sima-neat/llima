@@ -13,60 +13,60 @@ namespace simaai {
 namespace llima {
 namespace {
 
-std::string_view trim_left_view(std::string_view text) {
+std::string_view TrimLeftView(std::string_view text) {
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0) {
         text.remove_prefix(1);
     }
     return text;
 }
 
-std::string_view trim_view(std::string_view text) {
-    text = trim_left_view(text);
+std::string_view TrimView(std::string_view text) {
+    text = TrimLeftView(text);
     while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0) {
         text.remove_suffix(1);
     }
     return text;
 }
 
-bool is_prefix_of(std::string_view prefix, std::string_view text) {
+bool IsPrefixOf(std::string_view prefix, std::string_view text) {
     return prefix.size() <= text.size() && text.substr(0, prefix.size()) == prefix;
 }
 
 enum class JsonPrefixMatch { Complete, Incomplete, Mismatch };
 
-JsonPrefixMatch match_json_prefix(
+JsonPrefixMatch MatchJsonPrefix(
     std::string_view text,
     std::initializer_list<std::string_view> tokens
 ) {
     for (const auto token : tokens) {
-        text = trim_left_view(text);
+        text = TrimLeftView(text);
         if (text.size() < token.size()) {
-            return is_prefix_of(text, token) ? JsonPrefixMatch::Incomplete
+            return IsPrefixOf(text, token) ? JsonPrefixMatch::Incomplete
                                              : JsonPrefixMatch::Mismatch;
         }
-        if (!is_prefix_of(token, text)) return JsonPrefixMatch::Mismatch;
+        if (!IsPrefixOf(token, text)) return JsonPrefixMatch::Mismatch;
         text.remove_prefix(token.size());
     }
     return JsonPrefixMatch::Complete;
 }
 
-constexpr std::string_view gptoss_message = "<|message|>";
-constexpr std::string_view gptoss_call = "<|call|>";
-constexpr std::string_view lfm_open = "<|tool_call_start|>";
-constexpr std::string_view lfm_close = "<|tool_call_end|>";
-constexpr std::string_view gemma_open = "<|tool_call>";
-constexpr std::string_view gemma_close = "<tool_call|>";
-constexpr std::string_view gemma_call = "call:";
-constexpr std::string_view gemma_quote = R"(<|"|>)";
-constexpr std::string_view mistral_prefix = "[TOOL_CALLS]";
-constexpr std::string_view qwen_open = "<tool_call>";
-constexpr std::string_view qwen_close = "</tool_call>";
-constexpr std::string_view qwen35_function_open = "<function=";
-constexpr std::string_view qwen35_function_close = "</function>";
-constexpr std::string_view qwen35_parameter_open = "<parameter=";
-constexpr std::string_view qwen35_parameter_close = "</parameter>";
+constexpr std::string_view GptossMessage = "<|message|>";
+constexpr std::string_view GptossCall = "<|call|>";
+constexpr std::string_view LfmOpen = "<|tool_call_start|>";
+constexpr std::string_view LfmClose = "<|tool_call_end|>";
+constexpr std::string_view GemmaOpen = "<|tool_call>";
+constexpr std::string_view GemmaClose = "<tool_call|>";
+constexpr std::string_view GemmaCall = "call:";
+constexpr std::string_view GemmaQuote = R"(<|"|>)";
+constexpr std::string_view MistralPrefix = "[TOOL_CALLS]";
+constexpr std::string_view QwenOpen = "<tool_call>";
+constexpr std::string_view QwenClose = "</tool_call>";
+constexpr std::string_view Qwen35FunctionOpen = "<function=";
+constexpr std::string_view Qwen35FunctionClose = "</function>";
+constexpr std::string_view Qwen35ParameterOpen = "<parameter=";
+constexpr std::string_view Qwen35ParameterClose = "</parameter>";
 
-nlohmann::json build_tool_call_entry(
+nlohmann::json BuildToolCallEntry(
     const nlohmann::ordered_json& parsed,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
@@ -111,7 +111,7 @@ nlohmann::json build_tool_call_entry(
     };
 }
 
-size_t find_matching_brace(
+size_t FindMatchingBrace(
     std::string_view text,
     size_t start,
     std::string_view quote_marker = {}
@@ -156,38 +156,38 @@ size_t find_matching_brace(
 }
 
 std::string ConvertGemma4BareToJson(const std::string& text) {
-    static const std::regex quote_marker(R"(<\|"\|>)");
-    static const std::regex unquoted_key(
+    static const std::regex QuoteMarker(R"(<\|"\|>)");
+    static const std::regex UnquotedKey(
         R"(([{,]\s*)([^{}\[\],:"]*?[^{}\[\],:\s"])\s*:)"
     );
-    static const std::regex unquoted_val(R"(:\s*([^{}\[\]",\s][^{}\[\]",]*))");
+    static const std::regex UnquotedVal(R"(:\s*([^{}\[\]",\s][^{}\[\]",]*))");
     std::string protected_text;
     bool in_marker_string = false;
     for (size_t pos = 0; pos < text.size();) {
-        if (text.substr(pos).starts_with(gemma_quote)) {
+        if (text.substr(pos).starts_with(GemmaQuote)) {
             in_marker_string = !in_marker_string;
-            protected_text.append(gemma_quote.data(), gemma_quote.size());
-            pos += gemma_quote.size();
+            protected_text.append(GemmaQuote.data(), GemmaQuote.size());
+            pos += GemmaQuote.size();
         } else {
             protected_text += in_marker_string && text[pos] == ':' ? "\\u003a" :
                 std::string(1, text[pos]);
             ++pos;
         }
     }
-    std::string normalized_quotes = std::regex_replace(protected_text, quote_marker, "\"");
+    std::string normalized_quotes = std::regex_replace(protected_text, QuoteMarker, "\"");
     std::string with_quoted_keys = std::regex_replace(
-        normalized_quotes, unquoted_key, "$1\"$2\":"
+        normalized_quotes, UnquotedKey, "$1\"$2\":"
     );
 
     std::string result;
     size_t previous = 0;
-    for (std::sregex_iterator it(with_quoted_keys.begin(), with_quoted_keys.end(), unquoted_val), end;
+    for (std::sregex_iterator it(with_quoted_keys.begin(), with_quoted_keys.end(), UnquotedVal), end;
          it != end; ++it) {
         const auto& match = *it;
         const auto match_pos = static_cast<size_t>(match.position());
         const auto value_pos = static_cast<size_t>(match.position(1) - match.position());
         const auto raw_value = match.str(1);
-        const auto value = trim_view(raw_value);
+        const auto value = TrimView(raw_value);
 
         result.append(with_quoted_keys, previous, match_pos - previous);
         result.append(match.str(), 0, value_pos);
@@ -202,7 +202,7 @@ std::string ConvertGemma4BareToJson(const std::string& text) {
     return result;
 }
 
-nlohmann::json parse_json_array_tool_calls(
+nlohmann::json ParseJsonArrayToolCalls(
     const nlohmann::ordered_json& parsed,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
@@ -211,14 +211,14 @@ nlohmann::json parse_json_array_tool_calls(
 
     nlohmann::json result = nlohmann::json::array();
     for (const auto& item : parsed) {
-        auto entry = build_tool_call_entry(item, id_counter, allowed_tool_names);
+        auto entry = BuildToolCallEntry(item, id_counter, allowed_tool_names);
         if (entry.is_null()) return nullptr;
         result.push_back(std::move(entry));
     }
     return result;
 }
 
-nlohmann::json parse_json_tool_call_envelope(
+nlohmann::json ParseJsonToolCallEnvelope(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
@@ -240,12 +240,12 @@ nlohmann::json parse_json_tool_call_envelope(
         return nullptr;
     }
 
-    return parse_json_array_tool_calls(
+    return ParseJsonArrayToolCalls(
         parsed["tool_calls"], id_counter, allowed_tool_names
     );
 }
 
-nlohmann::json parse_plain_json_tool_calls(
+nlohmann::json ParsePlainJsonToolCalls(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names,
@@ -270,7 +270,7 @@ nlohmann::json parse_plain_json_tool_calls(
             if (pos == text.size()) return nullptr;
         }
         if (text[pos] != '{') return nullptr;
-        auto close = find_matching_brace(text, pos);
+        auto close = FindMatchingBrace(text, pos);
         if (close == std::string_view::npos) return nullptr;
         auto parsed = nlohmann::ordered_json::parse(
             std::string(text.substr(pos, close - pos + 1))
@@ -279,7 +279,7 @@ nlohmann::json parse_plain_json_tool_calls(
             parsed.contains("function") && parsed["function"].is_object()) {
             parsed = parsed["function"];
         }
-        auto entry = build_tool_call_entry(parsed, id_counter, allowed_tool_names);
+        auto entry = BuildToolCallEntry(parsed, id_counter, allowed_tool_names);
         if (entry.is_null()) return nullptr;
         result.push_back(std::move(entry));
         parsed_any = true;
@@ -288,7 +288,7 @@ nlohmann::json parse_plain_json_tool_calls(
     return result.empty() ? nullptr : result;
 }
 
-std::vector<std::string_view> split_top_level(std::string_view text, char separator) {
+std::vector<std::string_view> SplitTopLevel(std::string_view text, char separator) {
     std::vector<std::string_view> parts;
     size_t part_start = 0;
     int paren_depth = 0;
@@ -336,8 +336,8 @@ std::vector<std::string_view> split_top_level(std::string_view text, char separa
     return parts;
 }
 
-std::optional<nlohmann::ordered_json> parse_python_value(std::string_view value) {
-    value = trim_view(value);
+std::optional<nlohmann::ordered_json> ParsePythonValue(std::string_view value) {
+    value = TrimView(value);
     if (value.size() >= 2 && ((value.front() == '\'' && value.back() == '\'') ||
                               (value.front() == '"' && value.back() == '"'))) {
         const char quote = value.front();
@@ -389,44 +389,44 @@ std::optional<nlohmann::ordered_json> parse_python_value(std::string_view value)
     }
 }
 
-nlohmann::json parse_lfm_tool_calls(
+nlohmann::json ParseLfmToolCalls(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
 ) {
-    text = trim_view(text);
+    text = TrimView(text);
     if (text.starts_with('[') && text.ends_with(']')) {
         text.remove_prefix(1);
         text.remove_suffix(1);
     }
-    const auto calls = split_top_level(text, ',');
+    const auto calls = SplitTopLevel(text, ',');
     if (calls.empty()) return nullptr;
 
     nlohmann::json result = nlohmann::json::array();
     for (auto call : calls) {
-        call = trim_view(call);
+        call = TrimView(call);
         const auto open = call.find('(');
         if (open == std::string_view::npos || call.empty() || call.back() != ')') {
             return nullptr;
         }
-        const auto name = trim_view(call.substr(0, open));
+        const auto name = TrimView(call.substr(0, open));
         if (name.empty()) return nullptr;
 
         nlohmann::ordered_json arguments = nlohmann::ordered_json::object();
         const auto raw_args = call.substr(open + 1, call.size() - open - 2);
-        if (!trim_view(raw_args).empty()) {
-            const auto entries = split_top_level(raw_args, ',');
+        if (!TrimView(raw_args).empty()) {
+            const auto entries = SplitTopLevel(raw_args, ',');
             if (entries.empty()) return nullptr;
             for (auto entry : entries) {
                 const auto equal = entry.find('=');
                 if (equal == std::string_view::npos) return nullptr;
-                const auto key = trim_view(entry.substr(0, equal));
-                const auto value = parse_python_value(entry.substr(equal + 1));
+                const auto key = TrimView(entry.substr(0, equal));
+                const auto value = ParsePythonValue(entry.substr(equal + 1));
                 if (key.empty() || !value.has_value()) return nullptr;
                 arguments[std::string(key)] = *value;
             }
         }
-        auto parsed = build_tool_call_entry(
+        auto parsed = BuildToolCallEntry(
             {{"name", std::string(name)}, {"arguments", arguments}}, id_counter,
             allowed_tool_names
         );
@@ -436,22 +436,22 @@ nlohmann::json parse_lfm_tool_calls(
     return result.empty() ? nullptr : result;
 }
 
-nlohmann::json parse_gemma_tool_calls(
+nlohmann::json ParseGemmaToolCalls(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
 ) {
-    text = trim_view(text);
-    if (text.starts_with(gemma_open)) {
-        if (!text.ends_with(gemma_close)) return nullptr;
-        text.remove_prefix(gemma_open.size());
-        text.remove_suffix(gemma_close.size());
-        text = trim_view(text);
+    text = TrimView(text);
+    if (text.starts_with(GemmaOpen)) {
+        if (!text.ends_with(GemmaClose)) return nullptr;
+        text.remove_prefix(GemmaOpen.size());
+        text.remove_suffix(GemmaClose.size());
+        text = TrimView(text);
     }
     if (text.starts_with('{')) {
-        return parse_json_tool_call_envelope(text, id_counter, allowed_tool_names);
+        return ParseJsonToolCallEnvelope(text, id_counter, allowed_tool_names);
     }
-    if (!text.starts_with(gemma_call)) return nullptr;
+    if (!text.starts_with(GemmaCall)) return nullptr;
 
     nlohmann::json result = nlohmann::json::array();
     size_t pos = 0;
@@ -460,17 +460,17 @@ nlohmann::json parse_gemma_tool_calls(
             ++pos;
         }
         if (pos == text.size()) break;
-        if (!text.substr(pos).starts_with(gemma_call)) return nullptr;
+        if (!text.substr(pos).starts_with(GemmaCall)) return nullptr;
 
-        pos += gemma_call.size();
+        pos += GemmaCall.size();
         const auto brace = text.find('{', pos);
         if (brace == std::string_view::npos) return nullptr;
-        const auto name = trim_view(text.substr(pos, brace - pos));
-        const auto close = find_matching_brace(text, brace, gemma_quote);
+        const auto name = TrimView(text.substr(pos, brace - pos));
+        const auto close = FindMatchingBrace(text, brace, GemmaQuote);
         if (close == std::string_view::npos) return nullptr;
         const auto arguments = ConvertGemma4BareToJson(
             std::string(text.substr(brace, close - brace + 1)));
-        auto entry = build_tool_call_entry(
+        auto entry = BuildToolCallEntry(
             {{"name", std::string(name)}, {"arguments", arguments}}, id_counter,
             allowed_tool_names);
         if (entry.is_null()) return nullptr;
@@ -480,38 +480,38 @@ nlohmann::json parse_gemma_tool_calls(
         while (pos < text.size() && std::isspace(static_cast<unsigned char>(text[pos])) != 0) {
             ++pos;
         }
-        if (text.substr(pos).starts_with(gemma_close)) {
-            pos += gemma_close.size();
+        if (text.substr(pos).starts_with(GemmaClose)) {
+            pos += GemmaClose.size();
             while (pos < text.size() &&
                    std::isspace(static_cast<unsigned char>(text[pos])) != 0) {
                 ++pos;
             }
-            if (!text.substr(pos).starts_with(gemma_open)) return nullptr;
-            pos += gemma_open.size();
+            if (!text.substr(pos).starts_with(GemmaOpen)) return nullptr;
+            pos += GemmaOpen.size();
         }
     }
     return result.empty() ? nullptr : result;
 }
 
-nlohmann::json parse_mistral_tool_calls(
+nlohmann::json ParseMistralToolCalls(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
 ) {
-    if (!text.starts_with(mistral_prefix)) return nullptr;
-    text = trim_left_view(text.substr(mistral_prefix.size()));
+    if (!text.starts_with(MistralPrefix)) return nullptr;
+    text = TrimLeftView(text.substr(MistralPrefix.size()));
     if (text.empty()) return nullptr;
-    return parse_json_array_tool_calls(
+    return ParseJsonArrayToolCalls(
         nlohmann::ordered_json::parse(std::string(text)), id_counter,
         allowed_tool_names);
 }
 
-nlohmann::json parse_qwen_tool_calls(
+nlohmann::json ParseQwenToolCalls(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
 ) {
-    if (!text.starts_with(qwen_open)) return nullptr;
+    if (!text.starts_with(QwenOpen)) return nullptr;
 
     nlohmann::json result = nlohmann::json::array();
     size_t pos = 0;
@@ -520,53 +520,53 @@ nlohmann::json parse_qwen_tool_calls(
             ++pos;
         }
         if (pos == text.size()) break;
-        if (!text.substr(pos).starts_with(qwen_open)) return nullptr;
+        if (!text.substr(pos).starts_with(QwenOpen)) return nullptr;
 
-        const auto content_start = pos + qwen_open.size();
-        const auto tag_end = text.find(qwen_close, content_start);
+        const auto content_start = pos + QwenOpen.size();
+        const auto tag_end = text.find(QwenClose, content_start);
         if (tag_end == std::string_view::npos) return nullptr;
-        auto entry = build_tool_call_entry(
+        auto entry = BuildToolCallEntry(
             nlohmann::ordered_json::parse(
                 std::string(text.substr(content_start, tag_end - content_start))
             ),
             id_counter, allowed_tool_names);
         if (entry.is_null()) return nullptr;
         result.push_back(std::move(entry));
-        pos = tag_end + qwen_close.size();
+        pos = tag_end + QwenClose.size();
     }
     return result.empty() ? nullptr : result;
 }
 
-nlohmann::json parse_qwen35_tool_calls(
+nlohmann::json ParseQwen35ToolCalls(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
 ) {
-    const auto first_call = text.find(qwen_open);
+    const auto first_call = text.find(QwenOpen);
     if (first_call == std::string_view::npos) return nullptr;
-    text = trim_view(text.substr(first_call));
+    text = TrimView(text.substr(first_call));
 
     nlohmann::json result = nlohmann::json::array();
     size_t pos = 0;
     while (pos < text.size()) {
-        if (!text.substr(pos).starts_with(qwen_open)) return nullptr;
-        const auto body_start = pos + qwen_open.size();
-        const auto body_end = text.find(qwen_close, body_start);
+        if (!text.substr(pos).starts_with(QwenOpen)) return nullptr;
+        const auto body_start = pos + QwenOpen.size();
+        const auto body_end = text.find(QwenClose, body_start);
         if (body_end == std::string_view::npos) return nullptr;
-        auto body = trim_view(text.substr(body_start, body_end - body_start));
+        auto body = TrimView(text.substr(body_start, body_end - body_start));
 
-        if (!body.starts_with(qwen35_function_open)) return nullptr;
-        const auto function_name_end = body.find('>', qwen35_function_open.size());
+        if (!body.starts_with(Qwen35FunctionOpen)) return nullptr;
+        const auto function_name_end = body.find('>', Qwen35FunctionOpen.size());
         if (function_name_end == std::string_view::npos) return nullptr;
-        const auto function_name = trim_view(body.substr(
-            qwen35_function_open.size(),
-            function_name_end - qwen35_function_open.size()
+        const auto function_name = TrimView(body.substr(
+            Qwen35FunctionOpen.size(),
+            function_name_end - Qwen35FunctionOpen.size()
         ));
         if (function_name.empty()) return nullptr;
 
-        const auto function_end = body.rfind(qwen35_function_close);
+        const auto function_end = body.rfind(Qwen35FunctionClose);
         if (function_end == std::string_view::npos ||
-            !trim_view(body.substr(function_end + qwen35_function_close.size())).empty()) {
+            !TrimView(body.substr(function_end + Qwen35FunctionClose.size())).empty()) {
             return nullptr;
         }
 
@@ -574,40 +574,40 @@ nlohmann::json parse_qwen35_tool_calls(
         auto parameters = body.substr(
             function_name_end + 1, function_end - function_name_end - 1
         );
-        while (!(parameters = trim_left_view(parameters)).empty()) {
-            if (!parameters.starts_with(qwen35_parameter_open)) return nullptr;
+        while (!(parameters = TrimLeftView(parameters)).empty()) {
+            if (!parameters.starts_with(Qwen35ParameterOpen)) return nullptr;
             const auto parameter_name_end = parameters.find(
-                '>', qwen35_parameter_open.size()
+                '>', Qwen35ParameterOpen.size()
             );
             if (parameter_name_end == std::string_view::npos) return nullptr;
-            const auto parameter_name = trim_view(parameters.substr(
-                qwen35_parameter_open.size(),
-                parameter_name_end - qwen35_parameter_open.size()
+            const auto parameter_name = TrimView(parameters.substr(
+                Qwen35ParameterOpen.size(),
+                parameter_name_end - Qwen35ParameterOpen.size()
             ));
             if (parameter_name.empty() || arguments.contains(parameter_name)) return nullptr;
 
             const auto parameter_end = parameters.find(
-                qwen35_parameter_close, parameter_name_end + 1
+                Qwen35ParameterClose, parameter_name_end + 1
             );
             if (parameter_end == std::string_view::npos) return nullptr;
-            const auto value = trim_view(parameters.substr(
+            const auto value = TrimView(parameters.substr(
                 parameter_name_end + 1, parameter_end - parameter_name_end - 1
             ));
-            const auto parsed_value = parse_python_value(value);
+            const auto parsed_value = ParsePythonValue(value);
             arguments[std::string(parameter_name)] = parsed_value.value_or(
                 nlohmann::ordered_json(std::string(value))
             );
-            parameters.remove_prefix(parameter_end + qwen35_parameter_close.size());
+            parameters.remove_prefix(parameter_end + Qwen35ParameterClose.size());
         }
 
         nlohmann::ordered_json parsed_call;
         parsed_call["name"] = std::string(function_name);
         parsed_call["arguments"] = std::move(arguments);
-        auto entry = build_tool_call_entry(parsed_call, id_counter, allowed_tool_names);
+        auto entry = BuildToolCallEntry(parsed_call, id_counter, allowed_tool_names);
         if (entry.is_null()) return nullptr;
         result.push_back(std::move(entry));
 
-        pos = body_end + qwen_close.size();
+        pos = body_end + QwenClose.size();
         while (pos < text.size() &&
                std::isspace(static_cast<unsigned char>(text[pos])) != 0) {
             ++pos;
@@ -617,14 +617,14 @@ nlohmann::json parse_qwen35_tool_calls(
 }
 
 // Harmony carries the recipient in the header and only arguments in the body.
-nlohmann::json parse_gptoss_tool_call(
+nlohmann::json ParseGptossToolCall(
     std::string_view text,
     int& id_counter,
     const std::vector<std::string>* allowed_tool_names
 ) {
-    const auto message_pos = text.find(gptoss_message);
+    const auto message_pos = text.find(GptossMessage);
     if (message_pos == std::string_view::npos) {
-        return parse_plain_json_tool_calls(text, id_counter, allowed_tool_names, false);
+        return ParsePlainJsonToolCalls(text, id_counter, allowed_tool_names, false);
     }
     const auto header = text.substr(0, message_pos);
     const auto recipient_pos = header.find("to=");
@@ -632,53 +632,53 @@ nlohmann::json parse_gptoss_tool_call(
     auto name = header.substr(recipient_pos + 3);
     name = name.substr(0, name.find_first_of(" \t\r\n<"));
     if (name.starts_with("functions.")) name.remove_prefix(std::string_view("functions.").size());
-    auto arguments = trim_view(text.substr(message_pos + gptoss_message.size()));
-    if (arguments.ends_with(gptoss_call)) arguments.remove_suffix(gptoss_call.size());
+    auto arguments = TrimView(text.substr(message_pos + GptossMessage.size()));
+    if (arguments.ends_with(GptossCall)) arguments.remove_suffix(GptossCall.size());
     const auto parsed = nlohmann::ordered_json::parse(std::string(arguments));
-    const auto entry = build_tool_call_entry(
+    const auto entry = BuildToolCallEntry(
         {{"name", std::string(name)}, {"arguments", parsed}}, id_counter, allowed_tool_names
     );
     return entry.is_null() ? nlohmann::json(nullptr) : nlohmann::json::array({entry});
 }
 
-nlohmann::json try_parse_tool_calls_impl(
+nlohmann::json TryParseToolCallsImpl(
     ToolCallFormat format,
     std::string_view text,
     const std::vector<std::string>* allowed_tool_names
 ) {
-    text = trim_view(text);
+    text = TrimView(text);
     if (text.empty()) return nullptr;
 
     int id_counter = 0;
     try {
         switch (format) {
             case ToolCallFormat::Lfm:
-                if (!text.starts_with(lfm_open) || !text.ends_with(lfm_close)) return nullptr;
-                return parse_lfm_tool_calls(
-                    text.substr(lfm_open.size(), text.size() - lfm_open.size() - lfm_close.size()),
+                if (!text.starts_with(LfmOpen) || !text.ends_with(LfmClose)) return nullptr;
+                return ParseLfmToolCalls(
+                    text.substr(LfmOpen.size(), text.size() - LfmOpen.size() - LfmClose.size()),
                     id_counter, allowed_tool_names);
             case ToolCallFormat::Gemma:
-                return parse_gemma_tool_calls(text, id_counter, allowed_tool_names);
+                return ParseGemmaToolCalls(text, id_counter, allowed_tool_names);
             case ToolCallFormat::Mistral:
-                return parse_mistral_tool_calls(text, id_counter, allowed_tool_names);
+                return ParseMistralToolCalls(text, id_counter, allowed_tool_names);
             case ToolCallFormat::Qwen:
-                return parse_qwen_tool_calls(text, id_counter, allowed_tool_names);
+                return ParseQwenToolCalls(text, id_counter, allowed_tool_names);
             case ToolCallFormat::Qwen35:
-                return parse_qwen35_tool_calls(text, id_counter, allowed_tool_names);
+                return ParseQwen35ToolCalls(text, id_counter, allowed_tool_names);
             case ToolCallFormat::Llama:
-                return parse_plain_json_tool_calls(text, id_counter, allowed_tool_names, true);
+                return ParsePlainJsonToolCalls(text, id_counter, allowed_tool_names, true);
             case ToolCallFormat::GptOss:
                 if (!text.starts_with('[')) {
-                    return parse_gptoss_tool_call(text, id_counter, allowed_tool_names);
+                    return ParseGptossToolCall(text, id_counter, allowed_tool_names);
                 }
                 [[fallthrough]];
             case ToolCallFormat::GenericJson:
                 if (text.starts_with('[')) {
-                    return parse_json_array_tool_calls(
+                    return ParseJsonArrayToolCalls(
                         nlohmann::ordered_json::parse(std::string(text)), id_counter,
                         allowed_tool_names);
                 }
-                return parse_plain_json_tool_calls(text, id_counter, allowed_tool_names, false);
+                return ParsePlainJsonToolCalls(text, id_counter, allowed_tool_names, false);
         }
     } catch (const nlohmann::json::exception&) {
         return nullptr;
@@ -688,12 +688,12 @@ nlohmann::json try_parse_tool_calls_impl(
 
 } // namespace
 
-nlohmann::json try_parse_tool_calls(
+nlohmann::json TryParseToolCalls(
     ToolCallFormat format,
     std::string_view text,
     const std::vector<std::string>& allowed_tool_names
 ) {
-    return try_parse_tool_calls_impl(format, text, &allowed_tool_names);
+    return TryParseToolCallsImpl(format, text, &allowed_tool_names);
 }
 
 ToolCallFormat GetToolCallFormatForModel(std::string_view model_type) {
@@ -725,11 +725,11 @@ ToolCallFormat GetToolCallFormatForModel(std::string_view model_type) {
 std::vector<std::string> GetToolCallSpecialTokens(ToolCallFormat format) {
     switch (format) {
         case ToolCallFormat::Lfm:
-            return {std::string(lfm_open), std::string(lfm_close)};
+            return {std::string(LfmOpen), std::string(LfmClose)};
         case ToolCallFormat::Gemma:
-            return {std::string(gemma_open), std::string(gemma_close), R"(<|"|>)"};
+            return {std::string(GemmaOpen), std::string(GemmaClose), R"(<|"|>)"};
         case ToolCallFormat::Mistral:
-            return {std::string(mistral_prefix)};
+            return {std::string(MistralPrefix)};
         case ToolCallFormat::GptOss:
             return {"<|start|>", "<|channel|>", "<|message|>"};
         default:
@@ -737,7 +737,7 @@ std::vector<std::string> GetToolCallSpecialTokens(ToolCallFormat format) {
     }
 }
 
-PreservedTokens resolve_tool_call_special_tokens(
+PreservedTokens ResolveToolCallSpecialTokens(
     ToolCallFormat format,
     const Tokenizer& tokenizer
 ) {
@@ -754,7 +754,7 @@ PreservedTokens resolve_tool_call_special_tokens(
     return resolved;
 }
 
-std::string decode_tool_call_output(
+std::string DecodeToolCallOutput(
     const Tokenizer& tokenizer,
     const std::vector<uint32_t>& token_ids,
     const PreservedTokens& preserved_tokens
@@ -763,7 +763,7 @@ std::string decode_tool_call_output(
     std::vector<uint32_t> normal_tokens;
     const auto flush_normal = [&]() {
         if (!normal_tokens.empty()) {
-            result += tokenizer.decode(normal_tokens, true);
+            result += tokenizer.Decode(normal_tokens, true);
             normal_tokens.clear();
         }
     };
@@ -784,106 +784,106 @@ std::string decode_tool_call_output(
     return result;
 }
 
-ToolCallStreamParser::ToolCallStreamParser(ToolCallFormat format) : _format(format) {
+ToolCallStreamParser::ToolCallStreamParser(ToolCallFormat format) : m_Format(format) {
 }
 
 ToolCallStreamParser::ToolCallStreamParser(
     ToolCallFormat format,
     std::vector<std::string> allowed_tool_names
-) : _format(format), _allowed_tool_names(std::move(allowed_tool_names)) {
+) : m_Format(format), m_AllowedToolNames(std::move(allowed_tool_names)) {
 }
 
-std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::add(
+std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::Add(
     std::string_view text,
     bool done,
     bool from_draft
 ) {
-    if (_mode == Mode::Content) {
+    if (m_Mode == Mode::Content) {
         if (text.empty()) return {};
         return {Content{std::string(text), from_draft}};
     }
-    if (_mode == Mode::Done) {
+    if (m_Mode == Mode::Done) {
         return {};
     }
 
-    _buffer.append(text);
-    buffer_content(text, from_draft);
+    m_Buffer.append(text);
+    BufferContent(text, from_draft);
 
-    if (_mode == Mode::Undecided) {
-        auto decision = decide(done);
+    if (m_Mode == Mode::Undecided) {
+        auto decision = Decide(done);
         if (decision == Mode::Undecided) {
             return {};
         }
         if (decision == Mode::Content) {
-            _mode = Mode::Content;
-            _buffer.clear();
-            return take_buffered_content();
+            m_Mode = Mode::Content;
+            m_Buffer.clear();
+            return TakeBufferedContent();
         }
-        _mode = decision;
+        m_Mode = decision;
     }
 
     if (!done) return {};
 
-    const auto parsed = try_parse_tool_calls_impl(
-        _format, _buffer, _allowed_tool_names.has_value() ? &*_allowed_tool_names : nullptr);
+    const auto parsed = TryParseToolCallsImpl(
+        m_Format, m_Buffer, m_AllowedToolNames.has_value() ? &*m_AllowedToolNames : nullptr);
     if (!parsed.is_null()) {
-        _mode = Mode::Done;
-        _buffer.clear();
-        _content_buffer.clear();
+        m_Mode = Mode::Done;
+        m_Buffer.clear();
+        m_ContentBuffer.clear();
         return {ToolCalls{std::move(parsed)}};
     }
 
-    _mode = Mode::Content;
-    _buffer.clear();
-    return take_buffered_content();
+    m_Mode = Mode::Content;
+    m_Buffer.clear();
+    return TakeBufferedContent();
 }
 
-void ToolCallStreamParser::buffer_content(std::string_view text, bool from_draft) {
+void ToolCallStreamParser::BufferContent(std::string_view text, bool from_draft) {
     if (text.empty()) return;
-    if (!_content_buffer.empty() && _content_buffer.back().from_draft == from_draft) {
-        _content_buffer.back().text.append(text);
+    if (!m_ContentBuffer.empty() && m_ContentBuffer.back().FromDraft == from_draft) {
+        m_ContentBuffer.back().Text.append(text);
         return;
     }
-    _content_buffer.push_back(Content{std::string(text), from_draft});
+    m_ContentBuffer.push_back(Content{std::string(text), from_draft});
 }
 
-std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::take_buffered_content() {
+std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::TakeBufferedContent() {
     std::vector<Event> events;
-    events.reserve(_content_buffer.size());
-    for (auto& content : _content_buffer) {
+    events.reserve(m_ContentBuffer.size());
+    for (auto& content : m_ContentBuffer) {
         events.emplace_back(std::move(content));
     }
-    _content_buffer.clear();
+    m_ContentBuffer.clear();
     return events;
 }
 
-ToolCallStreamParser::Mode ToolCallStreamParser::decide(bool done) const {
-    const auto stripped = trim_left_view(_buffer);
+ToolCallStreamParser::Mode ToolCallStreamParser::Decide(bool done) const {
+    const auto stripped = TrimLeftView(m_Buffer);
     if (stripped.empty()) {
         return done ? Mode::Content : Mode::Undecided;
     }
 
     const auto marker_mode = [&](std::string_view marker) {
-        if (is_prefix_of(stripped, marker)) {
+        if (IsPrefixOf(stripped, marker)) {
             return stripped.size() == marker.size() ? Mode::ToolCall
                 : done ? Mode::Content : Mode::Undecided;
         }
-        return is_prefix_of(marker, stripped) ? Mode::ToolCall : Mode::Content;
+        return IsPrefixOf(marker, stripped) ? Mode::ToolCall : Mode::Content;
     };
 
-    switch (_format) {
+    switch (m_Format) {
         case ToolCallFormat::Lfm:
-            return marker_mode(lfm_open);
+            return marker_mode(LfmOpen);
         case ToolCallFormat::Gemma: {
             if (stripped.front() == '{') {
-                const auto tool_calls_first = match_json_prefix(
+                const auto tool_calls_first = MatchJsonPrefix(
                     stripped, {"{", R"("tool_calls")", ":"}
                 );
-                const auto empty_content_first = match_json_prefix(
+                const auto empty_content_first = MatchJsonPrefix(
                     stripped,
                     {"{", R"("content")", ":", R"("")", ",", R"("tool_calls")", ":"}
                 );
-                const auto null_content_first = match_json_prefix(
+                const auto null_content_first = MatchJsonPrefix(
                     stripped,
                     {"{", R"("content")", ":", "null", ",", R"("tool_calls")", ":"}
                 );
@@ -901,13 +901,13 @@ ToolCallStreamParser::Mode ToolCallStreamParser::decide(bool done) const {
                 }
                 return Mode::Content;
             }
-            const auto wrapper_mode = marker_mode(gemma_open);
-            return wrapper_mode == Mode::Content ? marker_mode(gemma_call) : wrapper_mode;
+            const auto wrapper_mode = marker_mode(GemmaOpen);
+            return wrapper_mode == Mode::Content ? marker_mode(GemmaCall) : wrapper_mode;
         }
         case ToolCallFormat::Mistral:
-            return marker_mode(mistral_prefix);
+            return marker_mode(MistralPrefix);
         case ToolCallFormat::Qwen:
-            return marker_mode(qwen_open);
+            return marker_mode(QwenOpen);
         case ToolCallFormat::Qwen35:
             // Qwen3.5 may emit prose before XML calls, so decide only at completion.
             return done ? Mode::ToolCall : Mode::Undecided;

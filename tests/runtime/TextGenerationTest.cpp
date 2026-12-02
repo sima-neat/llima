@@ -20,7 +20,7 @@ int main() {
     bool connected = false;
     try {
         const std::filesystem::path model_dir =
-            simaai::llima::test::resolve_model_dir(
+            simaai::llima::test::ResolveModelDir(
                 ModelEnv,
                 simaai::llima::test::DefaultTextModelName,
                 "LLiMa text",
@@ -28,7 +28,7 @@ int main() {
             );
         std::cout << "LLIMA_LLM model_dir=" << model_dir << '\n';
 
-        simaai::llima::connect(
+        simaai::llima::Connect(
             {},
             "/tmp/sima_lmm_text_generation_test.log",
             spdlog::level::info
@@ -42,17 +42,17 @@ int main() {
                 throw std::runtime_error("Text-only model unexpectedly supports images");
             }
 
-            auto chat = model.create_chat();
-            chat.set_system_prompt("You are concise.");
-            chat.add_query("What is the capital of Germany?");
-            auto result = model.generate(chat, {.max_new_tokens = 24});
-            if (result.finish == simaai::llima::FinishReason::Cancelled) {
+            auto chat = model.CreateChat();
+            chat.SetSystemPrompt("You are concise.");
+            chat.AddQuery("What is the capital of Germany?");
+            auto result = model.Generate(chat, {.MaxNewTokens = 24});
+            if (result.Finish == simaai::llima::FinishReason::Cancelled) {
                 throw std::runtime_error("Text generation was interrupted");
             }
-            response = simaai::llima::test::trim(std::move(result.text));
+            response = simaai::llima::test::Trim(std::move(result.Text));
         }
 
-        simaai::llima::disconnect();
+        simaai::llima::Disconnect();
         connected = false;
 
         std::cout << "LLIMA_LLM text=" << response << '\n';
@@ -64,7 +64,7 @@ int main() {
     } catch (const std::exception& error) {
         if (connected) {
             try {
-                simaai::llima::disconnect();
+                simaai::llima::Disconnect();
             } catch (...) {
             }
         }

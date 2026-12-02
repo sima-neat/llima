@@ -11,7 +11,7 @@
 namespace simaai::llima {
 class MlaBuffer {
 public:
-    std::string name;
+    std::string Name;
 };
 }
 
@@ -19,19 +19,19 @@ namespace {
 using namespace simaai::llima;
 using enum LayerType;
 
-void require(bool passed, const std::string& message) {
+void Require(bool passed, const std::string& message) {
     if (!passed) throw std::runtime_error(message);
 }
 
 void TestLayerConfig() {
     const nlohmann::json names = {"full_attention", "sliding_attention", "linear_attention", "conv"};
     const auto model = nlohmann::json{{"layer_types", names}}.get<LanguageModelConfig>();
-    require(model.layer_types == LayerTypes{FullAttention, SlidingAttention, LinearAttention, Conv},
+    Require(model.layer_types == LayerTypes{FullAttention, SlidingAttention, LinearAttention, Conv},
             "parse all four layer types");
-    require(nlohmann::json(model).at("layer_types") == names, "preserve JSON layer names");
+    Require(nlohmann::json(model).at("layer_types") == names, "preserve JSON layer names");
     for (const auto& json : {nlohmann::json::object(), nlohmann::json{{"layer_types", nullptr}},
                              nlohmann::json{{"layer_types", nlohmann::json::array()}}})
-        require(json.get<LanguageModelConfig>().layer_types.empty(), "allow legacy layer type inference");
+        Require(json.get<LanguageModelConfig>().layer_types.empty(), "allow legacy layer type inference");
 
     for (const nlohmann::json& invalid : {nlohmann::json("new_attention"), nlohmann::json(42)}) {
         const nlohmann::json bad = {{"layer_types", {"conv", invalid}}};
@@ -39,7 +39,7 @@ void TestLayerConfig() {
             (void)bad.get<LanguageModelConfig>();
         } catch (const std::invalid_argument& error) {
             const std::string message = error.what();
-            require(message.find("layer_types[1]") != message.npos &&
+            Require(message.find("layer_types[1]") != message.npos &&
                     message.find(invalid.dump()) != message.npos, "report layer index and offending value");
             continue;
         }
@@ -61,38 +61,38 @@ VlmConfig MakeConfig(LayerTypes types) {
 }
 
 struct NamedBuffers {
-    std::map<std::string, MlaBuffer> buffers;
+    std::map<std::string, MlaBuffer> Buffers;
     MlaBuffer* operator()(const std::string& name) {
-        return &buffers.try_emplace(name, MlaBuffer{name}).first->second;
+        return &Buffers.try_emplace(name, MlaBuffer{name}).first->second;
     }
 };
 
 struct Slice {
-    std::string buffer;
-    std::vector<uint32_t> begin, shape;
+    std::string Buffer;
+    std::vector<uint32_t> Begin, Shape;
     bool operator==(const Slice&) const = default;
 };
 
 using Slots = std::map<uint8_t, Slice>;
 
-void check_bindings(const char* name, const CachePorts& ports, const CacheLayerBuffers& buffers,
+void CheckBindings(const char* name, const CachePorts& ports, const CacheLayerBuffers& buffers,
                     const VlmConfig& cfg, LayerType type, CacheWindow window, bool packed,
                     const Slots& expected) {
     Slots actual;
     auto record = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin,
                       CachePorts::Dimensions shape) {
-        require(buffer != nullptr, fmt::format("{}: null buffer at port {}", name, port));
-        require(actual.emplace(port, Slice{buffer->name, begin, shape}).second,
+        Require(buffer != nullptr, fmt::format("{}: null buffer at port {}", name, port));
+        Require(actual.emplace(port, Slice{buffer->Name, begin, shape}).second,
                 fmt::format("{}: port {} bound twice", name, port));
     };
     MlaBuffer mask{"mask"};
-    ports.bind_layer(buffers, cfg, type, window, record);
-    ports.bind_mask(&mask, window, cfg.pipeline_cfg.max_num_tokens, packed, record);
-    require(ports.query == 0 && ports.count == expected.size() + 1, fmt::format("{}: query or port count", name));
-    require(actual.size() == expected.size(), fmt::format("{}: unexpected number of bound inputs", name));
+    ports.BindLayer(buffers, cfg, type, window, record);
+    ports.BindMask(&mask, window, cfg.pipeline_cfg.max_num_tokens, packed, record);
+    Require(ports.Query == 0 && ports.Count == expected.size() + 1, fmt::format("{}: query or port count", name));
+    Require(actual.size() == expected.size(), fmt::format("{}: unexpected number of bound inputs", name));
     for (const auto& [port, slice] : expected) {
-        require(actual.contains(port) && actual.at(port) == slice,
-                fmt::format("{}: expected {} at port {} with the specified offset and shape", name, slice.buffer, port));
+        Require(actual.contains(port) && actual.at(port) == slice,
+                fmt::format("{}: expected {} at port {} with the specified offset and shape", name, slice.Buffer, port));
     }
 }
 
@@ -103,8 +103,8 @@ void TestOrdinaryCache() {
     auto check = [&](const char* name, uint8_t layer, CacheWindow window, uint16_t mask_size,
                      const Slots& expected) {
         const auto buffers = CacheLayerBuffers::MakeForLayer(cfg, layer, std::ref(names));
-        const CachePorts ports(cfg, window.queries, mask_size);
-        check_bindings(name, ports, buffers, cfg, cfg.lm_cfg.layer_types[layer], window, false, expected);
+        const CachePorts ports(cfg, window.Queries, mask_size);
+        CheckBindings(name, ports, buffers, cfg, cfg.lm_cfg.layer_types[layer], window, false, expected);
     };
 
     check("contiguous, no optional inputs", 0, single, 1, {
@@ -145,7 +145,7 @@ void TestOrdinaryCache() {
     cfg.pipeline_cfg.use_strided_kv_cache = false;
     cfg.lm_cfg.speculative_decoding_cfg = SpeculativeDecodingConfig{.speculative_budget = 4};
     const CachePorts spec_ports(cfg, 4, 64);
-    require(spec_ports.GetContextWidth(63, 4) == 64, "speculative verification uses the aligned context width");
+    Require(spec_ports.GetContextWidth(63, 4) == 64, "speculative verification uses the aligned context width");
     check("speculative mask with absolute KV columns", 1, {37, 64, 57, 4}, 64, {
         {1, {"cache_key_l1", {37, 0}, {64, 32}}},
         {2, {"mask", {0, 37}, {4, 64}}},
@@ -168,17 +168,17 @@ void TestMtpSharedCache() {
     std::vector<CacheLayerBuffers> target_layers;
     for (uint8_t layer = 0; layer < target.lm_cfg.num_hidden_layers; ++layer)
         target_layers.push_back(CacheLayerBuffers::MakeForLayer(target, layer, std::ref(names)));
-    require(target_layers[4].key == names("cache_key_l2") && target_layers[5].key == names("cache_key_l3"),
+    Require(target_layers[4].Key == names("cache_key_l2") && target_layers[5].Key == names("cache_key_l3"),
             "target layers sharing KV must resolve to the owning layer");
     // Expose an erroneous selection of a trailing shared layer even when it aliases the right owner.
     target_layers[4] = target_layers[5] = {};
-    const auto sources = gemma4_mtp_helpers::resolve_target_kv_layers(target, assistant);
-    require(sources == std::vector<uint8_t>{3, 2, 3}, "one target source layer per assistant layer");
+    const auto sources = gemma4_mtp_helpers::ResolveTargetKvLayers(target, assistant);
+    Require(sources == std::vector<uint8_t>{3, 2, 3}, "one target source layer per assistant layer");
     for (uint8_t layer = 0; layer < sources.size(); ++layer) {
         const auto placeholders = CacheLayerBuffers::MakeForLayer(assistant, layer, [](const auto&) -> MlaBuffer* {
             throw std::runtime_error("looked up a shared KV buffer on the assistant");
         });
-        require(!placeholders.key && !placeholders.value, "assistant cache program requires target overrides");
+        Require(!placeholders.Key && !placeholders.Value, "assistant cache program requires target overrides");
     }
     const CachePorts ports(assistant, 1, 64);
     const Slots full{
@@ -188,15 +188,15 @@ void TestMtpSharedCache() {
         {4, {"cache_val_l3", {0, 0, 0}, {2, 1024, 32}}},
         {5, {"cache_val_scale_l3", {0, 0, 0}, {2, 1024, 1}}}
     };
-    check_bindings("assistant full", ports, target_layers[sources[0]], assistant, FullAttention, {0, 128, 95, 1}, true, full);
-    check_bindings("assistant sliding", ports, target_layers[sources[1]], assistant, SlidingAttention, {37, 64, 58, 1}, true, {
+    CheckBindings("assistant full", ports, target_layers[sources[0]], assistant, FullAttention, {0, 128, 95, 1}, true, full);
+    CheckBindings("assistant sliding", ports, target_layers[sources[1]], assistant, SlidingAttention, {37, 64, 58, 1}, true, {
         {1, {"cache_key_l2", {0, 37, 0}, {2, 1024, 16}}},
         {2, {"cache_key_scale_l2", {0, 37, 0}, {2, 1024, 1}}},
         {3, {"mask", {0, 0}, {1, 64}}},
         {4, {"cache_val_l2", {0, 37, 0}, {2, 1024, 16}}},
         {5, {"cache_val_scale_l2", {0, 37, 0}, {2, 1024, 1}}}
     });
-    check_bindings("assistant full again", ports, target_layers[sources[2]], assistant, FullAttention, {0, 128, 95, 1}, true, full);
+    CheckBindings("assistant full again", ports, target_layers[sources[2]], assistant, FullAttention, {0, 128, 95, 1}, true, full);
 }
 
 } // namespace

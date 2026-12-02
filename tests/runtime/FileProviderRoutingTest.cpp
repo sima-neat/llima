@@ -45,12 +45,12 @@ namespace {
 
 constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
 
-int failures = 0;
+int s_Failures = 0;
 
-void expect(bool condition, const std::string& message) {
+void Expect(bool condition, const std::string& message) {
     if (condition) return;
     std::cerr << "FAIL: " << message << '\n';
-    ++failures;
+    ++s_Failures;
 }
 
 // Wraps a real DiskFileProvider, records every requested name, then delegates.
@@ -58,36 +58,36 @@ void expect(bool condition, const std::string& message) {
 class SpyFileProvider : public simaai::llima::FileProvider {
     public:
         explicit SpyFileProvider(std::filesystem::path root)
-            : _disk(std::move(root)) {}
+            : m_Disk(std::move(root)) {}
 
-        std::filesystem::path get_path(std::string_view name) override {
-            record("get_path", name);
-            return _disk.get_path(name);
+        std::filesystem::path GetPath(std::string_view name) override {
+            Record("get_path", name);
+            return m_Disk.GetPath(name);
         }
 
-        std::unique_ptr<std::istream> open_stream(std::string_view name) override {
-            record("open_stream", name);
-            return _disk.open_stream(name);
+        std::unique_ptr<std::istream> OpenStream(std::string_view name) override {
+            Record("open_stream", name);
+            return m_Disk.OpenStream(name);
         }
 
-        void release(std::string_view name) override {
-            record("release", name);
-            _disk.release(name);
+        void Release(std::string_view name) override {
+            Record("release", name);
+            m_Disk.Release(name);
         }
 
-        std::filesystem::path reserve(std::string_view name) override {
-            _reserved.emplace_back(name);
-            return _disk.reserve(name);
+        std::filesystem::path Reserve(std::string_view name) override {
+            m_Reserved.emplace_back(name);
+            return m_Disk.Reserve(name);
         }
 
-        const std::vector<std::string>& GetNames() const { return _names; }
+        const std::vector<std::string>& GetNames() const { return m_Names; }
 
-        const std::vector<std::string>& GetReserved() const { return _reserved; }
+        const std::vector<std::string>& GetReserved() const { return m_Reserved; }
 
         // True if any requested name contains the given substring.
         bool WasRequested(std::string_view needle) const {
             return std::any_of(
-                _names.begin(), _names.end(),
+                m_Names.begin(), m_Names.end(),
                 [&](const std::string& n) {
                     return n.find(needle) != std::string::npos;
                 }
@@ -95,12 +95,12 @@ class SpyFileProvider : public simaai::llima::FileProvider {
         }
 
     private:
-        simaai::llima::DiskFileProvider _disk;
-        std::vector<std::string> _names;
-        std::vector<std::string> _reserved;
+        simaai::llima::DiskFileProvider m_Disk;
+        std::vector<std::string> m_Names;
+        std::vector<std::string> m_Reserved;
 
-        void record(const char* how, std::string_view name) {
-            _names.emplace_back(name);
+        void Record(const char* how, std::string_view name) {
+            m_Names.emplace_back(name);
             std::cout << "SPY " << how << ' ' << name << '\n';
         }
 };
@@ -111,7 +111,7 @@ int main() {
     bool connected = false;
     try {
         const std::filesystem::path model_dir =
-            simaai::llima::test::resolve_model_dir(
+            simaai::llima::test::ResolveModelDir(
                 ModelEnv,
                 simaai::llima::test::DefaultTextModelName,
                 "LLiMa text",
@@ -123,7 +123,7 @@ int main() {
         // Disable it so the resident provider path (sites 10/11) is under test.
         ::setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "off", 1);
 
-        simaai::llima::connect(
+        simaai::llima::Connect(
             {},
             "/tmp/sima_lmm_file_provider_routing_test.log",
             spdlog::level::info
@@ -139,7 +139,7 @@ int main() {
             );
         }
 
-        simaai::llima::disconnect();
+        simaai::llima::Disconnect();
         connected = false;
 
         std::cout << "SPY recorded " << spy->GetNames().size()
@@ -147,14 +147,14 @@ int main() {
 
         // Always-present sites for a plain text model. If any of these were
         // reverted to a direct disk read, the spy would not have seen them.
-        expect(spy->WasRequested("devkit/vlm_config.json"),
+        Expect(spy->WasRequested("devkit/vlm_config.json"),
                "vlm_config.json must be read through the provider (site 1)");
         // ELFs (site 9) are not get_path'd: they are reserve()d at define time
         // and fetched at load time (a deferred pull), checked below.
-        expect(spy->WasRequested("tokenizer.json") || spy->WasRequested(".gguf"),
+        Expect(spy->WasRequested("tokenizer.json") || spy->WasRequested(".gguf"),
                "the tokenizer source (tokenizer.json or GGUF) must go through "
                "the provider (sites 2/4)");
-        expect(spy->WasRequested("_embeddings.bin") || spy->WasRequested("_embeddings.npy"),
+        Expect(spy->WasRequested("_embeddings.bin") || spy->WasRequested("_embeddings.npy"),
                "the token embeddings must be read through the provider "
                "(sites 10/11)");
 
@@ -162,19 +162,19 @@ int main() {
         const bool any_elf_reserved = std::any_of(
             reserved.begin(), reserved.end(),
             [](const std::string& n) { return n.find("elf_files/") != std::string::npos; });
-        expect(any_elf_reserved,
+        Expect(any_elf_reserved,
                "ELF paths must be RESERVED at define time (deferred pull), not get_path'd "
                "(site 9)");
 
         // Guard against a silent no-op provider: a real load asks for many
         // files, so an almost-empty manifest means routing collapsed.
-        expect(spy->GetNames().size() >= 4,
+        Expect(spy->GetNames().size() >= 4,
                "expected several file requests through the provider");
 
     } catch (const std::exception& error) {
         if (connected) {
             try {
-                simaai::llima::disconnect();
+                simaai::llima::Disconnect();
             } catch (...) {
             }
         }
@@ -182,11 +182,11 @@ int main() {
         return 1;
     }
 
-    if (failures == 0) {
+    if (s_Failures == 0) {
         std::cout << "File provider routing test passed\n";
         return 0;
     }
-    std::cerr << "File provider routing test: " << failures
+    std::cerr << "File provider routing test: " << s_Failures
               << " check(s) failed\n";
     return 1;
 }

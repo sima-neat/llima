@@ -10,7 +10,7 @@ namespace simaai::llima {
 
 namespace {
 
-LogLikelihoodResult score_logits(
+LogLikelihoodResult ScoreLogits(
     std::span<const Eigen::bfloat16> logits, uint32_t target_token_id
 ) {
     if (target_token_id >= logits.size()) {
@@ -47,27 +47,27 @@ LogLikelihoodResult score_logits(
 
 } // namespace
 
-LogLikelihoodResult LanguageModel::run_model_for_loglikelihood(
+LogLikelihoodResult LanguageModel::RunModelForLoglikelihood(
     std::span<const uint32_t> input_token_ids,
     size_t continuation_start,
     std::span<const uint32_t> continuation_token_ids,
     bool use_group_prefill
 ) {
     RequestScope request(*this);
-    request.start();
-    auto result = _score(input_token_ids, continuation_start, continuation_token_ids, use_group_prefill);
-    request.finish();
+    request.Start();
+    auto result = Score(input_token_ids, continuation_start, continuation_token_ids, use_group_prefill);
+    request.Finish();
     return result;
 }
 
-LogLikelihoodResult LanguageModel::_score(
+LogLikelihoodResult LanguageModel::Score(
     std::span<const uint32_t> input_token_ids,
     size_t continuation_start,
     std::span<const uint32_t> continuation_token_ids,
     bool use_group_prefill
 ) {
-    _request_control->require_active_request();
-    if (!_cfg.pipeline_cfg.return_logits) {
+    m_RequestControl->RequireActiveRequest();
+    if (!m_Cfg.pipeline_cfg.return_logits) {
         throw std::runtime_error(
             "model not compiled with --return_logits; "
             "accuracy/loglikelihood tasks are unsupported"
@@ -76,12 +76,12 @@ LogLikelihoodResult LanguageModel::_score(
     if (input_token_ids.empty()) {
         throw std::runtime_error("Loglikelihood request must include at least one input token");
     }
-    if (input_token_ids.size() > _request_control->GetLimits().max_num_tokens) {
+    if (input_token_ids.size() > m_RequestControl->GetLimits().MaxNumTokens) {
         throw std::runtime_error(
             fmt::format(
                 "Loglikelihood input length {} exceeds max_num_tokens {}",
                 input_token_ids.size(),
-                _request_control->GetLimits().max_num_tokens
+                m_RequestControl->GetLimits().MaxNumTokens
             )
         );
     }
@@ -114,33 +114,33 @@ LogLikelihoodResult LanguageModel::_score(
     size_t token_idx_begin = 0;
 
     auto score_current_logits = [this](uint32_t target_token_id) -> LogLikelihoodResult {
-        MlaBuffer* buf_ptr = &get_buffer("n1_buffer4");
-        buf_ptr->invalidate_cache(
-            0, static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) *
+        MlaBuffer* buf_ptr = &GetBuffer("n1_buffer4");
+        buf_ptr->InvalidateCache(
+            0, static_cast<size_t>(m_Cfg.lm_cfg.token_cfg.vocab_size) *
                 sizeof(Eigen::bfloat16)
         );
 
         const auto* logits_ptr = reinterpret_cast<const Eigen::bfloat16*>(
-            buf_ptr->get_virtual_addr()
+            buf_ptr->GetVirtualAddr()
         );
-        return score_logits(
-            std::span<const Eigen::bfloat16>(logits_ptr, _cfg.lm_cfg.token_cfg.vocab_size),
+        return ScoreLogits(
+            std::span<const Eigen::bfloat16>(logits_ptr, m_Cfg.lm_cfg.token_cfg.vocab_size),
             target_token_id
         );
     };
 
-    const size_t group_size = _cfg.pipeline_cfg.input_token_group_size;
+    const size_t group_size = m_Cfg.pipeline_cfg.input_token_group_size;
     const bool should_group_prefill = (
-        use_group_prefill && _use_group_token_models && group_size > 1
+        use_group_prefill && m_UseGroupTokenModels && group_size > 1
     );
     if (!should_group_prefill) {
         // Single-token scoring rewrites the model cache from token zero without going
         // through _prefill(), so the cached-token metadata is no longer valid.
-        _active_cache->cached_token_ids.clear();
-        _prepare_state_checkpoints_for_prefill(0);
+        m_ActiveCache->CachedTokenIds.clear();
+        PrepareStateCheckpointsForPrefill(0);
     }
     if (should_group_prefill) {
-        create_input_buffers(input_token_ids);
+        CreateInputBuffers(input_token_ids);
 
         // Include the final context token so the grouped prefill output scores the first
         // continuation token, matching normal generation prefill behavior for short prompts.
@@ -148,35 +148,35 @@ LogLikelihoodResult LanguageModel::_score(
         std::span<const uint32_t> prefill_input_tokens(
             input_token_ids.data(), prefill_token_count
         );
-        auto num_cached_tokens = _set_input_text_embeds(prefill_input_tokens);
+        auto num_cached_tokens = SetInputTextEmbeds(prefill_input_tokens);
         if (num_cached_tokens >= prefill_token_count && prefill_token_count > 0) {
             // Force the last prefill block to run so n1_buffer4 contains logits for the
             // final context token, not stale logits from a previous request.
             num_cached_tokens = static_cast<uint16_t>(prefill_token_count - 1);
         }
-        _prefill(prefill_input_tokens, num_cached_tokens, std::nullopt, nullptr);
-        if (_request_control->IsCancelled()) {
+        Prefill(prefill_input_tokens, num_cached_tokens, std::nullopt, nullptr);
+        if (m_RequestControl->IsCancelled()) {
             throw RequestCancelledError("Loglikelihood group prefill was interrupted");
         }
         const auto first_token_score = score_current_logits(continuation_token_ids[0]);
-        total_logprob += first_token_score.logprob;
-        is_greedy = is_greedy && first_token_score.is_greedy;
+        total_logprob += first_token_score.Logprob;
+        is_greedy = is_greedy && first_token_score.IsGreedy;
         token_idx_begin = prefill_token_count;
     }
 
     for (size_t token_idx = token_idx_begin; token_idx < input_token_ids.size(); ++token_idx) {
-        if (_request_control->IsCancelled())
+        if (m_RequestControl->IsCancelled())
             throw RequestCancelledError("Loglikelihood request was interrupted");
         if (token_idx >= continuation_start && token_idx < continuation_end) {
-            const auto token_score = _run_model_once_for_loglikelihood(
+            const auto token_score = RunModelOnceForLoglikelihood(
                 static_cast<uint16_t>(token_idx),
                 input_token_ids[token_idx],
                 continuation_token_ids[token_idx - continuation_start]
             );
-            total_logprob += token_score.logprob;
-            is_greedy = is_greedy && token_score.is_greedy;
+            total_logprob += token_score.Logprob;
+            is_greedy = is_greedy && token_score.IsGreedy;
         } else {
-            _run_model_once_for_loglikelihood_logits(
+            RunModelOnceForLoglikelihoodLogits(
                 static_cast<uint16_t>(token_idx), input_token_ids[token_idx]
             );
         }
@@ -185,42 +185,42 @@ LogLikelihoodResult LanguageModel::_score(
 }
 
 
-void LanguageModel::_run_model_once_for_loglikelihood_logits(
+void LanguageModel::RunModelOnceForLoglikelihoodLogits(
     uint16_t token_idx, uint32_t input_token_id
 ) {
-    auto execution = LayerExecutor::lock_execution();
+    auto execution = LayerExecutor::LockExecution();
     constexpr uint16_t num_tokens = 1;
     const uint16_t next_token_idx = token_idx + 1;
     // GenerationTrace tests parse this message prefix.
-    _logger->info("Processing token no. {}-{}", token_idx, next_token_idx);
+    m_Logger->info("Processing token no. {}-{}", token_idx, next_token_idx);
 
     // Loglikelihood only needs the single-token decode path to refresh n1_buffer4.
     // Keep this separate from run_model_once(), which is shared by normal generation.
-    const auto input = _decode_embedding(input_token_id);
+    const auto input = DecodeEmbedding(input_token_id);
 
     if (UsesPerLayerInputs()) {
-        auto inputs = LayerExecutor::MakePerLayerInputs(*this, input.values,
-            input.scales, input.row, 1, input_token_id);
-        _workspace->stages.per_layer.at({num_tokens, 0}).add_to_queue(&inputs);
+        auto inputs = LayerExecutor::MakePerLayerInputs(*this, input.Values,
+            input.Scales, input.Row, 1, input_token_id);
+        m_Workspace->Stages.PerLayer.at({num_tokens, 0}).AddToQueue(&inputs);
     }
 
-    for (uint8_t layer = 0; layer < _cfg.lm_cfg.num_hidden_layers; ++layer) {
+    for (uint8_t layer = 0; layer < m_Cfg.lm_cfg.num_hidden_layers; ++layer) {
         LayerExecutor::Overrides inputs;
         if (layer == 0) {
-            inputs.emplace(0, MlaBufferSlice{input.values, {input.row, 0},
-                                             {1, _cfg.lm_cfg.hidden_size}});
+            inputs.emplace(0, MlaBufferSlice{input.Values, {input.Row, 0},
+                                             {1, m_Cfg.lm_cfg.hidden_size}});
         }
-        const auto output = layer + 1 == _cfg.lm_cfg.num_hidden_layers
+        const auto output = layer + 1 == m_Cfg.lm_cfg.num_hidden_layers
             ? LayerExecutor::LayerOutput::LogitsRow : LayerExecutor::LayerOutput::AllRows;
-        LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer, input.scales,
-                                      input.row, {.input = &inputs, .post_input = &inputs}, output);
+        LayerExecutor::QueueLayer(*this, num_tokens, token_idx, layer, input.Scales,
+                                      input.Row, {.Input = &inputs, .PostInput = &inputs}, output);
     }
 
-    MlaModelWithBuffer::run_queue();
-    for (uint8_t layer_idx = 0; layer_idx < _cfg.lm_cfg.num_hidden_layers; ++layer_idx) {
-        if (_cfg.lm_cfg.layer_types[layer_idx] == LayerType::LinearAttention) {
-            get_buffer(fmt::format("linear_delta_state_history_l{}", layer_idx)).swap_storage(
-                get_buffer(fmt::format("linear_delta_state_history_alt_l{}", layer_idx))
+    MlaModelWithBuffer::RunQueue();
+    for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx) {
+        if (m_Cfg.lm_cfg.layer_types[layer_idx] == LayerType::LinearAttention) {
+            GetBuffer(fmt::format("linear_delta_state_history_l{}", layer_idx)).SwapStorage(
+                GetBuffer(fmt::format("linear_delta_state_history_alt_l{}", layer_idx))
             );
         }
     }
@@ -228,29 +228,29 @@ void LanguageModel::_run_model_once_for_loglikelihood_logits(
 }
 
 
-LogLikelihoodResult LanguageModel::_run_model_once_for_loglikelihood(
+LogLikelihoodResult LanguageModel::RunModelOnceForLoglikelihood(
     uint16_t token_idx, uint32_t input_token_id, uint32_t target_token_id
 ) {
-    if (!_cfg.pipeline_cfg.return_logits) {
+    if (!m_Cfg.pipeline_cfg.return_logits) {
         throw std::runtime_error(
             "model not compiled with --return_logits; "
             "accuracy/loglikelihood tasks are unsupported"
         );
     }
 
-    _run_model_once_for_loglikelihood_logits(token_idx, input_token_id);
+    RunModelOnceForLoglikelihoodLogits(token_idx, input_token_id);
 
-    MlaBuffer* buf_ptr = &get_buffer("n1_buffer4");
-    buf_ptr->invalidate_cache(
-        0, static_cast<size_t>(_cfg.lm_cfg.token_cfg.vocab_size) *
+    MlaBuffer* buf_ptr = &GetBuffer("n1_buffer4");
+    buf_ptr->InvalidateCache(
+        0, static_cast<size_t>(m_Cfg.lm_cfg.token_cfg.vocab_size) *
             sizeof(Eigen::bfloat16)
     );
 
     const auto* logits_ptr = reinterpret_cast<const Eigen::bfloat16*>(
-        buf_ptr->get_virtual_addr()
+        buf_ptr->GetVirtualAddr()
     );
-    return score_logits(
-        std::span<const Eigen::bfloat16>(logits_ptr, _cfg.lm_cfg.token_cfg.vocab_size),
+    return ScoreLogits(
+        std::span<const Eigen::bfloat16>(logits_ptr, m_Cfg.lm_cfg.token_cfg.vocab_size),
         target_token_id
     );
 }

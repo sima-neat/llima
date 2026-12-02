@@ -5,7 +5,7 @@
 #include "MlaModel.hpp"
 
 template<typename T_Type>
-void expect(T_Type condition, const char* message) {
+void Expect(T_Type condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
@@ -13,7 +13,7 @@ void expect(T_Type condition, const char* message) {
 
 // A path that does not exist must be registrable (deferred pull): the ctor
 // reserves it; presence is enforced later at load time, not at construction.
-void test_ctor_tolerates_absent_path() {
+void TestCtorToleratesAbsentPath() {
     const std::filesystem::path absent = "/tmp/does_not_exist_llima/elf_files/x.elf";
     bool threw = false;
     try {
@@ -21,27 +21,27 @@ void test_ctor_tolerates_absent_path() {
     } catch (const std::exception&) {
         threw = true;
     }
-    expect(!threw, "MLAModelWithBuffer must register an absent path without throwing");
+    Expect(!threw, "MLAModelWithBuffer must register an absent path without throwing");
 }
 
 int main() {
-    using simaai::llima::connect_mla_rt;
-    using simaai::llima::disconnect_mla_rt;
+    using simaai::llima::ConnectMlaRt;
+    using simaai::llima::DisconnectMlaRt;
 
     try {
-        connect_mla_rt({});
-        connect_mla_rt({});
-        disconnect_mla_rt();
+        ConnectMlaRt({});
+        ConnectMlaRt({});
+        DisconnectMlaRt();
 
-        connect_mla_rt({});
-        disconnect_mla_rt();
+        ConnectMlaRt({});
+        DisconnectMlaRt();
 
         // Test that the constructor tolerates absent paths (deferred pull).
-        test_ctor_tolerates_absent_path();
+        TestCtorToleratesAbsentPath();
     } catch (const std::exception& error) {
         std::cerr << "MLA-RT lifecycle test failed: " << error.what() << '\n';
         try {
-            disconnect_mla_rt();
+            DisconnectMlaRt();
         } catch (...) {
         }
         return 1;

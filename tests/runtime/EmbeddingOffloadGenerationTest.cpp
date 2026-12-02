@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
     bool connected = false;
     try {
         const auto dir = argc > 1 ? std::filesystem::path(argv[1])
-            : test::resolve_model_dir("SIMA_TEST_LLIMA_EMBEDDING_MODEL",
+            : test::ResolveModelDir("SIMA_TEST_LLIMA_EMBEDDING_MODEL",
                 "Gemma-4-E2B-it-TextOnly-GPTQ-a16w4", "embedding offload", "devkit/vlm_config.json");
         const auto cfg = nlohmann::json::parse(std::ifstream(dir / "devkit/vlm_config.json"));
         uint64_t table_bytes = 0;
@@ -47,9 +47,9 @@ int main(int argc, char** argv) {
             table_bytes += entry.file_size();
         }
         if (!table_bytes) throw std::runtime_error("No raw embedding tables found");
-        const auto tokenizer = Tokenizer::from_hf_json(dir / "devkit/tokenizer.json");
-        const auto seed = tokenizer->encode("The capital of Germany is Berlin. Explain the answer in simple words. ", true);
-        connect({}, "/tmp/llima-embedding-generation.log", spdlog::level::warn);
+        const auto tokenizer = Tokenizer::FromHfJson(dir / "devkit/tokenizer.json");
+        const auto seed = tokenizer->Encode("The capital of Germany is Berlin. Explain the answer in simple words. ", true);
+        Connect({}, "/tmp/llima-embedding-generation.log", spdlog::level::warn);
         connected = true;
         nlohmann::json baseline;
         const auto memory_baseline = GetAllocatedBytes();
@@ -73,15 +73,15 @@ int main(int argc, char** argv) {
                     std::cout << "Embedding DRAM saved: " << resident_bytes - loaded_bytes << " bytes\n";
                 }
                 if (argc <= 2) {
-                    const TokenGenerationOptions eight_tokens{.max_new_tokens = 8, .stop_token_ids = std::set<uint32_t>{}};
+                    const TokenGenerationOptions eight_tokens{.MaxNewTokens = 8, .StopTokenIds = std::set<uint32_t>{}};
                     for (const size_t count : {8, 127, 128, 129, 257}) {
                         std::vector<uint32_t> ids(count);
                         for (size_t i = 0; i < count; ++i) ids[i] = seed[i % seed.size()];
                         // Exercise scattered rows as well as repeated-token deduplication.
                         if (count == 257)
                             for (size_t i = 0; i < count; ++i) ids[i] = 1000 + 31 * i;
-                        const auto output = model.run_model(ids, eight_tokens);
-                        const auto repeated = model.run_model(ids, eight_tokens);
+                        const auto output = model.RunModel(ids, eight_tokens);
+                        const auto repeated = model.RunModel(ids, eight_tokens);
                         if (output.empty() || output != repeated)
                             throw std::runtime_error("Repeated request mismatch");
                         compare(std::to_string(count), output);
@@ -89,66 +89,66 @@ int main(int argc, char** argv) {
                     std::vector<uint32_t> long_prompt(1024, seed.front());
                     std::jthread cancel([&] {
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                        model.stop_model();
+                        model.StopModel();
                     });
                     bool interrupted = false;
                     try {
-                        model.run_model(long_prompt,
-                            {.max_new_tokens = 1024, .stop_token_ids = std::set<uint32_t>{}});
+                        model.RunModel(long_prompt,
+                            {.MaxNewTokens = 1024, .StopTokenIds = std::set<uint32_t>{}});
                     } catch (const RequestCancelledError&) {
                         interrupted = true;
                     }
                     cancel.join();
                     if (!interrupted) throw std::runtime_error("Generation did not honor cancellation");
-                    const auto recovered = model.run_model(seed, eight_tokens);
+                    const auto recovered = model.RunModel(seed, eight_tokens);
                     if (recovered.empty()) throw std::runtime_error("Generation failed after cancellation");
                     compare("after_cancel", recovered);
                     if (model.SupportsImage()) {
-                        auto chat = model.create_chat();
-                        chat.add_image(test::resolve_asset("sjc.jpg"));
-                        chat.add_query("Describe the image briefly.");
-                        const auto result = model.generate(chat, {.max_new_tokens = 12, .callbacks = {.text = [](const std::string&, bool, bool) {}}}).text;
+                        auto chat = model.CreateChat();
+                        chat.AddImage(test::ResolveAsset("sjc.jpg"));
+                        chat.AddQuery("Describe the image briefly.");
+                        const auto result = model.Generate(chat, {.MaxNewTokens = 12, .Callbacks = {.Text = [](const std::string&, bool, bool) {}}}).Text;
                         if (result.empty()) throw std::runtime_error("Missing image response");
                         compare("image", result);
                     }
                     if (cfg["pipeline_cfg"].value("return_logits", false)
                         || cfg["lm_cfg"].value("lm_head_num_splits", 1) > 1) {
-                        auto values = model.run_model_for_logits(std::span<const uint32_t>(seed).first(3));
+                        auto values = model.RunModelForLogits(std::span<const uint32_t>(seed).first(3));
                         std::vector<uint16_t> bits(values.size());
                         std::memcpy(bits.data(), values.data(), bits.size() * sizeof(uint16_t));
                         compare("logits", bits);
                     }
                     if (cfg["pipeline_cfg"].value("return_logits", false)) {
                         for (bool grouped : {false, true}) {
-                            const auto score = model.run_model_for_loglikelihood(
+                            const auto score = model.RunModelForLoglikelihood(
                                 std::span<const uint32_t>(seed).first(3), 1,
-                                std::span<const uint32_t>(seed).subspan(1, 2), {.use_group_prefill = grouped});
-                            compare(grouped ? "grouped_logprob" : "serial_logprob", score.logprob);
+                                std::span<const uint32_t>(seed).subspan(1, 2), {.UseGroupPrefill = grouped});
+                            compare(grouped ? "grouped_logprob" : "serial_logprob", score.Logprob);
                         }
                     }
                 } else {
                     VisionLanguageModel draft(argv[2]);
-                    model.set_draft_vlm(&draft);
-                    auto chat = model.create_chat();
-                    chat.add_query("Explain why Berlin is the capital of Germany.");
-                    const auto response = model.generate(chat, {.max_new_tokens = 32, .callbacks = {.text = [](const std::string&, bool, bool) {}}}).text;
+                    model.SetDraftVlm(&draft);
+                    auto chat = model.CreateChat();
+                    chat.AddQuery("Explain why Berlin is the capital of Germany.");
+                    const auto response = model.Generate(chat, {.MaxNewTokens = 32, .Callbacks = {.Text = [](const std::string&, bool, bool) {}}}).Text;
                     if (response.empty()) throw std::runtime_error("Empty speculative response");
                     compare("speculative", response);
-                    const auto repeated = model.generate(chat, {.max_new_tokens = 32, .callbacks = {.text = [](const std::string&, bool, bool) {}}}).text;
+                    const auto repeated = model.Generate(chat, {.MaxNewTokens = 32, .Callbacks = {.Text = [](const std::string&, bool, bool) {}}}).Text;
                     if (repeated != response)
                         throw std::runtime_error("Repeated speculative request mismatch");
                     compare("speculative_repeat", repeated);
-                    model.set_draft_vlm(nullptr);
+                    model.SetDraftVlm(nullptr);
                 }
             }
             if (GetAllocatedBytes() != memory_baseline)
                 throw std::runtime_error("SiMa allocation leak after model teardown");
         }
-        disconnect();
+        Disconnect();
         connected = false;
         std::cout << "Embedding offload generation comparison passed\n";
     } catch (const std::exception& error) {
-        if (connected) { try { disconnect(); } catch (...) {} }
+        if (connected) { try { Disconnect(); } catch (...) {} }
         std::cerr << error.what() << '\n';
         return 1;
     }

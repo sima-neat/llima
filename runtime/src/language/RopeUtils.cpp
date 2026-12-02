@@ -12,7 +12,7 @@
 namespace simaai {
 namespace llima {
 
-static Eigen::ArrayXf calc_rope_scaling_llama3(
+static Eigen::ArrayXf CalcRopeScalingLlama3(
     const Eigen::ArrayXf& inv_freq, const RopeScalingConfig& rope_scaling_cfg
 ) {
     const auto& factor = rope_scaling_cfg.factor;
@@ -45,7 +45,7 @@ static Eigen::ArrayXf calc_rope_scaling_llama3(
 }
 
 
-static Eigen::ArrayXf calc_rope_scaling_longrope(
+static Eigen::ArrayXf CalcRopeScalingLongrope(
     const Eigen::ArrayXf& inv_freq,
     const RopeScalingConfig& rope_scaling_cfg,
     uint16_t max_num_tokens
@@ -74,7 +74,7 @@ static Eigen::ArrayXf calc_rope_scaling_longrope(
 // other RoPE variants space them over the active rotary dim itself.
 // YaRN attention factor (mscale): scales cos/sin so attention magnitude is preserved
 // after frequency interpolation. Matches HF get_mscale in _compute_yarn_parameters.
-static double get_yarn_attention_factor(double factor) {
+static double GetYarnAttentionFactor(double factor) {
     if (factor <= 1.0) {
         return 1.0;
     }
@@ -84,7 +84,7 @@ static double get_yarn_attention_factor(double factor) {
 // YaRN inv_freq: ramp between extrapolation (unscaled inv_freq) and interpolation
 // (inv_freq / factor) across the rotary dimensions; `base` is rope_theta.
 // Mirrors HF _compute_yarn_parameters (find_correction_range + ramp).
-static Eigen::ArrayXf calc_rope_scaling_yarn(
+static Eigen::ArrayXf CalcRopeScalingYarn(
     const Eigen::ArrayXf& inv_freq, const RopeScalingConfig& cfg,
     double base, uint16_t rope_dimension_count
 ) {
@@ -120,7 +120,7 @@ static Eigen::ArrayXf calc_rope_scaling_yarn(
 }
 
 
-RopeTable calc_freq_real_imag(
+RopeTable CalcFreqRealImag(
     uint16_t max_num_tokens,
     const std::string& rope_type,
     double theta,
@@ -144,14 +144,14 @@ RopeTable calc_freq_real_imag(
     } else if (rope_type == "linear") {
         scaled_inv_freq = inv_freq / rope_scaling_cfg.factor;
     } else if (rope_type == "llama3") {
-        scaled_inv_freq = calc_rope_scaling_llama3(inv_freq, rope_scaling_cfg);
+        scaled_inv_freq = CalcRopeScalingLlama3(inv_freq, rope_scaling_cfg);
     } else if (rope_type == "longrope") {
-        scaled_inv_freq = calc_rope_scaling_longrope(inv_freq, rope_scaling_cfg, max_num_tokens);
+        scaled_inv_freq = CalcRopeScalingLongrope(inv_freq, rope_scaling_cfg, max_num_tokens);
     } else if (rope_type == "yarn") {
-        scaled_inv_freq = calc_rope_scaling_yarn(inv_freq, rope_scaling_cfg, theta, rope_dimension_count);
+        scaled_inv_freq = CalcRopeScalingYarn(inv_freq, rope_scaling_cfg, theta, rope_dimension_count);
         // An explicitly configured attention_factor overrides the derived mscale.
         yarn_attention_factor = static_cast<float>(rope_scaling_cfg.attention_factor.value_or(
-            get_yarn_attention_factor(rope_scaling_cfg.factor)
+            GetYarnAttentionFactor(rope_scaling_cfg.factor)
         ));
     } else {
         throw std::runtime_error(fmt::format("{} rope type is not supported", rope_type));
@@ -195,7 +195,7 @@ RopeTable calc_freq_real_imag(
 }
 
 
-RopeTable calc_mrope_with_image(
+RopeTable CalcMropeWithImage(
     const VlmConfig& vlm_cfg,
     const RopeTable& master_rope_table,
     uint32_t image_token_id,
@@ -203,9 +203,9 @@ RopeTable calc_mrope_with_image(
 ) {
     // Map the pre-calculated rope table in std::vector back to Eigen array.
     const auto& max_num_tokens = vlm_cfg.pipeline_cfg.max_num_tokens;
-    uint16_t freq_dim = master_rope_table.re.size() / max_num_tokens;
-    Eigen::Map<const ArrayXXbf> master_re(master_rope_table.re.data(), max_num_tokens, freq_dim);
-    Eigen::Map<const ArrayXXbf> master_im(master_rope_table.im.data(), max_num_tokens, freq_dim);
+    uint16_t freq_dim = master_rope_table.Re.size() / max_num_tokens;
+    Eigen::Map<const ArrayXXbf> master_re(master_rope_table.Re.data(), max_num_tokens, freq_dim);
+    Eigen::Map<const ArrayXXbf> master_im(master_rope_table.Im.data(), max_num_tokens, freq_dim);
 
     // Since image size is fixed at the compile time, so the number of patches (or grids) per each
     // side is fixed.
@@ -224,10 +224,10 @@ RopeTable calc_mrope_with_image(
 
     // Construct the updated rope table.
     RopeTable updated_rope_table;
-    updated_rope_table.re.resize(max_num_tokens * freq_dim);
-    updated_rope_table.im.resize(max_num_tokens * freq_dim);
-    Eigen::Map<ArrayXXbf> updated_re(updated_rope_table.re.data(), max_num_tokens, freq_dim);
-    Eigen::Map<ArrayXXbf> updated_im(updated_rope_table.im.data(), max_num_tokens, freq_dim);
+    updated_rope_table.Re.resize(max_num_tokens * freq_dim);
+    updated_rope_table.Im.resize(max_num_tokens * freq_dim);
+    Eigen::Map<ArrayXXbf> updated_re(updated_rope_table.Re.data(), max_num_tokens, freq_dim);
+    Eigen::Map<ArrayXXbf> updated_im(updated_rope_table.Im.data(), max_num_tokens, freq_dim);
 
     size_t pos_idx = 0;
     size_t token_idx = 0;

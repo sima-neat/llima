@@ -22,7 +22,7 @@ nlohmann::json MakeCancellationError() {
 } // namespace
 
 
-static std::string get_iso_timestamp() {
+static std::string GetIsoTimestamp() {
     auto now = std::chrono::system_clock::now();
     return fmt::format("{:%FT%T%z}", now);
 }
@@ -34,176 +34,176 @@ Web::Web(
     std::optional<std::string> system_prompt,
     std::optional<std::string> chat_template,
     bool enable_thinking
-) : _vision_language_model_ptr(
+) : m_VisionLanguageModelPtr(
         std::make_unique<VisionLanguageModel>(vlm_model_path, ModelOptions{
-            .system_prompt = system_prompt, .chat_template = chat_template})
+            .SystemPrompt = system_prompt, .ChatTemplate = chat_template})
     ),
-    _enable_thinking(enable_thinking)
+    m_EnableThinking(enable_thinking)
 {
-    if (_singleton_ptr)
+    if (s_SingletonPtr)
         throw std::runtime_error("Only one WEB instance can be created");
-    _singleton_ptr = this;
+    s_SingletonPtr = this;
 
     if (whisper_model_path.has_value()) {
-        _whisper_model_ptr = std::make_unique<WhisperModel>(whisper_model_path.value());
+        m_WhisperModelPtr = std::make_unique<WhisperModel>(whisper_model_path.value());
     }
 
     if (draft_model_path.has_value()) {
-        _vision_language_draft_model_ptr = std::make_unique<VisionLanguageModel>(
-            draft_model_path.value(), ModelOptions{.system_prompt = std::move(system_prompt),
-                                                   .chat_template = std::move(chat_template)}
+        m_VisionLanguageDraftModelPtr = std::make_unique<VisionLanguageModel>(
+            draft_model_path.value(), ModelOptions{.SystemPrompt = std::move(system_prompt),
+                                                   .ChatTemplate = std::move(chat_template)}
         );
-        _vision_language_model_ptr->set_draft_vlm(_vision_language_draft_model_ptr.get());
+        m_VisionLanguageModelPtr->SetDraftVlm(m_VisionLanguageDraftModelPtr.get());
     }
 
     auto llima_logger = spdlog::get("llima");
-    _logger = llima_logger? llima_logger->clone("WEB") : spdlog::default_logger();
+    m_Logger = llima_logger? llima_logger->clone("WEB") : spdlog::default_logger();
 
     struct sigaction new_sigint_action;
     new_sigint_action.sa_handler = [](int sig) {
         assert(sig == SIGINT);
-        if (_singleton_ptr) {
-            _singleton_ptr->stop();
+        if (s_SingletonPtr) {
+            s_SingletonPtr->Stop();
         }
     };
     sigemptyset(&new_sigint_action.sa_mask);
     new_sigint_action.sa_flags = 0;
-    sigaction(SIGINT, &new_sigint_action, &_old_sigint_action);
+    sigaction(SIGINT, &new_sigint_action, &s_OldSigintAction);
 }
 
 
 Web::~Web() {
-    stop();
-    if (std::filesystem::is_regular_file(_AUDIO_FILE_NAME)) {
-        std::filesystem::remove(_AUDIO_FILE_NAME);
+    Stop();
+    if (std::filesystem::is_regular_file(AudioFileName)) {
+        std::filesystem::remove(AudioFileName);
     }
-    sigaction(SIGINT, &_old_sigint_action, nullptr);
+    sigaction(SIGINT, &s_OldSigintAction, nullptr);
 }
 
 
-void Web::run() {
-    _http_server.Post(
+void Web::Run() {
+    m_HttpServer.Post(
         "/stop",
         [this](const httplib::Request& req, httplib::Response& res) {
-            this->_handle_stop(req, res);
+            this->HandleStop(req, res);
         }
     );
 
-    _http_server.Post(
+    m_HttpServer.Post(
         "/set_lora",
         [this](const httplib::Request& req, httplib::Response& res) {
-            this->_handle_set_lora(req, res);
+            this->HandleSetLora(req, res);
         }
     );
 
-    _http_server.Post(
+    m_HttpServer.Post(
         "/unset_lora",
         [this](const httplib::Request& req, httplib::Response& res) {
-            this->_handle_unset_lora(req, res);
+            this->HandleUnsetLora(req, res);
         }
     );
 
     // OpenAI protocol
     auto openai_handler = [this](const httplib::Request& req, httplib::Response& res) {
-        this->_handle_chat_completions(req, res, ChatProtocol::OpenAI);
+        this->HandleChatCompletions(req, res, ChatProtocol::OpenAI);
     };
-    _http_server.Post("/v1/chat/completions", openai_handler);
-    _http_server.Post("/v1/completions", openai_handler);
+    m_HttpServer.Post("/v1/chat/completions", openai_handler);
+    m_HttpServer.Post("/v1/completions", openai_handler);
 
     // Ollama protocol
     auto ollama_chat_handler = [this](const httplib::Request& req, httplib::Response& res) {
-        this->_handle_chat_completions(req, res, ChatProtocol::OllamaChat);
+        this->HandleChatCompletions(req, res, ChatProtocol::OllamaChat);
     };
     auto ollama_generate_handler = [this](
         const httplib::Request& req, httplib::Response& res
     ) {
-        this->_handle_chat_completions(req, res, ChatProtocol::OllamaGenerate);
+        this->HandleChatCompletions(req, res, ChatProtocol::OllamaGenerate);
     };
-    _http_server.Post("/api/chat", ollama_chat_handler);
-    _http_server.Post("/api/generate", ollama_generate_handler);
+    m_HttpServer.Post("/api/chat", ollama_chat_handler);
+    m_HttpServer.Post("/api/generate", ollama_generate_handler);
 
     // Audio transcription endpoints (OpenAI compatible)
     auto audio_handler = [this](const httplib::Request& req, httplib::Response& res) {
-        this->_handle_audio_transcriptions(req, res, "transcribe");
+        this->HandleAudioTranscriptions(req, res, "transcribe");
     };
     auto audio_translation_handler = [this](const httplib::Request& req, httplib::Response& res) {
-        this->_handle_audio_transcriptions(req, res, "translate");
+        this->HandleAudioTranscriptions(req, res, "translate");
     };
-    _http_server.Post("/v1/audio/transcriptions", audio_handler);
-    _http_server.Post("/audio/transcriptions", audio_handler);  // Alternative route without /v1
-    _http_server.Post("/v1/audio/translations", audio_translation_handler);
-    _http_server.Post("/audio/translations", audio_translation_handler);
+    m_HttpServer.Post("/v1/audio/transcriptions", audio_handler);
+    m_HttpServer.Post("/audio/transcriptions", audio_handler);  // Alternative route without /v1
+    m_HttpServer.Post("/v1/audio/translations", audio_translation_handler);
+    m_HttpServer.Post("/audio/translations", audio_translation_handler);
 
     auto cors_handler = [this](const httplib::Request& req, httplib::Response& res) {
-        this->_set_cors_headers(res);
+        this->SetCorsHeaders(res);
         res.status = 200;
     };
 
-    _http_server.Options("/v1/chat/completions", cors_handler);
-    _http_server.Options("/api/chat", cors_handler);
-    _http_server.Options("/api/generate", cors_handler);
-    _http_server.Options("/v1/chat", cors_handler);
-    _http_server.Options("/v1/audio/transcriptions", cors_handler);
-    _http_server.Options("/audio/transcriptions", cors_handler);
-    _http_server.Options("/v1/audio/translations", cors_handler);
-    _http_server.Options("/audio/translations", cors_handler);
-    _http_server.Options("/stop", cors_handler);
+    m_HttpServer.Options("/v1/chat/completions", cors_handler);
+    m_HttpServer.Options("/api/chat", cors_handler);
+    m_HttpServer.Options("/api/generate", cors_handler);
+    m_HttpServer.Options("/v1/chat", cors_handler);
+    m_HttpServer.Options("/v1/audio/transcriptions", cors_handler);
+    m_HttpServer.Options("/audio/transcriptions", cors_handler);
+    m_HttpServer.Options("/v1/audio/translations", cors_handler);
+    m_HttpServer.Options("/audio/translations", cors_handler);
+    m_HttpServer.Options("/stop", cors_handler);
 
-    auto msg = fmt::format("Starting the HTTP server and listening on port {}", _SERVER_PORT);
-    _logger->info(msg);
+    auto msg = fmt::format("Starting the HTTP server and listening on port {}", ServerPort);
+    m_Logger->info(msg);
     std::cout << msg << std::endl << std::flush;
-    _http_server.listen("0.0.0.0", _SERVER_PORT);
+    m_HttpServer.listen("0.0.0.0", ServerPort);
 }
 
 
-void Web::stop() {
-    _logger->info("User interrupt received. Stopping the HTTP server.");
-    _http_server.stop();
+void Web::Stop() {
+    m_Logger->info("User interrupt received. Stopping the HTTP server.");
+    m_HttpServer.stop();
 }
 
 
-std::stop_token Web::_begin_chat() {
+std::stop_token Web::BeginChat() {
     std::stop_source next;
     auto token = next.get_token();
     {
-        std::lock_guard lock(_stop_mutex);
-        _chat_stop.swap(next);
+        std::lock_guard lock(m_StopMutex);
+        m_ChatStop.swap(next);
     }
     next.request_stop();
     return token;
 }
 
-void Web::_stop_chat() {
+void Web::StopChat() {
     std::stop_source current{std::nostopstate};
     {
-        std::lock_guard lock(_stop_mutex);
-        current = _chat_stop;
+        std::lock_guard lock(m_StopMutex);
+        current = m_ChatStop;
     }
     current.request_stop();
 }
 
-ChatResult Web::_run_chat(const Chat& chat, const GenerationOptions& options) {
-    std::lock_guard lock(_generation_mutex);
-    return _vision_language_model_ptr->generate(chat, options);
+ChatResult Web::RunChat(const Chat& chat, const GenerationOptions& options) {
+    std::lock_guard lock(m_GenerationMutex);
+    return m_VisionLanguageModelPtr->Generate(chat, options);
 }
 
-void Web::_handle_stop(const httplib::Request& req, httplib::Response& res) {
-    _set_cors_headers(res);
+void Web::HandleStop(const httplib::Request& req, httplib::Response& res) {
+    SetCorsHeaders(res);
 
-    _stop_chat();
+    StopChat();
 
     // Send response immediately
     res.status = 200;
-    _logger->info("Chat stop requested.");
+    m_Logger->info("Chat stop requested.");
 }
 
-void Web::_set_cors_headers(httplib::Response& res) {
+void Web::SetCorsHeaders(httplib::Response& res) {
     res.set_header("Access-Control-Allow-Origin", "*");
     res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.set_header("Access-Control-Allow-Headers", "Content-Type");
 }
 
-nlohmann::ordered_json Web::_parse_endpoint_messages(const nlohmann::json& messages) {
+nlohmann::ordered_json Web::ParseEndpointMessages(const nlohmann::json& messages) {
     nlohmann::ordered_json internal_messages = nlohmann::ordered_json::array();
 
     for (const auto& msg : messages) {
@@ -310,7 +310,7 @@ nlohmann::ordered_json Web::_parse_endpoint_messages(const nlohmann::json& messa
     return internal_messages;
 }
 
-std::string Web::_format_openai_sse_chunk(
+std::string Web::FormatOpenaiSseChunk(
     const std::string& content,
     const std::string& model,
     const std::string& completion_id,
@@ -358,7 +358,7 @@ std::string Web::_format_openai_sse_chunk(
     return "data: " + chunk.dump() + "\n\n";
 }
 
-std::string Web::_format_ollama_ndjson_chunk(
+std::string Web::FormatOllamaNdjsonChunk(
     const std::string& content,
     const std::string& model,
     ChatProtocol protocol,
@@ -371,7 +371,7 @@ std::string Web::_format_ollama_ndjson_chunk(
 ) {
     nlohmann::json chunk;
     chunk["model"] = model;
-    chunk["created_at"] = get_iso_timestamp();
+    chunk["created_at"] = GetIsoTimestamp();
     chunk["done"] = finished;
 
     // Add performance metrics (custom extension)
@@ -409,7 +409,7 @@ std::string Web::_format_ollama_ndjson_chunk(
     return chunk.dump() + "\n";
 }
 
-std::string Web::_format_audio_sse_chunk(
+std::string Web::FormatAudioSseChunk(
     const std::string& text,
     const std::string& event_task,
     bool finished,
@@ -452,19 +452,19 @@ std::string Web::_format_audio_sse_chunk(
 }
 
 
-void Web::_handle_chat_completions(
+void Web::HandleChatCompletions(
     const httplib::Request& req,
     httplib::Response& res,
     ChatProtocol protocol
 ) {
     const bool is_openai = protocol == ChatProtocol::OpenAI;
-    _set_cors_headers(res);
+    SetCorsHeaders(res);
     try {
         std::string model;
         bool stream = false;
 
         // 1. Prepare
-        std::optional<Chat> chat_opt = _prepare_chat_context(
+        std::optional<Chat> chat_opt = PrepareChatContext(
             req, res, model, stream, protocol
         );
         if (!chat_opt.has_value()) {
@@ -473,16 +473,16 @@ void Web::_handle_chat_completions(
         Chat chat = std::move(chat_opt.value());
 
         // Register before a streaming response defers execution to its content provider.
-        auto stop = _begin_chat();
+        auto stop = BeginChat();
 
         // 3. Execution
         if (stream) {
-            _execute_streaming_chat(res, chat, model, protocol, stop);
+            ExecuteStreamingChat(res, chat, model, protocol, stop);
         } else {
-            _execute_normal_chat(res, chat, model, protocol, stop);
+            ExecuteNormalChat(res, chat, model, protocol, stop);
         }
     } catch (const std::exception& e) {
-        _logger->error("Error in chat handler: {}", e.what());
+        m_Logger->error("Error in chat handler: {}", e.what());
         res.status = 500;
         nlohmann::json error_body = {{"error", e.what()}};
         if (is_openai) {
@@ -494,12 +494,12 @@ void Web::_handle_chat_completions(
     }
 }
 
-void Web::_handle_audio_transcriptions(
+void Web::HandleAudioTranscriptions(
     const httplib::Request& req,
     httplib::Response& res,
     const std::string& task
 ) {
-    _set_cors_headers(res);
+    SetCorsHeaders(res);
     try {
         if (!req.has_file("file")) {
             res.status = 400;
@@ -508,11 +508,11 @@ void Web::_handle_audio_transcriptions(
         }
 
         // Barge-in check
-        _stop_chat();
+        StopChat();
 
         const auto file = req.get_file_value("file");
 
-        std::ofstream output_file(_AUDIO_FILE_NAME, std::ios::out | std::ios::binary);
+        std::ofstream output_file(AudioFileName, std::ios::out | std::ios::binary);
         output_file.write(file.content.c_str(), file.content.size());
         output_file.close();
 
@@ -528,7 +528,7 @@ void Web::_handle_audio_transcriptions(
             }
         }
 
-        if (!_whisper_model_ptr) {
+        if (!m_WhisperModelPtr) {
             res.status = 503;
             res.set_content(R"({"error": "Whisper model not loaded"})", "application/json");
             return;
@@ -544,34 +544,34 @@ void Web::_handle_audio_transcriptions(
         }
 
         if (stream) {
-            _execute_streaming_audio_transcription(res, language, task);
+            ExecuteStreamingAudioTranscription(res, language, task);
             return;
         }
 
-        auto result = _whisper_model_ptr->run_model(_AUDIO_FILE_NAME, language, task);
-        if (result.finish == FinishReason::Cancelled) {
+        auto result = m_WhisperModelPtr->RunModel(AudioFileName, language, task);
+        if (result.Finish == FinishReason::Cancelled) {
             res.status = 409;
             res.set_content(MakeCancellationError().dump(), "application/json");
             return;
         }
         nlohmann::json response = {
-            {"text", result.text},
-            {"language", result.language},
-            {"task", result.task},
-            {"no_speech_prob", result.no_speech_prob}
+            {"text", result.Text},
+            {"language", result.Language},
+            {"task", result.Task},
+            {"no_speech_prob", result.NoSpeechProb}
         };
-        if (result.avg_logprob.has_value())
-            response["avg_logprob"] = result.avg_logprob.value();
+        if (result.AvgLogprob.has_value())
+            response["avg_logprob"] = result.AvgLogprob.value();
         res.set_content(response.dump(), "application/json");
 
     } catch (const std::exception& e) {
-        _logger->error("Error in transcription: {}", e.what());
+        m_Logger->error("Error in transcription: {}", e.what());
         res.status = 500;
         res.set_content(nlohmann::json({{"error", e.what()}}).dump(), "application/json");
     }
 }
 
-void Web::_execute_streaming_audio_transcription(
+void Web::ExecuteStreamingAudioTranscription(
     httplib::Response& res,
     const std::string& language,
     const std::string& task
@@ -605,19 +605,19 @@ void Web::_execute_streaming_audio_transcription(
             auto text_callback = [&](const std::string& text, bool stream_end, bool) {
                 if (text.empty())
                     return;
-                std::string chunk = _format_audio_sse_chunk(text, task, false);
+                std::string chunk = FormatAudioSseChunk(text, task, false);
                 sink.write(chunk.data(), chunk.size());
             };
 
             try {
                 TranscriptionOptions options{language, task};
-                options.callbacks.info = info_callback;
-                options.callbacks.text = text_callback;
-                auto result = _whisper_model_ptr->transcribe(_AUDIO_FILE_NAME, options);
-                std::string chunk = _format_audio_sse_chunk(
-                    "", task, true, result.finish == FinishReason::Cancelled
+                options.Callbacks.Info = info_callback;
+                options.Callbacks.Text = text_callback;
+                auto result = m_WhisperModelPtr->Transcribe(AudioFileName, options);
+                std::string chunk = FormatAudioSseChunk(
+                    "", task, true, result.Finish == FinishReason::Cancelled
                         ? "interrupted" : finish_reason.value_or("stop"), ttft_value, tps_value,
-                    result.language, result.task, result.no_speech_prob, result.avg_logprob
+                    result.Language, result.Task, result.NoSpeechProb, result.AvgLogprob
                 ) + "data: [DONE]\n\n";
                 sink.write(chunk.data(), chunk.size());
             } catch (const std::exception& e) {
@@ -713,7 +713,7 @@ std::optional<std::string> FindReasoningEffort(
 
 }
 
-std::optional<Chat> Web::_prepare_chat_context(
+std::optional<Chat> Web::PrepareChatContext(
     const httplib::Request& req,
     httplib::Response& res,
     std::string& model,
@@ -724,10 +724,10 @@ std::optional<Chat> Web::_prepare_chat_context(
     model = json_data.value("model", "default-model");
     stream = json_data.value("stream", false);
 
-    Chat chat = _vision_language_model_ptr->create_chat();
-    const bool enable_thinking = IsThinkingRequested(json_data, _enable_thinking, protocol);
+    Chat chat = m_VisionLanguageModelPtr->CreateChat();
+    const bool enable_thinking = IsThinkingRequested(json_data, m_EnableThinking, protocol);
     const auto reasoning_format = GetReasoningFormatForModel(
-        _vision_language_model_ptr->GetModelType()
+        m_VisionLanguageModelPtr->GetModelType()
     );
     if (enable_thinking && reasoning_format == ReasoningFormat::None) {
         res.status = 400;
@@ -737,9 +737,9 @@ std::optional<Chat> Web::_prepare_chat_context(
         );
         return std::nullopt;
     }
-    chat.set_enable_thinking(enable_thinking);
+    chat.SetEnableThinking(enable_thinking);
     const auto reasoning_effort = FindReasoningEffort(
-        json_data, chat.get_reasoning_effort()
+        json_data, chat.GetReasoningEffort()
     );
     if (!reasoning_effort.has_value()) {
         res.status = 400;
@@ -760,7 +760,7 @@ std::optional<Chat> Web::_prepare_chat_context(
         );
         return std::nullopt;
     }
-    chat.set_reasoning_effort(*reasoning_effort);
+    chat.SetReasoningEffort(*reasoning_effort);
     bool tools_enabled = true;
     if (json_data.contains("tool_choice") && !json_data["tool_choice"].is_null()) {
         if (!json_data["tool_choice"].is_string()) {
@@ -798,14 +798,14 @@ std::optional<Chat> Web::_prepare_chat_context(
         return std::nullopt;
     }
     if (tools_enabled && json_data.contains("tools")) {
-        chat.set_tools(nlohmann::ordered_json(json_data["tools"]));
+        chat.SetTools(nlohmann::ordered_json(json_data["tools"]));
     }
 
     if (json_data.contains("messages")) {
-        auto internal_messages = _parse_endpoint_messages(json_data["messages"]);
-        chat.set_messages(internal_messages);
+        auto internal_messages = ParseEndpointMessages(json_data["messages"]);
+        chat.SetMessages(internal_messages);
     } else if (json_data.contains("prompt")) {
-        chat.add_query(json_data["prompt"]);
+        chat.AddQuery(json_data["prompt"]);
     } else {
         res.status = 400;
         res.set_content(R"({"error": "Missing messages or prompt"})", "application/json");
@@ -831,7 +831,7 @@ static std::vector<std::string> GetToolNames(
     return names;
 }
 
-void Web::_execute_streaming_chat(
+void Web::ExecuteStreamingChat(
     httplib::Response& res,
     Chat& chat,
     const std::string& model,
@@ -849,18 +849,18 @@ void Web::_execute_streaming_chat(
             const bool is_openai = protocol == ChatProtocol::OpenAI;
             const auto created = std::time(nullptr);
             const auto completion_id = "chatcmpl-" + std::to_string(created);
-            const bool has_tools = chat.has_tools();
+            const bool has_tools = chat.HasTools();
             bool sent_initial_chunk = false;
             bool ttft_sent = false;
             std::optional<double> ttft_value;
             std::optional<double> tps_value;
             ToolCallStreamParser tool_parser(
-                _vision_language_model_ptr->GetToolCallFormat(),
-                GetToolNames(chat.get_tools()));
+                m_VisionLanguageModelPtr->GetToolCallFormat(),
+                GetToolNames(chat.GetTools()));
             const auto reasoning_format = GetReasoningFormatForModel(
-                _vision_language_model_ptr->GetModelType()
+                m_VisionLanguageModelPtr->GetModelType()
             );
-            const auto& messages = chat.get_messages();
+            const auto& messages = chat.GetMessages();
             const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 &&
                 !messages.empty() && messages.back().value("role", std::string{}) == "tool";
             ReasoningStreamParser reasoning_parser(
@@ -898,13 +898,13 @@ void Web::_execute_streaming_chat(
                 if (text.empty()) return;
                 if (is_openai) {
                     send_openai_initial();
-                    auto chunk = _format_openai_sse_chunk(
+                    auto chunk = FormatOpenaiSseChunk(
                         text, model, completion_id, created, false, std::nullopt,
                         take_ttft_once(), tps_value, from_draft, reasoning
                     );
                     sink.write(chunk.data(), chunk.size());
                 } else {
-                    auto chunk = _format_ollama_ndjson_chunk(
+                    auto chunk = FormatOllamaNdjsonChunk(
                         text, model, protocol, false, std::nullopt, take_ttft_once(),
                         tps_value, from_draft, reasoning
                     );
@@ -946,9 +946,9 @@ void Web::_execute_streaming_chat(
                     if (std::holds_alternative<ToolCallStreamParser::Content>(event)) {
                         const auto& content =
                             std::get<ToolCallStreamParser::Content>(event);
-                        send_text(content.text, content.from_draft, false);
+                        send_text(content.Text, content.FromDraft, false);
                     } else {
-                        const auto& calls = std::get<ToolCallStreamParser::ToolCalls>(event).calls;
+                        const auto& calls = std::get<ToolCallStreamParser::ToolCalls>(event).Calls;
                         saw_tool_calls = true;
                         if (is_openai) {
                             send_openai_tool_calls(calls);
@@ -971,19 +971,19 @@ void Web::_execute_streaming_chat(
                     sink.write(error.data(), error.size());
                     return;
                 }
-                if (!interrupted && has_tools) handle_tool_parser_events(tool_parser.add("", true));
+                if (!interrupted && has_tools) handle_tool_parser_events(tool_parser.Add("", true));
                 const std::string finish_reason = interrupted ? "interrupted" :
                     saw_tool_calls ? "tool_calls" : (finish == FinishReason::Length ? "length" : "stop");
                 if (is_openai) {
                     send_openai_initial();
-                    auto formatted_chunk = _format_openai_sse_chunk(
+                    auto formatted_chunk = FormatOpenaiSseChunk(
                         "", model, completion_id, created, true, finish_reason
                     ) + "data: [DONE]\n\n";
                     sink.write(formatted_chunk.data(), formatted_chunk.size());
                 } else {
                     nlohmann::json final_obj = {
                         {"model", model},
-                        {"created_at", get_iso_timestamp()},
+                        {"created_at", GetIsoTimestamp()},
                         {"done", true},
                         {"finish_reason", finish_reason},
                     };
@@ -1009,30 +1009,30 @@ void Web::_execute_streaming_chat(
             auto text_callback = [&](
                 const std::string& text, bool stream_end, bool from_draft
             ) {
-                for (auto& event : reasoning_parser.add(text, stream_end, from_draft)) {
-                    if (event.reasoning) {
-                        send_text(event.text, event.from_draft, true);
+                for (auto& event : reasoning_parser.Add(text, stream_end, from_draft)) {
+                    if (event.Reasoning) {
+                        send_text(event.Text, event.FromDraft, true);
                         continue;
                     }
 
                     if (has_tools) {
                         handle_tool_parser_events(
-                            tool_parser.add(event.text, false, event.from_draft)
+                            tool_parser.Add(event.Text, false, event.FromDraft)
                         );
                     } else {
-                        send_text(event.text, event.from_draft, false);
+                        send_text(event.Text, event.FromDraft, false);
                     }
                 }
             };
 
             GenerationOptions options;
-            options.callbacks.info = info_callback;
-            options.callbacks.text = text_callback;
-            options.stop = stop;
+            options.Callbacks.Info = info_callback;
+            options.Callbacks.Text = text_callback;
+            options.Stop = stop;
             try {
-                send_completion(_run_chat(chat, options).finish);
+                send_completion(RunChat(chat, options).Finish);
             } catch (const std::exception& error) {
-                _logger->error("Streaming chat failed: {}", error.what());
+                m_Logger->error("Streaming chat failed: {}", error.what());
                 return false;
             }
             sink.done();
@@ -1074,7 +1074,7 @@ static nlohmann::json ConvertOpenaiToolCallsToOllama(const nlohmann::json& opena
 }
 
 
-void Web::_execute_normal_chat(
+void Web::ExecuteNormalChat(
     httplib::Response& res,
     Chat& chat,
     const std::string& model,
@@ -1083,9 +1083,9 @@ void Web::_execute_normal_chat(
     std::string reasoning_response;
     std::string full_response;
     const auto reasoning_format = GetReasoningFormatForModel(
-        _vision_language_model_ptr->GetModelType()
+        m_VisionLanguageModelPtr->GetModelType()
     );
-    const auto& messages = chat.get_messages();
+    const auto& messages = chat.GetMessages();
     const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 &&
         !messages.empty() && messages.back().value("role", std::string{}) == "tool";
     ReasoningStreamParser reasoning_parser(
@@ -1095,20 +1095,20 @@ void Web::_execute_normal_chat(
     auto info_callback = [](const std::string&, double) {};
 
     auto text_callback = [&](const std::string& text, bool stream_end, bool from_draft) {
-        for (auto& event : reasoning_parser.add(text, stream_end, from_draft)) {
-            if (event.reasoning) {
-                reasoning_response += event.text;
+        for (auto& event : reasoning_parser.Add(text, stream_end, from_draft)) {
+            if (event.Reasoning) {
+                reasoning_response += event.Text;
             } else {
-                full_response += event.text;
+                full_response += event.Text;
             }
         }
     };
 
     GenerationOptions options;
-    options.callbacks.info = info_callback;
-    options.callbacks.text = text_callback;
-    options.stop = stop;
-    const auto finish = _run_chat(chat, options).finish;
+    options.Callbacks.Info = info_callback;
+    options.Callbacks.Text = text_callback;
+    options.Stop = stop;
+    const auto finish = RunChat(chat, options).Finish;
     const bool interrupted = finish == FinishReason::Cancelled;
     if (interrupted && protocol == ChatProtocol::OpenAI) {
         res.status = 409;
@@ -1122,10 +1122,10 @@ void Web::_execute_normal_chat(
         finish_reason = "interrupted";
         full_response.clear();
         reasoning_response.clear();
-    } else if (chat.has_tools()) {
-        tool_calls = try_parse_tool_calls(
-            _vision_language_model_ptr->GetToolCallFormat(), full_response,
-            GetToolNames(chat.get_tools()));
+    } else if (chat.HasTools()) {
+        tool_calls = TryParseToolCalls(
+            m_VisionLanguageModelPtr->GetToolCallFormat(), full_response,
+            GetToolNames(chat.GetTools()));
         if (!tool_calls.is_null()) {
             full_response.clear();
             finish_reason = "tool_calls";
@@ -1166,7 +1166,7 @@ void Web::_execute_normal_chat(
         if (!reasoning_response.empty()) message["thinking"] = reasoning_response;
         response = {
             {"model", model},
-            {"created_at", get_iso_timestamp()},
+            {"created_at", GetIsoTimestamp()},
             {"message", message},
             {"done", true},
             {"finish_reason", finish_reason}
@@ -1174,7 +1174,7 @@ void Web::_execute_normal_chat(
     } else {
         response = {
             {"model", model},
-            {"created_at", get_iso_timestamp()},
+            {"created_at", GetIsoTimestamp()},
             {"response", tool_calls.is_null() ? full_response : std::string("")},
             {"done", true},
             {"finish_reason", finish_reason}
@@ -1185,8 +1185,8 @@ void Web::_execute_normal_chat(
 }
 
 
-void Web::_handle_set_lora(const httplib::Request& req, httplib::Response& res) {
-    _set_cors_headers(res);
+void Web::HandleSetLora(const httplib::Request& req, httplib::Response& res) {
+    SetCorsHeaders(res);
 
     auto json_data = nlohmann::json::parse(req.body);
     if (!json_data.contains("name")) {
@@ -1195,15 +1195,15 @@ void Web::_handle_set_lora(const httplib::Request& req, httplib::Response& res) 
         return;
     }
 
-    _stop_chat();
+    StopChat();
 
     try {
-        std::lock_guard lock(_generation_mutex);
-        _vision_language_model_ptr->set_reloc(json_data["name"]);
+        std::lock_guard lock(m_GenerationMutex);
+        m_VisionLanguageModelPtr->SetReloc(json_data["name"]);
         res.status = 200;
-        _logger->info("Set LoRA weights completed.");
+        m_Logger->info("Set LoRA weights completed.");
     } catch (const std::exception& e) {
-        _logger->error("Failed to set LoRA weights");
+        m_Logger->error("Failed to set LoRA weights");
         res.status = 500;
         nlohmann::json error_body = {{"error", e.what()}};
         res.set_content(error_body.dump(), "application/json");
@@ -1211,16 +1211,16 @@ void Web::_handle_set_lora(const httplib::Request& req, httplib::Response& res) 
 }
 
 
-void Web::_handle_unset_lora(const httplib::Request& req, httplib::Response& res) {
-    _set_cors_headers(res);
+void Web::HandleUnsetLora(const httplib::Request& req, httplib::Response& res) {
+    SetCorsHeaders(res);
 
-    _stop_chat();
-    std::lock_guard lock(_generation_mutex);
-    _vision_language_model_ptr->unset_reloc();
+    StopChat();
+    std::lock_guard lock(m_GenerationMutex);
+    m_VisionLanguageModelPtr->UnsetReloc();
 
     // Send response immediately
     res.status = 200;
-    _logger->info("Set LoRA weights completed.");
+    m_Logger->info("Set LoRA weights completed.");
 }
 
 

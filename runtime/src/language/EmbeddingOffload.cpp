@@ -48,40 +48,40 @@ bool IsEmbeddingFileOnNvme(const std::filesystem::path& path) {
 
 DiskEmbeddingTable::DiskEmbeddingTable(
     const std::filesystem::path& path, size_t rows, size_t row_bytes
-) : _rows(rows), _row_bytes(row_bytes), _path(path) {
+) : m_Rows(rows), m_RowBytes(row_bytes), m_Path(path) {
     if (!rows || !row_bytes || row_bytes > static_cast<size_t>(std::numeric_limits<off_t>::max()) / rows)
         throw std::runtime_error("Invalid embedding table dimensions");
-    _fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-    if (_fd < 0) throw std::system_error(errno, std::generic_category(), "Open embedding " + path.string());
+    m_Fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (m_Fd < 0) throw std::system_error(errno, std::generic_category(), "Open embedding " + path.string());
     try {
         struct stat st {};
-        if (fstat(_fd, &st)) throw std::system_error(errno, std::generic_category(), "fstat embedding");
+        if (fstat(m_Fd, &st)) throw std::system_error(errno, std::generic_category(), "fstat embedding");
         if (!S_ISREG(st.st_mode) || st.st_size < 0 || static_cast<uint64_t>(st.st_size) != rows * row_bytes)
             throw std::runtime_error("Invalid embedding file size: " + path.string());
-        posix_fadvise(_fd, 0, 0, POSIX_FADV_RANDOM);
+        posix_fadvise(m_Fd, 0, 0, POSIX_FADV_RANDOM);
     } catch (...) {
-        close(_fd);
+        close(m_Fd);
         throw;
     }
 }
 
 DiskEmbeddingTable::~DiskEmbeddingTable() {
-    if (_fd >= 0) close(_fd);
+    if (m_Fd >= 0) close(m_Fd);
 }
 
-void DiskEmbeddingTable::gather(std::span<const uint32_t> ids, void* destination, size_t stride) {
-    if (stride < _row_bytes || (!destination && !ids.empty()))
+void DiskEmbeddingTable::Gather(std::span<const uint32_t> ids, void* destination, size_t stride) {
+    if (stride < m_RowBytes || (!destination && !ids.empty()))
         throw std::runtime_error("Invalid embedding destination");
-    for (auto id : ids) if (id >= _rows) throw std::out_of_range("Embedding token ID exceeds vocabulary");
+    for (auto id : ids) if (id >= m_Rows) throw std::out_of_range("Embedding token ID exceeds vocabulary");
     auto* dst = static_cast<uint8_t*>(destination);
     auto read_row = [this](uint32_t id, uint8_t* row) {
-        const size_t offset = static_cast<size_t>(id) * _row_bytes;
+        const size_t offset = static_cast<size_t>(id) * m_RowBytes;
         size_t done = 0;
-        while (done < _row_bytes) {
-            const auto n = pread(_fd, row + done, _row_bytes - done, offset + done);
+        while (done < m_RowBytes) {
+            const auto n = pread(m_Fd, row + done, m_RowBytes - done, offset + done);
             if (n < 0 && errno == EINTR) continue;
-            if (n < 0) throw std::system_error(errno, std::generic_category(), "Read embedding " + _path.string());
-            if (n == 0) throw std::runtime_error("Short embedding read: " + _path.string());
+            if (n < 0) throw std::system_error(errno, std::generic_category(), "Read embedding " + m_Path.string());
+            if (n == 0) throw std::runtime_error("Short embedding read: " + m_Path.string());
             done += static_cast<size_t>(n);
         }
     };
@@ -114,7 +114,7 @@ void DiskEmbeddingTable::gather(std::span<const uint32_t> ids, void* destination
     if (error) std::rethrow_exception(error);
     for (size_t i = 0; i < ids.size(); ++i) {
         const size_t source = seen.at(ids[i]);
-        if (source != i) std::memcpy(dst + i * stride, dst + source * stride, _row_bytes);
+        if (source != i) std::memcpy(dst + i * stride, dst + source * stride, m_RowBytes);
     }
 }
 

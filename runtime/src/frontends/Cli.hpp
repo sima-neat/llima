@@ -31,21 +31,21 @@ class SIMA_LLIMA_EXPORT Cli {
         );
         ~Cli();
 
-        void run();
-        void stop();
+        void Run();
+        void Stop();
 
     private:
-        std::unique_ptr<VisionLanguageModel> _vision_language_model_ptr;
-        std::unique_ptr<WhisperModel> _whisper_model_ptr;
-        std::unique_ptr<VisionLanguageModel> _vision_language_draft_model_ptr;
+        std::unique_ptr<VisionLanguageModel> m_VisionLanguageModelPtr;
+        std::unique_ptr<WhisperModel> m_WhisperModelPtr;
+        std::unique_ptr<VisionLanguageModel> m_VisionLanguageDraftModelPtr;
 
         // Logging.
-        std::shared_ptr<spdlog::logger> _logger;
+        std::shared_ptr<spdlog::logger> m_Logger;
 
-        static const std::string _COMMANDS;
+        static const std::string Commands;
 
-        inline static Cli* _singleton_ptr = nullptr;
-        inline static struct sigaction _old_sigint_action = {};
+        inline static Cli* s_SingletonPtr = nullptr;
+        inline static struct sigaction s_OldSigintAction = {};
 };
 
 
