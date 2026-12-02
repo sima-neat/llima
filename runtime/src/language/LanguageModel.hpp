@@ -496,6 +496,8 @@ namespace simaai::llima
         std::vector<Eigen::bfloat16> ReadGemma4MtpTargetHiddenRows(
             uint16_t num_tokens,
             uint16_t valid_tokens);
+        // Uploads whole tables to the workspace's global (and, when given, local) RoPE buffers.
+        void        UploadRopeTables(const RopeTable& global, const RopeTable* local = nullptr);
         static void UploadRopeRows(const RopeTable& host, std::span<const int32_t> positions, uint16_t width, MlaBuffer& real, MlaBuffer& imag);
         void        UploadGemma4MtpFreqRows(
                    uint16_t num_tokens,

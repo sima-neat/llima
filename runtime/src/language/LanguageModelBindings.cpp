@@ -77,8 +77,7 @@ namespace simaai::llima
         bool            define_pre)
     {
         const auto [num_tokens, layer_idx] = key;
-        const auto&       layer_type       = m_Cfg.lm_cfg.layer_types[layer_idx];
-        const std::string freq_prefix      = layer_type == LayerType::SlidingAttention ? "local" : "global";
+        const auto& layer_type             = m_Cfg.lm_cfg.layer_types[layer_idx];
 
         // Pre model.
         std::vector<uint32_t> pre_kv_cache_shape;
@@ -127,18 +126,14 @@ namespace simaai::llima
                 pre_ifms.emplace_back();
             }
         }
-        auto buf_name = fmt::format("{}_freq_real", freq_prefix);
-        pre_ifms.emplace_back(
-            MlaBufferSlice {
-                &GetBuffer(buf_name),
-                { token_idx, 0 },
-                { num_tokens, static_cast<uint32_t>(GetBuffer(buf_name).GetShape().back()) } });
-        buf_name = fmt::format("{}_freq_imag", freq_prefix);
-        pre_ifms.emplace_back(
-            MlaBufferSlice {
-                &GetBuffer(buf_name),
-                { token_idx, 0 },
-                { num_tokens, static_cast<uint32_t>(GetBuffer(buf_name).GetShape().back()) } });
+        for (MlaBuffer* table : { &m_Workspace->Rope.GetReal(layer_type), &m_Workspace->Rope.GetImag(layer_type) })
+        {
+            pre_ifms.emplace_back(
+                MlaBufferSlice {
+                    table,
+                    { token_idx, 0 },
+                    { num_tokens, static_cast<uint32_t>(table->GetShape().back()) } });
+        }
         pre_ofms.emplace_back(
             MlaBufferSlice {
                 &GetBuffer(fmt::format("n{}_buffer2", num_tokens)),
@@ -785,9 +780,8 @@ namespace simaai::llima
         {
             for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx)
             {
-                const auto&                 layer_type  = m_Cfg.lm_cfg.layer_types[layer_idx];
-                const char*                 freq_prefix = layer_type == LayerType::SlidingAttention ? "local" : "global";
-                const auto                  freq_dim    = m_Cfg.lm_cfg.rope_cfg.GetRopeDimensionCount(layer_type) / 2;
+                const auto&                 layer_type = m_Cfg.lm_cfg.layer_types[layer_idx];
+                const auto                  freq_dim   = m_Cfg.lm_cfg.rope_cfg.GetRopeDimensionCount(layer_type) / 2;
                 std::vector<MlaBufferSlice> outputs;
                 auto&                       key      = GetBuffer(fmt::format("cache_key_l{}", layer_idx));
                 auto&                       value    = GetBuffer(fmt::format("cache_val_l{}", layer_idx));
@@ -822,11 +816,11 @@ namespace simaai::llima
                         {
                             MlaBufferSlice { &GetBuffer(fmt::format("fc_n{}_output", num_tokens)) },
                             MlaBufferSlice {
-                                &GetBuffer(fmt::format("{}_freq_real", freq_prefix)),
+                                &m_Workspace->Rope.GetReal(layer_type),
                                 { 0, 0 },
                                 { num_tokens, freq_dim } },
                             MlaBufferSlice {
-                                &GetBuffer(fmt::format("{}_freq_imag", freq_prefix)),
+                                &m_Workspace->Rope.GetImag(layer_type),
                                 { 0, 0 },
                                 { num_tokens, freq_dim } },
                         },

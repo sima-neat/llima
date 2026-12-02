@@ -213,6 +213,29 @@ namespace simaai::llima
             MlaBuffer* LocalReal         = nullptr;
             MlaBuffer* LocalImag         = nullptr;
             bool       HasImagePositions = false;
+
+            // Sliding-window layers read the local tables, all others the global ones.
+            [[nodiscard]] MlaBuffer& GetReal(LayerType layer_type) const
+            {
+                return SelectTable(layer_type, GlobalReal, LocalReal);
+            }
+            [[nodiscard]] MlaBuffer& GetImag(LayerType layer_type) const
+            {
+                return SelectTable(layer_type, GlobalImag, LocalImag);
+            }
+
+        private:
+
+            static MlaBuffer& SelectTable(LayerType layer_type, MlaBuffer* global, MlaBuffer* local)
+            {
+                MlaBuffer* table = layer_type == LayerType::SlidingAttention ? local : global;
+                if (!table)
+                {
+                    throw std::runtime_error(
+                        "No RoPE table for this layer: sliding-window layers need attn_cfg.swa_enable");
+                }
+                return *table;
+            }
         } Rope;
 
         // Selects which recurrent checkpoints the current prefill may write.

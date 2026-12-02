@@ -231,8 +231,7 @@ namespace simaai::llima
                 m_Assets->MasterRopeTable,
                 m_ImageTokenId.value(),
                 input_token_ids);
-            GetBuffer("global_freq_real").Upload(rope_table.Re.data());
-            GetBuffer("global_freq_imag").Upload(rope_table.Im.data());
+            UploadRopeTables(rope_table);
         }
         m_Workspace->Rope.HasImagePositions = num_images > 0;
 
@@ -346,6 +345,18 @@ namespace simaai::llima
             token_ids[i] = m_Workspace->PromptPerLayerTokenIds[token_idx + i];
         }
         UploadPerLayerEmbeddingRows(token_ids, num_tokens);
+    }
+
+    void LanguageModel::UploadRopeTables(const RopeTable& global, const RopeTable* local)
+    {
+        const auto& rope = m_Workspace->Rope;
+        rope.GlobalReal->Upload(global.Re.data());
+        rope.GlobalImag->Upload(global.Im.data());
+        if (local)
+        {
+            rope.LocalReal->Upload(local->Re.data());
+            rope.LocalImag->Upload(local->Im.data());
+        }
     }
 
     void LanguageModel::UploadRopeRows(const RopeTable& host, std::span<const int32_t> positions, uint16_t width, MlaBuffer& real, MlaBuffer& imag)

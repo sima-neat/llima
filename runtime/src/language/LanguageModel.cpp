@@ -129,13 +129,7 @@ namespace simaai::llima
 
         m_Assets->Load();
 
-        GetBuffer("global_freq_real").Upload(m_Assets->GlobalFreqHost.Re.data());
-        GetBuffer("global_freq_imag").Upload(m_Assets->GlobalFreqHost.Im.data());
-        if (m_Cfg.lm_cfg.attn_cfg.swa_enable)
-        {
-            GetBuffer("local_freq_real").Upload(m_Assets->LocalFreqHost.Re.data());
-            GetBuffer("local_freq_imag").Upload(m_Assets->LocalFreqHost.Im.data());
-        }
+        UploadRopeTables(m_Assets->GlobalFreqHost, m_Cfg.lm_cfg.attn_cfg.swa_enable ? &m_Assets->LocalFreqHost : nullptr);
 
         // Upload the future token mask.
         const uint16_t max_future_token_mask_size = GetMaxFutureTokenMaskSize();

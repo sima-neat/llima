@@ -252,12 +252,10 @@ namespace simaai::llima
              ++layer_idx)
         {
             const auto& layer_type = m_Cfg.lm_cfg.layer_types[layer_idx];
-            const char* freq_prefix =
-                layer_type == LayerType::SlidingAttention ? "local" : "global";
-            auto& model = m_Workspace->Stages.DflashContext.at(
+            auto&       model      = m_Workspace->Stages.DflashContext.at(
                 LayerProgramKey { num_tokens, layer_idx });
-            model.BindIfm(1, &GetBuffer(fmt::format("{}_freq_real", freq_prefix)), { token_idx, 0 });
-            model.BindIfm(2, &GetBuffer(fmt::format("{}_freq_imag", freq_prefix)), { token_idx, 0 });
+            model.BindIfm(1, &m_Workspace->Rope.GetReal(layer_type), { token_idx, 0 });
+            model.BindIfm(2, &m_Workspace->Rope.GetImag(layer_type), { token_idx, 0 });
             uint8_t output  = 0;
             auto    bind_kv = [&](const char* kind) {
                 auto& buffer = GetBuffer(fmt::format("cache_{}_l{}", kind, layer_idx));

@@ -191,10 +191,11 @@ namespace simaai::llima
         }
         std::vector<int32_t> positions(valid_tokens);
         std::iota(positions.begin(), positions.end(), static_cast<int32_t>(position_id));
-        UploadRopeRows(m_Assets->GlobalFreqHost, positions, num_tokens, GetBuffer("global_freq_real"), GetBuffer("global_freq_imag"));
-        if (HasBuffer("local_freq_real") && HasBuffer("local_freq_imag"))
+        const auto& rope = m_Workspace->Rope;
+        UploadRopeRows(m_Assets->GlobalFreqHost, positions, num_tokens, *rope.GlobalReal, *rope.GlobalImag);
+        if (rope.LocalReal)
         {
-            UploadRopeRows(m_Assets->LocalFreqHost, positions, num_tokens, GetBuffer("local_freq_real"), GetBuffer("local_freq_imag"));
+            UploadRopeRows(m_Assets->LocalFreqHost, positions, num_tokens, *rope.LocalReal, *rope.LocalImag);
         }
     }
 

@@ -147,8 +147,8 @@ namespace simaai::llima
         }
 
         // Freq upload: sliced at position_ids if given, else pristine linear host copy.
-        auto& freq_real_buf = GetBuffer("global_freq_real");
-        auto& freq_imag_buf = GetBuffer("global_freq_imag");
+        auto& freq_real_buf = *m_Workspace->Rope.GlobalReal;
+        auto& freq_imag_buf = *m_Workspace->Rope.GlobalImag;
         if (position_ids.has_value())
         {
             UploadRopeRows(m_Assets->GlobalFreqHost, *position_ids, num_tokens, freq_real_buf, freq_imag_buf);
@@ -379,8 +379,8 @@ namespace simaai::llima
         }
 
         // Gather rotary rows in tree order and zero-pad to the compiled verification width.
-        auto& freq_real_buf = GetBuffer("global_freq_real");
-        auto& freq_imag_buf = GetBuffer("global_freq_imag");
+        auto& freq_real_buf = *m_Workspace->Rope.GlobalReal;
+        auto& freq_imag_buf = *m_Workspace->Rope.GlobalImag;
         UploadRopeRows(m_Assets->GlobalFreqHost, position_ids, num_tokens, freq_real_buf, freq_imag_buf);
         const auto freq_dim = static_cast<uint32_t>(freq_real_buf.GetShape().back());
 
@@ -1171,8 +1171,7 @@ namespace simaai::llima
         const uint16_t num_tokens       = m_Cfg.pipeline_cfg.input_token_group_size;
         const uint16_t num_input_tokens = static_cast<uint16_t>(input_ids.size());
 
-        GetBuffer("global_freq_real").Upload(m_Assets->GlobalFreqHost.Re.data());
-        GetBuffer("global_freq_imag").Upload(m_Assets->GlobalFreqHost.Im.data());
+        UploadRopeTables(m_Assets->GlobalFreqHost);
 
         // Uploads token embeds and returns the prefix-match length against
         // _active_cache->cached_token_ids.

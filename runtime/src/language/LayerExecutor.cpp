@@ -70,14 +70,10 @@ namespace simaai::llima
                 post.BindIfm(1, scales, { scale_row, 0 });
             }
         }
-        const uint8_t port    = 1 + static_cast<uint8_t>(pre_scale) + static_cast<uint8_t>(eagle_draft);
-        const bool    sliding = model.m_Cfg.lm_cfg.layer_types[layer] == LayerType::SlidingAttention;
-        pre.BindIfm(port,
-                    sliding ? model.m_Workspace->Rope.LocalReal : model.m_Workspace->Rope.GlobalReal,
-                    { rope_row, 0 });
-        pre.BindIfm(port + 1,
-                    sliding ? model.m_Workspace->Rope.LocalImag : model.m_Workspace->Rope.GlobalImag,
-                    { rope_row, 0 });
+        const uint8_t port       = 1 + static_cast<uint8_t>(pre_scale) + static_cast<uint8_t>(eagle_draft);
+        const auto&   layer_type = model.m_Cfg.lm_cfg.layer_types[layer];
+        pre.BindIfm(port, &model.m_Workspace->Rope.GetReal(layer_type), { rope_row, 0 });
+        pre.BindIfm(port + 1, &model.m_Workspace->Rope.GetImag(layer_type), { rope_row, 0 });
     }
 
     void LayerExecutor::BindKvOutputs(LanguageModel& model, MlaModelWithBuffer& pre, uint8_t layer, uint16_t position)
