@@ -1,0 +1,37 @@
+#pragma once
+
+#include <cassert>
+#include <vector>
+
+#include "EigenTypes.hpp"
+#include "VlmConfig.hpp"
+
+
+namespace simaai::llima
+{
+
+    // Host-side real and imaginary rotary position values indexed by token position.
+    struct RopeTable
+    {
+        std::vector<Eigen::bfloat16> Re;
+        std::vector<Eigen::bfloat16> Im;
+    };
+
+
+    RopeTable CalcFreqRealImag(
+        uint16_t                 max_num_tokens,
+        const std::string&       rope_type,
+        double                   theta,
+        uint16_t                 rope_dimension_count,
+        uint16_t                 layer_head_dim,
+        const RopeScalingConfig& rope_scaling_cfg);
+
+
+    RopeTable CalcMropeWithImage(
+        const VlmConfig&          vlm_cfg,
+        const RopeTable&          master_rope_table,
+        uint32_t                  image_token_id,
+        std::span<const uint32_t> input_token_ids);
+
+
+} // namespace simaai::llima

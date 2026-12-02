@@ -405,7 +405,7 @@ if(SIMA_LMM_BUILD_PYTHON)
         ${TARGET_BIND}
         NOMINSIZE
         LTO
-        runtime/devkit/binding.cpp
+        runtime/devkit/Binding.cpp
     )
     target_include_directories(${TARGET_BIND} PRIVATE runtime/src)
     # The binding exposes frontend classes; these headers remain private to it.

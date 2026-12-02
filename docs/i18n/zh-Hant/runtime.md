@@ -84,27 +84,35 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 在用 `llima run` 驗證您的模型後，請參閱
 [GenAI 模型 ](/develop-apps/development-workflow/genai-model/)，以便透過通用的 API 端點來部署它，或直接從 C++ 或 Python 應用程式中使用它。
 
+## 自 LLiMa 0.7 起的 C++ API 名稱
+
+LLiMa 0.7 將已安裝的 C++ API 重新命名，以符合
+[貢獻者指南](contributing.md)中「C++ 程式碼風格」的慣例：標頭檔、型別、函式、列舉值和公開欄位皆採用
+`PascalCase`，例如 `#include <sima_lmm/VisionLanguageModel.hpp>`、`model.Generate(chat, options)`
+和 `ModelOptions::MaxCacheSlots`。`ChatResult::Finish` 已移除，請改用 `FinishReason`。
+命令列工具、Python API、已編譯的模型及其設定檔皆維持不變。
+
 ## 重複使用獨立的提示詞上下文
 
 獨立執行的 LLiMa CLI、網頁模式和 ZMQ 伺服器使用未命名的上下文。
 
-C++ 應用程式可透過 `ModelOptions.max_cache_slots`（預設為 1）載入有容量上限的集區，並以 `GenerationOptions.cache_id` 選擇上下文。
+C++ 應用程式可透過 `ModelOptions.MaxCacheSlots`（預設為 1）載入有容量上限的集區，並以 `GenerationOptions.CacheId` 選擇上下文。
 
 ```cpp
-#include <sima_lmm/vision_language_model.hpp>
+#include <sima_lmm/VisionLanguageModel.hpp>
 
-simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
-auto chat = model.create_chat();
-chat.add_query("Hello");
+simaai::llima::VisionLanguageModel model(model_dir, {.MaxCacheSlots = 4});
+auto chat = model.CreateChat();
+chat.AddQuery("Hello");
 simaai::llima::GenerationOptions options;
-options.cache_id = "assistant";
-auto result = model.generate(chat, options);
-model.remove_cache("assistant");
+options.CacheId = "assistant";
+auto result = model.Generate(chat, options);
+model.RemoveCache("assistant");
 ```
 
-每次都應傳送完整提示詞或歷史記錄。ID 用於選擇可重複使用的前綴狀態，不會儲存應用程式訊息。省略 ID 的既有上下文也會使用一個槽位。裝置快取空間在槽位首次使用時配置，權重和執行工作區則共用。`cache_bytes_per_slot()` 回報每個槽位的裝置位元組數，`cache_count()` 回報包含既有上下文的已指派數量。`remove_cache()` 解除具名關聯，`clear_caches()` 解除所有關聯，但保留實體配置。容量已滿時要求新 ID 會引發 `CacheCapacityError`，不會自動淘汰。生成期間也可使用 `cache_count()`。移除或清除快取時，模型必須處於閒置狀態。取消會使所選上下文失效，變更 LoRA 會使所有上下文失效。推測解碼只需為目標模型設定槽位上限。草稿模型會按需配置對應槽位，並保留槽位以供重複使用，包括由槽位上限不同的目標模型共用時。草稿模型已配置的槽位會增加目標模型的快取記憶體用量。新增選項與指標會改變值型別的配置，因此請使用相符的 LLiMa 標頭與程式庫重新建置使用端。
+每次都應傳送完整提示詞或歷史記錄。ID 用於選擇可重複使用的前綴狀態，不會儲存應用程式訊息。省略 ID 的既有上下文也會使用一個槽位。裝置快取空間在槽位首次使用時配置，權重和執行工作區則共用。`GetCacheBytesPerSlot()` 回報每個槽位的裝置位元組數，`GetCacheCount()` 回報包含既有上下文的已指派數量。`RemoveCache()` 解除具名關聯，`ClearCaches()` 解除所有關聯，但保留實體配置。容量已滿時要求新 ID 會引發 `CacheCapacityError`，不會自動淘汰。生成期間也可使用 `GetCacheCount()`。移除或清除快取時，模型必須處於閒置狀態。取消會使所選上下文失效，變更 LoRA 會使所有上下文失效。推測解碼只需為目標模型設定槽位上限。草稿模型會按需配置對應槽位，並保留槽位以供重複使用，包括由槽位上限不同的目標模型共用時。草稿模型已配置的槽位會增加目標模型的快取記憶體用量。新增選項與指標會改變值型別的配置，因此請使用相符的 LLiMa 標頭與程式庫重新建置使用端。
 
 聊天和以權杖 ID 生成時可指定快取 ID。評分和計時使用未命名的上下文並清除其可重用狀態，因此必須有可供此上下文使用的插槽。
-聊天和 Whisper 以 `FinishReason::Cancelled` 回報取消。以權杖 ID 生成、評分和計時會擲出 `RequestCancelledError`。聊天輸出和效能摘要需要明確啟用。請透過 `GenerationOptions.images` 按預留位置的順序傳入新影像和已編碼的影像。
+聊天和 Whisper 以 `FinishReason::Cancelled` 回報取消。以權杖 ID 生成、評分和計時會擲出 `RequestCancelledError`。聊天輸出和效能摘要需要明確啟用。請透過 `GenerationOptions.Images` 按預留位置的順序傳入新影像和已編碼的影像。
 
 在最後一次回呼中要求停止，仍會取消請求。取消的聊天結果不含文字或權杖 ID。已傳給回呼的文字會保留。Whisper 可以傳回目前為止產生的轉錄文字。

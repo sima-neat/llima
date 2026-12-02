@@ -8,25 +8,25 @@ import re
 from pathlib import Path
 
 PUBLIC_COMPONENTS = {
-    "vision_language_model.hpp": "vlm",
-    "chat.hpp": "vlm",
-    "image_processor.hpp": "vlm",
-    "whisper_model.hpp": "whisper",
-    "vlm_config.hpp": "package",
-    "whisper_config.hpp": "package",
-    "file_provider.hpp": "package",
-    "mla_model.hpp": "mla",
-    "mla_buffer.hpp": "mla",
-    "tokenizer.hpp": "text",
-    "text_streamer.hpp": "text",
-    "generation_types.hpp": "text",
-    "tool_call_parser.hpp": "text",
-    "reasoning_parser.hpp": "text",
-    "setup.hpp": "common",
-    "export.hpp": "common",
-    "utils.hpp": "common",
-    "eigen_types.hpp": "common",
-    "nlohmann_optional.hpp": "common",
+    "VisionLanguageModel.hpp": "vlm",
+    "Chat.hpp": "vlm",
+    "ImageProcessor.hpp": "vlm",
+    "WhisperModel.hpp": "whisper",
+    "VlmConfig.hpp": "package",
+    "WhisperConfig.hpp": "package",
+    "FileProvider.hpp": "package",
+    "MlaModel.hpp": "mla",
+    "MlaBuffer.hpp": "mla",
+    "Tokenizer.hpp": "text",
+    "TextStreamer.hpp": "text",
+    "GenerationTypes.hpp": "text",
+    "ToolCallParser.hpp": "text",
+    "ReasoningParser.hpp": "text",
+    "Setup.hpp": "common",
+    "Export.hpp": "common",
+    "Utils.hpp": "common",
+    "EigenTypes.hpp": "common",
+    "NlohmannOptional.hpp": "common",
 }
 
 # Every component can include itself and common headers. Package metadata may
@@ -43,11 +43,11 @@ DEPENDENCIES = {
     "bindings": {"frontends", "vlm", "whisper", "text"},
 }
 EXCEPTIONS = {
-    ("runtime/src/mla/mla_model.cpp", "runtime/include/sima_lmm/file_provider.hpp"):
+    ("runtime/src/mla/MlaModel.cpp", "runtime/include/sima_lmm/FileProvider.hpp"):
         "Deferred ELF loading uses generic file-provider hooks, not model metadata.",
-    ("runtime/src/setup.cpp", "runtime/include/sima_lmm/mla_model.hpp"):
+    ("runtime/src/Setup.cpp", "runtime/include/sima_lmm/MlaModel.hpp"):
         "Startup connects the MLA backend and reads its environment settings.",
-    ("runtime/src/setup.cpp", "runtime/include/sima_lmm/image_processor.hpp"):
+    ("runtime/src/Setup.cpp", "runtime/include/sima_lmm/ImageProcessor.hpp"):
         "Startup reads image-processor environment settings.",
 }
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)

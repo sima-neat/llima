@@ -117,8 +117,8 @@ final summary reports validation and residual risk.
 
 - Group implementations under `runtime/src/{vlm,language,whisper,text,mla,package,frontends}`.
 - Keep installed headers in `runtime/include/sima_lmm`; include private headers from
-  the `runtime/src` root, for example `"language/language_model.hpp"`.
+  the `runtime/src` root, for example `"language/LanguageModel.hpp"`.
 - Run `python3 tools/ci/check_runtime_includes.py` after changing runtime includes.
   Its explicit exceptions cover startup wiring and deferred ELF file access.
 - CLI and HTTP use the public model API. ZMQ's private benchmark access is
-  documented beside its friend declaration in `vision_language_model.hpp`.
+  documented beside its friend declaration in `VisionLanguageModel.hpp`.

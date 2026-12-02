@@ -28,7 +28,7 @@ playbooks.
 | Host tools | `sima_lmm/host/` | Compile, deploy, LoRA, and benchmark entry points |
 | Evaluation | `sima_lmm/mole/` | MoLE workflows |
 | Runtime CLI | `runtime/devkit/` | Python CLI orchestration and model management |
-| C++ runtime | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/binding.cpp` | Models, tokenizer, MLA, CLI/HTTP/ZMQ implementations, and the internal CLI binding |
+| C++ runtime | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | Models, tokenizer, MLA, CLI/HTTP/ZMQ implementations, and the internal CLI binding |
 | Tests | `tests/` | Compiler and Modalix runtime tests |
 | Packaging | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian, wheel, and artifact assembly |
 | CI/caches | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | Builds, tests, and model caches |
@@ -323,6 +323,86 @@ Verify package names, file ownership, install manifests, dependencies, checksums
 and metadata.
 
 ## Coding Standards
+
+### C++ style
+
+First-party C++ (`runtime/`, `tests/`) follows one style. `.clang-format` defines the layout and
+`.clang-tidy` checks the naming rules below; both run with clang-format and clang-tidy 18 in the
+Code Hygiene CI job. `third_party/` keeps its upstream style.
+
+| What | Convention | Example |
+| --- | --- | --- |
+| Types (class, struct, enum class, aliases) | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
+| Methods and free functions | `PascalCase()`, usually starting with a verb | `Generate()`, `GetToolCallFormat()` |
+| Public data fields | `PascalCase` | `ChatResult::TokenIds` |
+| Private and protected members | `m_PascalCase` | `m_Workspace` |
+| Static members and other static or global variables | `s_PascalCase` | `s_Instances` |
+| `static const` / `constexpr` configuration values | `PascalCase` | `SampleRate` |
+| Parameters and local variables | `snake_case` | `input_token_ids` |
+| Template parameters | `T_PascalCase` | `T_Value` |
+| Enum values | `PascalCase` | `FinishReason::Stop` |
+| Files | `PascalCase.cpp` / `PascalCase.hpp` | `LanguageModel.cpp` |
+| Macros | `UPPER_CASE` | |
+| Namespaces and folders | lower case | `simaai::llima`, `runtime/src/language/` |
+
+Acronyms are written as words: `MlaBuffer`, `KvCache`, `RopeConfig`, `VlmConfig`.
+
+Function names usually start with a verb, or read as a question when they return a boolean. The
+table is a guide to what reads well, not a rule: a clearer name wins (`EndsWithChineseChar`,
+`SupportsImage`).
+
+| Prefix | Meaning |
+| --- | --- |
+| `Get` / `Set` | Read or write a property; `Get` may return `std::optional` when the value can be missing |
+| `Is` / `Has` / `Contains` / `Should` | Boolean query without side effects |
+| verb / past participle | The verb changes the object in place; the participle returns a changed copy and is `const` |
+| `Create` / `Destroy` | Make or release an object that owns a resource (buffers, programs, contexts) |
+| `Make` | Static factory for a plain value type with nothing to release |
+| `Allocate` / `Free` | Take or return a slot or memory from a pool or allocator |
+| `From` / `To` / `As` | Construct from, convert into, or reinterpret as another representation |
+| `Find` | Search that may find nothing; returns `std::optional` or `std::expected` |
+| `Try` | Attempt that may not happen; failing is a normal outcome and the result says which |
+| `Compute` | Derive a result that takes real work, unlike a cheap `Get` |
+| `Queue` | Record work to run later |
+| `Begin` / `End` | Open and close a scope that must be paired |
+| `On` | Callback invoked by the runtime, not called directly |
+| `Load` | Read data from a file or other source |
+
+Language conventions:
+
+- Headers start with `#pragma once`; nested namespaces are written `namespace simaai::llima`.
+- Helpers local to a source file go in an anonymous namespace, not `static`.
+- Overriding methods say `override`; single-argument constructors are `explicit`; getters are
+  `[[nodiscard]]`.
+- Every `if`, `else`, `for`, `while` and `do` body has braces, also a single statement.
+- A condition starts on the line of its `if (`, `while (`, `for (` or `switch (`; continuation lines
+  start with their operator, and clang-format aligns them under the first operand.
+- Prefer explicit types to `auto` where the type can be named without noise
+  (`const float scale = static_cast<float>(value);`). `auto` stays fine for iterators, lambdas,
+  structured bindings and long template types.
+- Prefer a blank line before and after a control block (`if`/`else`, `for`, `while`, `switch`) and
+  between groups of statements that belong together, so a function reads in steps. A
+  recommendation, not checked by a tool.
+
+Exceptions:
+
+- Data members of serialized structs keep their key as their name: the JSON configuration
+  (`VlmConfig.hpp`, `WhisperConfig.hpp`) with `// NOLINT(readability-identifier-naming): JSON key`,
+  and the ZMQ metadata (`ZmqServer.hpp`) with `// NOLINT(readability-identifier-naming): MessagePack key`.
+- Names that C++ or a library requires keep their spelling: `to_json` and `from_json` (nlohmann),
+  `sink_it_` and `flush_` (spdlog sinks), `main`, and the names nanobind's `NB_MODULE` and msgpack's
+  `MSGPACK_DEFINE` generate. A range type would keep `begin`/`end`; llima has none today.
+- Names registered for Python in `runtime/devkit/Binding.cpp` follow Python conventions.
+
+Check a change locally from the SDK container: `--changed-only` checks the files changed since the
+merge base with `origin/develop` (`--base <ref>` for another), `--all` checks every file. The SDK
+image doesn't ship the clang tools, and clang-tidy reads the compile database of an SDK configure:
+
+```bash
+sudo apt-get install clang-format-18 clang-tidy-18 libomp-18-dev
+./build.sh --configure-only -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+tools/ci/run_code_hygiene.sh --changed-only
+```
 
 ### Compatibility and boundaries
 

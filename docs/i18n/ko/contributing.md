@@ -23,7 +23,7 @@ LLiMa 체크아웃에서 기여자 스킬을 사용합니다. `AGENTS.md`는 각
 | 호스트 도구 | `sima_lmm/host/` | 컴파일하고, 배포하고, LoRA를 적용하고, 벤치마크 진입 지점을 설정합니다. |
 | 평가 | `sima_lmm/mole/` | MoLE 워크플로우 |
 | 런타임 CLI | `runtime/devkit/` | Python CLI를 사용한 오케스트레이션 및 모델 관리 |
-| C++ 런타임 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/binding.cpp` | 모델, 토크나이저, MLA, CLI/HTTP/ZMQ 구현, 그리고 내부 CLI 바인딩 |
+| C++ 런타임 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | 모델, 토크나이저, MLA, CLI/HTTP/ZMQ 구현, 그리고 내부 CLI 바인딩 |
 | 테스트 | `tests/` | 컴파일러 및 Modalix 런타임 테스트 |
 | 포장 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | 데비안, 휠, 그리고 아티팩트 패키징 |
 | 지속적 통합/캐시 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 빌드, 테스트, 모델 캐시 생성 |
@@ -208,6 +208,86 @@ Modalix에서 영향을 받는 Core GenAI C++ 테스트를 실행합니다.
 패키지 이름, 파일 소유권, 설치 매니페스트, 종속성, 체크섬 및 메타데이터를 확인합니다.
 
 ## 코딩 표준
+
+### C++ 스타일
+
+자체 C++ 코드(`runtime/`, `tests/`)는 하나의 스타일을 따릅니다. `.clang-format`은 레이아웃을 정의하고
+`.clang-tidy`는 아래의 명명 규칙을 검사합니다. 둘 다 clang-format 및 clang-tidy 18을 사용하여
+Code Hygiene CI 작업에서 실행됩니다. `third_party/`는 업스트림 스타일을 그대로 유지합니다.
+
+| 대상 | 규칙 | 예시 |
+| --- | --- | --- |
+| 유형(class, struct, enum class, 별칭) | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
+| 메서드 및 자유 함수 | `PascalCase()`, 보통 동사로 시작 | `Generate()`, `GetToolCallFormat()` |
+| 공개 데이터 필드 | `PascalCase` | `ChatResult::TokenIds` |
+| 비공개 및 보호된 멤버 | `m_PascalCase` | `m_Workspace` |
+| 정적 멤버 및 기타 정적 또는 전역 변수 | `s_PascalCase` | `s_Instances` |
+| `static const` / `constexpr` 구성 값 | `PascalCase` | `SampleRate` |
+| 매개변수 및 지역 변수 | `snake_case` | `input_token_ids` |
+| 템플릿 매개변수 | `T_PascalCase` | `T_Value` |
+| 열거형 값 | `PascalCase` | `FinishReason::Stop` |
+| 파일 | `PascalCase.cpp` / `PascalCase.hpp` | `LanguageModel.cpp` |
+| 매크로 | `UPPER_CASE` | |
+| 네임스페이스 및 폴더 | 소문자 | `simaai::llima`, `runtime/src/language/` |
+
+약어는 하나의 단어처럼 표기합니다: `MlaBuffer`, `KvCache`, `RopeConfig`, `VlmConfig`.
+
+함수 이름은 보통 동사로 시작하며, 불리언을 반환하는 경우에는 질문처럼 읽히도록 짓습니다. 아래
+표는 규칙이 아니라 읽기 좋은 이름을 위한 안내이며, 더 명확한 이름이 우선합니다(`EndsWithChineseChar`,
+`SupportsImage`).
+
+| 접두사 | 의미 |
+| --- | --- |
+| `Get` / `Set` | 속성 읽기 또는 쓰기. 값이 없을 수 있으면 `Get`은 `std::optional`을 반환할 수 있음 |
+| `Is` / `Has` / `Contains` / `Should` | 부작용이 없는 불리언 조회 |
+| 동사 / 과거분사 | 동사형은 객체를 제자리에서 변경하고, 과거분사형은 변경된 복사본을 반환하며 `const`임 |
+| `Create` / `Destroy` | 리소스(버퍼, 프로그램, 컨텍스트)를 소유하는 객체의 생성 또는 해제 |
+| `Make` | 해제할 것이 없는 단순 값 유형을 위한 정적 팩터리 |
+| `Allocate` / `Free` | 풀이나 할당자에서 슬롯 또는 메모리를 가져오거나 반환 |
+| `From` / `To` / `As` | 다른 표현으로부터 생성, 다른 표현으로 변환, 또는 다른 표현으로 재해석 |
+| `Find` | 결과가 없을 수 있는 검색. `std::optional` 또는 `std::expected`를 반환 |
+| `Try` | 이루어지지 않을 수 있는 시도. 실패는 정상적인 결과이며 반환값이 성공 여부를 알려 줌 |
+| `Compute` | 비용이 낮은 `Get`과 달리 실제 연산이 필요한 결과 도출 |
+| `Queue` | 나중에 실행할 작업 기록 |
+| `Begin` / `End` | 쌍을 이루어야 하는 범위의 시작과 종료 |
+| `On` | 직접 호출하지 않고 런타임이 호출하는 콜백 |
+| `Load` | 파일 또는 기타 소스에서 데이터 읽기 |
+
+언어 규칙:
+
+- 헤더는 `#pragma once`로 시작하고, 중첩 네임스페이스는 `namespace simaai::llima`로 씁니다.
+- 소스 파일 안에서만 쓰는 헬퍼는 `static` 대신 익명 네임스페이스에 둡니다.
+- 재정의하는 메서드에는 `override`를, 단일 인수 생성자에는 `explicit`을, 게터에는
+  `[[nodiscard]]`를 붙입니다.
+- `if`, `else`, `for`, `while`, `do`의 본문은 문장이 하나뿐이더라도 항상 중괄호로 감쌉니다.
+- 조건식은 `if (`, `while (`, `for (`, `switch (`와 같은 줄에서 시작합니다. 이어지는 줄은 연산자로 시작하며,
+  clang-format이 이를 첫 번째 피연산자 아래에 맞춰 정렬합니다.
+- 유형을 장황하지 않게 쓸 수 있다면 `auto`보다 명시적인 유형을 선호합니다
+  (`const float scale = static_cast<float>(value);`). 반복자, 람다,
+  구조적 바인딩, 긴 템플릿 유형에는 `auto`를 계속 사용해도 됩니다.
+- 제어 블록(`if`/`else`, `for`, `while`, `switch`)의 앞뒤와 서로 관련된 문장 묶음 사이에는
+  빈 줄을 두어 함수를 단계별로 읽을 수 있게 하는 것을 선호합니다. 도구로 검사하지 않는
+  권장 사항입니다.
+
+예외:
+
+- 직렬화되는 구조체의 데이터 멤버는 키를 그대로 이름으로 사용합니다. JSON 구성
+  (`VlmConfig.hpp`, `WhisperConfig.hpp`)에는 `// NOLINT(readability-identifier-naming): JSON key`를,
+  ZMQ 메타데이터(`ZmqServer.hpp`)에는 `// NOLINT(readability-identifier-naming): MessagePack key`를 붙입니다.
+- C++나 라이브러리가 요구하는 이름은 철자를 그대로 유지합니다. `to_json` 및 `from_json`(nlohmann),
+  `sink_it_` 및 `flush_`(spdlog 싱크), `main`, 그리고 nanobind의 `NB_MODULE`과 msgpack의
+  `MSGPACK_DEFINE`이 생성하는 이름이 이에 해당합니다. 범위 유형이라면 `begin`/`end`를 유지하겠지만, 현재 llima에는 없습니다.
+- `runtime/devkit/Binding.cpp`에서 Python용으로 등록하는 이름은 Python 규칙을 따릅니다.
+
+SDK 컨테이너에서 변경 사항을 로컬로 검사합니다. `--changed-only`는 `origin/develop`과의 병합 기준점 이후
+변경된 파일을 검사하고(다른 기준은 `--base <ref>`), `--all`은 모든 파일을 검사합니다. SDK
+이미지에는 clang 도구가 포함되어 있지 않으며, clang-tidy는 SDK에서 수행한 구성 단계가 만든 컴파일 데이터베이스를 읽습니다:
+
+```bash
+sudo apt-get install clang-format-18 clang-tidy-18 libomp-18-dev
+./build.sh --configure-only -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+tools/ci/run_code_hygiene.sh --changed-only
+```
 
 ### 호환성과 한계
 
