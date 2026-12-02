@@ -10,18 +10,20 @@
 #include "MlaModel.hpp"
 #include "Setup.hpp"
 
-namespace simaai {
-namespace llima {
 
-static std::shared_ptr<spdlog::logger> s_LlamaLogger = nullptr;
+namespace simaai::llima {
 
-static void SetupLlamaCppLogger() {
+namespace {
+std::shared_ptr<spdlog::logger> s_LlamaLogger = nullptr;
+
+void SetupLlamaCppLogger() {
    auto llima_logger = spdlog::get("llima");
    s_LlamaLogger = llima_logger? llima_logger->clone("llama") : spdlog::default_logger();
 
    llama_log_set(
         [](enum ggml_log_level level, const char* text, void* user_data) {
-            if (!text || !s_LlamaLogger || !s_LlamaLogger->should_log(spdlog::level::debug)) return;
+            if (!text || !s_LlamaLogger || !s_LlamaLogger->should_log(spdlog::level::debug)) { return;
+}
 
             spdlog::level::level_enum msg_level;
             switch (level) {
@@ -33,12 +35,14 @@ static void SetupLlamaCppLogger() {
             }
 
             std::string msg(text);
-            if (!msg.empty() && msg.back() == '\n') msg.pop_back();
+            if (!msg.empty() && msg.back() == '\n') { msg.pop_back();
+}
             s_LlamaLogger->log(msg_level, "{}", msg);
         },
         nullptr
     );
 }
+}  // namespace
 
 void SetLogLevel(spdlog::level::level_enum log_level) {
     spdlog::set_level(log_level);
@@ -94,4 +98,4 @@ void Disconnect() {
 }
 
 }
-}
+

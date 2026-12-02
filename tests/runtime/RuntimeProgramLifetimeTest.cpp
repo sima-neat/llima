@@ -20,10 +20,13 @@ int main() {
         std::filesystem::path path;
         for (const auto& entry : std::filesystem::directory_iterator(directory)) {
             if (!entry.is_regular_file() || entry.path().extension() != ".elf"
-                || !entry.path().filename().string().starts_with(prefix)) continue;
-            if (path.empty() || entry.path() < path) path = entry.path();
+                || !entry.path().filename().string().starts_with(prefix)) { continue;
+}
+            if (path.empty() || entry.path() < path) { path = entry.path();
+}
         }
-        if (path.empty()) throw std::runtime_error("No compiled language program found in " + directory.string());
+        if (path.empty()) { throw std::runtime_error("No compiled language program found in " + directory.string());
+}
         Connect({}, "/tmp/llima-program-lifetime.log", spdlog::level::warn);
         connected = true;
         auto& context = RuntimeContext::GetInstance();
@@ -33,7 +36,8 @@ int main() {
         auto old_lease = context.Reserve(path);
         const auto index = old_lease->Index;
         MlaModelWithBuffer::FreeAllModels(path);
-        if (context.Models.at(index)) throw std::runtime_error("Bulk unload retained an idle wrapper's program");
+        if (context.Models.at(index)) { throw std::runtime_error("Bulk unload retained an idle wrapper's program");
+}
         owner->Load();
         std::weak_ptr<RuntimeProgram> expired = old_lease;
         old_lease.reset();
@@ -41,7 +45,8 @@ int main() {
         // Force the last destructor to wait while a replacement reserves/loads the same path.
         std::unique_lock lock(context.ExecutionMutex);
         std::jthread retiring([instance = std::move(owner)]() mutable { instance.reset(); });
-        while (!expired.expired()) std::this_thread::yield();
+        while (!expired.expired()) { std::this_thread::yield();
+}
         std::unique_ptr<MlaModelWithBuffer> survivor;
         try {
             survivor = std::make_unique<MlaModelWithBuffer>(path, std::vector<MlaBufferSlice>{},
@@ -55,10 +60,12 @@ int main() {
         const auto replacement = context.Models.at(index);
         lock.unlock();
         retiring.join();
-        if (!replacement || context.Models.at(index) != replacement)
+        if (!replacement || context.Models.at(index) != replacement) {
             throw std::runtime_error("Retiring lease unloaded the replacement program");
+}
         survivor.reset();
-        if (context.Models.at(index)) throw std::runtime_error("Last lease did not unload its program");
+        if (context.Models.at(index)) { throw std::runtime_error("Last lease did not unload its program");
+}
         Disconnect();
         connected = false;
     } catch (const std::exception& error) {

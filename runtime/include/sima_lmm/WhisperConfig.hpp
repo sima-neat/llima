@@ -5,8 +5,8 @@
 
 #include <nlohmann/json.hpp>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Compiled Whisper architecture, decoder options and language-token mapping.
 struct WhisperConfig{
@@ -41,4 +41,4 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(
 
 
 }
-}
+

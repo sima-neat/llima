@@ -12,8 +12,8 @@
 #include "language/LayerExecutor.hpp"
 #include "language/LanguageModelState.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 namespace {
 
@@ -33,21 +33,28 @@ void LanguageModel::ValidateDflashPair(const LanguageModel& other) const {
     const auto& target = *target_cfg.lm_cfg.speculative_decoding_cfg;
     const auto& draft = *draft_cfg.lm_cfg.speculative_decoding_cfg;
     if (target.speculative_budget != draft.speculative_budget ||
-        target.target_layer_ids != draft.target_layer_ids)
+        target.target_layer_ids != draft.target_layer_ids) {
         throw std::invalid_argument("DFlash target and draft block configuration does not match");
-    if (target_cfg.pipeline_cfg.input_token_group_size != draft_cfg.pipeline_cfg.input_token_group_size)
+}
+    if (target_cfg.pipeline_cfg.input_token_group_size != draft_cfg.pipeline_cfg.input_token_group_size) {
         throw std::invalid_argument("DFlash target and draft language group sizes do not match");
-    if (target_cfg.pipeline_cfg.input_token_group_size <= target.speculative_budget)
+}
+    if (target_cfg.pipeline_cfg.input_token_group_size <= target.speculative_budget) {
         throw std::invalid_argument("DFlash language group size must exceed the block size");
-    if (draft_cfg.pipeline_cfg.max_num_tokens < target_cfg.pipeline_cfg.max_num_tokens)
+}
+    if (draft_cfg.pipeline_cfg.max_num_tokens < target_cfg.pipeline_cfg.max_num_tokens) {
         throw std::invalid_argument("DFlash draft cache is smaller than the target cache");
-    if (target_cfg.pipeline_cfg.quantize_embeddings != draft_cfg.pipeline_cfg.quantize_embeddings)
+}
+    if (target_cfg.pipeline_cfg.quantize_embeddings != draft_cfg.pipeline_cfg.quantize_embeddings) {
         throw std::invalid_argument("DFlash target and draft embedding quantization modes do not match");
-    if (target_cfg.pipeline_cfg.future_token_mask_size <= 1 || draft_cfg.pipeline_cfg.future_token_mask_size <= 1)
+}
+    if (target_cfg.pipeline_cfg.future_token_mask_size <= 1 || draft_cfg.pipeline_cfg.future_token_mask_size <= 1) {
         throw std::invalid_argument("DFlash models require a multi-token future-mask configuration");
+}
     if (target.mask_token_id != draft.mask_token_id || draft.mask_token_id < 0 ||
-        static_cast<uint32_t>(draft.mask_token_id) >= target_cfg.lm_cfg.token_cfg.vocab_size)
+        static_cast<uint32_t>(draft.mask_token_id) >= target_cfg.lm_cfg.token_cfg.vocab_size) {
         throw std::invalid_argument("DFlash target and draft mask token IDs do not match");
+}
 }
 
 bool LanguageModel::CapturesDflashPrefill(uint16_t num_tokens) const {
@@ -425,7 +432,8 @@ LanguageModel::RunModelDflashSpeculativeDecoding(
         std::upper_bound(offsets.begin(), offsets.end(), cached_tokens);
     cached_tokens = next_offset == offsets.begin() ? 0 : *std::prev(next_offset);
   }
-  if (performance_result) performance_result->CachedPromptTokens = cached_tokens;
+  if (performance_result) { performance_result->CachedPromptTokens = cached_tokens;
+}
   m_ActiveCache->KvCacheLen = cached_tokens;
   draft_lm.m_ActiveCache->KvCacheLen = cached_tokens;
 
@@ -528,8 +536,9 @@ LanguageModel::RunModelDflashSpeculativeDecoding(
         }
       }
     }
-    if (cancelled())
+    if (cancelled()) {
       break;
+}
     CommitDflashLinearState(committed_rows);
     conv_prefix_tokens = committed_rows;
     m_ActiveCache->KvCacheLen = verify_start + committed_rows;
@@ -545,8 +554,9 @@ LanguageModel::RunModelDflashSpeculativeDecoding(
       if (performance_result != nullptr) {
         performance_result->TokenDurations.push_back(duration / produced);
         ++performance_result->GeneratedTokens;
-        if (index < accepted)
+        if (index < accepted) {
           ++performance_result->AcceptedDraftTokens.value();
+}
       }
     }
     // Record the committed rows for prefix reuse.
@@ -574,5 +584,5 @@ LanguageModel::RunModelDflashSpeculativeDecoding(
   return output;
 }
 
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima
+

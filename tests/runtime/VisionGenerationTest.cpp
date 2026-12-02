@@ -61,11 +61,13 @@ int main() {
                 throw std::runtime_error("Vision generation was interrupted");
             }
             const auto from_memory = model.Generate(chat, options).TokenIds;
-            if (from_memory != result.TokenIds) throw std::runtime_error("In-memory image differs from file input");
+            if (from_memory != result.TokenIds) { throw std::runtime_error("In-memory image differs from file input");
+}
             const auto encoded = model.EncodeImages(std::span(&rgb, 1));
             images[0] = encoded.front();
-            if (model.Generate(chat, options).TokenIds != result.TokenIds)
+            if (model.Generate(chat, options).TokenIds != result.TokenIds) {
                 throw std::runtime_error("Reusable encoded image differs from fresh encoding");
+}
 
             auto pair_chat = model.CreateChat();
             pair_chat.AddImage(image);
@@ -82,30 +84,36 @@ int main() {
                 rejected_count = true;
             }
             if (!rejected_count || model.GetWorkspaceMemoryBytes() != workspace_bytes ||
-                model.GetCacheCount() != 1)
+                model.GetCacheCount() != 1) {
                 throw std::runtime_error("Mismatched image count changed request state");
+}
             const auto pair = model.EncodeImages(originals);
-            if (pair.size() != originals.size() || model.GetWorkspaceMemoryBytes() != workspace_bytes)
+            if (pair.size() != originals.size() || model.GetWorkspaceMemoryBytes() != workspace_bytes) {
                 throw std::runtime_error("Encoding images changed the language workspace");
+}
             simaai::llima::GenerationOptions pair_options;
             pair_options.MaxNewTokens = 8;
             std::vector<simaai::llima::ImageInput> ordered{pair[0], pair[1]};
             pair_options.Images = ordered;
             const auto pair_reference = model.Generate(pair_chat, pair_options).TokenIds;
             ordered[0] = rgb;
-            if (pair_reference.empty() || model.Generate(pair_chat, pair_options).TokenIds != pair_reference)
+            if (pair_reference.empty() || model.Generate(pair_chat, pair_options).TokenIds != pair_reference) {
                 throw std::runtime_error("Fresh-before-cached images differ from the encoded reference");
+}
             ordered[0] = pair[0];
             ordered[1] = red;
-            if (model.Generate(pair_chat, pair_options).TokenIds != pair_reference)
+            if (model.Generate(pair_chat, pair_options).TokenIds != pair_reference) {
                 throw std::runtime_error("Cached-before-fresh images differ from the encoded reference");
+}
 
             images[0] = red;
-            if (reference_red.empty() || model.Generate(chat, options).TokenIds != reference_red)
+            if (reference_red.empty() || model.Generate(chat, options).TokenIds != reference_red) {
                 throw std::runtime_error("Same placeholder tokens reused another image's cache");
+}
             images[0] = encoded.front();
-            if (model.Generate(chat, options).TokenIds != result.TokenIds)
+            if (model.Generate(chat, options).TokenIds != result.TokenIds) {
                 throw std::runtime_error("Alternating images corrupted encoded-image reuse");
+}
 
             response = simaai::llima::test::Trim(std::move(result.Text));
             if (response.empty()) {

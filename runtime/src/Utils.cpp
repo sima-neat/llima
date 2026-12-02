@@ -6,8 +6,8 @@
 #include <openssl/buffer.h>
 #include <openssl/evp.h>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 std::optional<std::filesystem::path> s_SampleImageFileName = std::nullopt;
@@ -26,26 +26,29 @@ std::vector<uint8_t> DecodeBase64(std::string_view base64_data) {
     );
     BIO_free_all(bio_chain);
 
-    if (decoded_length <= 0)
+    if (decoded_length <= 0) {
         throw std::runtime_error("Failed to decode base64 data");
+}
     decoded_data.resize(decoded_length);
     return decoded_data;
 }
 
 void SetSampleImageFileName(std::filesystem::path file_name) {
-    if (std::filesystem::is_regular_file(file_name))
+    if (std::filesystem::is_regular_file(file_name)) {
         s_SampleImageFileName = file_name;
-    else
+    } else {
         throw std::runtime_error("Specified image file name does not exist: " + file_name.string());
+}
 }
 
 void SetSampleAudioFileName(std::filesystem::path file_name) {
-    if (std::filesystem::is_regular_file(file_name))
+    if (std::filesystem::is_regular_file(file_name)) {
         s_SampleAudioFileName = file_name;
-    else
+    } else {
         throw std::runtime_error("Specified audio file name does not exist: " + file_name.string());
 }
+}
 
 
 }
-}
+

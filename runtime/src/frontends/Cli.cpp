@@ -6,8 +6,8 @@
 #include "ReasoningParser.hpp"
 #include "Utils.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 const std::string Cli::Commands = R"(
@@ -39,8 +39,9 @@ Cli::Cli(
             .SystemPrompt = system_prompt, .ChatTemplate = chat_template})
     )
 {
-    if (s_SingletonPtr)
+    if (s_SingletonPtr) {
         throw std::runtime_error("Only one CLI instance can be created");
+}
     s_SingletonPtr = this;
 
     if (whisper_model_path.has_value()) {
@@ -93,7 +94,8 @@ void Cli::Run() {
     ReadlineSupport readline_support;
     while (true) {
         auto maybe_command = ReadlineSupport::ReadLine(">>> ");
-        if (!maybe_command) break;
+        if (!maybe_command) { break;
+}
         std::string command = std::move(*maybe_command);
         readline_support.AddToHistory(command);
 
@@ -198,7 +200,8 @@ void Cli::Run() {
             options.Language = language;
             options.Callbacks.Text = [](const std::string& text, bool stream_end, bool) {
                 std::cout << text << std::flush;
-                if (stream_end) std::cout << std::endl;
+                if (stream_end) { std::cout << std::endl;
+}
             };
             auto result = m_WhisperModelPtr->Transcribe(audio_file_name, options);
             if (result.Finish == FinishReason::Cancelled) {
@@ -248,7 +251,8 @@ void Cli::Run() {
                 print_text(event.Text, event.FromDraft);
             }
             if (stream_end) {
-                if (!saw_reasoning && !saw_content) std::cout << "Assistant: ";
+                if (!saw_reasoning && !saw_content) { std::cout << "Assistant: ";
+}
                 std::cout << std::endl;
             }
         };
@@ -276,4 +280,4 @@ void Cli::Stop() {
 }
 
 }
-}
+

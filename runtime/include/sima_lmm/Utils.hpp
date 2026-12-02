@@ -36,15 +36,16 @@
 // Make the symbol to be visible by other users of the .so file.
 
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Measures elapsed time from start(). stop() returns seconds unless a unit is supplied.
 class ChronoTimer {
     public:
         ChronoTimer(bool start_now = false) {
-            if (start_now) Start();
-            else m_Begin = {};
+            if (start_now) { Start();
+            } else { m_Begin = {};
+}
         };
         void Start() { m_Begin = std::chrono::high_resolution_clock::now(); };
 
@@ -52,11 +53,14 @@ class ChronoTimer {
         double Stop(bool restart = false) {
             auto end = std::chrono::high_resolution_clock::now();
             double duration = std::chrono::duration<double, T_Type>(end - m_Begin).count();
-            if (SIMA_PERF_PROFILE)
-                if constexpr (std::is_same_v<T_Type, std::ratio<1, 1>>)
+            if (SIMA_PERF_PROFILE) {
+                if constexpr (std::is_same_v<T_Type, std::ratio<1, 1>>) {
                     spdlog::info("[PERF PROFILE] Duration: {:.5f}s", duration);
-            if (restart)
+}
+}
+            if (restart) {
                 m_Begin = end;
+}
             return duration;
         };
 
@@ -178,8 +182,9 @@ inline size_t CountRegularFiles(const std::filesystem::path& dir_path) {
 
 inline bool GetEnvFlag(const std::string& name, bool default_value = false) {
     auto var_ptr = std::getenv(name.c_str());
-    if (var_ptr == nullptr)
+    if (var_ptr == nullptr) {
         return default_value;
+}
     auto var = std::strcmp(var_ptr, "true") == 0 || std::strcmp(var_ptr, "1") == 0;
 
     if (var) {
@@ -193,8 +198,9 @@ inline bool GetEnvFlag(const std::string& name, bool default_value = false) {
 
 inline std::string GetEnvString(const std::string& name, std::string default_value = "") {
     auto var_ptr = std::getenv(name.c_str());
-    if (var_ptr == nullptr)
+    if (var_ptr == nullptr) {
         return default_value;
+}
     std::string var(var_ptr);
     if (!var.empty()) {
         auto msg = fmt::format("{}: {}", name, var);
@@ -247,14 +253,17 @@ TopKResult<T_Type> TopK(const T_Type* input, size_t rows, size_t cols, int k) {
         auto sift_down = [&](int root) {
             while (2 * root + 1 < k) {
                 int child = 2 * root + 1;
-                if (child + 1 < k && heap_vals[child] > heap_vals[child + 1]) child++;
-                if (!(heap_vals[root] > heap_vals[child])) return;
+                if (child + 1 < k && heap_vals[child] > heap_vals[child + 1]) { child++;
+}
+                if (!(heap_vals[root] > heap_vals[child])) { return;
+}
                 T_Type tv = heap_vals[root]; heap_vals[root] = heap_vals[child]; heap_vals[child] = tv;
                 int32_t ti = heap_idx[root]; heap_idx[root] = heap_idx[child]; heap_idx[child] = ti;
                 root = child;
             }
         };
-        for (int j = k / 2 - 1; j >= 0; --j) sift_down(j);
+        for (int j = k / 2 - 1; j >= 0; --j) { sift_down(j);
+}
 
         for (size_t j = static_cast<size_t>(k); j < cols; ++j) {
             if (row[j] > heap_vals[0]) {
@@ -269,7 +278,8 @@ TopKResult<T_Type> TopK(const T_Type* input, size_t rows, size_t cols, int k) {
         for (int a = 0; a < k; ++a) {
             int max_i = a;
             for (int b = a + 1; b < k; ++b) {
-                if (heap_vals[b] > heap_vals[max_i]) max_i = b;
+                if (heap_vals[b] > heap_vals[max_i]) { max_i = b;
+}
             }
             result.Values[i][a] = heap_vals[max_i];
             result.Indices[i][a] = heap_idx[max_i];
@@ -309,4 +319,4 @@ inline void WarmupOmp() {
 
 
 }
-}
+

@@ -22,8 +22,8 @@
 #include "MlaModel.hpp"
 #include "mla/RuntimeContext.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 namespace {
 
 // Owns a submitted run's program, relocations and buffer imports until execution or discard.
@@ -31,7 +31,8 @@ struct QueuedRun {
     QueuedRun() = default;
     QueuedRun(QueuedRun&&) noexcept = default;
     ~QueuedRun() {
-        if (!Program) return;
+        if (!Program) { return;
+}
         std::lock_guard lock(Program->Context->ExecutionMutex);
         ReleaseLocked();
     }
@@ -40,8 +41,9 @@ struct QueuedRun {
         auto& context = *Program->Context;
         if (context.Handle && ConnectionGeneration == context.ConnectionGeneration) {
             --Program->QueuedRuns;
-            if (Program->QueuedRuns == 0 && Program->UnloadRequested)
+            if (Program->QueuedRuns == 0 && Program->UnloadRequested) {
                 Program->Unload();
+}
         }
         Relocation.reset();
         Imports.clear();
@@ -77,7 +79,8 @@ const std::shared_ptr<RuntimeBufferImport>& ImportBuffer(MlaBuffer* buffer) {
     }
 
     const auto found = state.ImportedBuffers.find(generation);
-    if (found != state.ImportedBuffers.end()) return found->second;
+    if (found != state.ImportedBuffers.end()) { return found->second;
+}
 
     uint32_t id = 0;
     // The driver holds its own dma_buf_get() reference until this import is released.
@@ -98,7 +101,8 @@ bool PathMatchesFamily(
     const std::filesystem::path& model_path,
     const std::optional<std::filesystem::path>& selector
 ) {
-    if (!selector) return true;
+    if (!selector) { return true;
+}
     const auto model = std::filesystem::absolute(model_path).lexically_normal();
     const auto family = std::filesystem::absolute(*selector).lexically_normal();
 
@@ -130,7 +134,8 @@ void ValidateOverrideIndices(
     std::size_t count,
     const char* kind
 ) {
-    if (!overrides) return;
+    if (!overrides) { return;
+}
     for (const auto& [index, unused] : *overrides) {
         (void)unused;
         if (index >= count) {
@@ -148,7 +153,8 @@ const MlaBufferSlice& GetEffectiveSlice(
 ) {
     if (overrides) {
         const auto override_it = overrides->find(static_cast<uint8_t>(index));
-        if (override_it != overrides->end()) return override_it->second;
+        if (override_it != overrides->end()) { return override_it->second;
+}
     }
     return defaults[index];
 }
@@ -159,7 +165,8 @@ MlaBuffer* GetEffectiveBuffer(
     std::size_t index
 ) {
     MlaBuffer* buffer = slice.GetBufPtr();
-    if (!buffer) buffer = defaults[index].GetBufPtr();
+    if (!buffer) { buffer = defaults[index].GetBufPtr();
+}
     if (!buffer) {
         throw std::invalid_argument(fmt::format(
             "MLA binding {} has no backing buffer", index
@@ -198,7 +205,8 @@ void MakeBindings(
         const uint64_t length = buffer->GetAllocationSize() - offset;
         const auto& lease = ImportBuffer(buffer);
         bindings.push_back({lease->Id, 0, offset, length});
-        if (imports) imports->push_back(lease);
+        if (imports) { imports->push_back(lease);
+}
     }
 }
 
@@ -241,16 +249,19 @@ MlaBufferSlice MaterializeView(
 // MLA relocations apply to the native model until replaced. Only change them
 // while the model is idle and retain the imports until a later binding takes over.
 void RuntimeProgram::ActivateRelocation(const std::shared_ptr<const RuntimeRelocation>& desired) {
-    if (ActiveReloc == desired) return;
+    if (ActiveReloc == desired) { return;
+}
     const auto& binding = desired ? desired : NeutralReloc;
     const int rc = mla_update_model_reloc(GetModelFor(Index),
                                           static_cast<int>(binding->Ports.size()),
                                           binding->Ports.data());
-    if (rc != 0)
+    if (rc != 0) {
         throw std::runtime_error(fmt::format("MLA-RT relocation failed for {}: rc={}",
                                              GetPathFor(Index), rc));
+}
     ActiveReloc = desired;
-    if (desired) NeutralReloc = desired->Neutral;
+    if (desired) { NeutralReloc = desired->Neutral;
+}
 }
 
 RuntimeContext& RuntimeContext::GetInstance() {
@@ -268,8 +279,9 @@ std::shared_ptr<RuntimeProgram> RuntimeContext::Reserve(std::filesystem::path pa
         Models.push_back(nullptr);
         Programs.emplace_back();
     }
-    if (auto existing = Programs[index].lock())
+    if (auto existing = Programs[index].lock()) {
         return existing;
+}
     // A last lease can expire before its destructor obtains execution_mutex.
     // Retire its native handle before publishing a replacement lease.
     if (Models[index]) {
@@ -283,8 +295,9 @@ std::shared_ptr<RuntimeProgram> RuntimeContext::Reserve(std::filesystem::path pa
 
 RuntimeBufferImport::~RuntimeBufferImport() {
     std::lock_guard execution_lock(Context->ExecutionMutex);
-    if (!Context->Handle || Context->ConnectionGeneration != ConnectionGeneration)
+    if (!Context->Handle || Context->ConnectionGeneration != ConnectionGeneration) {
         return;
+}
     const int rc = mla_release_dmabuf(Context->Handle, Id);
     if (rc != 0) {
         Context->FailedBufferReleases.push_back(Id);
@@ -295,8 +308,9 @@ RuntimeBufferImport::~RuntimeBufferImport() {
 RuntimeProgram::~RuntimeProgram() {
     std::lock_guard execution_lock(Context->ExecutionMutex);
     // A replacement may have claimed this slot while this destructor waited.
-    if (!Context->Programs[Index].expired())
+    if (!Context->Programs[Index].expired()) {
         return;
+}
     Unload();
 }
 
@@ -319,7 +333,8 @@ void ReleaseMlaBufferImport(const MlaBuffer* buffer) noexcept {
     auto& state = GetRuntimeState();
     std::lock_guard execution_lock(state.ExecutionMutex);
     const auto found = state.ImportedBuffers.find(buffer->GetAllocationGeneration());
-    if (found == state.ImportedBuffers.end()) return;
+    if (found == state.ImportedBuffers.end()) { return;
+}
 
     // Queued submissions retain their imports until their final wait completes.
     state.ImportedBuffers.erase(found);
@@ -328,7 +343,8 @@ void ReleaseMlaBufferImport(const MlaBuffer* buffer) noexcept {
 void ConnectMlaRt(const std::vector<std::string>& args) {
     auto& state = GetRuntimeState();
     std::lock_guard execution_lock(state.ExecutionMutex);
-    if (state.Handle) return;
+    if (state.Handle) { return;
+}
 
     Dl_info info{};
     if (dladdr(reinterpret_cast<void*>(mla_get_handle_argv), &info) && info.dli_fname) {
@@ -343,7 +359,8 @@ void ConnectMlaRt(const std::vector<std::string>& args) {
     }
     std::vector<char*> argv;
     argv.reserve(effective_args.size());
-    for (auto& value : effective_args) argv.push_back(value.data());
+    for (auto& value : effective_args) { argv.push_back(value.data());
+}
 
     spdlog::info("Connect MLA-RT with args: [{}]", fmt::join(effective_args, ", "));
     try {
@@ -359,7 +376,8 @@ void ConnectMlaRt(const std::vector<std::string>& args) {
     } catch (const std::exception& error) {
         throw std::runtime_error(fmt::format("Failed to connect MLA-RT: {}", error.what()));
     }
-    if (!state.Handle) throw std::runtime_error("Failed to connect MLA-RT");
+    if (!state.Handle) { throw std::runtime_error("Failed to connect MLA-RT");
+}
 
     mla_ctx_cfg applied_cfg{};
     const int cfg_rc = mla_get_ctx_cfg(state.Handle, &applied_cfg);
@@ -397,7 +415,8 @@ void DisconnectMlaRt() {
     state.ImportedBuffers.clear();
     for (const auto id : state.FailedBufferReleases) {
         const int rc = mla_release_dmabuf(state.Handle, id);
-        if (rc != 0) spdlog::error("MLA-RT DMA import release retry failed: id={}, rc={}", id, rc);
+        if (rc != 0) { spdlog::error("MLA-RT DMA import release retry failed: id={}, rc={}", id, rc);
+}
     }
     state.FailedBufferReleases.clear();
     if (state.Handle) {
@@ -418,7 +437,8 @@ void MlaModelWithBuffer::Load() {
     std::lock_guard execution_lock(state.ExecutionMutex);
     RequireHandle();
     const auto index = m_Program->Index;
-    if (state.Models[index]) return;
+    if (state.Models[index]) { return;
+}
     state.Models[index] = mla_load_model(state.Handle, state.Paths[index].c_str());
     if (!state.Models[index]) {
         throw std::runtime_error(fmt::format(
@@ -493,7 +513,8 @@ void MlaModelWithBuffer::AddToQueue(
     Load();
     RefreshReloc();
     const std::size_t slot = s_QueuedRunCount;
-    if (slot == s_QueuedRuns.size()) s_QueuedRuns.emplace_back();
+    if (slot == s_QueuedRuns.size()) { s_QueuedRuns.emplace_back();
+}
     auto& queued = s_QueuedRuns[slot];
     try {
         MakeBindings(m_Ifms, ifm_map_ptr, "IFM", queued.Ifms, &queued.Imports);
@@ -515,7 +536,8 @@ void MlaModelWithBuffer::DiscardQueue() {
 }
 
 void MlaModelWithBuffer::RunQueue() {
-    if (!s_EnableQueue || s_QueuedRunCount == 0) return;
+    if (!s_EnableQueue || s_QueuedRunCount == 0) { return;
+}
     auto& state = GetRuntimeState();
     std::lock_guard execution_lock(state.ExecutionMutex);
     const std::size_t run_count = s_QueuedRunCount;
@@ -552,7 +574,8 @@ void MlaModelWithBuffer::RunQueue() {
                 // jobs. Finish this batch before starting the next adapter.
                 if (std::ranges::any_of(inflight, [&](const auto& job) {
                         return job.second == queued.Program->Index;
-                    })) break;
+                    })) { break;
+}
                 try {
                     queued.Program->ActivateRelocation(queued.Relocation);
                 } catch (const std::exception& error) {
@@ -579,7 +602,8 @@ void MlaModelWithBuffer::RunQueue() {
             ++next;
         }
 
-        if (inflight.empty()) break;
+        if (inflight.empty()) { break;
+}
         const auto [job, model_index] = inflight.front();
         inflight.pop_front();
         uint64_t tile_us = 0;
@@ -593,8 +617,10 @@ void MlaModelWithBuffer::RunQueue() {
         total_tile_us += tile_us;
     }
     // Every submitted job has been reaped; retain vector capacity, release ownership.
-    for (size_t i = 0; i < run_count; ++i) s_QueuedRuns[i].ReleaseLocked();
-    if (!first_error.empty()) throw std::runtime_error(first_error);
+    for (size_t i = 0; i < run_count; ++i) { s_QueuedRuns[i].ReleaseLocked();
+}
+    if (!first_error.empty()) { throw std::runtime_error(first_error);
+}
     if (s_Profile) {
         const auto wall_us = std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::steady_clock::now() - queue_start
@@ -609,12 +635,14 @@ void MlaModelWithBuffer::RunQueue() {
 std::shared_ptr<const RuntimeRelocation> MlaModelWithBuffer::PrepareReloc(
     const std::map<std::string, MlaBuffer*>& buffers, bool complete_sections
 ) {
-    if (buffers.empty()) return {};
+    if (buffers.empty()) { return {};
+}
     Load();
     const auto lengths = mla_get_ifm_ofm_len_vector(GetModelFor(m_Program->Index)).reloc_len_array;
-    if (lengths.size() != buffers.size())
+    if (lengths.size() != buffers.size()) {
         throw std::invalid_argument(fmt::format("Relocation count for {} is {}, model expects {}",
                                                 GetPathFor(m_Program->Index), buffers.size(), lengths.size()));
+}
     auto binding = std::make_shared<RuntimeRelocation>();
     auto neutral = m_Program->NeutralReloc ? nullptr : std::make_shared<RuntimeRelocation>();
     auto add_port = [&](RuntimeRelocation& reloc, MlaBuffer& buffer, size_t size) {
@@ -624,12 +652,14 @@ std::shared_ptr<const RuntimeRelocation> MlaModelWithBuffer::PrepareReloc(
     };
     for (const auto& [name, buffer] : buffers) {
         const auto size = lengths[binding->Ports.size()];
-        if (!buffer || size <= 0 || buffer->GetAllocationSize() < static_cast<size_t>(size))
+        if (!buffer || size <= 0 || buffer->GetAllocationSize() < static_cast<size_t>(size)) {
             throw std::invalid_argument(fmt::format("Relocation {} for {} needs {} bytes",
                                                     name, GetPathFor(m_Program->Index), size));
-        if (complete_sections && buffer->GetNumElems() * buffer->GetElemSize() != static_cast<size_t>(size))
+}
+        if (complete_sections && buffer->GetNumElems() * buffer->GetElemSize() != static_cast<size_t>(size)) {
             throw std::invalid_argument(fmt::format("LoRA tensor {} must contain exactly {} bytes for {}",
                                                     name, size, GetPathFor(m_Program->Index)));
+}
         add_port(*binding, *buffer, size);
         if (neutral) {
             MlaBuffer zero(name + "_neutral", {static_cast<size_t>(size)}, "int8", false);
@@ -643,12 +673,14 @@ std::shared_ptr<const RuntimeRelocation> MlaModelWithBuffer::PrepareReloc(
 }
 
 void MlaModelWithBuffer::RefreshReloc() {
-    if (m_Relocation && m_Relocation->Imports.front()->ConnectionGeneration != GetRuntimeState().ConnectionGeneration)
+    if (m_Relocation && m_Relocation->Imports.front()->ConnectionGeneration != GetRuntimeState().ConnectionGeneration) {
         m_Relocation = PrepareReloc(m_RelocBuffers);
+}
 }
 
 void MlaModelWithBuffer::UpdateReloc(const std::map<std::string, MlaBuffer*>& buffers) {
-    if (buffers.empty()) return;
+    if (buffers.empty()) { return;
+}
     std::lock_guard lock(GetRuntimeState().ExecutionMutex);
     auto desired = buffers;
     auto binding = PrepareReloc(desired);
@@ -712,14 +744,17 @@ void MlaModelWithBuffer::LoadAllModels(
 
     for (const auto& [path, index] : state.PathToIndex) {
         if (state.Models[index] || state.Programs[index].expired()
-            || !PathMatchesFamily(path, relative_dir)) continue;
-        if (files) files->Fetch(path);           // pull over PCIe (no-op on disk)
+            || !PathMatchesFamily(path, relative_dir)) { continue;
+}
+        if (files) { files->Fetch(path);           // pull over PCIe (no-op on disk)
+}
         state.Models[index] = mla_load_model(state.Handle, path.c_str());
         if (!state.Models[index]) {
             // Leave the fetched file in place for debugging on failure.
             throw std::runtime_error(fmt::format("MLA-RT failed to load model: {}", path));
         }
-        if (files) files->Evict(path);           // delete disk copy (no-op on disk)
+        if (files) { files->Evict(path);           // delete disk copy (no-op on disk)
+}
         spdlog::info("Loaded model: {}", path);
     }
 }
@@ -730,7 +765,8 @@ void MlaModelWithBuffer::FreeAllModels(
     auto& state = GetRuntimeState();
     std::lock_guard execution_lock(state.ExecutionMutex);
     for (std::size_t i = 0; i < state.Models.size(); ++i) {
-        if (!state.Models[i] || !PathMatchesFamily(state.Paths[i], relative_dir)) continue;
+        if (!state.Models[i] || !PathMatchesFamily(state.Paths[i], relative_dir)) { continue;
+}
         if (auto program = state.Programs[i].lock()) {
             program->Unload();
         } else {
@@ -746,10 +782,12 @@ void MlaModelWithBuffer::RecordCacheBindings(
 ) {
     for (auto* slices : {&m_Ifms, &m_Ofms}) {
         for (auto& slice : *slices) {
-            if (!slice.m_BufPtr) continue;
+            if (!slice.m_BufPtr) { continue;
+}
             const auto binding = bindings.find(slice.m_BufPtr->GetName());
-            if (binding != bindings.end())
+            if (binding != bindings.end()) {
                 binding->second.push_back(&slice.m_BufPtr);
+}
         }
     }
 }
@@ -774,7 +812,8 @@ void MlaModelWithBuffer::LogInputsAndOutputs(
     const std::string& name,
     std::map<uint8_t, MlaBufferSlice>* fm_map_ptr
 ) {
-    if (!s_PrintInouts && !s_SaveInouts) return;
+    if (!s_PrintInouts && !s_SaveInouts) { return;
+}
     auto& defaults = name == "ifm" ? m_Ifms : m_Ofms;
     ValidateOverrideIndices(fm_map_ptr, defaults.size(), name.c_str());
     for (std::size_t i = 0; i < defaults.size(); ++i) {
@@ -798,4 +837,4 @@ void MlaModelWithBuffer::LogInputsAndOutputs(
 }
 
 }
-}
+

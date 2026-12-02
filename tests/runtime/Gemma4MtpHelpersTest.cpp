@@ -17,7 +17,8 @@ using simaai::llima::gemma4_mtp_helpers::SelectCandidateTokens;
 int s_Failures = 0;
 
 void Expect(bool condition, const std::string& message) {
-    if (condition) return;
+    if (condition) { return;
+}
     std::cerr << "FAIL: " << message << '\n';
     ++s_Failures;
 }

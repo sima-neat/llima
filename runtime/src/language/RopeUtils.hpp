@@ -6,8 +6,8 @@
 #include "EigenTypes.hpp"
 #include "VlmConfig.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Host-side real and imaginary rotary position values indexed by token position.
 struct RopeTable {
@@ -35,4 +35,4 @@ RopeTable CalcMropeWithImage(
 
 
 }
-}
+

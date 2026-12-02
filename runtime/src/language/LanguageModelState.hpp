@@ -273,7 +273,8 @@ struct RequestControl {
         : Defaults{std::move(stops), limit}, Streamer(streamer) {}
 
     RequestState& RequireActiveRequest() const {
-        if (!Active) throw std::logic_error("Model execution requires an active request");
+        if (!Active) { throw std::logic_error("Model execution requires an active request");
+}
         return *Active;
     }
     TokenLimits& GetLimits() { return RequireActiveRequest().Limits; }

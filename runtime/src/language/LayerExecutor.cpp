@@ -33,8 +33,9 @@ LayerExecutor::Overrides LayerExecutor::MakePerLayerInputs(LanguageModel& model,
                                        ? model.m_PadTokenId.value()
                                        : *token;
         const bool offloaded = model.m_Assets->OffloadedEmbeddings != nullptr;
-        if (offloaded)
+        if (offloaded) {
             model.UploadPerLayerEmbeddingRows({&canonical, 1}, 1);
+}
         auto* shard = offloaded
                           ? &model.GetBuffer("per_layer_emb_staging_n1")
                           : model.m_Assets->PerLayerEmbeddingShards.at(
@@ -44,15 +45,17 @@ LayerExecutor::Overrides LayerExecutor::MakePerLayerInputs(LanguageModel& model,
         inputs.emplace(0, MlaBufferSlice{shard,
                                          {static_cast<uint32_t>(shard_row), 0},
                                          {1, static_cast<uint32_t>(shard->GetShape().back())}});
-        if (quantized)
+        if (quantized) {
             inputs.emplace(1, MlaBufferSlice{&model.GetBuffer("per_layer_embedding_scales"),
                                              {canonical, 0},
                                              {1, 1}});
+}
     }
     inputs.emplace(quantized ? 2 : 1,
                    MlaBufferSlice{values, {row, 0}, {rows, model.m_Cfg.lm_cfg.hidden_size}});
-    if (quantized)
+    if (quantized) {
         inputs.emplace(3, MlaBufferSlice{scales, {row, 0}, {rows, 1}});
+}
     return inputs;
 }
 
@@ -64,11 +67,13 @@ void LayerExecutor::BindAttentionInputs(LanguageModel& model, MlaModelWithBuffer
                            !model.m_Cfg.lm_cfg.IsGemma4MtpDraft();
     const bool eagle_draft = model.m_Cfg.lm_cfg.IsEagle3Draft();
     if (pre_scale) {
-        if (!scales)
+        if (!scales) {
             throw std::runtime_error("Quantized embedding input is missing its scale buffer");
+}
         pre.BindIfm(1, scales, {scale_row, 0});
-        if (!eagle_draft)
+        if (!eagle_draft) {
             post.BindIfm(1, scales, {scale_row, 0});
+}
     }
     const uint8_t port = 1 + static_cast<uint8_t>(pre_scale) + static_cast<uint8_t>(eagle_draft);
     const bool sliding = model.m_Cfg.lm_cfg.layer_types[layer] == LayerType::SlidingAttention;
@@ -82,23 +87,27 @@ void LayerExecutor::BindAttentionInputs(LanguageModel& model, MlaModelWithBuffer
 
 void LayerExecutor::BindKvOutputs(LanguageModel& model, MlaModelWithBuffer& pre, uint8_t layer,
                                        uint16_t position) {
-    if (model.m_Cfg.lm_cfg.IsKvSharedLayer(layer))
+    if (model.m_Cfg.lm_cfg.IsKvSharedLayer(layer)) {
         return;
+}
     const auto& buffers = model.m_Workspace->AttentionBindingBuffers.at(layer);
     uint8_t port = 1;
     if (model.m_Cfg.pipeline_cfg.use_strided_kv_cache) {
         pre.BindOfm(port++, buffers.Key, {0, position, 0});
-        if (model.m_Cfg.pipeline_cfg.quantize_kv_cache)
+        if (model.m_Cfg.pipeline_cfg.quantize_kv_cache) {
             pre.BindOfm(port++, buffers.KeyScale, {0, position, 0});
+}
         pre.BindOfm(port++, buffers.Value, {0, position, 0});
     } else {
         pre.BindOfm(port++, buffers.Key, {position, 0});
-        if (model.m_Cfg.pipeline_cfg.quantize_kv_cache)
+        if (model.m_Cfg.pipeline_cfg.quantize_kv_cache) {
             pre.BindOfm(port++, buffers.KeyScale, {0, position, 0});
+}
         pre.BindOfm(port++, buffers.Value, {position, 0});
     }
-    if (model.m_Cfg.pipeline_cfg.quantize_kv_cache)
+    if (model.m_Cfg.pipeline_cfg.quantize_kv_cache) {
         pre.BindOfm(port, buffers.ValueScale, {0, position, 0});
+}
 }
 
 LayerExecutor::Overrides LayerExecutor::MakePostRows(LanguageModel& model, uint16_t width,
@@ -162,8 +171,9 @@ void LayerExecutor::QueueLayer(LanguageModel& model, uint16_t width, uint16_t po
             const auto window = MakeLogitsWindow(cfg, width, logit_row);
             if (window.Width != width) {
                 MlaBuffer* hidden = nullptr;
-                if (bindings.PostInput && bindings.PostInput->contains(0))
+                if (bindings.PostInput && bindings.PostInput->contains(0)) {
                     hidden = bindings.PostInput->at(0).GetBufPtr();
+}
                 sliced_inputs = MakePostRows(model, width, layer, position, window.First, window.Width, hidden);
                 bindings.PostInput = &sliced_inputs;
             }
@@ -178,18 +188,21 @@ void LayerExecutor::QueueLayer(LanguageModel& model, uint16_t width, uint16_t po
         return;
     }
 
-    if (type != LayerType::LinearAttention && type != LayerType::Conv)
+    if (type != LayerType::LinearAttention && type != LayerType::Conv) {
         throw std::runtime_error(fmt::format("Unsupported layer type: {}", GetLayerTypeName(type)));
+}
     const LayerProgramKey key{width, layer};
     auto& program = type == LayerType::LinearAttention ? model.m_Workspace->Stages.Linear.at(key)
                                                : model.m_Workspace->Stages.Conv.at(key);
-    if (model.m_Cfg.pipeline_cfg.quantize_embeddings && layer == 0)
+    if (model.m_Cfg.pipeline_cfg.quantize_embeddings && layer == 0) {
         program.BindIfm(1, scales, {scale_row, 0});
+}
     program.AddToQueue(bindings.Input, bindings.Output);
     if (type == LayerType::Conv && output == LayerOutput::LogitsRow) {
         Overrides row;
-        if (width > 1)
+        if (width > 1) {
             row.emplace(0, MlaBufferSlice{nullptr, {logit_row, 0}, {1, cfg.hidden_size}});
+}
         model.m_Workspace->Stages.ConvFinal.at(key).AddToQueue(&row);
     }
 }
@@ -235,9 +248,10 @@ LayerExecutor::AttentionPrograms LayerExecutor::BindAttention(
     };
     // Query, group mask, and shapes are fixed by the cache executable.
     ports.BindLayer(binding_buffers, cfg, layer_type, window, rebind);
-    if (ports.Mask && ports.MaskKind != CacheMaskLayout::Group)
+    if (ports.Mask && ports.MaskKind != CacheMaskLayout::Group) {
         ports.BindMask(&model.GetBuffer("future_token_mask"), window, cfg.pipeline_cfg.max_num_tokens,
                         cfg.lm_cfg.IsDflash(), rebind);
+}
 
     // Per-layer post input is invariant because post wrappers remain per layer.
     const uint8_t post_ifm_idx =

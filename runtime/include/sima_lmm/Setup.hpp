@@ -9,8 +9,8 @@
 
 #include "Export.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 SIMA_LLIMA_EXPORT void SetLogLevel(spdlog::level::level_enum log_level);
 
@@ -27,4 +27,4 @@ SIMA_LLIMA_EXPORT void Disconnect();
 
 
 }
-}
+

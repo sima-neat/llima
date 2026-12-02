@@ -20,7 +20,8 @@ using namespace simaai::llima;
 using enum LayerType;
 
 void Require(bool passed, const std::string& message) {
-    if (!passed) throw std::runtime_error(message);
+    if (!passed) { throw std::runtime_error(message);
+}
 }
 
 void TestLayerConfig() {
@@ -30,8 +31,9 @@ void TestLayerConfig() {
             "parse all four layer types");
     Require(nlohmann::json(model).at("layer_types") == names, "preserve JSON layer names");
     for (const auto& json : {nlohmann::json::object(), nlohmann::json{{"layer_types", nullptr}},
-                             nlohmann::json{{"layer_types", nlohmann::json::array()}}})
+                             nlohmann::json{{"layer_types", nlohmann::json::array()}}}) {
         Require(json.get<LanguageModelConfig>().layer_types.empty(), "allow legacy layer type inference");
+}
 
     for (const nlohmann::json& invalid : {nlohmann::json("new_attention"), nlohmann::json(42)}) {
         const nlohmann::json bad = {{"layer_types", {"conv", invalid}}};
@@ -166,8 +168,9 @@ void TestMtpSharedCache() {
     assistant.lm_cfg.speculative_decoding_cfg = SpeculativeDecodingConfig{.method = "gemma4_mtp", .is_draft = true};
 
     std::vector<CacheLayerBuffers> target_layers;
-    for (uint8_t layer = 0; layer < target.lm_cfg.num_hidden_layers; ++layer)
+    for (uint8_t layer = 0; layer < target.lm_cfg.num_hidden_layers; ++layer) {
         target_layers.push_back(CacheLayerBuffers::MakeForLayer(target, layer, std::ref(names)));
+}
     Require(target_layers[4].Key == names("cache_key_l2") && target_layers[5].Key == names("cache_key_l3"),
             "target layers sharing KV must resolve to the owning layer");
     // Expose an erroneous selection of a trailing shared layer even when it aliases the right owner.

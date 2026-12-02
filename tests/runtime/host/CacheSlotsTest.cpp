@@ -6,7 +6,8 @@
 using namespace simaai::llima;
 namespace {
 void Require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value) { throw std::runtime_error(message);
+}
 }
 template<class T_Error, class T_Fn> void ExpectRejected(T_Fn&& fn) {
     try { fn(); } catch (const T_Error&) { return; }

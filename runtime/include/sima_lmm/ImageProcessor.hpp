@@ -9,8 +9,8 @@
 #include "Utils.hpp"
 #include "VlmConfig.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Resizes, normalizes and arranges images into the compiled vision encoder input.
 // The referenced model configuration must outlive this processor.
@@ -25,7 +25,7 @@ class ImageProcessor {
             std::vector<double> image_mean,
             std::vector<double> image_std
         );
-        ~ImageProcessor() {}
+        ~ImageProcessor() = default;
 
         std::vector<Eigen::bfloat16> Preprocess(const std::filesystem::path image_path);
         std::vector<Eigen::bfloat16> Preprocess(const std::vector<uint8_t>& image_path);
@@ -36,8 +36,9 @@ class ImageProcessor {
             s_DoSavePreprocessedImages = GetEnvFlag(
                 "SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES", s_DoSavePreprocessedImages
             );
-            if (s_DoSavePreprocessedImages)
+            if (s_DoSavePreprocessedImages) {
                 s_SaveImageDir = GetEnvString("SIMA_LLIMA_RUN_SAVE_IMAGE_DIR", s_SaveImageDir);
+}
         }
 
     private:
@@ -63,4 +64,4 @@ class ImageProcessor {
 };
 
 }
-}
+

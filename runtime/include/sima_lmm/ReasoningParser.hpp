@@ -6,8 +6,8 @@
 #include <string_view>
 #include <vector>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 enum class ReasoningFormat {
     None,
@@ -71,5 +71,5 @@ class ReasoningStreamParser {
         bool m_PendingFromDraft = false;
 };
 
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima
+

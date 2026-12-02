@@ -20,8 +20,8 @@
 #include "GenerationTypes.hpp"
 #include "ToolCallParser.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 struct LanguageRuntime;
 class RequestScope;
@@ -159,4 +159,4 @@ class VisionLanguageModel {
 };
 
 }
-}
+

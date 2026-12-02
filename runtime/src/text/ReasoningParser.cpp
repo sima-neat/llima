@@ -2,8 +2,8 @@
 
 #include <algorithm>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 namespace {
 
@@ -20,14 +20,16 @@ constexpr std::string_view GptossMessage = "<|message|>";
 bool IsGptossHeaderPrefix(std::string_view text) {
     for (const auto prefix : {GptossStart, GptossChannel, std::string_view("assistant"),
                               std::string_view("to=")}) {
-        if (prefix.starts_with(text) || text.starts_with(prefix)) return true;
+        if (prefix.starts_with(text) || text.starts_with(prefix)) { return true;
+}
     }
     return false;
 }
 
 bool IsGptossChannelVisible(std::string_view header) {
     const auto pos = header.find(GptossChannel);
-    if (pos == std::string_view::npos) return false;
+    if (pos == std::string_view::npos) { return false;
+}
     auto channel = header.substr(pos + GptossChannel.size());
     channel = channel.substr(0, channel.find_first_of(" \t\r\n"));
     return channel == "final" || (channel == "commentary" &&
@@ -111,9 +113,11 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::Add(
     bool from_draft
 ) {
     std::vector<Event> events;
-    if (m_Mode == Mode::Done) return events;
+    if (m_Mode == Mode::Done) { return events;
+}
 
-    if (m_Pending.empty()) m_PendingFromDraft = from_draft;
+    if (m_Pending.empty()) { m_PendingFromDraft = from_draft;
+}
     m_Pending.append(text);
 
     while (m_Mode != Mode::Done) {
@@ -128,7 +132,8 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::Add(
         if (m_Mode == Mode::Content) {
             Emit(events, std::move(m_Pending), false, m_PendingFromDraft);
             m_Pending.clear();
-            if (done) m_Mode = Mode::Done;
+            if (done) { m_Mode = Mode::Done;
+}
             break;
         }
 
@@ -189,7 +194,8 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::Add(
         }
 
         auto close_pos = m_Pending.find(m_EndMarker);
-        if (m_ChannelHeaders) close_pos = std::min(close_pos, m_Pending.find(GptossStart));
+        if (m_ChannelHeaders) { close_pos = std::min(close_pos, m_Pending.find(GptossStart));
+}
         if (close_pos != std::string::npos && m_ChannelHeaders) {
             const std::string_view before(m_Pending.data(), close_pos);
             const size_t body_size = close_pos -
@@ -229,7 +235,8 @@ std::vector<ReasoningStreamParser::Event> ReasoningStreamParser::Add(
             );
         }
         m_Pending.erase(0, m_Pending.size() - retained);
-        if (!m_Pending.empty()) m_PendingFromDraft = from_draft;
+        if (!m_Pending.empty()) { m_PendingFromDraft = from_draft;
+}
         if (done) {
             m_Pending.clear();
             m_Mode = Mode::Done;
@@ -246,7 +253,8 @@ void ReasoningStreamParser::Emit(
     bool reasoning,
     bool from_draft
 ) {
-    if (text.empty()) return;
+    if (text.empty()) { return;
+}
     events.push_back({std::move(text), reasoning, from_draft});
 }
 
@@ -262,5 +270,5 @@ size_t ReasoningStreamParser::GetPartialMarkerSize(std::string_view marker) cons
     return 0;
 }
 
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima
+

@@ -44,9 +44,9 @@
 
 #include <Eigen/Dense>
 
-namespace simaai {
-namespace llima {
-namespace eagle_helpers {
+
+
+namespace simaai::llima::eagle_helpers {
 
 // EAGLE3 tree attention mask: 4D shape (dim0, dim1, rows, cols).
 // dim0 and dim1 are typically 1; the meaningful axes are rows (queries) x cols (keys)
@@ -61,8 +61,9 @@ inline void AdvanceTreeBeams(
 ) {
     const int32_t offset = 1 + width * width * std::max(0, level - 1) + (level > 0 ? width : 0);
     auto& parent_indices = parents.emplace_back(beam_indices);
-    for (auto& index : parent_indices)
+    for (auto& index : parent_indices) {
         index += offset;
+}
     beam_indices = std::move(next_indices);
 }
 
@@ -101,8 +102,10 @@ inline std::vector<Eigen::bfloat16> MakeCausalMask(
     for (size_t i = 0; i < tgt_len; ++i) {
         Eigen::bfloat16* row = mask.data() + i * total_cols;
         const size_t allowed_end = past_kv_len + i + 1;  // exclusive upper bound
-        for (size_t j = 0; j < allowed_end; ++j) row[j] = zero;
-        for (size_t j = allowed_end; j < total_cols; ++j) row[j] = neg_inf;
+        for (size_t j = 0; j < allowed_end; ++j) { row[j] = zero;
+}
+        for (size_t j = allowed_end; j < total_cols; ++j) { row[j] = neg_inf;
+}
     }
     return mask;
 }
@@ -204,7 +207,8 @@ inline EvaluatePosteriorResult EvaluatePosterior(
             const int32_t arg = next_token_ids[c * candidate_len + i];
             const int32_t cand_next = candidates[c * candidate_len + (i + 1)];
             // -1 in candidates means "this path ends here" — treat as mismatch.
-            if (cand_next < 0 || arg != cand_next) break;
+            if (cand_next < 0 || arg != cand_next) { break;
+}
             accept_lengths[c]++;
         }
     }
@@ -246,6 +250,6 @@ std::vector<size_t> SearchSorted(
     return result;
 }
 
-}  // namespace eagle_helpers
-}  // namespace llima
-}  // namespace simaai
+} // namespace simaai::llima::eagle_helpers
+
+

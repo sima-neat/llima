@@ -19,8 +19,8 @@
 #include "GenerationTypes.hpp"
 #include "Tokenizer.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Implement the simplified c++ version of the TextStreamer from Huggingface.
 // https://github.com/huggingface/transformers/blob/main/src/transformers/generation/streamers.py
@@ -130,7 +130,7 @@ class TextStreamer {
 
         Tokenizer* m_TokenizerPtr;
         std::vector<uint32_t> m_CachedTokenIds;
-        uint32_t m_PrintLen;
+        uint32_t m_PrintLen{0};
         std::atomic<bool> m_IsEnabled; // Gate for starting streams and accepting events.
         // from_draft flag for the tokens currently buffered in
         // _cached_token_ids. Set when the buffer transitions from empty to
@@ -145,7 +145,7 @@ class TextStreamer {
         // reported in end()'s stats and reset there.
         uint32_t m_DraftTokenCount = 0;
 
-        double m_TimeToFirstToken;
+        double m_TimeToFirstToken{-1};
         std::vector<double> m_TimeToNextTokenVec;
 
         std::queue<DecodeCallbackData> m_Queue;
@@ -167,4 +167,4 @@ class TextStreamer {
 
 
 }
-}
+

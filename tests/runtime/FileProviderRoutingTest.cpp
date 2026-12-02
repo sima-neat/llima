@@ -48,7 +48,8 @@ constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
 int s_Failures = 0;
 
 void Expect(bool condition, const std::string& message) {
-    if (condition) return;
+    if (condition) { return;
+}
     std::cerr << "FAIL: " << message << '\n';
     ++s_Failures;
 }

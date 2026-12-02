@@ -29,8 +29,8 @@
 #include "TextStreamer.hpp"
 #include "language/CacheSlots.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 struct EmbeddingOffload;
 struct EagleProposalTree;
@@ -276,7 +276,7 @@ class LanguageModel {
         std::unique_ptr<CacheLayout> m_CacheLayout;
         // Slots own their buffers. _active_cache selects which slot the workspace uses.
         std::vector<std::unique_ptr<SequenceCache>> m_CacheSlots;
-        SequenceCache* m_ActiveCache;
+        SequenceCache* m_ActiveCache{nullptr};
         std::optional<CacheSlots> m_CacheIds;
         std::unique_ptr<LanguageWorkspace> m_Workspace;
         std::unique_ptr<RequestControl> m_RequestControl;
@@ -538,4 +538,4 @@ class LanguageModel {
 };
 
 }
-}
+

@@ -24,13 +24,16 @@ struct CacheLayerBuffers {
         CacheLayerBuffers buffers;
         const auto& model = cfg.lm_cfg;
         const auto type = model.layer_types.at(layer);
-        if (type != LayerType::FullAttention && type != LayerType::SlidingAttention)
+        if (type != LayerType::FullAttention && type != LayerType::SlidingAttention) {
             return buffers;
-        if (model.UsesAttentionSinks())
+}
+        if (model.UsesAttentionSinks()) {
             buffers.Sinks = lookup(fmt::format("sinks_l{}", layer));
+}
         // Shared assistant inputs are supplied by the paired target at execution.
-        if (model.IsGemma4MtpDraft() && model.IsKvSharedLayer(layer))
+        if (model.IsGemma4MtpDraft() && model.IsKvSharedLayer(layer)) {
             return buffers;
+}
 
         const auto source = model.GetKvSourceLayer(layer);
         buffers.Key = lookup(fmt::format("cache_key_l{}", source));
@@ -62,23 +65,28 @@ struct CachePorts {
     std::optional<uint8_t> KeyScale, Mask, Sinks, ValueScale;
     uint8_t Value;
     uint8_t Count;
-    CacheMaskLayout MaskKind;
+    CacheMaskLayout MaskKind{CacheMaskLayout::None};
 
     CachePorts(const VlmConfig& config, uint16_t queries, uint16_t mask_size)
-        : MaskKind(CacheMaskLayout::None) {
+         {
         const auto& language = config.lm_cfg;
         if (queries == language.GetSingleNumTokens()) {
-            if (mask_size > 1)
+            if (mask_size > 1) {
                 MaskKind = language.IsSpecDecode() ? CacheMaskLayout::Speculative : CacheMaskLayout::Single;
+}
         } else if (mask_size > queries) {
             MaskKind = CacheMaskLayout::Group;
         }
         uint8_t next = Key + 1;
-        if (config.pipeline_cfg.quantize_kv_cache) KeyScale = next++;
-        if (MaskKind != CacheMaskLayout::None) Mask = next++;
-        if (language.UsesAttentionSinks()) Sinks = next++;
+        if (config.pipeline_cfg.quantize_kv_cache) { KeyScale = next++;
+}
+        if (MaskKind != CacheMaskLayout::None) { Mask = next++;
+}
+        if (language.UsesAttentionSinks()) { Sinks = next++;
+}
         Value = next++;
-        if (config.pipeline_cfg.quantize_kv_cache) ValueScale = next++;
+        if (config.pipeline_cfg.quantize_kv_cache) { ValueScale = next++;
+}
         Count = next;
     }
 
@@ -108,8 +116,9 @@ struct CachePorts {
             bind(*KeyScale, buffers.KeyScale, {0, window.Begin, 0}, {heads, capacity, 1});
             bind(*ValueScale, buffers.ValueScale, {0, window.Begin, 0}, {heads, capacity, 1});
         }
-        if (Sinks)
+        if (Sinks) {
             bind(*Sinks, buffers.Sinks, {0, 0}, {window.Queries, attention.num_attention_heads});
+}
     }
 
     template<class T_Bind>

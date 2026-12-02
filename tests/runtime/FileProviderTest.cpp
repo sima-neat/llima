@@ -31,7 +31,8 @@ using simaai::llima::FileProvider;
 int s_Failures = 0;
 
 void Expect(bool condition, const std::string& message) {
-    if (condition) return;
+    if (condition) { return;
+}
     std::cerr << "FAIL: " << message << '\n';
     ++s_Failures;
 }

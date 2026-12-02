@@ -17,8 +17,8 @@
 #include "language/LayerExecutor.hpp"
 #include "language/LanguageModelState.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Target predictions and hidden states for a batch of Gemma 4 MTP candidate tokens.
 struct LanguageModel::Gemma4MtpTargetBatchResult {
@@ -59,14 +59,17 @@ std::map<uint8_t, MlaBufferSlice> MakeMtpCacheInputs(
 
 std::vector<uint8_t> LanguageModel::ValidateMtpPair(const LanguageModel& draft_lm) const {
     const auto& draft = *draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg;
-    if (!m_Cfg.lm_cfg.IsGemma4MtpTarget() || !draft_lm.m_Cfg.lm_cfg.IsGemma4MtpDraft())
+    if (!m_Cfg.lm_cfg.IsGemma4MtpTarget() || !draft_lm.m_Cfg.lm_cfg.IsGemma4MtpDraft()) {
         throw std::invalid_argument("Gemma4 MTP requires a target and an assistant");
-    if (m_Cfg.lm_cfg.hidden_size != draft.backbone_hidden_size)
+}
+    if (m_Cfg.lm_cfg.hidden_size != draft.backbone_hidden_size) {
         throw std::invalid_argument("Gemma4 MTP target hidden size must match assistant backbone size");
+}
     const auto width = m_Cfg.lm_cfg.GetSingleNumTokens();
     if (!draft.speculative_budget || width != draft.speculative_budget + 1
-        || draft_lm.m_Cfg.lm_cfg.GetSingleNumTokens() != 1)
+        || draft_lm.m_Cfg.lm_cfg.GetSingleNumTokens() != 1) {
         throw std::invalid_argument("Gemma4 MTP requires an N1 assistant and budget-plus-one target width");
+}
     return gemma4_mtp_helpers::ResolveTargetKvLayers(m_Cfg, draft_lm.m_Cfg);
 }
 
@@ -172,9 +175,10 @@ void LanguageModel::UploadGemma4MtpFreqRows(
     std::iota(positions.begin(), positions.end(), static_cast<int32_t>(position_id));
     UploadRopeRows(m_Assets->GlobalFreqHost, positions, num_tokens,
                       GetBuffer("global_freq_real"), GetBuffer("global_freq_imag"));
-    if (HasBuffer("local_freq_real") && HasBuffer("local_freq_imag"))
+    if (HasBuffer("local_freq_real") && HasBuffer("local_freq_imag")) {
         UploadRopeRows(m_Assets->LocalFreqHost, positions, num_tokens,
                           GetBuffer("local_freq_real"), GetBuffer("local_freq_imag"));
+}
 }
 
 void LanguageModel::UploadGemma4MtpCausalMask(
@@ -441,7 +445,8 @@ std::optional<uint32_t> LanguageModel::PrefillGemma4Mtp(
     const auto token = Prefill(ids, prefill_cached, timer_ttft, nullptr,
                                performance ? &performance->CachedPromptTokens : nullptr);
     const double duration = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-    if (m_RequestControl->IsCancelled()) return std::nullopt;
+    if (m_RequestControl->IsCancelled()) { return std::nullopt;
+}
 
     m_ActiveCache->KvCacheLen = CheckedU16(ids.size(), "Gemma4 MTP prompt length");
     if (performance) {
@@ -581,8 +586,9 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelGemma4Mtp(
             }
         }
 
-        if (m_RequestControl->IsCancelled())
+        if (m_RequestControl->IsCancelled()) {
             break;
+}
 
         // Verify the current token and its proposals in one target batch.
         std::vector<uint32_t> verification_tokens;
@@ -595,8 +601,9 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelGemma4Mtp(
         auto verification = RunGemma4MtpTargetBatch(
             current_pos, verification_tokens
         );
-        if (m_RequestControl->IsCancelled())
+        if (m_RequestControl->IsCancelled()) {
             break;
+}
         target_shared_kv_available_len = m_ActiveCache->KvCacheLen;
         const size_t meaningful_verification_rows = draft_token_ids.size() + 1;
         if (
@@ -660,8 +667,9 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelGemma4Mtp(
         const double per_token = round_duration
             / static_cast<double>(emitted_tokens.size());
         for (const auto& [token, from_draft] : emitted_tokens) {
-            if (m_RequestControl->IsCancelled())
+            if (m_RequestControl->IsCancelled()) {
                 break;
+}
             NotifyNewToken(token, per_token, from_draft);
             if (performance_result != nullptr) {
                 performance_result->TokenDurations.emplace_back(per_token);
@@ -686,5 +694,5 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelGemma4Mtp(
     return output_token_ids;
 }
 
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima
+

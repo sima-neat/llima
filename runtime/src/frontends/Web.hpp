@@ -20,8 +20,8 @@
 
 #include "Export.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 enum class ChatProtocol {
     OpenAI,
@@ -155,4 +155,4 @@ class SIMA_LLIMA_EXPORT Web {
 
 
 }
-}
+

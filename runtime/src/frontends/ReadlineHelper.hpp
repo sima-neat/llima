@@ -9,8 +9,8 @@
 #include <readline/readline.h>
 #include <readline/history.h>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // One node in the CLI completion grammar, with child commands or a path argument.
 struct CompletionNode {
@@ -64,17 +64,20 @@ public:
 
     static std::optional<std::string> ReadLine(const std::string& prompt) {
         char* raw = readline(prompt.c_str());
-        if (!raw) return std::nullopt;
+        if (!raw) { return std::nullopt;
+}
         std::string result(raw);
         free(raw);
         return result;
     }
 
     void AddToHistory(const std::string& line) {
-        if (line.empty()) return;
+        if (line.empty()) { return;
+}
 
         HIST_ENTRY* prev = history_get(history_length);
-        if (prev && prev->line && line == prev->line) return;
+        if (prev && prev->line && line == prev->line) { return;
+}
 
         add_history(line.c_str());
         append_history(1, m_Path.c_str());
@@ -88,15 +91,17 @@ private:
     // Singleton pointer so the static readline callback can reach us.
     static inline ReadlineSupport* s_Instance = nullptr;
 
-    static inline std::filesystem::path GetHistoryPath() {
+    static std::filesystem::path GetHistoryPath() {
         const char * home = std::getenv("HOME");
-        if (!home || !*home) home = "."; // Chose the current-dir
+        if (!home || !*home) { home = "."; // Chose the current-dir
+}
         return std::filesystem::path(home) / HistoryFilename;
     }
 
     static char** OnCompletion(const char* text, int start, int end) {
         (void) end;
-        if (!s_Instance) return nullptr;
+        if (!s_Instance) { return nullptr;
+}
         return s_Instance->GenerateCompletions(text, start);
     }
 
@@ -109,9 +114,11 @@ private:
             size_t pos = 0;
             while (pos < buffer.size()) {
                 pos = buffer.find_first_not_of(' ', pos);
-                if (pos == std::string::npos) break;
+                if (pos == std::string::npos) { break;
+}
                 auto end = buffer.find(' ', pos);
-                if (end == std::string::npos) end = buffer.size();
+                if (end == std::string::npos) { end = buffer.size();
+}
                 tokens.push_back(buffer.substr(pos, end - pos));
                 pos = end;
             }
@@ -142,7 +149,8 @@ private:
         }
 
         // Build matches from grammar candidates
-        if (!candidates || candidates->empty()) return nullptr;
+        if (!candidates || candidates->empty()) { return nullptr;
+}
 
         std::string prefix(text);
         std::vector<std::string> matches;
@@ -152,15 +160,18 @@ private:
             }
         }
 
-        if (matches.empty()) return nullptr;
+        if (matches.empty()) { return nullptr;
+}
 
         char** result = static_cast<char**>(malloc(sizeof(char*) * (matches.size() + 2)));
-        if (!result) return nullptr;
+        if (!result) { return nullptr;
+}
 
         std::string lcp = matches[0];
         for (size_t i = 1; i < matches.size(); ++i) {
             size_t j = 0;
-            while (j < lcp.size() && j < matches[i].size() && lcp[j] == matches[i][j]) ++j;
+            while (j < lcp.size() && j < matches[i].size() && lcp[j] == matches[i][j]) { ++j;
+}
             lcp.resize(j);
         }
 
@@ -176,4 +187,4 @@ private:
 };
 
 }
-}
+

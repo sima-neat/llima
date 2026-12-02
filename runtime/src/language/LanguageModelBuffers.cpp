@@ -10,8 +10,8 @@
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 namespace {
 constexpr size_t PerLayerEmbeddingMaxShardSize = 1024ULL * 1024 * 1024;
 }
@@ -20,8 +20,9 @@ constexpr size_t PerLayerEmbeddingMaxShardSize = 1024ULL * 1024 * 1024;
 
 void LanguageWorkspace::PublishBufferBytes() {
     size_t bytes = 0;
-    for (const auto& [name, buffer] : Buffers)
+    for (const auto& [name, buffer] : Buffers) {
         bytes += buffer.GetAllocationSize();
+}
     BufferBytes.store(bytes, std::memory_order_relaxed);
 }
 
@@ -40,20 +41,24 @@ void LanguageModel::DefineResourceBuffer(const std::string& name,
 void LanguageModel::DefineCacheBuffer(const std::string& name,
                                            const std::vector<size_t>& shape,
                                            const std::string& dtype) {
-    if (!m_CacheLayout->Buffers.try_emplace(name, CacheLayout::BufferSpec{shape, dtype}).second)
+    if (!m_CacheLayout->Buffers.try_emplace(name, CacheLayout::BufferSpec{shape, dtype}).second) {
         return;
+}
     const auto bytes = MlaBuffer(name, shape, dtype, true).GetAllocationSize();
-    if (bytes > std::numeric_limits<size_t>::max() - m_CacheLayout->BytesPerSlot)
+    if (bytes > std::numeric_limits<size_t>::max() - m_CacheLayout->BytesPerSlot) {
         throw std::overflow_error("KV cache slot allocation size overflows size_t");
+}
     m_CacheLayout->BytesPerSlot += bytes;
     m_Workspace->CacheBindings.try_emplace(name);
 }
 
 MlaBuffer& LanguageModel::GetBuffer(const std::string& name) {
-    if (auto it = m_Workspace->Buffers.find(name); it != m_Workspace->Buffers.end())
+    if (auto it = m_Workspace->Buffers.find(name); it != m_Workspace->Buffers.end()) {
         return it->second;
-    if (auto it = m_ActiveCache->Buffers.find(name); it != m_ActiveCache->Buffers.end())
+}
+    if (auto it = m_ActiveCache->Buffers.find(name); it != m_ActiveCache->Buffers.end()) {
         return it->second;
+}
     return m_Assets->Buffers.at(name);
 }
 
@@ -84,15 +89,17 @@ void LanguageModel::DefineEmbeddingAndPositionBuffers() {
     // Embedding table. Drafts use the target's embeddings, so skip.
     const bool is_draft = m_Cfg.lm_cfg.IsSpeculativeDraft();
     if (!is_draft) {
-        if (!m_Assets->OffloadedEmbeddings) DefineResourceBuffer(
+        if (!m_Assets->OffloadedEmbeddings) { DefineResourceBuffer(
             "embeddings",
             {m_Cfg.lm_cfg.token_cfg.vocab_size, m_Cfg.lm_cfg.hidden_size},
             (m_Cfg.pipeline_cfg.quantize_embeddings)? "int8" : "bfloat16"
         );
+}
         if (m_Assets->OffloadedEmbeddings) {
             DefineBuffer("offload_decode_embeds", {1, m_Cfg.lm_cfg.hidden_size},
                 m_Cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16");
-            if (m_Cfg.pipeline_cfg.quantize_embeddings) DefineBuffer("offload_decode_scales", {1, 1});
+            if (m_Cfg.pipeline_cfg.quantize_embeddings) { DefineBuffer("offload_decode_scales", {1, 1});
+}
         }
         if (m_Cfg.pipeline_cfg.quantize_embeddings) {
             DefineResourceBuffer("embedding_scales", {m_Cfg.lm_cfg.token_cfg.vocab_size, 1});
@@ -130,10 +137,11 @@ void LanguageModel::DefineEmbeddingAndPositionBuffers() {
     DefineBufferFreqTable(
         "global", m_Cfg.lm_cfg.rope_cfg.GetRopeDimensionCount(LayerType::FullAttention)
     );
-    if (m_Cfg.lm_cfg.attn_cfg.swa_enable)
+    if (m_Cfg.lm_cfg.attn_cfg.swa_enable) {
         DefineBufferFreqTable(
             "local", m_Cfg.lm_cfg.rope_cfg.GetRopeDimensionCount(LayerType::SlidingAttention)
         );
+}
 
     if (HasLinearAttentionLayers()) {
         DefineBuffer(
@@ -549,10 +557,11 @@ void LanguageModel::DefineWorkspaceBuffers() {
 void LanguageModel::DefineOutputBuffers(std::span<const uint16_t> widths) {
     const bool is_draft = m_Cfg.lm_cfg.IsSpeculativeDraft();
     if (!m_Cfg.lm_cfg.IsSpecDecode()){
-        if (!m_LmHeadReturnsLogits)
+        if (!m_LmHeadReturnsLogits) {
             DefineBuffer("n1_buffer4", {1}, "int32");
-        else
+        } else {
             DefineBuffer("n1_buffer4", {m_Cfg.lm_cfg.token_cfg.vocab_size});
+}
     } else {
         const auto lm_head_output_size = m_Cfg.lm_cfg.GetLmHeadOutputSize();
         const auto& split_dim = m_Cfg.lm_cfg.lm_head_split_dim;
@@ -603,11 +612,12 @@ void LanguageModel::InitAttentionBindings() {
     }
     for (auto& layer : layers) {
         for (auto** buffer : {&layer.Key, &layer.Value, &layer.KeyScale, &layer.ValueScale}) {
-            if (*buffer)
+            if (*buffer) {
                 m_Workspace->CacheBindings.at((*buffer)->GetName()).push_back(buffer);
+}
         }
     }
 }
 
 }
-}
+

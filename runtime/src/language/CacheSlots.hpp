@@ -25,14 +25,16 @@ public:
 
     void CheckAvailable(const std::optional<std::string>& id) const {
         Validate(id);
-        if (!m_Assigned.contains(id) && m_Assigned.size() == m_Used.size())
+        if (!m_Assigned.contains(id) && m_Assigned.size() == m_Used.size()) {
             throw CacheCapacityError("All " + std::to_string(m_Used.size()) +
                                        " cache slots are assigned; remove a context before using another");
+}
     }
     Selection Acquire(const std::optional<std::string>& id) {
         CheckAvailable(id);
-        if (const auto found = m_Assigned.find(id); found != m_Assigned.end())
+        if (const auto found = m_Assigned.find(id); found != m_Assigned.end()) {
             return {found->second, false};
+}
         const auto free = std::find(m_Used.begin(), m_Used.end(), false);
         const auto index = static_cast<size_t>(free - m_Used.begin());
         m_Assigned.emplace(id, index);
@@ -43,7 +45,8 @@ public:
     std::optional<size_t> Remove(const std::optional<std::string>& id) {
         Validate(id);
         const auto found = m_Assigned.find(id);
-        if (found == m_Assigned.end()) return std::nullopt;
+        if (found == m_Assigned.end()) { return std::nullopt;
+}
         const auto index = found->second;
         m_Assigned.erase(found);
         m_Used[index] = false;
@@ -60,11 +63,13 @@ public:
 
 private:
     static size_t ValidateCapacity(size_t capacity) {
-        if (!capacity) throw std::invalid_argument("max_cache_slots must be positive");
+        if (!capacity) { throw std::invalid_argument("max_cache_slots must be positive");
+}
         return capacity;
     }
     static void Validate(const std::optional<std::string>& id) {
-        if (id && id->empty()) throw std::invalid_argument("cache_id must be non-empty or omitted");
+        if (id && id->empty()) { throw std::invalid_argument("cache_id must be non-empty or omitted");
+}
     }
     std::vector<bool> m_Used;
     std::map<std::optional<std::string>, size_t> m_Assigned;

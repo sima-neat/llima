@@ -5,8 +5,8 @@
 #include <memory>
 #include <string_view>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Model assets use root-relative names, e.g. "devkit/vlm_config.json".
 // get_path() supplies a local file for path-based readers; open_stream()
@@ -52,5 +52,5 @@ class DiskFileProvider : public FileProvider {
         std::filesystem::path m_Root;
 };
 
-}  // namespace llima
-}  // namespace simaai
+} // namespace simaai::llima
+

@@ -8,8 +8,8 @@
 #include <llama.h>
 #include <tokenizers_c.h>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 namespace {
 
@@ -34,12 +34,13 @@ class HfTokenizer : public Tokenizer {
         }
         HfTokenizer(const HfTokenizer& other) = delete;
         HfTokenizer(HfTokenizer&& other) = delete;
-        virtual ~HfTokenizer() {
-            if (m_Handle != nullptr)
+        ~HfTokenizer() override {
+            if (m_Handle != nullptr) {
                 tokenizers_free(m_Handle);
+}
         }
 
-        virtual std::vector<uint32_t> Encode(
+        std::vector<uint32_t> Encode(
             const std::string& text, bool add_special_tokens
         ) const override {
             TokenizerEncodeResult result;
@@ -51,7 +52,7 @@ class HfTokenizer : public Tokenizer {
             return ret;
         }
 
-        virtual std::string Decode(
+        std::string Decode(
             const std::vector<uint32_t>& ids, bool skip_special_tokens
         ) const override {
             tokenizers_decode(
@@ -63,14 +64,14 @@ class HfTokenizer : public Tokenizer {
             return std::string(data, len);
         }
 
-        virtual std::string IdToToken(uint32_t id) const override {
+        std::string IdToToken(uint32_t id) const override {
             const char* data;
             size_t len;
-            tokenizers_id_to_token(m_Handle, static_cast<uint32_t>(id), &data, &len);
+            tokenizers_id_to_token(m_Handle, id, &data, &len);
             return std::string(data, len);
         }
 
-        virtual uint32_t TokenToId(const std::string& token) const override {
+        uint32_t TokenToId(const std::string& token) const override {
             int32_t id;
             tokenizers_token_to_id(m_Handle, token.data(), token.length(), &id);
             if (id < 0) {
@@ -96,12 +97,12 @@ class GgufTokenizer : public Tokenizer {
         }
         GgufTokenizer(const GgufTokenizer& other) = delete;
         GgufTokenizer(GgufTokenizer&& other) = delete;
-        virtual ~GgufTokenizer() {
+        ~GgufTokenizer() override {
             llama_model_free(m_Model);
             llama_backend_free();
         }
 
-        virtual std::vector<uint32_t> Encode(
+        std::vector<uint32_t> Encode(
             const std::string& text, bool add_special_tokens
         ) const override {
             // Find the number of tokens.
@@ -119,7 +120,7 @@ class GgufTokenizer : public Tokenizer {
             return tokens;
         }
 
-        virtual std::string Decode(
+        std::string Decode(
             const std::vector<uint32_t>& ids, bool skip_special_tokens
         ) const override {
             std::string text;
@@ -136,7 +137,7 @@ class GgufTokenizer : public Tokenizer {
             return text;
         }
 
-        virtual std::string IdToToken(uint32_t id) const override {
+        std::string IdToToken(uint32_t id) const override {
             char buf[128];
             int n = llama_token_to_piece(m_Vocab, id, buf, sizeof(buf), 0, true);
             if (n < 0) {
@@ -145,7 +146,7 @@ class GgufTokenizer : public Tokenizer {
             return std::string(buf, n);
         }
 
-        virtual uint32_t TokenToId(const std::string& token) const override {
+        uint32_t TokenToId(const std::string& token) const override {
             int n = llama_tokenize(m_Vocab, token.c_str(), token.size(), nullptr, 0, false, true);
             if (n != -1) {
                 throw std::runtime_error("Failed to convert " + token + " to an id");
@@ -158,7 +159,7 @@ class GgufTokenizer : public Tokenizer {
             return static_cast<uint32_t>(id);
         }
 
-        std::string GetChatTemplate() const {
+        std::string GetChatTemplate() const override {
             auto chat_template_str_ptr = llama_model_chat_template(m_Model, nullptr);
             if (!chat_template_str_ptr) {
                 throw std::runtime_error("Cannot find the chat template from gguf file.");
@@ -166,19 +167,19 @@ class GgufTokenizer : public Tokenizer {
             return std::string(chat_template_str_ptr);
         }
 
-        std::string GetBosToken() const {
+        std::string GetBosToken() const override {
             return IdToToken(GetBosTokenId());
         }
 
-        uint32_t GetBosTokenId() const {
+        uint32_t GetBosTokenId() const override {
             return static_cast<uint32_t>(llama_vocab_bos(m_Vocab));
         }
 
-        std::string GetEosToken() const {
+        std::string GetEosToken() const override {
             return IdToToken(GetEosTokenId());
         }
 
-        uint32_t GetEosTokenId() const {
+        uint32_t GetEosTokenId() const override {
             return static_cast<uint32_t>(llama_vocab_eos(m_Vocab));
         }
 
@@ -204,4 +205,4 @@ std::unique_ptr<Tokenizer> Tokenizer::FromGguf(const std::filesystem::path gguf_
 }
 
 }
-}
+

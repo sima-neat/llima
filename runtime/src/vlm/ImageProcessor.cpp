@@ -6,8 +6,8 @@
 #include "EigenTypes.hpp"
 #include "ImageProcessor.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 uint16_t ConvertToBfloat16(float data) {
@@ -36,10 +36,12 @@ ImageProcessor::ImageProcessor(
     m_ImageMean(std::move(image_mean)),
     m_ImageStd(std::move(image_std))
 {
-    if (m_DoPadToSquare)
+    if (m_DoPadToSquare) {
         assert(m_TargetHeight == m_TargetWidth);
-    if (m_DoCenterCrop)
+}
+    if (m_DoCenterCrop) {
         assert(m_TargetHeight == m_TargetWidth);
+}
 }
 
 
@@ -87,8 +89,9 @@ std::vector<Eigen::bfloat16> ImageProcessor::Preprocess(const cv::Mat& rgb_image
 
 
 std::vector<Eigen::bfloat16> ImageProcessor::PreprocessImage(cv::Mat image) {
-    if (m_DoPadToSquare)
+    if (m_DoPadToSquare) {
         image = PadToSquare(image);
+}
 
     int resize_height, resize_width;
     if (m_DoCenterCrop) {
@@ -162,8 +165,9 @@ cv::Mat ImageProcessor::PadToSquare(cv::Mat image) {
     auto orig_height = image.rows;
     auto orig_width = image.cols;
 
-    if (orig_height == orig_width)
+    if (orig_height == orig_width) {
         return image;
+}
 
     cv::Scalar background_color(
         static_cast<uint8_t>(m_ImageMean[0] * 255),
@@ -284,4 +288,4 @@ std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyQwen(cv::Mat image) 
 
 
 }
-}
+

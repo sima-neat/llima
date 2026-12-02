@@ -28,8 +28,9 @@ LanguageAssets::Acquire(const std::filesystem::path &path,
       s_Resources;
   std::lock_guard lock(s_Mutex);
   auto &weak = s_Resources[{package.get(), GetEmbeddingOffloadMode()}];
-  if (auto shared = weak.lock())
+  if (auto shared = weak.lock()) {
     return shared;
+}
   auto shared = std::make_shared<LanguageAssets>(std::move(package));
   weak = shared;
   return shared;
@@ -44,8 +45,9 @@ size_t LanguageModel::GetWorkspaceMemoryBytes() const {
 }
 
 void LanguageAssets::PrepareEmbeddings() {
-  if (Ready || Cfg.lm_cfg.IsSpeculativeDraft())
+  if (Ready || Cfg.lm_cfg.IsSpeculativeDraft()) {
     return;
+}
   const auto mode = GetEmbeddingOffloadMode();
   if (mode == EmbeddingOffloadMode::Off) {
     Package->Logger->info("Embedding offload disabled: resident DRAM");
@@ -64,10 +66,11 @@ void LanguageAssets::PrepareEmbeddings() {
   const size_t elem = Cfg.pipeline_cfg.quantize_embeddings ? 1 : 2;
   const size_t vocab = Cfg.lm_cfg.token_cfg.vocab_size;
   offload->Normal = std::make_unique<DiskEmbeddingTable>(normal, vocab, Cfg.lm_cfg.hidden_size * elem);
-  if (has_per_layer)
+  if (has_per_layer) {
     offload->PerLayer = std::make_unique<DiskEmbeddingTable>(
         per_layer, vocab, static_cast<size_t>(Cfg.lm_cfg.num_hidden_layers) *
                               Cfg.lm_cfg.hidden_size_per_layer_input * elem);
+}
   OffloadedEmbeddings = std::move(offload);
   Package->Logger->info("Embedding offload enabled (scales remain in DRAM)");
   if (!IsEmbeddingFileOnNvme(normal) || (has_per_layer && !IsEmbeddingFileOnNvme(per_layer))) {
@@ -77,16 +80,18 @@ void LanguageAssets::PrepareEmbeddings() {
 }
 
 void LanguageAssets::Load() {
-  if (Ready)
+  if (Ready) {
     return;
+}
   const bool draft_model = Cfg.lm_cfg.IsSpeculativeDraft();
   // Upload language embeddings (drafts use the target's embeddings, so skip).
   const bool is_eagle3_draft = Cfg.lm_cfg.IsEagle3Draft();
   if (is_eagle3_draft) {
     const auto topk = Cfg.lm_cfg.speculative_decoding_cfg->speculative_budget;
     std::vector<std::vector<float>> identity(topk, std::vector<float>(topk, 0.0f));
-    for (size_t i = 0; i < topk; ++i)
+    for (size_t i = 0; i < topk; ++i) {
       identity[i][i] = 1.0f;
+}
     Eagle3InitialMask.Data = {{std::move(identity)}};
   }
   if (!draft_model) {
@@ -257,8 +262,9 @@ void LanguageAssets::Load() {
     LoadPerLayerEmbeddings();
   }
 
-  for (const auto &[name, buffer] : Buffers)
+  for (const auto &[name, buffer] : Buffers) {
     BufferBytes += buffer.GetAllocationSize();
+}
   Ready = true;
 }
 
@@ -283,8 +289,9 @@ void LanguageAssets::LoadPerLayerEmbeddings() {
 
   // Resident mode streams complete tables; offload mode has no table shards.
   std::unique_ptr<std::istream> stream;
-  if (!OffloadedEmbeddings)
+  if (!OffloadedEmbeddings) {
     stream = Package->Files->OpenStream(file_rel);
+}
   for (auto *shard : PerLayerEmbeddingShards) {
     if (shard->GetBufLen() != shard->GetShape()[0] * token_row_size) {
       throw std::runtime_error(fmt::format(

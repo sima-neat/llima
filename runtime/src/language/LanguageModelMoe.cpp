@@ -57,7 +57,8 @@ void LanguageModel::InitMoeHostCache() {
 LanguageModel::MoeHostCache& LanguageModel::GetMoeHost(uint16_t moe_nt) {
     // At most two entries (single-token and group), so a scan beats any container.
     for (auto& mh: m_MoeHost) {
-        if (mh.NumTokens == moe_nt) return mh;
+        if (mh.NumTokens == moe_nt) { return mh;
+}
     }
     throw std::runtime_error(
         fmt::format("No MoE host cache defined for num_tokens = {}", moe_nt)

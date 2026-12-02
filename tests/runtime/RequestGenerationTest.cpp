@@ -18,9 +18,11 @@ using namespace simaai::llima;
 using json = nlohmann::ordered_json;
 namespace {
 VisionLanguageModel* s_ActiveModel = nullptr;
-void Interrupt(int) { if (s_ActiveModel) s_ActiveModel->StopModel(); }
+void Interrupt(int) { if (s_ActiveModel) { s_ActiveModel->StopModel(); 
+}}
 void Require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value) { throw std::runtime_error(message);
+}
 }
 template<class T_Function> void ExpectRejected(T_Function&& action, const char* message) {
     try { action(); } catch (const std::exception&) { return; }
@@ -73,8 +75,9 @@ void CheckDirectPair(const std::filesystem::path& target_root, const std::filesy
     };
 
     const auto gold_a = generate(a);
-    if (cfg.lm_cfg.speculative_decoding_cfg->IsEagle3())
+    if (cfg.lm_cfg.speculative_decoding_cfg->IsEagle3()) {
         Require(generate(a) == gold_a, "Exact EAGLE3 prompt reuse changed output or draft acceptance");
+}
     const auto gold_b = generate(b);
     Require(generate(a) == gold_a && generate(b) == gold_b,
             "Direct speculative output or draft acceptance changed after prompt reuse");
@@ -147,7 +150,8 @@ int main(int argc, char** argv) {
         }
         VlmHelper helper(cfg, root / "devkit", std::string(""), std::nullopt);
         std::string prefix;
-        for (int i = 0; i < 24; ++i) prefix += "Reference note: keep each answer clear and accurate. ";
+        for (int i = 0; i < 24; ++i) { prefix += "Reference note: keep each answer clear and accurate. ";
+}
         auto make_prompt = [&](const std::string& query) {
             Chat chat(helper);
             chat.ClearSystemPrompt();
@@ -187,7 +191,8 @@ int main(int argc, char** argv) {
         std::atomic<bool> busy_rejected = false;
         GenerationOptions cancel_options{.MaxNewTokens = 512};
         cancel_options.Callbacks.Info = [&](const std::string& key, double) {
-            if (key != "ttft") return;
+            if (key != "ttft") { return;
+}
             const auto busy = [](auto&& action) {
                 try { action(); } catch (const std::logic_error&) { return true; }
                 return false;
@@ -227,9 +232,12 @@ int main(int argc, char** argv) {
             bool streamed_verified_token = false;
             bool signalled_full = false;
             block_options.Callbacks.Info = [&](const std::string& key, double) {
-                if (key == "ttft") streamed_first_token = true;
-                if (key == "tps") streamed_verified_token = true;
-                if (key == "FULL") signalled_full = true;
+                if (key == "ttft") { streamed_first_token = true;
+}
+                if (key == "tps") { streamed_verified_token = true;
+}
+                if (key == "FULL") { signalled_full = true;
+}
             };
             const auto interrupted = first->Generate(cancel_chat, block_options);
             Require(stop_at_verification.stop_requested(), "DFlash never completed target verification");
@@ -252,7 +260,8 @@ int main(int argc, char** argv) {
         GenerationOptions options{.MaxNewTokens = 16};
         options.Callbacks.Text = [&](const std::string&, bool end, bool) {
             ++request_chunks;
-            if (end) ++request_completions;
+            if (end) { ++request_completions;
+}
         };
         options.Callbacks.Info = [&](const std::string&, double) { ++request_events; };
         auto option_chat = first->CreateChat();
@@ -270,7 +279,8 @@ int main(int argc, char** argv) {
         std::cout << json{{"case", "request_callback_isolation"}, {"runtime_ok", true}}.dump() << '\n';
 
         options.Callbacks.Info = [](const std::string& key, double) {
-            if (key == "ttft") throw std::runtime_error("Intentional request callback failure");
+            if (key == "ttft") { throw std::runtime_error("Intentional request callback failure");
+}
         };
         ExpectRejected([&] { first->Generate(option_chat, options); }, "Callback exception was swallowed");
         Require(generate(a) == gold_a, "Callback exception left the next request corrupted");
@@ -289,7 +299,8 @@ int main(int argc, char** argv) {
         std::stop_source raw_stop;
         TokenGenerationOptions raw_options{.MaxNewTokens = 16, .Stop = raw_stop.get_token()};
         raw_options.Callbacks.Info = [&](const std::string& key, double) {
-            if (key == "END" || key == "FULL") raw_stop.request_stop();
+            if (key == "END" || key == "FULL") { raw_stop.request_stop();
+}
         };
         RequireCancelled([&] { first->RunModel(a, raw_options); },
                           "The raw-token callback could not cancel its request");
@@ -311,7 +322,8 @@ int main(int argc, char** argv) {
         std::stop_source current;
         options.Stop = current.get_token();
         options.Callbacks.Info = [&](const std::string& key, double) {
-            if (key == "ttft") retired.request_stop();
+            if (key == "ttft") { retired.request_stop();
+}
         };
         auto next = first->Generate(option_chat, options);
         Require(retired.stop_requested() && next.Finish == reference.Finish && next.TokenIds == reference.TokenIds,
@@ -333,7 +345,8 @@ int main(int argc, char** argv) {
                           "Pre-cancelled log-likelihood request succeeded");
         options.Stop = current.get_token();
         options.Callbacks.Info = [&](const std::string& key, double) {
-            if (key == "END" || key == "FULL") current.request_stop();
+            if (key == "END" || key == "FULL") { current.request_stop();
+}
         };
         next = first->Generate(option_chat, options);
         Require(next.Finish == FinishReason::Cancelled && next.TokenIds.empty() && next.Text.empty(),
@@ -450,7 +463,8 @@ int main(int argc, char** argv) {
             s_ActiveModel = survivor.get();
             GenerationOptions teardown_options{.MaxNewTokens = 16};
             teardown_options.Callbacks.Info = [&](const std::string& key, double) {
-                if (key == "END" || key == "FULL") first.reset();
+                if (key == "END" || key == "FULL") { first.reset();
+}
             };
             auto teardown_chat = survivor->CreateChat();
             teardown_chat.AddQuery("Name one planet.");
@@ -460,9 +474,10 @@ int main(int argc, char** argv) {
         } else {
             GenerationOptions callback_options{.MaxNewTokens = 16};
             callback_options.Callbacks.Info = [&](const std::string& key, double) {
-                if (key == "END" || key == "FULL")
+                if (key == "END" || key == "FULL") {
                     Require(survivor->RunModel(a, {.MaxNewTokens = 64}) == gold_a,
                             "Cross-model callback generation differs from the reference");
+}
             };
             Require(first->Generate(option_chat, callback_options).Finish != FinishReason::Cancelled,
                     "Cross-model callback generation blocked completion");

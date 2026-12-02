@@ -19,8 +19,8 @@
 #include "language/RequestScope.hpp"
 #include "Utils.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 LanguageModel::~LanguageModel() { Finalize(); }
 
@@ -47,7 +47,7 @@ LanguageModel::LanguageModel(
     m_Logger(m_Assets->Package->Logger),
     m_CacheLayout(std::make_unique<CacheLayout>()),
     m_CacheSlots(1),
-    m_ActiveCache(nullptr),
+    
     m_CacheIds(m_Cfg.lm_cfg.IsSpeculativeDraft() ? std::nullopt
                                                : std::optional<CacheSlots>(std::in_place, max_cache_slots)),
     m_Workspace(std::make_unique<LanguageWorkspace>()),
@@ -77,7 +77,7 @@ LanguageModel::LanguageModel(
 
     m_UseGroupTokenModels = (
         m_Cfg.pipeline_cfg.input_token_group_offsets.has_value()
-        && m_Cfg.pipeline_cfg.input_token_group_offsets.value().size() > 0
+        && !m_Cfg.pipeline_cfg.input_token_group_offsets.value().empty()
         // Gemma4 MTP assistants only execute their speculative-width path. Their
         // serialized pipeline config retains target group offsets, but the compiler
         // intentionally does not emit grouped assistant pre/cache/post models.
@@ -102,7 +102,8 @@ void LanguageModel::Initialize() {
     m_ActiveCache = m_CacheSlots.front().get();
     InitAttentionBindings();
     for (auto* buffers : {&m_Assets->Buffers, &m_Workspace->Buffers}) {
-        for (auto& [name, buffer] : *buffers) buffer.TryAllocate();
+        for (auto& [name, buffer] : *buffers) { buffer.TryAllocate();
+}
     }
 
     // Define and load the models in parallel.
@@ -171,7 +172,8 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModel(
     std::span<const uint32_t> input_token_ids, const TokenRunOptions& options, LanguageModel* draft
 ) {
     if (options.Stop.stop_requested()) {
-        if (options.Performance) *options.Performance = {};
+        if (options.Performance) { *options.Performance = {};
+}
         return std::nullopt;
     }
     RequestScope request(*this, draft, {}, options.Stop);
@@ -188,26 +190,32 @@ std::optional<std::vector<uint32_t>> LanguageModel::GenerateTokens(
     std::optional<ChronoTimer> timer, GenerationPerformanceResult* performance, uint16_t stable_prefix
 ) {
     if (request.IsCancelled()) {
-        if (performance) *performance = {};
+        if (performance) { *performance = {};
+}
         return std::nullopt;
     }
     auto& state = m_RequestControl->RequireActiveRequest();
     auto& max_tokens = state.Limits.MaxNumTokens;
-    if (limit) max_tokens = std::min(*limit, m_Cfg.pipeline_cfg.max_num_tokens);
+    if (limit) { max_tokens = std::min(*limit, m_Cfg.pipeline_cfg.max_num_tokens);
+}
     auto* draft = request.GetDraft();
-    if (!draft) return RunModelOrdinary(ids, timer, stable_prefix, performance);
+    if (!draft) { return RunModelOrdinary(ids, timer, stable_prefix, performance);
+}
     draft->m_RequestControl->RequireActiveRequest();
     if (performance) {
         *performance = {};
         performance->AcceptedDraftTokens = 0;
     }
-    if (!timer) timer.emplace(true);
+    if (!timer) { timer.emplace(true);
+}
     const auto& spec = *m_Cfg.lm_cfg.speculative_decoding_cfg;
-    if (spec.IsGemma4Mtp())
+    if (spec.IsGemma4Mtp()) {
         return RunModelGemma4Mtp(*draft, ids, max_tokens, *timer, performance);
-    if (spec.IsDflash())
+}
+    if (spec.IsDflash()) {
         return RunModelDflashSpeculativeDecoding(*draft, ids, max_tokens, *timer,
                                                       performance, stable_prefix);
+}
     return RunModelEagle3SpeculativeDecoding(*draft, ids, max_tokens, *timer, performance);
 }
 
@@ -216,7 +224,8 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelOrdinary(
     uint16_t stable_prefix_token_count, GenerationPerformanceResult* performance
 ) {
     m_RequestControl->RequireActiveRequest();
-    if (performance) *performance = {};
+    if (performance) { *performance = {};
+}
     auto* durations = performance ? &performance->TokenDurations : nullptr;
 
     std::optional<std::vector<uint32_t>> output_token_ids{};
@@ -253,7 +262,8 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelOrdinary(
         }
     }
 
-    if (performance) performance->GeneratedTokens = durations->size();
+    if (performance) { performance->GeneratedTokens = durations->size();
+}
     return output_token_ids;
 }
 
@@ -265,34 +275,41 @@ bool LanguageModel::IsPairedWith(const LanguageModel& draft) const {
 
 void LanguageModel::AttachDraft(LanguageModel& draft_lm) {
     std::lock_guard lock(RuntimeContext::GetInstance().ExecutionMutex);
-    if (!IsPairedWith(draft_lm))
+    if (!IsPairedWith(draft_lm)) {
         CommitPair(draft_lm, ValidatePair(draft_lm));
+}
 }
 
 std::vector<uint8_t> LanguageModel::ValidatePair(const LanguageModel& draft_lm) const {
-    if (m_RequestControl->Active || draft_lm.m_RequestControl->Active)
+    if (m_RequestControl->Active || draft_lm.m_RequestControl->Active) {
         throw std::logic_error("Cannot change the target/draft pair during generation");
-    if (!m_Cfg.lm_cfg.speculative_decoding_cfg || !draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg)
+}
+    if (!m_Cfg.lm_cfg.speculative_decoding_cfg || !draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg) {
         throw std::invalid_argument("Both models must contain speculative-decoding configuration");
+}
     const auto& target = *m_Cfg.lm_cfg.speculative_decoding_cfg;
     const auto& draft = *draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg;
-    if (target.is_draft || !draft.is_draft)
+    if (target.is_draft || !draft.is_draft) {
         throw std::invalid_argument("Speculative decoding requires a target paired with a draft");
-    if (target.method != draft.method)
+}
+    if (target.method != draft.method) {
         throw std::invalid_argument("Target and draft speculative methods do not match");
+}
 
     if (target.IsGemma4Mtp()) {
         return ValidateMtpPair(draft_lm);
     } else {
         if (m_Cfg.lm_cfg.hidden_size != draft_lm.m_Cfg.lm_cfg.hidden_size ||
-            m_Cfg.lm_cfg.token_cfg.vocab_size != draft_lm.m_Cfg.lm_cfg.token_cfg.vocab_size)
+            m_Cfg.lm_cfg.token_cfg.vocab_size != draft_lm.m_Cfg.lm_cfg.token_cfg.vocab_size) {
             throw std::invalid_argument("Target and draft hidden or vocabulary sizes do not match");
-        if (target.method == "dflash")
+}
+        if (target.method == "dflash") {
             ValidateDflashPair(draft_lm);
-        else if (target.IsEagle3())
+        } else if (target.IsEagle3()) {
             ValidateEagle3Target();
-        else
+        } else {
             throw std::invalid_argument("Unsupported speculative-decoding method: " + target.method);
+}
     }
     return {};
 }
@@ -312,10 +329,12 @@ uint32_t LanguageModel::Prefill(
     uint32_t* cached_prompt_tokens
 ) {
     m_RequestControl->RequireActiveRequest();
-    if (UsesPerLayerInputs())
+    if (UsesPerLayerInputs()) {
         m_Workspace->PromptPerLayerTokenIds = GetPerLayerTokenIds(input_token_ids);
-    if (!timer_ttft.has_value())
+}
+    if (!timer_ttft.has_value()) {
         timer_ttft = ChronoTimer{true};
+}
     const uint16_t num_input_tokens = input_token_ids.size();
     const uint16_t group_size = m_Cfg.pipeline_cfg.input_token_group_size;
     uint16_t token_idx{};
@@ -324,12 +343,14 @@ uint32_t LanguageModel::Prefill(
     num_cached_tokens = PrepareStateCheckpointsForPrefill(num_cached_tokens);
 
     if (num_input_tokens == num_cached_tokens) {
-        if (cached_prompt_tokens) *cached_prompt_tokens = num_cached_tokens;
+        if (cached_prompt_tokens) { *cached_prompt_tokens = num_cached_tokens;
+}
         // All input tokens are already cached.
-        if (num_cached_tokens < m_ActiveCache->CachedTokenIds.size())
+        if (num_cached_tokens < m_ActiveCache->CachedTokenIds.size()) {
             next_token_id = m_ActiveCache->CachedTokenIds[num_cached_tokens];
-        else
+        } else {
             next_token_id = m_ActiveCache->CachedFirstGeneratedToken;
+}
     } else if (m_UseGroupTokenModels) {
         const auto& offsets = m_Cfg.pipeline_cfg.input_token_group_offsets.value();
         const auto& num_tokens = m_Cfg.pipeline_cfg.input_token_group_size;
@@ -337,17 +358,20 @@ uint32_t LanguageModel::Prefill(
         while (it != offsets.begin()) {
             --it;
             token_idx = *it;
-            if (*it > num_cached_tokens)
+            if (*it > num_cached_tokens) {
                 continue;
-            if (token_idx <= num_cached_tokens && token_idx + num_tokens > num_cached_tokens)
+}
+            if (token_idx <= num_cached_tokens && token_idx + num_tokens > num_cached_tokens) {
                 break;
+}
             // Number of cached tokens are greater than the supported group offsets.
             token_idx = num_cached_tokens;
             it = offsets.end();
             break;
         }
 
-        if (cached_prompt_tokens) *cached_prompt_tokens = token_idx;
+        if (cached_prompt_tokens) { *cached_prompt_tokens = token_idx;
+}
         while (token_idx < num_input_tokens) {
             if (it != offsets.end()) {
                 assert(token_idx >= *it && token_idx < *it + num_tokens);
@@ -371,7 +395,8 @@ uint32_t LanguageModel::Prefill(
                 token_idx += 1;
             }
             if (m_RequestControl->IsCancelled()) {
-                if (!m_Cfg.lm_cfg.IsGemma4MtpTarget()) NotifyInterrupt();
+                if (!m_Cfg.lm_cfg.IsGemma4MtpTarget()) { NotifyInterrupt();
+}
                 return next_token_id;
             }
         }
@@ -383,14 +408,16 @@ uint32_t LanguageModel::Prefill(
             MoveStateTailForDecode(last_group_valid_tokens);
         }
     } else {
-        if (cached_prompt_tokens) *cached_prompt_tokens = num_cached_tokens;
+        if (cached_prompt_tokens) { *cached_prompt_tokens = num_cached_tokens;
+}
         for (token_idx = num_cached_tokens; token_idx < num_input_tokens; ++token_idx) {
             if (UsesPerLayerInputs()) {
                 ComputeAndUploadPerLayerInputsPrefill(1, token_idx, num_input_tokens);
             }
             next_token_id = RunModelOnce(1, token_idx, num_input_tokens, 0);
             if (m_RequestControl->IsCancelled()) {
-                if (!m_Cfg.lm_cfg.IsGemma4MtpTarget()) NotifyInterrupt();
+                if (!m_Cfg.lm_cfg.IsGemma4MtpTarget()) { NotifyInterrupt();
+}
                 return next_token_id;
             }
         }
@@ -398,7 +425,8 @@ uint32_t LanguageModel::Prefill(
     m_ActiveCache->CachedTokenIds.assign(input_token_ids.begin(), input_token_ids.end());
     auto duration = timer_ttft.value().Stop();
     if (num_input_tokens < m_RequestControl->GetLimits().MaxNumTokens) {
-        if (durations) durations->push_back(duration);
+        if (durations) { durations->push_back(duration);
+}
         NotifyFirstToken(next_token_id, duration);
     }
     m_ActiveCache->CachedFirstGeneratedToken = next_token_id;
@@ -427,7 +455,8 @@ void LanguageModel::Decode(uint16_t num_input_tokens, uint32_t token_id,
         auto duration = timer_tps.Stop(true);
         if (token_idx + 1 < m_RequestControl->GetLimits().MaxNumTokens) {
             NotifyNewToken(next_token_id, duration);
-            if (durations) durations->push_back(duration);
+            if (durations) { durations->push_back(duration);
+}
             if (m_RequestControl->GetLimits().StopTokenIds.contains(token_id)) {
                 NotifyStop();
                 return;
@@ -507,12 +536,13 @@ uint32_t LanguageModel::RunModelOnce(
 ) {
     m_RequestControl->RequireActiveRequest();
     auto execution = LayerExecutor::LockExecution();
-    if (token_idx == 0 && logits_ptr)
+    if (token_idx == 0 && logits_ptr) {
         PrepareStateCheckpointsForPrefill(0);
+}
 
     uint16_t next_token_idx;
     if (num_tokens > 1) {
-        next_token_idx = std::min(num_input_tokens, uint16_t(token_idx + num_tokens));
+        next_token_idx = std::min(num_input_tokens, static_cast<uint16_t>(token_idx + num_tokens));
     } else {
         next_token_idx = token_idx + 1;
     }
@@ -531,18 +561,21 @@ uint32_t LanguageModel::RunModelOnce(
         AppendStepLogits(*logits_ptr);
         return 0;
     }
-    if (num_input_tokens > next_token_idx) return 0;
+    if (num_input_tokens > next_token_idx) { return 0;
+}
     return ReadStepToken(num_tokens, next_token_idx - token_idx - 1);
 }
 
 LanguageModel::StepInput LanguageModel::SelectStepInput(
     uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id
 ) {
-    if (!use_input_tokens) return DecodeEmbedding(token_id);
+    if (!use_input_tokens) { return DecodeEmbedding(token_id);
+}
 
     auto& values = GetBuffer("input_embeds");
     auto* scales = m_Cfg.pipeline_cfg.quantize_embeddings ? &GetBuffer("input_embedding_scales") : nullptr;
-    if (m_Assets->OffloadedEmbeddings) PrepareOffloadedPrompt(num_tokens, token_idx);
+    if (m_Assets->OffloadedEmbeddings) { PrepareOffloadedPrompt(num_tokens, token_idx);
+}
     const uint32_t row = m_Assets->OffloadedEmbeddings && m_Workspace->OffloadChunkStaging ? 0 : token_idx;
     return {&values, scales, row, num_tokens};
 }
@@ -596,8 +629,9 @@ void LanguageModel::QueueStepLayers(
             last_layer ? final_output : LayerExecutor::LayerOutput::AllRows, last_row);
         dflash_layer_input = dflash_capture_buffer;
 
-        if (capture_eagle3 && !last_layer)
+        if (capture_eagle3 && !last_layer) {
             CaptureEagle3Layer(num_tokens, layer_idx);
+}
     }
 }
 
@@ -631,7 +665,8 @@ void LanguageModel::FinishStep(
 
 
 void LanguageModel::Finalize() {
-    if (!m_Workspace) return;
+    if (!m_Workspace) { return;
+}
     m_Logger->info("Language model finalize starting ...");
     // Destroy bindings before their cache and workspace buffers and shared resources.
     m_Workspace.reset();
@@ -785,7 +820,8 @@ void LanguageModel::NotifyNewToken(
 
 
 void LanguageModel::NotifyCacheFull() const {
-    if (m_RequestControl->Active) m_RequestControl->Active->LengthLimitReached = true;
+    if (m_RequestControl->Active) { m_RequestControl->Active->LengthLimitReached = true;
+}
     m_Logger->info("Cache full");
     m_RequestControl->Streamer.Push(DecodeCallbackType::CacheFull, 0, 0);
 }
@@ -804,4 +840,4 @@ void LanguageModel::NotifyInterrupt() const {
 
 
 }
-}
+

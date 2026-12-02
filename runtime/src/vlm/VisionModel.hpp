@@ -15,8 +15,8 @@
 #include "VlmConfig.hpp"
 
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 template<class T_Config> struct ModelResources;
 
@@ -62,4 +62,4 @@ class VisionModel {
 };
 
 }
-}
+

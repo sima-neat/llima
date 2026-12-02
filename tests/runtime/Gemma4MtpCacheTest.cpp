@@ -21,7 +21,8 @@ namespace {
 using namespace simaai::llima;
 
 void Require(bool condition, const std::string& message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition) { throw std::runtime_error(message);
+}
 }
 
 struct Result {
@@ -95,7 +96,8 @@ int main(int argc, char** argv) {
                 GenerationPerformanceResult performance;
                 trace->Reset();
                 std::stop_source stop;
-                if (cancel) trace->CancelAt("Processing token no. ", stop);
+                if (cancel) { trace->CancelAt("Processing token no. ", stop);
+}
                 auto tokens = target.RunModel(
                     prompt, {.MaxTotalTokens = static_cast<uint16_t>(prompt.size() + generated),
                              .Stop = stop.get_token(), .Performance = &performance}, &draft
@@ -128,7 +130,8 @@ int main(int argc, char** argv) {
             };
             auto make_prompt = [&](size_t size) {
                 std::vector<uint32_t> prompt(size);
-                for (size_t i = 0; i < size; ++i) prompt[i] = seed[i % seed.size()];
+                for (size_t i = 0; i < size; ++i) { prompt[i] = seed[i % seed.size()];
+}
                 return prompt;
             };
 
@@ -263,7 +266,8 @@ int main(int argc, char** argv) {
             std::atomic<bool> stream_ended = false;
             GenerationOptions stream_options{.MaxNewTokens = 1};
             stream_options.Callbacks.Text = [&](const std::string&, bool end, bool) {
-                if (end) stream_ended.store(true);
+                if (end) { stream_ended.store(true);
+}
             };
             auto chat = target.CreateChat();
             chat.AddQuery("What is the capital of Germany?");

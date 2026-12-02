@@ -25,13 +25,15 @@ struct TestPackage {
     fs::path Path;
     explicit TestPackage(const fs::path& model) {
         std::string directory = (fs::temp_directory_path() / "llima-lora-XXXXXX").string();
-        if (!::mkdtemp(directory.data())) throw std::runtime_error("Could not create test directory");
+        if (!::mkdtemp(directory.data())) { throw std::runtime_error("Could not create test directory");
+}
         Path = directory;
         try {
             fs::create_directory(Path / "npy_files");
             for (const auto& entry : fs::directory_iterator(fs::absolute(model))) {
-                if (entry.path().filename() != "npy_files")
+                if (entry.path().filename() != "npy_files") {
                     fs::create_symlink(entry.path(), Path / entry.path().filename());
+}
             }
         } catch (...) {
             fs::remove_all(Path);
@@ -44,8 +46,9 @@ struct TestPackage {
         fs::remove(devkit);
         fs::create_directory(devkit);
         for (const auto& entry : fs::directory_iterator(source)) {
-            if (entry.path().filename() != "vlm_config.json")
+            if (entry.path().filename() != "vlm_config.json") {
                 fs::create_symlink(entry.path(), devkit / entry.path().filename());
+}
         }
         auto config = nlohmann::json::parse(std::ifstream(source / "vlm_config.json"));
         config.at("pipeline_cfg")["input_token_group_offsets"] = nullptr;
@@ -56,7 +59,8 @@ struct TestPackage {
 };
 
 void Require(bool ok, const char* message) {
-    if (!ok) throw std::runtime_error(message);
+    if (!ok) { throw std::runtime_error(message);
+}
 }
 
 fs::path GetPreElf(const fs::path& directory, unsigned width = 1) {
@@ -64,10 +68,12 @@ fs::path GetPreElf(const fs::path& directory, unsigned width = 1) {
     fs::path first;
     for (const auto& entry : fs::directory_iterator(directory)) {
         if (std::regex_search(entry.path().filename().string(), pre) &&
-            (first.empty() || entry.path() < first))
+            (first.empty() || entry.path() < first)) {
             first = entry.path();
+}
     }
-    if (first.empty()) throw std::runtime_error("No pre ELF for N" + std::to_string(width) + " in " + directory.string());
+    if (first.empty()) { throw std::runtime_error("No pre ELF for N" + std::to_string(width) + " in " + directory.string());
+}
     return first;
 }
 
@@ -81,16 +87,18 @@ MlaModelIFMOFMLengths GetPortLengths(const fs::path& elf) {
 void ExpectMalformedRejected(const fs::path& path, const std::string& stem, size_t count) {
     fs::create_directory(path);
     const std::array<uint8_t, 16> bytes{};
-    for (size_t i = 0; i < count; ++i)
+    for (size_t i = 0; i < count; ++i) {
         cnpy::npy_save((path / (stem + "_" + std::to_string(i) + ".npy")).string(),
                        bytes.data(), {bytes.size()});
+}
 }
 
 void Reject(VisionLanguageModel& model, const char* adapter, std::string_view diagnostic) {
     try {
         model.SetReloc(adapter);
     } catch (const std::invalid_argument& error) {
-        if (std::string_view(error.what()).find(diagnostic) != std::string_view::npos) return;
+        if (std::string_view(error.what()).find(diagnostic) != std::string_view::npos) { return;
+}
         throw;
     }
     throw std::runtime_error("Accepted an invalid adapter: " + std::string(adapter));
@@ -129,8 +137,9 @@ Buffers Allocate(const std::vector<int>& lengths, const std::string& name, int p
         auto buffer = std::make_unique<MlaBuffer>(name, std::vector<size_t>{size}, "int8", false);
         buffer->Allocate();
         std::vector<uint8_t> data(size);
-        for (size_t i = 0; i < size; ++i)
+        for (size_t i = 0; i < size; ++i) {
             data[i] = pattern < 0 ? static_cast<uint8_t>(i * 31u + 7u) : static_cast<uint8_t>(pattern);
+}
         buffer->Upload(data.data());
         buffers.push_back(std::move(buffer));
     }
@@ -139,14 +148,16 @@ Buffers Allocate(const std::vector<int>& lengths, const std::string& name, int p
 
 std::vector<MlaBufferSlice> GetViews(const Buffers& buffers) {
     std::vector<MlaBufferSlice> slices;
-    for (auto& buffer : buffers) slices.emplace_back(buffer.get());
+    for (auto& buffer : buffers) { slices.emplace_back(buffer.get());
+}
     return slices;
 }
 
 std::map<std::string, MlaBuffer*> MakeRelocMap(const Buffers& buffers) {
     std::map<std::string, MlaBuffer*> result;
-    for (size_t i = 0; i < buffers.size(); ++i)
+    for (size_t i = 0; i < buffers.size(); ++i) {
         result.emplace(fmt::format("port_{:03d}", i), buffers[i].get());
+}
     return result;
 }
 
@@ -178,17 +189,21 @@ void VerifyMixedQueue(const fs::path& elf, const MlaModelIFMOFMLengths& sizes,
     const auto program = context.Reserve(elf);
     MlaModelWithBuffer::FreeAllModels(elf);
     Require(!context.Models.at(program->Index), "Explicit unload kept an idle shared program resident");
-    for (auto& buffer : out_a) buffer->Clear();
+    for (auto& buffer : out_a) { buffer->Clear();
+}
     a.Run();
     Require(TakeSnapshot(out_a) == direct_a, "Reloading a program lost the wrapper's adapter");
     b.UpdateReloc(MakeRelocMap(rel_b));
     b.Run();
     const auto direct_b = TakeSnapshot(out_b);
     Require(direct_a != direct_b, "Chosen ELF and input cannot distinguish the two relocations");
-    for (auto& buffer : out_a) buffer->Clear();
-    for (auto& buffer : out_b) buffer->Clear();
+    for (auto& buffer : out_a) { buffer->Clear();
+}
+    for (auto& buffer : out_b) { buffer->Clear();
+}
     std::unique_ptr<VisionLanguageModel> idle;
-    if (!idle_model.empty()) idle = std::make_unique<VisionLanguageModel>(idle_model);
+    if (!idle_model.empty()) { idle = std::make_unique<VisionLanguageModel>(idle_model);
+}
     a.AddToQueue();
     b.AddToQueue();
     idle.reset();
@@ -228,8 +243,9 @@ int main(int argc, char** argv) {
             std::cout << "Mixed-adapter queue matches both direct submissions\n";
             return 0;
         }
-        if (argc != 1 && argc != 2 && argc != 4)
+        if (argc != 1 && argc != 2 && argc != 4) {
             throw std::invalid_argument("Usage: lora_adapter_test [MODEL_DIRECTORY [ADAPTER_A ADAPTER_B]] | --queue-elf ELF [IDLE_MODEL] | --graph-widths MODEL");
+}
         const fs::path model = argc > 1 ? fs::absolute(argv[1]) :
             test::ResolveModelDir("SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName,
                                     "LoRA recovery", "devkit/vlm_config.json");
@@ -275,7 +291,8 @@ int main(int argc, char** argv) {
                 target.UnsetReloc();
             }
         }
-        if (argc == 4) VerifyMixedQueue(elf, sizes);
+        if (argc == 4) { VerifyMixedQueue(elf, sizes);
+}
         Disconnect();
     } catch (const std::exception& error) {
         if (connected) { try { Disconnect(); } catch (...) {} }

@@ -9,10 +9,11 @@
 #include "Utils.hpp"
 
 
-namespace simaai {
-namespace llima {
 
-static Eigen::ArrayXf CalcRopeScalingLlama3(
+namespace simaai::llima {
+
+namespace {
+Eigen::ArrayXf CalcRopeScalingLlama3(
     const Eigen::ArrayXf& inv_freq, const RopeScalingConfig& rope_scaling_cfg
 ) {
     const auto& factor = rope_scaling_cfg.factor;
@@ -45,7 +46,7 @@ static Eigen::ArrayXf CalcRopeScalingLlama3(
 }
 
 
-static Eigen::ArrayXf CalcRopeScalingLongrope(
+Eigen::ArrayXf CalcRopeScalingLongrope(
     const Eigen::ArrayXf& inv_freq,
     const RopeScalingConfig& rope_scaling_cfg,
     uint16_t max_num_tokens
@@ -68,23 +69,27 @@ static Eigen::ArrayXf CalcRopeScalingLongrope(
         return inv_freq.segment(0, short_factor.size()) / short_factor;
     }
 }
+}  // namespace
 
 // rope_dimension_count controls the active width of the rotary table.
 // Proportional RoPE spaces the active frequencies over the full layer head dim;
 // other RoPE variants space them over the active rotary dim itself.
 // YaRN attention factor (mscale): scales cos/sin so attention magnitude is preserved
 // after frequency interpolation. Matches HF get_mscale in _compute_yarn_parameters.
-static double GetYarnAttentionFactor(double factor) {
+namespace {
+double GetYarnAttentionFactor(double factor) {
     if (factor <= 1.0) {
         return 1.0;
     }
     return 0.1 * std::log(factor) + 1.0;
 }
+}  // namespace
 
 // YaRN inv_freq: ramp between extrapolation (unscaled inv_freq) and interpolation
 // (inv_freq / factor) across the rotary dimensions; `base` is rope_theta.
 // Mirrors HF _compute_yarn_parameters (find_correction_range + ramp).
-static Eigen::ArrayXf CalcRopeScalingYarn(
+namespace {
+Eigen::ArrayXf CalcRopeScalingYarn(
     const Eigen::ArrayXf& inv_freq, const RopeScalingConfig& cfg,
     double base, uint16_t rope_dimension_count
 ) {
@@ -118,6 +123,7 @@ static Eigen::ArrayXf CalcRopeScalingYarn(
     Eigen::ArrayXf interpolation = inv_freq / static_cast<float>(factor);
     return interpolation * (1.0f - extrapolation_factor) + inv_freq * extrapolation_factor;
 }
+}  // namespace
 
 
 RopeTable CalcFreqRealImag(
@@ -139,7 +145,7 @@ RopeTable CalcFreqRealImag(
     Eigen::ArrayXf scaled_inv_freq;
     // YaRN scales cos/sin by an attention factor (mscale); 1.0 for every other type.
     float yarn_attention_factor = 1.0f;
-    if (rope_type == "" || rope_type == "default" || rope_type == "mrope" || rope_type == "proportional") {
+    if (rope_type.empty() || rope_type == "default" || rope_type == "mrope" || rope_type == "proportional") {
         scaled_inv_freq = inv_freq;
     } else if (rope_type == "linear") {
         scaled_inv_freq = inv_freq / rope_scaling_cfg.factor;
@@ -255,17 +261,19 @@ RopeTable CalcMropeWithImage(
                 master_im.block(pos_idx, 0, num_text_tokens, freq_dim)
             );
 
-            if (it == input_token_ids.end())
+            if (it == input_token_ids.end()) {
                 break;
+}
 
             pos_idx += num_text_tokens;
             token_idx += num_text_tokens;
         }
 
-        if (token_idx + mm_tokens_per_image > input_token_ids.size())
+        if (token_idx + mm_tokens_per_image > input_token_ids.size()) {
             throw std::runtime_error(
                 "Not enough of input tokens for image " + std::to_string(image_idx)
             );
+}
 
         // Fill the table for image tokens.
         if (mrope_interleaved) {
@@ -354,4 +362,4 @@ RopeTable CalcMropeWithImage(
 
 
 }
-}
+

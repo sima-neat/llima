@@ -18,8 +18,8 @@
 
 #include "Export.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 // MessagePack request header describing the payload, operation and token budget.
@@ -100,4 +100,4 @@ class SIMA_LLIMA_EXPORT ZmqServer {
 };
 
 }
-}
+

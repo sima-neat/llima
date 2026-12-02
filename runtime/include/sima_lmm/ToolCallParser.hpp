@@ -12,8 +12,8 @@
 #include <variant>
 #include <vector>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 class Tokenizer;
 
@@ -93,5 +93,5 @@ class ToolCallStreamParser {
         std::optional<std::vector<std::string>> m_AllowedToolNames;
 };
 
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima
+

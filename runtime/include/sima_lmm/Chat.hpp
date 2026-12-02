@@ -9,8 +9,8 @@
 #include <nlohmann/json.hpp>
 
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 class VlmHelper;
 
@@ -62,4 +62,4 @@ class Chat {
 
 
 }
-}
+

@@ -17,8 +17,8 @@
 #include "Tokenizer.hpp"
 #include "VlmConfig.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 // Prepared prompt text, token IDs, reusable-prefix length and image tensors for one request.
@@ -98,4 +98,4 @@ class VlmHelper {
 };
 
 }
-}
+

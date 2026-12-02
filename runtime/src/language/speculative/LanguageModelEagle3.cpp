@@ -42,8 +42,8 @@
 #include "language/LanguageModelState.hpp"
 #include "Utils.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Initial EAGLE3 proposal tree and first-token timing.
 struct LanguageModel::InitTreeResult {
@@ -78,12 +78,14 @@ std::array<uint8_t, 3> GetEagleCaptureLayers(uint8_t layers) {
 
 std::vector<Eigen::bfloat16> PadEagleMask(std::span<const Eigen::bfloat16> mask,
     size_t rows, size_t cols, size_t compiled_rows, size_t compiled_cols) {
-    if (rows > compiled_rows) throw std::invalid_argument("EAGLE3 mask rows exceed the compiled width");
+    if (rows > compiled_rows) { throw std::invalid_argument("EAGLE3 mask rows exceed the compiled width");
+}
     const Eigen::bfloat16 neg_inf{-std::numeric_limits<float>::infinity()};
     std::vector<Eigen::bfloat16> padded(compiled_rows * compiled_cols, neg_inf);
-    for (size_t row = 0; row < rows; ++row)
+    for (size_t row = 0; row < rows; ++row) {
         std::copy_n(mask.data() + row * cols, std::min(cols, compiled_cols),
                     padded.data() + row * compiled_cols);
+}
     return padded;
 }
 }
@@ -91,12 +93,14 @@ std::vector<Eigen::bfloat16> PadEagleMask(std::span<const Eigen::bfloat16> mask,
 void LanguageModel::CaptureEagle3Layer(uint16_t num_tokens, uint8_t layer_idx) {
     const auto layers = GetEagleCaptureLayers(m_Cfg.lm_cfg.num_hidden_layers);
     const auto layer = std::find(layers.begin(), layers.end(), layer_idx);
-    if (layer == layers.end()) return;
+    if (layer == layers.end()) { return;
+}
 
     MlaModelWithBuffer::RunQueue();
     auto& captures = m_Workspace->Eagle3.IntermediateHiddenStates;
-    if (captures.size() < layers.size())
+    if (captures.size() < layers.size()) {
         captures.resize(layers.size());
+}
     auto& capture = captures[std::distance(layers.begin(), layer)];
     capture.resize(static_cast<size_t>(num_tokens) * m_Cfg.lm_cfg.hidden_size);
     GetBuffer(fmt::format("n{}_buffer1", num_tokens)).Download(capture.data());
@@ -308,11 +312,13 @@ LanguageModel::DraftForwardResult LanguageModel::RunEagle3DraftModel(
 
 void LanguageModel::ValidateEagle3Target() const {
     const auto& layers = m_Cfg.lm_cfg.layer_types;
-    if (layers.size() != m_Cfg.lm_cfg.num_hidden_layers)
+    if (layers.size() != m_Cfg.lm_cfg.num_hidden_layers) {
         throw std::invalid_argument("EAGLE3 target layer count does not match its configuration");
+}
     for (const auto& type : layers) {
-        if (type != LayerType::FullAttention)
+        if (type != LayerType::FullAttention) {
             throw std::invalid_argument(fmt::format("EAGLE3 target verification requires full attention, found {}", GetLayerTypeName(type)));
+}
     }
 }
 
@@ -326,8 +332,9 @@ LanguageModel::TargetVerifyResult LanguageModel::RunEagle3TargetVerify(
     uint16_t start_position
 ) {
     auto execution = LayerExecutor::LockExecution();
-    if (m_RequestControl->IsCancelled())
+    if (m_RequestControl->IsCancelled()) {
         return {};
+}
 
     // Direct verification can also be called without first attaching a draft.
     ValidateEagle3Target();
@@ -348,8 +355,9 @@ LanguageModel::TargetVerifyResult LanguageModel::RunEagle3TargetVerify(
     }
 
     if (seq_length > num_tokens || seq_len_with_past > m_Cfg.pipeline_cfg.max_num_tokens ||
-        std::ranges::any_of(position_ids, [&](int32_t pos) { return pos < 0 || pos >= m_Cfg.pipeline_cfg.max_num_tokens; }))
+        std::ranges::any_of(position_ids, [&](int32_t pos) { return pos < 0 || pos >= m_Cfg.pipeline_cfg.max_num_tokens; })) {
         throw std::invalid_argument("EAGLE3 verification tree exceeds the compiled context or width");
+}
 
     // Gather rotary rows in tree order and zero-pad to the compiled verification width.
     auto& freq_real_buf = GetBuffer("global_freq_real");
@@ -442,8 +450,9 @@ LanguageModel::TargetVerifyResult LanguageModel::RunEagle3TargetVerify(
         auto it = std::find(capture_layers.begin(), capture_layers.end(), layer_idx);
         if (it != capture_layers.end()) {
             MlaModelWithBuffer::RunQueue();
-            if (m_RequestControl->IsCancelled())
+            if (m_RequestControl->IsCancelled()) {
                 return result;
+}
             const size_t cap_idx = std::distance(capture_layers.begin(), it);
             auto& buf = GetBuffer(fmt::format("n{}_buffer1", num_tokens));
             const size_t num_elems = static_cast<size_t>(num_tokens) * hidden_size;
@@ -485,8 +494,9 @@ LanguageModel::TreeDecodingResult LanguageModel::DecodeTree(
         std::move(position_ids),
         tree.StartPosition
     );
-    if (m_RequestControl->IsCancelled())
+    if (m_RequestControl->IsCancelled()) {
         return {};
+}
 
     // Gather target predictions for each candidate path. -1 entries
     // (path-padding) map to the last tree row.
@@ -500,7 +510,8 @@ LanguageModel::TreeDecodingResult LanguageModel::DecodeTree(
     for (size_t p = 0; p < n_paths; ++p) {
         for (size_t d = 0; d < max_depth; ++d) {
             int32_t idx = retrieve_indices[p][d];
-            if (idx < 0) idx = static_cast<int32_t>(k) - 1;
+            if (idx < 0) { idx = static_cast<int32_t>(k) - 1;
+}
             result.NextTokenIds[p * max_depth + d] = static_cast<int32_t>(
                 target_out.NextTokenIds[static_cast<size_t>(idx)]
             );
@@ -677,16 +688,20 @@ EagleProposalTree FinalizeEagleTree(
     // Root-parent (draft_parents == 0) sentinel: shift so mask_index[i] = 0 means
     // root. Set -1 first, then +1 across the board.
     for (size_t i = 0; i < draft_parents.size(); ++i) {
-        if (draft_parents[i] == 0) mask_index[i] = -1;
+        if (draft_parents[i] == 0) { mask_index[i] = -1;
+}
     }
-    for (size_t i = 0; i < mask_index.size(); ++i) mask_index[i] += 1;
+    for (size_t i = 0; i < mask_index.size(); ++i) { mask_index[i] += 1;
+}
 
     // Build tree_mask: identity + col 0 = 1, then for each non-root i propagate
     // its parent's row via OR.
     const int n = total_tokens + 1;
     std::vector<std::vector<int>> tree_mask_2d(n, std::vector<int>(n, 0));
-    for (int i = 0; i < n; ++i) tree_mask_2d[i][i] = 1;  // identity
-    for (int i = 0; i < n; ++i) tree_mask_2d[i][0] = 1;  // col 0 = 1
+    for (int i = 0; i < n; ++i) { tree_mask_2d[i][i] = 1;  // identity
+}
+    for (int i = 0; i < n; ++i) { tree_mask_2d[i][0] = 1;  // col 0 = 1
+}
     for (int i = 0; i < total_tokens; ++i) {
         const int src = static_cast<int>(mask_index[i]);
         for (int j = 0; j < n; ++j) {
@@ -698,7 +713,8 @@ EagleProposalTree FinalizeEagleTree(
     std::vector<int32_t> tree_position_ids(n);
     for (int r = 0; r < n; ++r) {
         int sum = 0;
-        for (int c = 0; c < n; ++c) sum += tree_mask_2d[r][c];
+        for (int c = 0; c < n; ++c) { sum += tree_mask_2d[r][c];
+}
         tree_position_ids[r] = sum - 1;
     }
 
@@ -730,7 +746,8 @@ EagleProposalTree FinalizeEagleTree(
 
     int rid = 0;
     for (int i = 0; i < total_tokens + 1; ++i) {
-        if (noleaf_set.find(static_cast<int64_t>(i)) != noleaf_set.end()) continue;
+        if (noleaf_set.find(static_cast<int64_t>(i)) != noleaf_set.end()) { continue;
+}
         int cid = i;
         const int depth_i = tree_position_ids[i];
         for (int j = depth_i; j >= 0; --j) {
@@ -761,8 +778,9 @@ EagleProposalTree LanguageModel::GenerateTopK(
     bool is_prefill
 ) {
     EagleProposalTree result;
-    if (target_lm.m_RequestControl->IsCancelled())
+    if (target_lm.m_RequestControl->IsCancelled()) {
         return result;
+}
 
     // total_tokens = target's speculative_budget - 1 (typically 15 from 16).
     // topk = draft's speculative_budget (typically 5). Depth controls proposal expansion.
@@ -816,7 +834,8 @@ EagleProposalTree LanguageModel::GenerateTopK(
         uint16_t last_valid_in_chunk = 0;
 
         for (const uint16_t offset : offsets) {
-            if (offset >= total_tokens) break;
+            if (offset >= total_tokens) { break;
+}
             // Skip chunks fully covered by the prefix cache; the partial chunk
             // straddling the boundary is the last one we run.
             if (offset + group_size <= static_cast<uint16_t>(num_cached_tokens)) {
@@ -846,8 +865,9 @@ EagleProposalTree LanguageModel::GenerateTopK(
                 /*num_cached_tokens=*/static_cast<int>(offset),
                 /*is_prefill=*/true
             );
-            if (target_lm.m_RequestControl->IsCancelled())
+            if (target_lm.m_RequestControl->IsCancelled()) {
                 return result;
+}
             last_valid_in_chunk = valid;
         }
 
@@ -874,8 +894,9 @@ EagleProposalTree LanguageModel::GenerateTopK(
             /*num_cached_tokens=*/static_cast<int>(m_ActiveCache->KvCacheLen),
             /*is_prefill=*/false
         );
-        if (target_lm.m_RequestControl->IsCancelled())
+        if (target_lm.m_RequestControl->IsCancelled()) {
             return result;
+}
         hidden_states = std::move(draft_out.HiddenStates);
         // Trim trailing bonus_token row (zero-FC slot, uninformative).
         hidden_states.resize(hidden_rows * embed_size_for_kv);
@@ -962,11 +983,12 @@ EagleProposalTree LanguageModel::GenerateTopK(
             input_ids,
             /*attention_mask=*/std::nullopt,
             /*position_ids=*/position_ids,
-            /*num_cached_tokens=*/static_cast<int>(num_cached_tokens),
+            /*num_cached_tokens=*/num_cached_tokens,
             /*is_prefill=*/false
         );
-        if (target_lm.m_RequestControl->IsCancelled())
+        if (target_lm.m_RequestControl->IsCancelled()) {
             return result;
+}
         auto out_hidden = std::move(draft_out_d.HiddenStates);
 
         len_posi += 1;
@@ -1093,7 +1115,8 @@ LanguageModel::InitTreeResult LanguageModel::InitializeTree(
     if (prefix_cached == num_input_tokens
         && m_ActiveCache->CachedEagle3PromptLen == num_input_tokens
         && !m_ActiveCache->CachedEagle3Tree.DraftTokens.empty()) {
-        if (performance) performance->CachedPromptTokens = num_input_tokens;
+        if (performance) { performance->CachedPromptTokens = num_input_tokens;
+}
         result.Tree = m_ActiveCache->CachedEagle3Tree;
         draft_lm.m_ActiveCache->KvCacheLen = result.Tree.StartPosition;
         result.RootReadyTime = std::chrono::steady_clock::now();
@@ -1104,8 +1127,9 @@ LanguageModel::InitTreeResult LanguageModel::InitializeTree(
 
     // A token-prefix match alone does not validate the cached EAGLE tree.
     // Back up one token so the final prefill group rebuilds the root and tree.
-    if (prefix_cached == num_input_tokens && prefix_cached > 0)
+    if (prefix_cached == num_input_tokens && prefix_cached > 0) {
         --prefix_cached;
+}
 
     // Multi-group target prefill. Per-group capture of intermediate hidden
     // states (layers 2, N/2, N-3) must be copied out before the next dispatch
@@ -1123,7 +1147,8 @@ LanguageModel::InitTreeResult LanguageModel::InitializeTree(
     uint16_t skipped = 0;
     uint32_t root_token = 0;
     for (const uint16_t offset : offsets) {
-        if (offset >= num_input_tokens) break;
+        if (offset >= num_input_tokens) { break;
+}
         // Skip chunks fully covered by the prefix cache; lm_head row comes
         // from the last RUN chunk (draft mirrors this in topk_generate).
         if (static_cast<size_t>(offset) + num_tokens
@@ -1136,8 +1161,9 @@ LanguageModel::InitTreeResult LanguageModel::InitializeTree(
         // The root token is only meaningful at the last group; earlier ones get
         // overwritten by subsequent dispatches.
         root_token = RunModelOnce(num_tokens, offset, num_input_tokens, 0);
-        if (m_RequestControl->IsCancelled())
+        if (m_RequestControl->IsCancelled()) {
             return result;
+}
 
         // Copy this group's captures into the accumulator before next dispatch.
         for (size_t cap_idx = 0; cap_idx < hidden_states.size(); ++cap_idx) {
@@ -1150,7 +1176,8 @@ LanguageModel::InitTreeResult LanguageModel::InitializeTree(
         }
     }
 
-    if (performance) performance->CachedPromptTokens = skipped;
+    if (performance) { performance->CachedPromptTokens = skipped;
+}
     m_Logger->info("root token: {}", root_token);
     result.RootReadyTime = std::chrono::steady_clock::now();
     result.TimeToFirstToken = timer_ttft.Stop();
@@ -1184,8 +1211,9 @@ LanguageModel::InitTreeResult LanguageModel::InitializeTree(
         *this, std::move(input_ids), std::move(hidden_states_concat),
         static_cast<int>(prefix_cached), /*is_prefill=*/true
     );
-    if (m_RequestControl->IsCancelled())
+    if (m_RequestControl->IsCancelled()) {
         return result;
+}
     // Cache tree state for the next turn's full-match early-out.
     m_ActiveCache->CachedEagle3Tree = result.Tree;
     m_ActiveCache->CachedEagle3PromptLen  = num_input_tokens;
@@ -1279,8 +1307,9 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelEagle3SpeculativeDec
         draft_lm.m_Workspace->Eagle3.TreeMask = m_Workspace->Eagle3.TreeMask;
 
         auto td = DecodeTree(tree, input_ids);
-        if (m_RequestControl->IsCancelled())
+        if (m_RequestControl->IsCancelled()) {
             break;
+}
 
         // candidates[p][d] = draft_tokens[retrieve_indices[p][d]]; -1 entries
         // mean "path padding" and stay as -1 in the output.
@@ -1338,8 +1367,9 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelEagle3SpeculativeDec
                 td.HiddenStates,
                 post.BonusToken
             );
-            if (m_RequestControl->IsCancelled())
+            if (m_RequestControl->IsCancelled()) {
                 break;
+}
 
             tree = std::move(next_tree);
         }
@@ -1370,12 +1400,14 @@ std::optional<std::vector<uint32_t>> LanguageModel::RunModelEagle3SpeculativeDec
                 }
             }
         }
-        if (streamed > 0)
+        if (streamed > 0) {
             iter_begin = iter_end;
+}
         first_round = false;
 
-        if (final_batch)
+        if (final_batch) {
             break;
+}
 
         // Stop when any configured stop token appears in the generated tail.
         // Cache-overflow is checked at the top of the next iteration.
@@ -1529,5 +1561,5 @@ void LanguageModel::CompactKvAfterAccept(
     m_ActiveCache->KvCacheLen = static_cast<uint16_t>(prev_input_len + n);
 }
 
-}  // namespace llima
-}  // namespace simaai
+} // namespace simaai::llima
+

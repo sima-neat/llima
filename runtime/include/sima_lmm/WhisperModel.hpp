@@ -27,8 +27,8 @@
 #include "WhisperConfig.hpp"
 
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 struct WhisperPreprocessResources;
@@ -183,4 +183,4 @@ class WhisperModel {
 
 
 }
-}
+

@@ -7,8 +7,8 @@
 
 #include <fmt/format.h>
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 DiskFileProvider::DiskFileProvider(std::filesystem::path root)
   : m_Root(std::move(root)) {}
@@ -30,5 +30,5 @@ std::unique_ptr<std::istream> DiskFileProvider::OpenStream(std::string_view name
     return stream;
 }
 
-}  // namespace llima
-}  // namespace simaai
+} // namespace simaai::llima
+

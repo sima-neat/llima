@@ -12,8 +12,8 @@
 #include "MlaBuffer.hpp"
 #include "Utils.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 class FileProvider;  // forward declaration; full type in FileProvider.hpp
 class LanguageModel;
@@ -119,4 +119,4 @@ class MlaModelWithBuffer {
 };
 
 }
-}
+

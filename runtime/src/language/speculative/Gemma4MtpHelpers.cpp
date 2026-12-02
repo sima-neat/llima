@@ -6,11 +6,12 @@
 #include <stdexcept>
 #include <vector>
 
-namespace simaai {
-namespace llima {
-namespace gemma4_mtp_helpers {
 
-static uint8_t GetTargetKvLayer(const LanguageModelConfig& model, LayerType layer_type) {
+
+namespace simaai::llima::gemma4_mtp_helpers {
+
+namespace {
+uint8_t GetTargetKvLayer(const LanguageModelConfig& model, LayerType layer_type) {
     for (int idx = static_cast<int>(model.num_hidden_layers) - 1; idx >= 0; --idx) {
         const auto layer_idx = static_cast<uint8_t>(idx);
         if (
@@ -24,6 +25,7 @@ static uint8_t GetTargetKvLayer(const LanguageModelConfig& model, LayerType laye
         "No target KV layer found for Gemma4 MTP layer type {}", GetLayerTypeName(layer_type)
     ));
 }
+}  // namespace
 
 std::vector<uint8_t> ResolveTargetKvLayers(
     const VlmConfig& target, const VlmConfig& assistant
@@ -220,6 +222,6 @@ std::vector<uint32_t> SelectCandidateTokens(
     return candidate_tokens;
 }
 
-} // namespace gemma4_mtp_helpers
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima::gemma4_mtp_helpers
+
+

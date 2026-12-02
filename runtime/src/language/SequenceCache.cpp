@@ -8,21 +8,25 @@
 namespace simaai::llima {
 
 SequenceCache::SequenceCache(const CacheLayout& layout) {
-    for (const auto& [name, spec] : layout.Buffers)
+    for (const auto& [name, spec] : layout.Buffers) {
         Buffers.try_emplace(name, name, spec.Shape, spec.Dtype, true);
-    for (const auto& checkpoint : layout.CheckpointLayouts)
+}
+    for (const auto& checkpoint : layout.CheckpointLayouts) {
         CachedStates.emplace_back(checkpoint);
+}
 }
 
 void SequenceCache::Allocate() {
-    if (Allocated) return;
+    if (Allocated) { return;
+}
     try {
         for (auto& [name, buffer] : Buffers) {
             buffer.Allocate();
             buffer.Clear();
         }
     } catch (...) {
-        for (auto& [name, buffer] : Buffers) buffer.Free();
+        for (auto& [name, buffer] : Buffers) { buffer.Free();
+}
         throw;
     }
     Allocated = true;
@@ -31,8 +35,9 @@ void SequenceCache::Allocate() {
 CacheSlots::Selection LanguageModel::SelectCache(
     const std::optional<std::string>& id, LanguageModel* draft
 ) {
-    if (!m_CacheIds)
+    if (!m_CacheIds) {
         throw std::invalid_argument("A speculative draft cannot select its own cache");
+}
 
     std::lock_guard execution_lock(RuntimeContext::GetInstance().ExecutionMutex);
     const bool new_pair = draft && !IsPairedWith(*draft);
@@ -41,29 +46,35 @@ CacheSlots::Selection LanguageModel::SelectCache(
     try {
         const auto index = selection.Index;
         PrepareCacheSlot(index);
-        if (draft)
+        if (draft) {
             draft->PrepareCacheSlot(index);
+}
         if (m_ActiveCache != m_CacheSlots[index].get() || new_pair ||
-            (draft && draft->m_ActiveCache != draft->m_CacheSlots[index].get()))
+            (draft && draft->m_ActiveCache != draft->m_CacheSlots[index].get())) {
             MlaModelWithBuffer::RunQueue();
+}
 
-        if (new_pair)
+        if (new_pair) {
             CommitPair(*draft, std::move(mtp_layers));
-        else if (!draft && m_Workspace->SpeculativePair)
+        } else if (!draft && m_Workspace->SpeculativePair) {
             InvalidateAllPromptReuse();
+}
 
         BindCache(index);
-        if (draft) draft->BindCache(index);
+        if (draft) { draft->BindCache(index);
+}
     } catch (...) {
-        if (selection.AssignedNewId) m_CacheIds->Remove(id);
+        if (selection.AssignedNewId) { m_CacheIds->Remove(id);
+}
         throw;
     }
     return selection;
 }
 
 void LanguageModel::PrepareCacheSlot(size_t index) {
-    if (index >= m_CacheSlots.size())
+    if (index >= m_CacheSlots.size()) {
         m_CacheSlots.resize(index + 1);
+}
     auto& slot = m_CacheSlots[index];
     if (slot) {
         slot->Allocate();
@@ -76,10 +87,12 @@ void LanguageModel::PrepareCacheSlot(size_t index) {
 
 void LanguageModel::BindCache(size_t index) {
     auto* selected = m_CacheSlots.at(index).get();
-    if (m_ActiveCache == selected) return;
+    if (m_ActiveCache == selected) { return;
+}
     for (const auto& [name, bindings] : m_Workspace->CacheBindings) {
         auto* buffer = &selected->Buffers.at(name);
-        for (auto** binding : bindings) *binding = buffer;
+        for (auto** binding : bindings) { *binding = buffer;
+}
     }
     m_ActiveCache = selected;
     m_Workspace->ResetSpeculativeScratch();
@@ -90,30 +103,38 @@ size_t LanguageModel::GetCacheCount() const { return m_CacheIds ? m_CacheIds->Co
 size_t LanguageModel::GetCacheBytesPerSlot() const { return m_CacheLayout->BytesPerSlot; }
 
 bool LanguageModel::RemoveCache(const std::optional<std::string>& id, LanguageModel* draft) {
-    if (!m_CacheIds) return false;
+    if (!m_CacheIds) { return false;
+}
     const auto index = m_CacheIds->Remove(id);
-    if (!index) return false;
+    if (!index) { return false;
+}
     ResetCacheSlot(*index);
-    if (draft && IsPairedWith(*draft))
+    if (draft && IsPairedWith(*draft)) {
         draft->ResetCacheSlot(*index);
+}
     return true;
 }
 
 void LanguageModel::ResetCacheSlot(size_t index) {
-    if (index >= m_CacheSlots.size()) return;
+    if (index >= m_CacheSlots.size()) { return;
+}
     auto* cache = m_CacheSlots[index].get();
-    if (!cache) return;
+    if (!cache) { return;
+}
     cache->Reset();
-    if (cache == m_ActiveCache) m_Workspace->ResetSpeculativeScratch();
+    if (cache == m_ActiveCache) { m_Workspace->ResetSpeculativeScratch();
+}
 }
 
 void LanguageModel::InvalidateCacheSlots(bool reset_slots) {
     m_Workspace->ResetSpeculativeScratch();
     m_Workspace->SpeculativePair.reset();
     for (auto& cache : m_CacheSlots) {
-        if (!cache) continue;
-        if (reset_slots) cache->Reset();
-        else cache->InvalidateReuse();
+        if (!cache) { continue;
+}
+        if (reset_slots) { cache->Reset();
+        } else { cache->InvalidateReuse();
+}
     }
 }
 
@@ -122,10 +143,12 @@ void LanguageModel::InvalidateAllPromptReuse() {
 }
 
 void LanguageModel::ClearCaches(LanguageModel* draft) {
-    if (draft && IsPairedWith(*draft))
+    if (draft && IsPairedWith(*draft)) {
         draft->ClearCaches();
+}
     InvalidateCacheSlots(true);
-    if (m_CacheIds) m_CacheIds->Clear();
+    if (m_CacheIds) { m_CacheIds->Clear();
+}
 }
 
 void SequenceCache::Reset() {
@@ -143,29 +166,34 @@ void SequenceCache::InvalidateReuse() {
 }
 
 void LanguageModel::InitCacheLayout() {
-    if (!m_UseGroupTokenModels)
+    if (!m_UseGroupTokenModels) {
         return;
+}
     std::vector<uint8_t> conv_layers;
     std::vector<uint8_t> linear_layers;
     for (uint8_t layer = 0; layer < m_Cfg.lm_cfg.num_hidden_layers; ++layer) {
-        if (m_Cfg.lm_cfg.layer_types[layer] == LayerType::Conv)
+        if (m_Cfg.lm_cfg.layer_types[layer] == LayerType::Conv) {
             conv_layers.push_back(layer);
-        else if (m_Cfg.lm_cfg.layer_types[layer] == LayerType::LinearAttention)
+        } else if (m_Cfg.lm_cfg.layer_types[layer] == LayerType::LinearAttention) {
             linear_layers.push_back(layer);
+}
     }
-    if (conv_layers.empty() && linear_layers.empty())
+    if (conv_layers.empty() && linear_layers.empty()) {
         return;
+}
 
     // Each grouped boundary records the state tail before that block.
     const auto& offsets = m_Cfg.pipeline_cfg.input_token_group_offsets.value();
     for (const auto offset : offsets) {
-        if (offset)
+        if (offset) {
             m_CacheLayout->CheckpointBoundaries.push_back(offset);
+}
     }
     if (!offsets.empty()) {
         const uint32_t after_last = offsets.back() + m_Cfg.pipeline_cfg.input_token_group_size;
-        if (after_last < m_Cfg.pipeline_cfg.max_num_tokens)
+        if (after_last < m_Cfg.pipeline_cfg.max_num_tokens) {
             m_CacheLayout->CheckpointBoundaries.push_back(after_last);
+}
     }
 
     const auto add_state = [&](std::string prefix, uint16_t tail_len, uint32_t num_elems,
@@ -191,8 +219,9 @@ void LanguageModel::InitCacheLayout() {
 void LanguageModel::InitStateCheckpointCapture(
     size_t input_token_count, uint16_t stable_prefix_token_count
 ) {
-    if (m_ActiveCache->CachedStates.empty())
+    if (m_ActiveCache->CachedStates.empty()) {
         return;
+}
     m_Workspace->Checkpoints.Enabled = true;
     m_Workspace->Checkpoints.RollingSlot = 0;
     m_Workspace->Checkpoints.WritableSlots = 0;
@@ -202,8 +231,9 @@ void LanguageModel::InitStateCheckpointCapture(
     );
     m_Workspace->Checkpoints.SystemPosition = system_boundary == m_CacheLayout->CheckpointBoundaries.begin()
         ? 0 : *std::prev(system_boundary);
-    if (m_Workspace->Checkpoints.SystemPosition && m_ActiveCache->StateCheckpointPositions[0] != m_Workspace->Checkpoints.SystemPosition)
+    if (m_Workspace->Checkpoints.SystemPosition && m_ActiveCache->StateCheckpointPositions[0] != m_Workspace->Checkpoints.SystemPosition) {
         m_ActiveCache->StateCheckpointPositions[0] = 0;
+}
 }
 
 
@@ -237,10 +267,12 @@ uint16_t LanguageModel::PrepareStateCheckpointsForPrefill(uint16_t num_cached_to
     // Invalidate checkpoints from the old conversation branch and select the newest match.
     size_t checkpoint_slot = 0;
     for (size_t i = 0; i < m_ActiveCache->StateCheckpointPositions.size(); ++i) {
-        if (m_ActiveCache->StateCheckpointPositions[i] > num_cached_tokens)
+        if (m_ActiveCache->StateCheckpointPositions[i] > num_cached_tokens) {
             m_ActiveCache->StateCheckpointPositions[i] = 0;
-        if (m_ActiveCache->StateCheckpointPositions[i] > m_ActiveCache->StateCheckpointPositions[checkpoint_slot])
+}
+        if (m_ActiveCache->StateCheckpointPositions[i] > m_ActiveCache->StateCheckpointPositions[checkpoint_slot]) {
             checkpoint_slot = i;
+}
     }
     if (!m_ActiveCache->StateCheckpointPositions[checkpoint_slot]) {
         for (const auto& state: m_ActiveCache->CachedStates) {
@@ -275,8 +307,9 @@ uint16_t LanguageModel::PrepareStateCheckpointsForPrefill(uint16_t num_cached_to
 std::optional<size_t> LanguageModel::SelectStateCheckpointSlot(
     uint16_t token_count, bool is_prefill
 ) {
-    if (token_count < m_Workspace->Checkpoints.SystemPosition)
+    if (token_count < m_Workspace->Checkpoints.SystemPosition) {
         return std::nullopt;
+}
 
     size_t checkpoint_slot = 0;
     if (token_count != m_Workspace->Checkpoints.SystemPosition) {
@@ -284,10 +317,12 @@ std::optional<size_t> LanguageModel::SelectStateCheckpointSlot(
             const size_t first_slot = m_Workspace->Checkpoints.SystemPosition ? 1 : 0;
             m_Workspace->Checkpoints.RollingSlot = first_slot;
             for (size_t i = first_slot; i < m_ActiveCache->StateCheckpointPositions.size(); ++i) {
-                if (!m_ActiveCache->StateCheckpointPositions[i])
+                if (!m_ActiveCache->StateCheckpointPositions[i]) {
                     m_Workspace->Checkpoints.WritableSlots |= 1u << i;
-                if (m_ActiveCache->StateCheckpointPositions[i] < m_ActiveCache->StateCheckpointPositions[m_Workspace->Checkpoints.RollingSlot])
+}
+                if (m_ActiveCache->StateCheckpointPositions[i] < m_ActiveCache->StateCheckpointPositions[m_Workspace->Checkpoints.RollingSlot]) {
                     m_Workspace->Checkpoints.RollingSlot = i;
+}
             }
             m_Workspace->Checkpoints.WritableSlots |= 1u << m_Workspace->Checkpoints.RollingSlot;
         }
@@ -295,8 +330,9 @@ std::optional<size_t> LanguageModel::SelectStateCheckpointSlot(
         if (is_prefill) {
             for (size_t i = 0; i < m_ActiveCache->StateCheckpointPositions.size(); ++i) {
                 if ((m_Workspace->Checkpoints.WritableSlots & (1u << i))
-                    && m_ActiveCache->StateCheckpointPositions[i] < m_ActiveCache->StateCheckpointPositions[m_Workspace->Checkpoints.RollingSlot])
+                    && m_ActiveCache->StateCheckpointPositions[i] < m_ActiveCache->StateCheckpointPositions[m_Workspace->Checkpoints.RollingSlot]) {
                     m_Workspace->Checkpoints.RollingSlot = i;
+}
             }
         }
         checkpoint_slot = m_Workspace->Checkpoints.RollingSlot;
@@ -309,8 +345,9 @@ void LanguageModel::SaveStateCheckpoint(
     uint16_t token_count, uint16_t num_tokens, uint16_t valid_tokens, bool is_prefill
 ) {
     const auto checkpoint_slot = SelectStateCheckpointSlot(token_count, is_prefill);
-    if (!checkpoint_slot.has_value())
+    if (!checkpoint_slot.has_value()) {
         return;
+}
 
     // Save the L-1 tail of each stateful layer's MLA buffer
     // so a future prefill can resume from this boundary without replay.
@@ -343,8 +380,9 @@ void LanguageModel::MoveStateTailForDecode(uint16_t valid_tokens) {
     //  where the decode MLAModel expects it.
     const uint32_t tail_begin = m_Cfg.pipeline_cfg.input_token_group_size - 1;
     for (auto& state: m_ActiveCache->CachedStates) {
-        if (state.Layout.PrefillSingleOutput)
+        if (state.Layout.PrefillSingleOutput) {
             continue;
+}
         const size_t src_offset_bytes = (valid_tokens - 1) * state.Layout.NumElems * state.Layout.ElemSize;
         const size_t dst_offset_bytes = tail_begin * state.Layout.NumElems * state.Layout.ElemSize;
         for (size_t layer_slot = 0; layer_slot < state.Layout.LayerIndices.size(); ++layer_slot) {

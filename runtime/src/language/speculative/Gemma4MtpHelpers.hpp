@@ -10,9 +10,9 @@
 
 #include "language/AttentionCache.hpp"
 
-namespace simaai {
-namespace llima {
-namespace gemma4_mtp_helpers {
+
+
+namespace simaai::llima::gemma4_mtp_helpers {
 
 // Source layer in the target for each assistant layer, in execution order.
 std::vector<uint8_t> ResolveTargetKvLayers(const VlmConfig& target, const VlmConfig& assistant);
@@ -47,6 +47,6 @@ std::vector<uint32_t> SelectCandidateTokens(
     uint32_t top_k_centroids
 );
 
-} // namespace gemma4_mtp_helpers
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima::gemma4_mtp_helpers
+
+

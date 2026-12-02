@@ -32,8 +32,9 @@ uint32_t LanguageModel::ReadStepToken(uint16_t num_tokens, uint16_t last_row) {
     const auto window = LayerExecutor::MakeLogitsWindow(m_Cfg.lm_cfg, num_tokens, last_row);
     const uint16_t row = last_row - window.First;
     const auto token = ReadTokenRow(window.Width, row);
-    if (m_Cfg.lm_cfg.IsGemma4MtpTarget())
+    if (m_Cfg.lm_cfg.IsGemma4MtpTarget()) {
         CaptureMtpPrefillHiddenRow(window.Width, row);
+}
     return token;
 }
 
@@ -94,8 +95,9 @@ uint32_t LanguageModel::ArgmaxLmHeadRow(std::span<const LmHeadLogitView> views, 
 }
 
 uint32_t LanguageModel::ReadLmHeadLogitRow(std::span<const LmHeadLogitView> views, uint16_t row) {
-    for (const auto& view : views)
+    for (const auto& view : views) {
         view.Buffer->InvalidateCache(static_cast<size_t>(row) * view.RowBytes, view.RowBytes);
+}
     return ArgmaxLmHeadRow(views, row);
 }
 
@@ -114,8 +116,9 @@ LanguageModel::ArgmaxLmHeadRows(uint16_t num_tokens, uint16_t valid_tokens,
         for (uint16_t row = 0; row < valid_tokens; ++row) {
             const auto token = ReadTokenRow(num_tokens, row);
             token_ids.emplace_back(token);
-            if (row < expected_draft_tokens.size() && token != expected_draft_tokens[row])
+            if (row < expected_draft_tokens.size() && token != expected_draft_tokens[row]) {
                 break;
+}
         }
         return token_ids;
     }

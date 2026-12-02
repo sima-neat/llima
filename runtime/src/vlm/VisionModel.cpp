@@ -8,8 +8,8 @@
 #include "package/ModelResources.hpp"
 
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 void VisionModel::DefineBuffer(const std::string& name, const std::vector<size_t>& shape,
                                const std::string& dtype, bool align_last_dim) {
@@ -63,10 +63,12 @@ std::vector<std::vector<std::byte>> VisionModel::Encode(const std::vector<Eigen:
         outputs.emplace_back(bytes, bytes + buffer.GetAllocationSize());
     };
     copy_output("vision_ofm");
-    if (m_Cfg.pipeline_cfg.quantize_embeddings)
+    if (m_Cfg.pipeline_cfg.quantize_embeddings) {
         copy_output("vision_ofm_scale");
-    for (size_t i = 0; i < m_VmCfg.deepstack_visual_indexes.size(); ++i)
+}
+    for (size_t i = 0; i < m_VmCfg.deepstack_visual_indexes.size(); ++i) {
         copy_output(fmt::format("deepstack_feature_l{}", i));
+}
     return outputs;
 }
 
@@ -123,7 +125,8 @@ void VisionModel::Initialize() {
     m_Logger->info("Vision model initialize starting ...");
     ValidateModelNames();
     DefineBuffers();
-    for (auto& [name, buffer] : m_Buffers) buffer.Allocate();
+    for (auto& [name, buffer] : m_Buffers) { buffer.Allocate();
+}
     DefineModels();
     for (const auto& model_name: m_Cfg.vision_model_name) {
         MlaModelWithBuffer::LoadAllModels(m_ElfDir / model_name, m_Files.get());
@@ -285,4 +288,4 @@ void VisionModel::ValidateModelNames() const {
 
 
 }
-}
+

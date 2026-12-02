@@ -165,8 +165,9 @@ LogLikelihoodResult LanguageModel::Score(
     }
 
     for (size_t token_idx = token_idx_begin; token_idx < input_token_ids.size(); ++token_idx) {
-        if (m_RequestControl->IsCancelled())
+        if (m_RequestControl->IsCancelled()) {
             throw RequestCancelledError("Loglikelihood request was interrupted");
+}
         if (token_idx >= continuation_start && token_idx < continuation_end) {
             const auto token_score = RunModelOnceForLoglikelihood(
                 static_cast<uint16_t>(token_idx),

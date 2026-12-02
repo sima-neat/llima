@@ -7,7 +7,8 @@ using namespace simaai::llima;
 
 namespace {
 void Require(bool value, const char* message) {
-    if (!value) throw std::runtime_error(message);
+    if (!value) { throw std::runtime_error(message);
+}
 }
 
 void CheckCancellation() {
@@ -75,7 +76,8 @@ void CheckStreamer() {
     stream.Finish();
 
     int completions = 0;
-    stream.SetTextCallback([&](const std::string&, bool end, bool) { if (end) ++completions; });
+    stream.SetTextCallback([&](const std::string&, bool end, bool) { if (end) { ++completions; 
+}});
     TextStreamer::RequestOptions muted;
     muted.Streaming = false;
     stream.BeginRequest(std::move(muted));

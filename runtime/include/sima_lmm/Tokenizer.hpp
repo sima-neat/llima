@@ -9,15 +9,15 @@
 #include <vector>
 
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 // Common text/token conversion interface for Hugging Face and GGUF backends.
 // Factories return an owning pointer to the selected implementation.
 class Tokenizer {
     public:
-        virtual ~Tokenizer() {};
+        virtual ~Tokenizer() = default;
 
         virtual std::vector<uint32_t> Encode(
             const std::string& text, bool add_special_tokens
@@ -52,4 +52,4 @@ class Tokenizer {
 
 
 }
-}
+

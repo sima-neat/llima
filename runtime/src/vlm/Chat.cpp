@@ -3,16 +3,17 @@
 #include "Chat.hpp"
 #include "vlm/VlmHelper.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 Chat::Chat(VlmHelper& vlm_helper) : m_IsMultimodal(vlm_helper.IsMultimodal()),
     m_EnableThinking(vlm_helper.IsThinkingEnabled()),
     m_ReasoningEffort(vlm_helper.GetReasoningEffort()) {
     auto system_prompt = vlm_helper.GetSystemPrompt().value_or("");
-    if (!system_prompt.empty())
+    if (!system_prompt.empty()) {
         SetSystemPrompt(system_prompt);
+}
 }
 
 
@@ -32,8 +33,9 @@ void Chat::SetSystemPrompt(std::string system_prompt) {
 
 
 void Chat::ClearSystemPrompt() {
-    if (!m_Messages.empty() && m_Messages[0]["role"] == "system")
+    if (!m_Messages.empty() && m_Messages[0]["role"] == "system") {
         m_Messages.erase(m_Messages.begin());
+}
     ClearHistory();
 }
 
@@ -48,11 +50,13 @@ void Chat::AddQuery(std::string query) {
     uint32_t num_images_in_messages = 0;
     for (const auto& message: m_Messages) {
         const auto& content = message["content"];
-        if (!content.is_array())
+        if (!content.is_array()) {
             continue;
+}
         for (const auto& item: content) {
-            if (item.at("type") == "image")
+            if (item.at("type") == "image") {
                 ++num_images_in_messages;
+}
         }
     }
 
@@ -71,8 +75,9 @@ std::string Chat::GetLastQuery() const {
     if (!m_Messages.empty() && m_Messages.back()["role"] == "user") {
         if (m_IsMultimodal) {
             for (const auto& item: m_Messages.back()["content"]) {
-                if (item["type"] == "text")
+                if (item["type"] == "text") {
                     return item["text"];
+}
             }
         } else {
             return m_Messages.back()["content"];
@@ -117,17 +122,18 @@ void Chat::SetMessages(nlohmann::ordered_json messages) {
         ClearHistory();
         AddQuery(messages);
     } else {
-        assert(m_Images.size() == 0);
+        assert(m_Images.empty());
         m_Messages = std::move(messages);
     }
 }
 
 
 void Chat::ClearMessages() {
-    if (m_Messages.empty() || m_Messages[0]["role"] != "system")
+    if (m_Messages.empty() || m_Messages[0]["role"] != "system") {
         m_Messages.clear();
-    else
+    } else {
         m_Messages.erase(m_Messages.begin() + 1, m_Messages.end());
+}
 }
 
 
@@ -147,4 +153,4 @@ void Chat::ClearImages() {
 
 
 }
-}
+

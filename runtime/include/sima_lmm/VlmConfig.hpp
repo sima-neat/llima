@@ -14,8 +14,8 @@
 #include "NlohmannOptional.hpp"
 #include "Utils.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 // Redefines the *Config python classes in sima_lmm/config/vlm_config.py here. Only the fields that
@@ -36,20 +36,23 @@ struct LayerTypes : std::vector<LayerType> { using std::vector<LayerType>::vecto
 
 inline void to_json(nlohmann::json& j, const LayerTypes& layers) {
     j = nlohmann::json::array();
-    for (auto type : layers)
+    for (auto type : layers) {
         j.push_back(GetLayerTypeName(type));
+}
 }
 
 inline void from_json(const nlohmann::json& j, LayerTypes& layers) {
     LayerTypes parsed;
     if (!j.is_null()) {
         for (const auto& entry : j.get_ref<const nlohmann::json::array_t&>()) {
-            if (!entry.is_string())
+            if (!entry.is_string()) {
                 throw std::invalid_argument(fmt::format("Expected a string at layer_types[{}], got {}", parsed.size(), entry.dump()));
+}
             const auto& name = entry.get_ref<const std::string&>();
             const auto found = std::find(LayerTypeNames.begin(), LayerTypeNames.end(), name);
-            if (found == LayerTypeNames.end())
+            if (found == LayerTypeNames.end()) {
                 throw std::invalid_argument(fmt::format("Unknown layer_types[{}]: {}", parsed.size(), entry.dump()));
+}
             parsed.push_back(static_cast<LayerType>(found - LayerTypeNames.begin()));
         }
     }
@@ -107,8 +110,9 @@ inline void from_json(const nlohmann::json& j, VisionModelConfig& v) {
     v.spatial_merge_size = j.value("spatial_merge_size", 1);
     v.hidden_size = j.value("hidden_size", 0);
 
-    if (j.contains("deepstack_visual_indexes"))
+    if (j.contains("deepstack_visual_indexes")) {
         v.deepstack_visual_indexes = j["deepstack_visual_indexes"].get<std::vector<uint8_t>>();
+}
 
     v.num_spatial_patches = {
         static_cast<uint16_t>(v.image_sizes[0] / v.spatial_patch_size),
@@ -236,7 +240,7 @@ struct SpeculativeDecodingConfig {
     uint32_t num_centroids = 0; // NOLINT(readability-identifier-naming): JSON key
     uint32_t centroid_intermediate_top_k = 0; // NOLINT(readability-identifier-naming): JSON key
 
-    std::vector<uint8_t> target_layer_ids = {}; // NOLINT(readability-identifier-naming): JSON key
+    std::vector<uint8_t> target_layer_ids; // NOLINT(readability-identifier-naming): JSON key
     int32_t mask_token_id = -1; // NOLINT(readability-identifier-naming): JSON key
 
     bool IsDflash() const { return method == "dflash"; }
@@ -278,7 +282,7 @@ struct LanguageModelConfig {
     bool rms_norm_unit_offset = false; // NOLINT(readability-identifier-naming): JSON key
     uint32_t draft_vocab_size = 0; // NOLINT(readability-identifier-naming): JSON key
     std::optional<SpeculativeDecodingConfig> speculative_decoding_cfg = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
-    std::string arch = ""; // NOLINT(readability-identifier-naming): JSON key
+    std::string arch; // NOLINT(readability-identifier-naming): JSON key
     std::optional<MixtureOfExpertsConfig> moe_cfg = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
 
     // Mixture-of-Experts: the post block is replaced by router + experts + weighted-sum.
@@ -415,7 +419,7 @@ struct VlmConfig {
     PipelineConfig pipeline_cfg; // NOLINT(readability-identifier-naming): JSON key
     VisionModelNames vision_model_name = {}; // NOLINT(readability-identifier-naming): JSON key
     std::string language_model_name; // NOLINT(readability-identifier-naming): JSON key
-    std::string gguf_file_name = ""; // NOLINT(readability-identifier-naming): JSON key
+    std::string gguf_file_name; // NOLINT(readability-identifier-naming): JSON key
 
     bool IsMultimodal() const { return vm_cfg.has_value(); }
     bool SupportsImage() const {
@@ -433,4 +437,4 @@ NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
 )
 
 }
-}
+

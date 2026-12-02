@@ -11,7 +11,8 @@ using namespace simaai::llima;
 
 namespace {
 void Require(bool ok, const char* message) {
-    if (!ok) throw std::runtime_error(message);
+    if (!ok) { throw std::runtime_error(message);
+}
 }
 
 void Exercise(const std::filesystem::path& path, const char* draft_path) {
@@ -24,7 +25,8 @@ void Exercise(const std::filesystem::path& path, const char* draft_path) {
     Require(model.GetCacheBytesPerSlot() > 0, "missing per-slot memory accounting");
     auto chat = model.CreateChat();
     std::string system_prompt = "You are concise.";
-    for (int i = 0; i < 80; ++i) system_prompt += " Use precise words.";
+    for (int i = 0; i < 80; ++i) { system_prompt += " Use precise words.";
+}
     chat.SetSystemPrompt(system_prompt);
     chat.AddQuery("What is the capital of Germany?");
     auto other = model.CreateChat();
@@ -102,7 +104,8 @@ void Exercise(const std::filesystem::path& path, const char* draft_path) {
     bool busy_rejected = false;
     size_t workspace_bytes = 0;
     active_cancel.Callbacks.Info = [&](const std::string& key, double) {
-        if (key != "ttft") return;
+        if (key != "ttft") { return;
+}
         Require(model.GetCacheCount() == 2, "cache count is unavailable during generation");
         workspace_bytes = model.GetWorkspaceMemoryBytes();
         try { model.ClearCaches(); }
@@ -128,7 +131,8 @@ void Exercise(const std::filesystem::path& path, const char* draft_path) {
     GenerationOptions terminal_cancel{.MaxNewTokens = 24, .Stop = stop_at_end.get_token(),
                                      .PerformanceSummary = false, .CacheId = "terminal-cancelled"};
     terminal_cancel.Callbacks.Info = [&](const std::string& key, double) {
-        if (key == "END" || key == "FULL") stop_at_end.request_stop();
+        if (key == "END" || key == "FULL") { stop_at_end.request_stop();
+}
     };
     Require(model.Generate(chat, terminal_cancel).Finish == FinishReason::Cancelled,
             "terminal callback cancelled too late to affect the result");

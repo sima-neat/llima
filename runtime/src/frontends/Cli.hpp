@@ -15,8 +15,8 @@
 
 #include "Export.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Interactive frontend that owns its loaded models and conversation.
 // Translates terminal commands into generation, transcription and adapter operations.
@@ -50,4 +50,4 @@ class SIMA_LLIMA_EXPORT Cli {
 
 
 }
-}
+

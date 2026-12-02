@@ -21,13 +21,15 @@ template <class T_Resource>
 std::shared_ptr<T_Resource> AcquirePackageResource(
     const std::filesystem::path &path, std::shared_ptr<FileProvider> provider) {
   const auto root = std::filesystem::absolute(path).lexically_normal();
-  if (!provider)
+  if (!provider) {
     provider = std::make_shared<DiskFileProvider>(path);
+}
   if (std::filesystem::absolute(provider->Reserve("elf_files"))
-          .lexically_normal() != root / "elf_files")
+          .lexically_normal() != root / "elf_files") {
     throw std::invalid_argument(
         "FileProvider ELF location does not match model_path; "
         "pass the provider's staging root as model_path");
+}
   const auto identity = dynamic_cast<DiskFileProvider *>(provider.get())
                             ? nullptr
                             : provider.get();
@@ -36,8 +38,9 @@ std::shared_ptr<T_Resource> AcquirePackageResource(
                   std::weak_ptr<T_Resource>> s_Cache;
   std::lock_guard lock(s_Mutex);
   auto &weak = s_Cache[{root, identity}];
-  if (auto existing = weak.lock())
+  if (auto existing = weak.lock()) {
     return existing;
+}
   auto created = std::make_shared<T_Resource>(path, std::move(provider));
   weak = created;
   return created;
@@ -67,15 +70,17 @@ template <class T_Config> struct ModelResources {
                  : spdlog::default_logger();
     if constexpr (language) {
       // Normalize legacy metadata once, before sharing the configuration.
-      if (Cfg.lm_cfg.rope_cfg.rope_dimension_count == 0)
+      if (Cfg.lm_cfg.rope_cfg.rope_dimension_count == 0) {
         Cfg.lm_cfg.rope_cfg.rope_dimension_count = Cfg.lm_cfg.attn_cfg.head_dim;
+}
       if (Cfg.lm_cfg.layer_types.empty()) {
-        for (uint8_t layer = 0; layer < Cfg.lm_cfg.num_hidden_layers; ++layer)
+        for (uint8_t layer = 0; layer < Cfg.lm_cfg.num_hidden_layers; ++layer) {
           Cfg.lm_cfg.layer_types.emplace_back(
               Cfg.lm_cfg.attn_cfg.swa_enable &&
                       (layer + 1) % (Cfg.lm_cfg.attn_cfg.swa_ratio + 1)
                   ? LayerType::SlidingAttention
                   : LayerType::FullAttention);
+}
       }
     }
   }

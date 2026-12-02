@@ -9,26 +9,29 @@
 #include "ReasoningParser.hpp"
 #include "VlmConfig.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 namespace {
 std::string Sha256(const std::string& text) {
     std::array<unsigned char, EVP_MAX_MD_SIZE> digest;
     unsigned int size = 0;
-    if (EVP_Digest(text.data(), text.size(), digest.data(), &size, EVP_sha256(), nullptr) != 1)
+    if (EVP_Digest(text.data(), text.size(), digest.data(), &size, EVP_sha256(), nullptr) != 1) {
         throw std::runtime_error("Cannot hash formatted prompt");
+}
     std::string result;
-    for (size_t i = 0; i < size; ++i)
+    for (size_t i = 0; i < size; ++i) {
         result += fmt::format("{:02x}", digest[i]);
+}
     return result;
 }
 
 TimingOptions MakeTimingOptions(const ZmqRequestMetadata& metadata, size_t prompt_size) {
     TimingOptions options;
     // MoLE sends the total context budget, including the prompt.
-    if (const auto total = metadata.max_num_tokens)
+    if (const auto total = metadata.max_num_tokens) {
         options.MaxNewTokens = *total - std::min<size_t>(*total, prompt_size);
+}
     options.StopTokenIds = metadata.stop_token_ids;
     return options;
 }
@@ -37,11 +40,13 @@ TimingOptions MakeTimingOptions(const ZmqRequestMetadata& metadata, size_t promp
 
 
 std::string ZmqServer::FormatMultimodalInfo() {
-    if (m_MultimodalIdentity.has_value())
+    if (m_MultimodalIdentity.has_value()) {
         return m_MultimodalIdentity.value();
+}
     auto& model = *m_VisionLanguageModelPtr;
-    if (!model.SupportsImage())
+    if (!model.SupportsImage()) {
         throw std::invalid_argument("Image benchmarking requires a VLM");
+}
     const auto& config = model.GetConfig();
     nlohmann::ordered_json info = {
         {"protocol_version", 1}, {"model_type", config.model_type},
@@ -55,8 +60,9 @@ std::string ZmqServer::FormatMultimodalInfo() {
             ? nlohmann::ordered_json(config.lm_cfg.speculative_decoding_cfg->method)
             : nlohmann::ordered_json(nullptr)}
     };
-    if (m_VisionLanguageDraftModelPtr != nullptr)
+    if (m_VisionLanguageDraftModelPtr != nullptr) {
         info["draft_model_name"] = m_VisionLanguageDraftModelPtr->GetConfig().model_name;
+}
     for (const auto& name : {"vlm_config.json", "preprocessor_config.json", "processor_config.json",
                              "tokenizer_config.json"}) {
         const auto file = m_ModelPath / "devkit" / name;
@@ -76,45 +82,55 @@ std::string ZmqServer::GenerateMultimodal(
 ) {
     FormatMultimodalInfo();  // Validate capabilities before handling any images.
     const bool speculative = m_VisionLanguageDraftModelPtr != nullptr;
-    if (speculative && !for_performance)
+    if (speculative && !for_performance) {
         throw std::invalid_argument("Image accuracy requires a non-speculative VLM");
+}
     if (!metadata.max_num_tokens || !metadata.max_new_tokens
-        || metadata.max_new_tokens.value() == 0 || metadata.stop_token_ids)
+        || metadata.max_new_tokens.value() == 0 || metadata.stop_token_ids) {
         throw std::invalid_argument("Image benchmarking requires context/output limits and native stop tokens");
+}
     const auto request = nlohmann::ordered_json::parse(payload);
-    if (!request.is_object() || request.size() != 1 || !request.contains("messages"))
+    if (!request.is_object() || request.size() != 1 || !request.contains("messages")) {
         throw std::invalid_argument("Expected a messages object");
+}
     const auto& messages = request.at("messages");
-    if (!messages.is_array() || messages.empty())
+    if (!messages.is_array() || messages.empty()) {
         throw std::invalid_argument("Expected nonempty ordered messages");
+}
     size_t image_count = 0;
     for (const auto& message : messages) {
         if (!message.is_object() || message.size() != 2 || !message.contains("content")
-            || !message.contains("role") || !message["role"].is_string())
+            || !message.contains("role") || !message["role"].is_string()) {
             throw std::invalid_argument("Messages require role and content");
+}
         const auto role = message.at("role").get<std::string>();
-        if (role != "user" && role != "assistant" && role != "system")
+        if (role != "user" && role != "assistant" && role != "system") {
             throw std::invalid_argument("Unsupported message role");
+}
         const auto& content = message.at("content");
-        if (content.is_string())
+        if (content.is_string()) {
             continue;
-        if (!content.is_array())
+}
+        if (!content.is_array()) {
             throw std::invalid_argument("Expected text or ordered image/text content");
+}
         for (const auto& item : content) {
             const auto type = item.at("type").get<std::string>();
             if (type == "image") {
                 const auto& data = item.at("image").get_ref<const std::string&>();
                 if (item.size() != 2 || (!data.starts_with("data:image/png;base64,")
-                    && !data.starts_with("data:image/jpeg;base64,")))
+                    && !data.starts_with("data:image/jpeg;base64,"))) {
                     throw std::invalid_argument("Images must be inline PNG/JPEG data, not server paths");
+}
                 ++image_count;
             } else if (type != "text" || item.size() != 2 || !item.at("text").is_string()) {
                 throw std::invalid_argument("Only image and text content are supported");
             }
         }
     }
-    if (!image_count)
+    if (!image_count) {
         throw std::invalid_argument("Image benchmarking requires at least one image");
+}
     auto& model = *m_VisionLanguageModelPtr;
     auto chat = model.CreateChat();
     auto effective_messages = messages;
@@ -133,25 +149,31 @@ std::string ZmqServer::GenerateMultimodal(
     options.MaxNewTokens = metadata.max_new_tokens;
     // ZMQ measures native token events, including EOS and end-to-end TTFT.
     options.Callbacks.Info = [&timings](const std::string& event, double value) {
-        if (event == "ttft") timings.push_back(value);
-        else if (event == "tps") timings.push_back(1.0 / value);
+        if (event == "ttft") { timings.push_back(value);
+        } else if (event == "tps") { timings.push_back(1.0 / value);
+}
     };
     options.Callbacks.Text = [&, for_performance](const std::string& text, bool end, bool from_draft) {
-        if (for_performance)
+        if (for_performance) {
             return;
+}
         raw += text;
         for (const auto& event : parser.Add(text, end, from_draft)) {
-            if (!event.Reasoning)
+            if (!event.Reasoning) {
                 answer += event.Text;
+}
         }
     };
     VisionLanguageModel::ChatBenchmark benchmark{metadata.max_num_tokens.value()};
     const auto result = model.GenerateChat(chat, options, &benchmark);
-    if (result.Finish == FinishReason::Cancelled)
+    if (result.Finish == FinishReason::Cancelled) {
         throw RequestCancelledError("Image generation was interrupted");
-    if (timings.empty()) throw std::runtime_error("Image generation produced no samples");
-    if (timings.size() > *metadata.max_new_tokens)
+}
+    if (timings.empty()) { throw std::runtime_error("Image generation produced no samples");
+}
+    if (timings.size() > *metadata.max_new_tokens) {
         throw std::runtime_error("Image generation exceeded its output budget");
+}
     response.input_tokens = benchmark.InputTokens;
     response.generated_tokens = timings.size();
     response.finish_reason = result.Finish == FinishReason::Length ? "length" : "stop";
@@ -178,8 +200,9 @@ ZmqServer::ZmqServer(
     std::optional<std::filesystem::path> draft_model_path
 ) : m_ModelPath(model_path), m_Port(port), m_ZmqCtx(1),
     m_ZmqSocket(m_ZmqCtx, zmq::socket_type::rep), m_IsRunning(false) {
-    if (s_SingletonPtr)
+    if (s_SingletonPtr) {
         throw std::runtime_error("Only one ZMQServer instance can be created");
+}
     s_SingletonPtr = this;
 
     // Create local logger.
@@ -247,8 +270,9 @@ void ZmqServer::Run() {
             std::array<zmq::message_t, 2> response_messages;
             ChronoTimer inference_timer(true);
             try {
-                if (request_messages.size() != 2)
+                if (request_messages.size() != 2) {
                     throw std::invalid_argument("Expected exactly two benchmark request frames");
+}
                 // Unpack the metadata and check the values.
                 msgpack::object_handle handle = msgpack::unpack(
                     reinterpret_cast<char*>(request_messages[0].data()), request_messages[0].size()
@@ -272,17 +296,20 @@ void ZmqServer::Run() {
                         request_metadata.tensor_shape.size() != 2
                         || request_metadata.tensor_shape[0] != 1
                         || request_metadata.tensor_shape[1] <= 0
-                    )
+                    ) {
                         throw std::runtime_error(
                             fmt::format("Invalid shape: {}", request_metadata.tensor_shape)
                         );
-                    if (request_metadata.tensor_dtype != "uint32")
+}
+                    if (request_metadata.tensor_dtype != "uint32") {
                         throw std::runtime_error(
                             fmt::format("Invalid dtype: {}", request_metadata.tensor_dtype)
                         );
+}
                     if (request_messages[1].size() % sizeof(uint32_t) != 0
-                        || request_metadata.tensor_shape[1] != request_messages[1].size() / sizeof(uint32_t))
+                        || request_metadata.tensor_shape[1] != request_messages[1].size() / sizeof(uint32_t)) {
                         throw std::invalid_argument("Token frame size does not match tensor shape");
+}
                     m_Logger->info(
                         "type: {}, dtype: {}, shape: {}, max_num_tokens: {}, stop_token_ids: {}, "
                         "continuation_start: {}, continuation_tokens: {}, use_group_prefill: {}",
@@ -431,4 +458,4 @@ void ZmqServer::Stop() {
 
 
 }
-}
+

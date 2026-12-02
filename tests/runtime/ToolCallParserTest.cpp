@@ -18,7 +18,8 @@ using simaai::llima::TryParseToolCalls;
 int s_Failures = 0;
 
 void Expect(bool condition, const std::string& message) {
-    if (condition) return;
+    if (condition) { return;
+}
     std::cerr << "FAIL: " << message << '\n';
     ++s_Failures;
 }
@@ -62,7 +63,8 @@ what is the temperature outside?
         {"set_ac", "set_ac_temperature", "not_supported_delegate"}
     );
     Expect(!calls.is_null(), "Qwen3.5 XML calls with leading prose must parse");
-    if (calls.is_null()) return;
+    if (calls.is_null()) { return;
+}
 
     Expect(calls.size() == 3, "all Qwen3.5 XML calls must be preserved");
     Expect(
@@ -151,7 +153,8 @@ void TestPreservesArgumentOrder() {
             test_case.Format, test_case.Text, {"plan_route"}
         );
         Expect(!calls.is_null(), test_case.Label + " call with multiple arguments must parse");
-        if (calls.is_null()) continue;
+        if (calls.is_null()) { continue;
+}
 
         Expect(
             calls.at(0).at("function").at("arguments") ==
@@ -173,7 +176,7 @@ void TestStreamsQwen35XmlToolCalls() {
     );
     Expect(events.size() == 1, "streamed Qwen3.5 XML must emit one event");
     if (events.size() == 1) {
-        const auto* calls = std::get_if<ToolCallStreamParser::ToolCalls>(&events[0]);
+        const auto* calls = std::get_if<ToolCallStreamParser::ToolCalls>(events.data());
         Expect(
             calls != nullptr && calls->Calls.size() == 1 &&
                 ExtractArguments(calls->Calls).at("enabled") == true,
@@ -187,7 +190,7 @@ void TestStreamsQwen35XmlToolCalls() {
     const auto content_events = content_parser.Add("response", true);
     Expect(content_events.size() == 1, "ordinary Qwen3.5 content must be released");
     if (content_events.size() == 1) {
-        const auto* content = std::get_if<ToolCallStreamParser::Content>(&content_events[0]);
+        const auto* content = std::get_if<ToolCallStreamParser::Content>(content_events.data());
         Expect(
             content != nullptr && content->Text == "ordinary response",
             "ordinary Qwen3.5 content must remain unchanged"
@@ -228,7 +231,8 @@ void TestQuotesCompleteGemmaKeys() {
         {"configure"}
     );
     Expect(!calls.is_null(), "Gemma keys containing hyphens must parse");
-    if (calls.is_null()) return;
+    if (calls.is_null()) { return;
+}
 
     const auto arguments = ExtractArguments(calls);
     Expect(arguments.at("user-id") == "123", "the complete Gemma key must be preserved");
@@ -250,7 +254,8 @@ void TestParsesGemmaJsonToolCallEnvelope() {
         {"set_fan_speed", "set_ac"}
     );
     Expect(!calls.is_null(), "Gemma JSON tool-call envelopes must parse");
-    if (calls.is_null()) return;
+    if (calls.is_null()) { return;
+}
 
     Expect(calls.size() == 2, "all Gemma JSON envelope calls must be preserved");
     Expect(
@@ -305,8 +310,9 @@ void TestStreamsGemmaJsonToolCallEnvelope() {
         true
     );
     Expect(events.size() == 1, "a complete Gemma JSON envelope must emit one event");
-    if (events.size() != 1) return;
-    const auto* calls = std::get_if<ToolCallStreamParser::ToolCalls>(&events[0]);
+    if (events.size() != 1) { return;
+}
+    const auto* calls = std::get_if<ToolCallStreamParser::ToolCalls>(events.data());
     Expect(calls != nullptr, "the Gemma JSON envelope event must be structured tool calls");
     if (calls != nullptr) {
         Expect(calls->Calls.size() == 1, "the streamed Gemma envelope call must be preserved");
@@ -331,7 +337,7 @@ void TestStreamsGemmaJsonToolCallEnvelope() {
         );
         if (content_first_events.size() == 1) {
             const auto* content_first_calls =
-                std::get_if<ToolCallStreamParser::ToolCalls>(&content_first_events[0]);
+                std::get_if<ToolCallStreamParser::ToolCalls>(content_first_events.data());
             Expect(
                 content_first_calls != nullptr && content_first_calls->Calls.size() == 1,
                 "empty and null content-first envelopes must emit structured tool calls"
@@ -352,9 +358,10 @@ void TestStreamsGemmaJsonToolCallEnvelope() {
         wrapped_events.size() == 1,
         "a complete wrapped Gemma JSON envelope must emit one event"
     );
-    if (wrapped_events.size() != 1) return;
+    if (wrapped_events.size() != 1) { return;
+}
     const auto* wrapped_calls =
-        std::get_if<ToolCallStreamParser::ToolCalls>(&wrapped_events[0]);
+        std::get_if<ToolCallStreamParser::ToolCalls>(wrapped_events.data());
     Expect(
         wrapped_calls != nullptr && wrapped_calls->Calls.size() == 1,
         "the streamed wrapped Gemma envelope must be structured tool calls"
@@ -374,7 +381,7 @@ void TestStreamsNonToolGemmaJsonWithoutWaitingForEnd() {
         "a non-tool Gemma JSON key must release buffered content before the stream ends"
     );
     if (events.size() == 1) {
-        const auto* content = std::get_if<ToolCallStreamParser::Content>(&events[0]);
+        const auto* content = std::get_if<ToolCallStreamParser::Content>(events.data());
         Expect(
             content != nullptr && content->Text == R"({"answer":42})",
             "the released Gemma JSON content must preserve all buffered bytes"
@@ -393,7 +400,7 @@ void TestStreamsNonToolGemmaJsonWithoutWaitingForEnd() {
     );
     if (content_events.size() == 1) {
         const auto* content =
-            std::get_if<ToolCallStreamParser::Content>(&content_events[0]);
+            std::get_if<ToolCallStreamParser::Content>(content_events.data());
         Expect(
             content != nullptr && content->Text == R"({"content":"hello"})",
             "non-empty content-first JSON must preserve all buffered bytes"
@@ -426,8 +433,8 @@ void TestGptossHarmonyPipeline() {
                 std::string content, analysis;
                 auto feed = [&](std::string_view chunk, bool done) {
                     for (const auto& event : reasoning.Add(chunk, done)) {
-                        if (event.Reasoning) analysis += event.Text;
-                        else {
+                        if (event.Reasoning) { analysis += event.Text;
+                        } else {
                             content += event.Text;
                             Expect(tools.Add(event.Text).empty(),
                                    "Harmony calls must stay buffered until completion");
@@ -438,14 +445,15 @@ void TestGptossHarmonyPipeline() {
                     feed(std::string_view(message).substr(0, split), false);
                     feed(std::string_view(message).substr(split), true);
                 } else {
-                    for (char c : message) feed(std::string_view(&c, 1), false);
+                    for (char c : message) { feed(std::string_view(&c, 1), false);
+}
                     feed("", true);
                 }
                 const auto calls = TryParseToolCalls(format, content, {"get"});
                 const auto streamed = tools.Add("", true);
                 Expect(!calls.is_null(), "Harmony recipient must reach non-streaming tool parsing");
                 const auto* event = streamed.size() == 1
-                    ? std::get_if<ToolCallStreamParser::ToolCalls>(&streamed[0]) : nullptr;
+                    ? std::get_if<ToolCallStreamParser::ToolCalls>(streamed.data()) : nullptr;
                 Expect(event != nullptr, "Harmony recipient must reach streaming tool parsing");
                 if (!calls.is_null() && event) {
                     Expect(calls[0]["function"]["name"] == "get" &&
@@ -478,11 +486,13 @@ void TestGptossHarmonyPipeline() {
             "<|start|>assistant<|channel|>final<|message|>An ordinary answer.";
         for (char c : message) {
             for (const auto& event : reasoning.Add(std::string_view(&c, 1))) {
-                if (!event.Reasoning) content += event.Text;
+                if (!event.Reasoning) { content += event.Text;
+}
             }
         }
         for (const auto& event : reasoning.Add("", true)) {
-            if (!event.Reasoning) content += event.Text;
+            if (!event.Reasoning) { content += event.Text;
+}
         }
         Expect(content == "An ordinary answer.", "ordinary Harmony answers must remain intact");
         const auto events = tools.Add(content, true);
@@ -501,7 +511,7 @@ void TestPreservesStreamContentProvenance() {
     const auto content = parser.Add("ordinary", false, false);
     Expect(content.size() == 2, "buffered draft and target chunks must remain separate");
     if (content.size() == 2) {
-        const auto* draft = std::get_if<ToolCallStreamParser::Content>(&content[0]);
+        const auto* draft = std::get_if<ToolCallStreamParser::Content>(content.data());
         const auto* target = std::get_if<ToolCallStreamParser::Content>(&content[1]);
         Expect(
             draft != nullptr && draft->Text == "<" && draft->FromDraft,
@@ -516,7 +526,7 @@ void TestPreservesStreamContentProvenance() {
     const auto later_draft = parser.Add(" draft", false, true);
     Expect(later_draft.size() == 1, "content mode must emit subsequent chunks");
     if (later_draft.size() == 1) {
-        const auto* event = std::get_if<ToolCallStreamParser::Content>(&later_draft[0]);
+        const auto* event = std::get_if<ToolCallStreamParser::Content>(later_draft.data());
         Expect(
             event != nullptr && event->Text == " draft" && event->FromDraft,
             "content mode must propagate draft provenance"

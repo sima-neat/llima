@@ -10,8 +10,8 @@
 #include "TextStreamer.hpp"
 #include "Utils.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 TextStreamer::TextStreamer(
@@ -19,9 +19,9 @@ TextStreamer::TextStreamer(
     std::optional<InfoCallback> info_callback,
     std::optional<TextCallback> text_callback
 ) : m_TokenizerPtr(tokenizer_ptr),
-    m_PrintLen(0),
+    
     m_IsEnabled(true),
-    m_TimeToFirstToken(-1),
+    
     m_Defaults{
     // Default info callback: do nothing.
     info_callback.value_or([](const std::string&, double) {}),
@@ -55,7 +55,8 @@ TextStreamer::TextStreamer(
 TextStreamer::~TextStreamer() {
     m_PopThread.request_stop();
     m_Cv.notify_all();
-    if (m_PopThread.joinable()) m_PopThread.join();
+    if (m_PopThread.joinable()) { m_PopThread.join();
+}
 }
 
 void TextStreamer::BeginLocked(RequestOptions options, RequestMode mode) {
@@ -80,10 +81,12 @@ void TextStreamer::Begin(StreamCallbacks callbacks) {
 
 void TextStreamer::BeginRequest(RequestOptions options) {
     std::lock_guard lock(m_Mutex);
-    if (m_Mode == RequestMode::Explicit || m_Mode == RequestMode::Muted || m_IsStreaming)
+    if (m_Mode == RequestMode::Explicit || m_Mode == RequestMode::Muted || m_IsStreaming) {
         throw std::logic_error("Text streaming is already active");
-    if (m_CallbackError)
+}
+    if (m_CallbackError) {
         std::rethrow_exception(std::exchange(m_CallbackError, {}));
+}
     BeginLocked(std::move(options), RequestMode::Explicit);
 }
 
@@ -109,21 +112,27 @@ void TextStreamer::WaitForCompletion(bool owner) {
         std::lock_guard lock(m_Mutex);
         // An observer must not take the owning request's callback exception.
         const bool explicit_request = m_Mode == RequestMode::Explicit || m_Mode == RequestMode::Muted;
-        if (m_IsStreaming || (explicit_request && !owner)) return;
+        if (m_IsStreaming || (explicit_request && !owner)) { return;
+}
         completed = std::move(m_Request);
         error = std::exchange(m_CallbackError, {});
         m_Mode = RequestMode::Idle;
     }
-    if (error) std::rethrow_exception(error);
+    if (error) { std::rethrow_exception(error);
+}
 }
 
 void TextStreamer::Push(DecodeCallbackData data) {
-    if (!m_IsEnabled) return;
+    if (!m_IsEnabled) { return;
+}
     std::lock_guard lock(m_Mutex);
-    if (m_Mode == RequestMode::Muted) return;
-    if (m_CallbackError) std::rethrow_exception(std::exchange(m_CallbackError, {}));
+    if (m_Mode == RequestMode::Muted) { return;
+}
+    if (m_CallbackError) { std::rethrow_exception(std::exchange(m_CallbackError, {}));
+}
     if (!m_IsStreaming) {
-        if (m_Mode == RequestMode::Explicit) return;
+        if (m_Mode == RequestMode::Explicit) { return;
+}
         // Legacy standalone callers can push without beginning a request.
         BeginLocked({}, RequestMode::Implicit);
     }
@@ -132,7 +141,7 @@ void TextStreamer::Push(DecodeCallbackData data) {
     } else if (data.Type == DecodeCallbackType::Ttft) {
         m_CompletionQueued = false;
     }
-    m_Queue.push(std::move(data));
+    m_Queue.push(data);
     m_Cv.notify_one();
 }
 
@@ -142,10 +151,11 @@ void TextStreamer::PopForever(std::stop_token thread_stop_token) {
         std::unique_lock<std::mutex> lock(m_Mutex);
         auto success = m_Cv.wait(lock, thread_stop_token, [this] { return !m_Queue.empty(); });
 
-        if (thread_stop_token.stop_requested() || !success)
+        if (thread_stop_token.stop_requested() || !success) {
             return;
+}
 
-        DecodeCallbackData data = std::move(m_Queue.front());
+        DecodeCallbackData data = m_Queue.front();
         m_Queue.pop();
         lock.unlock();
 
@@ -277,7 +287,7 @@ void TextStreamer::End() {
     messages.emplace_back("");
     if (m_TimeToFirstToken < 0) {
         messages.emplace_back("Number of generated tokens: 0");
-    } else if (m_TimeToNextTokenVec.size()) {
+    } else if (!m_TimeToNextTokenVec.empty()) {
         // Find min/max.
         auto [min_time_it, max_time_it] = std::ranges::minmax_element(m_TimeToNextTokenVec);
         auto max_tps = static_cast<double>(1) / *min_time_it;
@@ -368,8 +378,9 @@ bool TextStreamer::EndsWithChineseChar(const std::string& text) {
     int start_pos = text.size() - 1;
     size_t num_bytes = 1;
     for (start_pos = text.size() - 1; start_pos >= 0; --start_pos, ++num_bytes) {
-        if (static_cast<unsigned char>(text[start_pos] & 0xC0) != 0x80)
+        if (static_cast<unsigned char>(text[start_pos] & 0xC0) != 0x80) {
             break;
+}
     }
     assert(num_bytes <= 4);
 
@@ -407,4 +418,4 @@ bool TextStreamer::EndsWithChineseChar(const std::string& text) {
     );
 }
 }
-}
+

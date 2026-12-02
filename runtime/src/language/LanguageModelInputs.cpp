@@ -67,8 +67,9 @@ std::vector<std::map<uint8_t, MlaBufferSlice>> LanguageModel::CreateInputBuffers
             auto it = std::find(
                 input_token_ids.begin() + token_idx, input_token_ids.end(), m_ImageTokenId
             );
-            if (it == input_token_ids.end())
+            if (it == input_token_ids.end()) {
                 break;
+}
 
             // Move the token_idx to the start of an image.
             token_idx = std::distance(input_token_ids.begin(), it);
@@ -121,7 +122,8 @@ void LanguageModel::PrepareOffloadedPrompt(uint16_t num_tokens, uint16_t token_i
     auto* scales = m_Cfg.pipeline_cfg.quantize_embeddings ? &GetBuffer("input_embedding_scales") : nullptr;
     if (state.OffloadChunkStaging) {
         destination.Clear(false);
-        if (scales) scales->Clear(false);
+        if (scales) { scales->Clear(false);
+}
     }
     const size_t end = std::min<size_t>(state.OffloadPromptIds.size(), static_cast<size_t>(token_idx) + num_tokens);
     size_t begin = token_idx;
@@ -131,7 +133,8 @@ void LanguageModel::PrepareOffloadedPrompt(uint16_t num_tokens, uint16_t token_i
             continue;
         }
         size_t next = begin + 1;
-        while (next < end && (!m_ImageTokenId || state.OffloadPromptIds[next] != *m_ImageTokenId)) ++next;
+        while (next < end && (!m_ImageTokenId || state.OffloadPromptIds[next] != *m_ImageTokenId)) { ++next;
+}
         GatherEmbeddingRows(
             std::span<const uint32_t>(state.OffloadPromptIds).subspan(begin, next - begin),
             destination, scales, state.OffloadChunkStaging ? begin - token_idx : begin
@@ -140,7 +143,8 @@ void LanguageModel::PrepareOffloadedPrompt(uint16_t num_tokens, uint16_t token_i
     }
     if (state.OffloadChunkStaging) {
         destination.FlushCache();
-        if (scales) scales->FlushCache();
+        if (scales) { scales->FlushCache();
+}
     }
 }
 
@@ -152,7 +156,8 @@ uint16_t LanguageModel::SetInputTextEmbeds(std::span<const uint32_t> input_token
     m_Logger->info("Cached token ids: [{}]", fmt::join(m_ActiveCache->CachedTokenIds, ", "));
 
     const uint16_t num_input_tokens = input_token_ids.size();
-    if (m_Assets->OffloadedEmbeddings) m_Workspace->OffloadPromptIds.assign(input_token_ids.begin(), input_token_ids.end());
+    if (m_Assets->OffloadedEmbeddings) { m_Workspace->OffloadPromptIds.assign(input_token_ids.begin(), input_token_ids.end());
+}
     MlaBuffer& buf = GetBuffer("input_embeds");
     MlaBuffer* scales_buf = m_Cfg.pipeline_cfg.quantize_embeddings
         ? &GetBuffer("input_embedding_scales") : nullptr;
@@ -171,21 +176,24 @@ uint16_t LanguageModel::SetInputTextEmbeds(std::span<const uint32_t> input_token
                 next_token_idx < num_input_tokens
                 && (!m_ImageTokenId
                     || input_token_ids[next_token_idx] != *m_ImageTokenId)
-            )
+            ) {
                 ++next_token_idx;
-            if (!m_Assets->OffloadedEmbeddings)
+}
+            if (!m_Assets->OffloadedEmbeddings) {
                 GatherEmbeddingRows(
                     input_token_ids.subspan(token_idx, next_token_idx - token_idx),
                     buf, scales_buf, token_idx
                 );
+}
             for (auto idx = token_idx; idx < next_token_idx; ++idx) {
                 if (
                     num_images == 0
                     && idx == num_cached_tokens
                     && idx < m_ActiveCache->CachedTokenIds.size()
                     && input_token_ids[idx] == m_ActiveCache->CachedTokenIds[idx]
-                )
+                ) {
                     ++num_cached_tokens;
+}
             }
             token_idx = next_token_idx;
         }
@@ -214,8 +222,9 @@ std::vector<uint32_t> LanguageModel::GetPerLayerTokenIds(
     std::span<const uint32_t> input_token_ids
 ) const {
     // Text-only Gemma4 uses per-layer inputs without defining an image token.
-    if (!m_ImageTokenId.has_value())
+    if (!m_ImageTokenId.has_value()) {
         return std::vector<uint32_t>(input_token_ids.begin(), input_token_ids.end());
+}
 
     const uint32_t img_id = m_ImageTokenId.value();
     if (std::find(input_token_ids.begin(), input_token_ids.end(), img_id) == input_token_ids.end()) {
@@ -224,8 +233,9 @@ std::vector<uint32_t> LanguageModel::GetPerLayerTokenIds(
     std::vector<uint32_t> token_ids(input_token_ids.begin(), input_token_ids.end());
     const uint32_t pad_id = m_PadTokenId.value();
     for (auto& token_id : token_ids) {
-        if (token_id == img_id)
+        if (token_id == img_id) {
             token_id = pad_id;
+}
     }
     return token_ids;
 }
@@ -235,12 +245,15 @@ void LanguageModel::UploadPerLayerEmbeddingRows(
     std::span<const uint32_t> token_ids, uint16_t num_tokens,
     uint16_t valid_tokens
 ) {
-    if (!UsesPerLayerInputs())
+    if (!UsesPerLayerInputs()) {
         return;
-    if (valid_tokens == 0)
+}
+    if (valid_tokens == 0) {
         valid_tokens = num_tokens;
-    if (valid_tokens > num_tokens || token_ids.size() < valid_tokens)
+}
+    if (valid_tokens > num_tokens || token_ids.size() < valid_tokens) {
         throw std::runtime_error("Invalid per-layer embedding staging row count");
+}
     auto& staging = GetBuffer(fmt::format("per_layer_emb_staging_n{}", num_tokens));
     const size_t row_size = staging.GetShape().back() * staging.GetElemSize();
     auto* dst = reinterpret_cast<uint8_t*>(staging.GetVirtualAddr());
@@ -298,15 +311,17 @@ void LanguageModel::ComputeAndUploadPerLayerInputsPrefill(
 
 void LanguageModel::UploadRopeRows(const RopeTable& host, std::span<const int32_t> positions,
                                       uint16_t width, MlaBuffer& real, MlaBuffer& imag) {
-    if (positions.size() > width)
+    if (positions.size() > width) {
         throw std::invalid_argument("RoPE row count exceeds the compiled width");
+}
     const auto dim = real.GetShape().back();
     std::vector<Eigen::bfloat16> real_rows(static_cast<size_t>(width) * dim, Eigen::bfloat16{0.0f});
     std::vector<Eigen::bfloat16> imag_rows(real_rows.size(), Eigen::bfloat16{0.0f});
     for (size_t row = 0; row < positions.size(); ++row) {
         const auto position = positions[row];
-        if (position < 0 || (static_cast<size_t>(position) + 1) * dim > std::min(host.Re.size(), host.Im.size()))
+        if (position < 0 || (static_cast<size_t>(position) + 1) * dim > std::min(host.Re.size(), host.Im.size())) {
             throw std::out_of_range("RoPE position exceeds the host table");
+}
         const auto source = static_cast<size_t>(position) * dim;
         std::copy_n(host.Re.data() + source, dim, real_rows.data() + row * dim);
         std::copy_n(host.Im.data() + source, dim, imag_rows.data() + row * dim);
@@ -321,18 +336,21 @@ LanguageModel::StepInput LanguageModel::DecodeEmbedding(uint32_t token_id) {
     auto& values = GetBuffer(offloaded ? "offload_decode_embeds" : "embeddings");
     auto* scales = m_Cfg.pipeline_cfg.quantize_embeddings
         ? &GetBuffer(offloaded ? "offload_decode_scales" : "embedding_scales") : nullptr;
-    if (offloaded) GatherEmbeddingRows({&token_id, 1}, values, scales);
+    if (offloaded) { GatherEmbeddingRows({&token_id, 1}, values, scales);
+}
     return {&values, scales, offloaded ? 0 : token_id, 1};
 }
 
 std::vector<Eigen::bfloat16> LanguageModel::ReadEmbeddingRowBf16(uint32_t token_id) {
-    if (token_id >= m_Cfg.lm_cfg.token_cfg.vocab_size)
+    if (token_id >= m_Cfg.lm_cfg.token_cfg.vocab_size) {
         throw std::out_of_range(fmt::format("Embedding token ID {} is outside the vocabulary", token_id));
+}
     const auto input = DecodeEmbedding(token_id);
     auto& embeddings = *input.Values;
     const auto& shape = embeddings.GetShape();
-    if (shape.size() != 2 || input.Row >= shape.front())
+    if (shape.size() != 2 || input.Row >= shape.front()) {
         throw std::runtime_error("Invalid token embedding table");
+}
     const uint32_t hidden_size = static_cast<uint32_t>(shape.back());
     const size_t row_bytes = embeddings.GetBufLen(
         std::vector<uint32_t>{1, hidden_size}
@@ -373,8 +391,9 @@ void LanguageModel::GatherEmbeddingRows(std::span<const uint32_t> ids, MlaBuffer
     const auto dtype = m_Cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16";
     if (shape.size() != 2 || shape.back() != m_Cfg.lm_cfg.hidden_size || row_begin > shape.front() ||
         ids.size() > shape.front() - row_begin || destination.GetDtype() != dtype ||
-        (m_Cfg.pipeline_cfg.quantize_embeddings != (scales != nullptr)))
+        (m_Cfg.pipeline_cfg.quantize_embeddings != (scales != nullptr))) {
         throw std::runtime_error("Invalid embedding staging shape or dtype");
+}
     const size_t stride =
         destination.GetBufLen(std::vector<uint32_t>{1, m_Cfg.lm_cfg.hidden_size});
     auto* dst = static_cast<uint8_t*>(destination.GetVirtualAddr()) + row_begin * stride;
@@ -384,36 +403,43 @@ void LanguageModel::GatherEmbeddingRows(std::span<const uint32_t> ids, MlaBuffer
         const auto& source = GetBuffer("embeddings");
         if (source.GetShape().size() != 2 || source.GetShape().back() != shape.back() ||
             source.GetDtype() != destination.GetDtype() ||
-            source.GetBufLen(std::vector<uint32_t>{1, m_Cfg.lm_cfg.hidden_size}) != stride)
+            source.GetBufLen(std::vector<uint32_t>{1, m_Cfg.lm_cfg.hidden_size}) != stride) {
             throw std::runtime_error("Embedding staging source shape, dtype, or stride mismatch");
+}
         for (auto id : ids) {
-            if (id >= source.GetShape().front())
+            if (id >= source.GetShape().front()) {
                 throw std::out_of_range("Embedding token ID exceeds vocabulary");
+}
         }
         const auto* src = static_cast<const uint8_t*>(source.GetVirtualAddr());
-        for (size_t i = 0; i < ids.size(); ++i)
+        for (size_t i = 0; i < ids.size(); ++i) {
             std::memcpy(dst + i * stride, src + ids[i] * stride, stride);
+}
     }
     if (scales) {
         if (scales->GetShape().size() != 2 || scales->GetShape().back() != 1 ||
             row_begin > scales->GetShape().front() ||
-            ids.size() > scales->GetShape().front() - row_begin)
+            ids.size() > scales->GetShape().front() - row_begin) {
             throw std::runtime_error("Invalid embedding scale staging shape");
+}
         auto& source = GetBuffer("embedding_scales");
         const size_t scale_stride = source.GetBufLen(std::vector<uint32_t>{1, 1});
-        if (scales->GetBufLen(std::vector<uint32_t>{1, 1}) != scale_stride)
+        if (scales->GetBufLen(std::vector<uint32_t>{1, 1}) != scale_stride) {
             throw std::runtime_error("Invalid embedding scale stride");
+}
         for (size_t i = 0; i < ids.size(); ++i) {
             std::memcpy(
                 static_cast<uint8_t*>(scales->GetVirtualAddr()) + (row_begin + i) * scale_stride,
                 static_cast<const uint8_t*>(source.GetVirtualAddr()) + ids[i] * scale_stride,
                 scale_stride);
         }
-        if (!ids.empty())
+        if (!ids.empty()) {
             scales->FlushCache(row_begin * scale_stride, ids.size() * scale_stride);
+}
     }
-    if (!ids.empty())
+    if (!ids.empty()) {
         destination.FlushCache(row_begin * stride, ids.size() * stride);
+}
 }
 
 void LanguageModel::StageEmbeddingRows(LanguageModel& source_model,
@@ -427,16 +453,18 @@ void LanguageModel::StageEmbeddingRows(LanguageModel& source_model,
            token_ids.size() == destination_scales->GetShape().front())));
     if (!fills_destination) {
         destination.Clear(false);
-        if (destination_scales)
+        if (destination_scales) {
             destination_scales->Clear(false);
+}
     }
     source_model.GatherEmbeddingRows(token_ids, destination, destination_scales);
     // Speculative batches can have fewer valid rows than their MLA shape.
     // Publish the cleared padding as well as the gathered rows.
     if (!fills_destination) {
         destination.FlushCache();
-        if (destination_scales)
+        if (destination_scales) {
             destination_scales->FlushCache();
+}
     }
 }
 

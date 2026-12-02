@@ -10,8 +10,8 @@
 
 #include "MlaBuffer.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Private hook into the MLA-RT import registry in MlaModel.cpp.
 void ReleaseMlaBufferImport(const MlaBuffer* buffer) noexcept;
@@ -28,7 +28,8 @@ std::atomic<uint64_t> s_NextAllocationGeneration{1};
 constexpr size_t A65CacheLineSize = 64;
 
 void CleanCacheRange(const void* virtual_address, size_t size) {
-    if (!virtual_address || size == 0) return;
+    if (!virtual_address || size == 0) { return;
+}
     uintptr_t address = reinterpret_cast<uintptr_t>(virtual_address);
     const uintptr_t end = address + size;
     address &= ~static_cast<uintptr_t>(A65CacheLineSize - 1);
@@ -39,7 +40,8 @@ void CleanCacheRange(const void* virtual_address, size_t size) {
 }
 
 void InvalidateCacheRange(const void* virtual_address, size_t size) {
-    if (!virtual_address || size == 0) return;
+    if (!virtual_address || size == 0) { return;
+}
     uintptr_t address = reinterpret_cast<uintptr_t>(virtual_address);
     const uintptr_t end = address + size;
     address &= ~static_cast<uintptr_t>(A65CacheLineSize - 1);
@@ -84,23 +86,24 @@ MlaBuffer::MlaBuffer(
 ) : m_Name(std::move(name)),
     m_Shape(std::move(shape)),
     m_Dtype(std::move(dtype)),
-    m_AlignLastDim(align_last_dim),
-    m_SimaaiDmabufPtr(nullptr),
-    m_VirtualAddr(nullptr) {
+    m_AlignLastDim(align_last_dim)
+    {
 
-    if (!m_Shape.size())
+    if (m_Shape.empty()) {
         throw std::runtime_error(
             std::string("Shape needs to have at least 1 dimension") + std::to_string(m_Shape.size())
         );
+}
 
-    if (m_Dtype == "bfloat16")
+    if (m_Dtype == "bfloat16") {
         m_ElemSize = 2;
-    else if (m_Dtype == "int32")
+    } else if (m_Dtype == "int32") {
         m_ElemSize = 4;
-    else if (m_Dtype == "int8")
+    } else if (m_Dtype == "int8") {
         m_ElemSize = 1;
-    else
+    } else {
         throw std::runtime_error(std::string("Dtype to elem size is not defined: ") + m_Dtype);
+}
 
     /*
      * Compute both logical and physically padded sizes with checked
@@ -152,7 +155,8 @@ MlaBuffer::MlaBuffer(
 
 
 MlaBuffer::~MlaBuffer() {
-    if (m_SimaaiDmabufPtr) Free();
+    if (m_SimaaiDmabufPtr) { Free();
+}
 }
 
 
@@ -211,7 +215,8 @@ void MlaBuffer::Allocate() {
 }
 
 void MlaBuffer::Free() {
-    if (m_SimaaiDmabufPtr == nullptr) return;
+    if (m_SimaaiDmabufPtr == nullptr) { return;
+}
     ReleaseMlaBufferImport(this);
     simaai_dmabuf_free(m_SimaaiDmabufPtr);
     m_SimaaiDmabufPtr = nullptr;
@@ -239,15 +244,17 @@ void MlaBuffer::FlushCache() const {
 }
 
 void MlaBuffer::FlushCache(size_t offset, size_t size) const {
-    if (!m_SimaaiDmabufPtr)
+    if (!m_SimaaiDmabufPtr) {
         throw std::logic_error("cannot flush an unallocated MLA buffer");
+}
     if (offset > m_SizePadded || size > m_SizePadded - offset) {
         throw std::out_of_range(fmt::format(
             "Cache flush range [{}, {}) exceeds buffer {} size {}",
             offset, offset + size, m_Name, m_SizePadded
         ));
     }
-    if (size == 0) return;
+    if (size == 0) { return;
+}
 #if defined(__aarch64__)
     const auto* address = static_cast<const uint8_t*>(m_VirtualAddr) + offset;
     CleanCacheRange(address, size);
@@ -266,15 +273,17 @@ void MlaBuffer::InvalidateCache() const {
 }
 
 void MlaBuffer::InvalidateCache(size_t offset, size_t size) const {
-    if (!m_SimaaiDmabufPtr)
+    if (!m_SimaaiDmabufPtr) {
         throw std::logic_error("cannot invalidate an unallocated MLA buffer");
+}
     if (offset > m_SizePadded || size > m_SizePadded - offset) {
         throw std::out_of_range(fmt::format(
             "Cache invalidate range [{}, {}) exceeds buffer {} size {}",
             offset, offset + size, m_Name, m_SizePadded
         ));
     }
-    if (size == 0) return;
+    if (size == 0) { return;
+}
 #if defined(__aarch64__)
     const auto* address = static_cast<const uint8_t*>(m_VirtualAddr) + offset;
     InvalidateCacheRange(address, size);
@@ -304,8 +313,9 @@ void MlaBuffer::Clear(bool flush) {
         throw std::logic_error("cannot clear an unallocated MLA buffer");
     }
     std::memset(m_VirtualAddr, 0, m_SizePadded);
-    if (flush)
+    if (flush) {
         FlushCache();
+}
 }
 
 
@@ -386,8 +396,9 @@ void MlaBuffer::Upload(const void* data, size_t data_begin, size_t data_size, bo
     } else {
         std::memcpy(reinterpret_cast<uint8_t*>(m_VirtualAddr) + data_begin, data, data_size);
     }
-    if (flush)
+    if (flush) {
         FlushCache();
+}
 }
 
 
@@ -401,10 +412,12 @@ void MlaBuffer::UploadRaw(
             destination_offset, destination_offset + size, m_Name, m_SizePadded
         ));
     }
-    if (size == 0) return;
+    if (size == 0) { return;
+}
     std::memcpy(reinterpret_cast<uint8_t*>(m_VirtualAddr) + destination_offset, data, size);
-    if (flush)
+    if (flush) {
         FlushCache(destination_offset, size);
+}
 }
 
 
@@ -544,7 +557,7 @@ void MlaBuffer::Print(
     const std::optional<std::vector<uint32_t>>& override_shape
 ) const {
     // Basic info.
-    assert(m_Shape.size() > 0);
+    assert(!m_Shape.empty());
     s << m_Name << " (" << m_Shape[0];
     for (uint32_t i = 1; i < m_Shape.size(); ++i) {
         s << ", " << m_Shape[i];
@@ -571,20 +584,21 @@ void MlaBuffer::Print(
     InvalidateCache();
 
     // Array content.
-    if (m_Dtype == "int8")
+    if (m_Dtype == "int8") {
         PrintContent<int8_t>(s, 0, reinterpret_cast<int8_t*>(m_VirtualAddr), begin, shape);
-    else if (m_Dtype == "uint8")
+    } else if (m_Dtype == "uint8") {
         PrintContent<uint8_t>(s, 0, reinterpret_cast<uint8_t*>(m_VirtualAddr), begin, shape);
-    else if (m_Dtype == "bfloat16")
+    } else if (m_Dtype == "bfloat16") {
         PrintContent<Eigen::bfloat16>(
             s, 0, reinterpret_cast<Eigen::bfloat16*>(m_VirtualAddr), begin, shape
         );
-    else if (m_Dtype == "float32")
+    } else if (m_Dtype == "float32") {
         PrintContent<float>(s, 0, reinterpret_cast<float*>(m_VirtualAddr), begin, shape);
-    else if (m_Dtype == "int32")
+    } else if (m_Dtype == "int32") {
         PrintContent<int32_t>(s, 0, reinterpret_cast<int32_t*>(m_VirtualAddr), begin, shape);
-    else
+    } else {
         throw std::runtime_error(fmt::format("Unsupported print dtype: {}", m_Dtype));
+}
 
     // Flush ostream.
     s << std::flush;
@@ -724,4 +738,4 @@ void MlaBufferSlice::WriteToFile(const std::filesystem::path& file_name) const {
 
 
 }
-}
+

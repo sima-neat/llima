@@ -13,10 +13,10 @@
 
 #include "Utils.hpp"
 
-typedef struct simaai_dmabuf SimaaiDmabufT;
+using SimaaiDmabufT = struct simaai_dmabuf;
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 // Owns a DMA allocation with tensor shape, type and MLA row-padding information.
 // Handles host transfers and cache maintenance for the allocation.
@@ -34,7 +34,8 @@ class MlaBuffer {
         MlaBuffer(MlaBuffer&&) = delete;
         MlaBuffer& operator=(MlaBuffer&&) = delete;
         void Allocate();
-        void TryAllocate() { if (!m_SimaaiDmabufPtr) Allocate(); }
+        void TryAllocate() { if (!m_SimaaiDmabufPtr) { Allocate(); 
+}}
         void Free();
         void Clear(bool flush = true);
         // Load exactly one raw, unpadded tensor payload from a file.
@@ -98,10 +99,10 @@ class MlaBuffer {
         // Physical element strides.  These include MLA row padding and are
         // unsigned because a negative tensor stride is never valid here.
         std::vector<uint64_t> m_Stride;
-        SimaaiDmabufT* m_SimaaiDmabufPtr;
+        SimaaiDmabufT* m_SimaaiDmabufPtr{nullptr};
         uint64_t m_AllocationGeneration = 0;
         uint64_t m_PhysicalAddr = 0;
-        void* m_VirtualAddr;
+        void* m_VirtualAddr{nullptr};
 };
 
 
@@ -122,7 +123,7 @@ class MlaBufferSlice {
         MlaBufferSlice(
             MlaBuffer* buf_ptr, std::vector<uint32_t> begins, std::vector<uint32_t> shapes
         );
-        ~MlaBufferSlice() {}
+        ~MlaBufferSlice() = default;
 
         MlaBuffer* GetBufPtr() const { return m_BufPtr; }
         uint64_t GetBufAddr() const;
@@ -152,4 +153,4 @@ inline std::ostream& operator<<(std::ostream& s, const MlaBufferSlice& buf) {
 
 
 }
-}
+

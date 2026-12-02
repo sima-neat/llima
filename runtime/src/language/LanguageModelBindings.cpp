@@ -10,8 +10,8 @@
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
 
-namespace simaai {
-namespace llima {
+
+namespace simaai::llima {
 
 
 
@@ -24,8 +24,9 @@ void LanguageModel::DefineModel(
     const std::vector<MlaBufferSlice>& ofms
 ) {
     const auto [model, inserted] = models.emplace(key, MlaModelWithBuffer(model_path, ifms, ofms));
-    if (inserted)
+    if (inserted) {
         model->second.RecordCacheBindings(m_Workspace->CacheBindings);
+}
 }
 
 
@@ -112,7 +113,7 @@ LanguageModel::AttentionPreOutput LanguageModel::DefineAttentionPre(
         MlaBufferSlice{
             &GetBuffer(buf_name),
             {token_idx, 0},
-            {num_tokens, (uint32_t)GetBuffer(buf_name).GetShape().back()}
+            {num_tokens, static_cast<uint32_t>(GetBuffer(buf_name).GetShape().back())}
         }
     );
     buf_name = fmt::format("{}_freq_imag", freq_prefix);
@@ -120,7 +121,7 @@ LanguageModel::AttentionPreOutput LanguageModel::DefineAttentionPre(
         MlaBufferSlice{
             &GetBuffer(buf_name),
             {token_idx, 0},
-            {num_tokens, (uint32_t)GetBuffer(buf_name).GetShape().back()}
+            {num_tokens, static_cast<uint32_t>(GetBuffer(buf_name).GetShape().back())}
         }
     );
     pre_ofms.emplace_back(
@@ -205,13 +206,15 @@ void LanguageModel::DefineAttentionCache(CacheProgramKey key, uint8_t layer_idx,
     inputs[ports.Query] = query;
     auto bind = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin,
                     CachePorts::Dimensions shape) {
-        if (buffer) inputs[port] = MlaBufferSlice{buffer, begin, shape};
+        if (buffer) { inputs[port] = MlaBufferSlice{buffer, begin, shape};
+}
     };
     ports.BindLayer(m_Workspace->AttentionBindingBuffers.at(layer_idx), m_Cfg, layer_type, window, bind);
     if (ports.Mask) {
         const char* name = "future_token_mask";
-        if (ports.MaskKind == CacheMaskLayout::Group)
+        if (ports.MaskKind == CacheMaskLayout::Group) {
             name = sliding ? "group_sliding_future_token_mask" : "group_future_token_mask";
+}
         ports.BindMask(&GetBuffer(name), window, m_Cfg.pipeline_cfg.max_num_tokens, false, bind);
     }
     DefineModel(
@@ -293,7 +296,7 @@ void LanguageModel::DefineAttentionPost(LayerProgramKey key, uint16_t token_idx,
                 {token_idx, 0},
                 {
                     use_single_post_for_target_group ? single_num_tokens : num_tokens,
-                    (uint32_t)GetBuffer(buf_name).GetShape().back()
+                    static_cast<uint32_t>(GetBuffer(buf_name).GetShape().back())
                 }
             }
         );
@@ -777,8 +780,9 @@ void LanguageModel::DefineDflashModels() {
                     }
                 )
             );
-            if (inserted)
+            if (inserted) {
                 model->second.RecordCacheBindings(m_Workspace->CacheBindings);
+}
         }
         return;
     }
@@ -848,16 +852,18 @@ void LanguageModel::DefineDflashModels() {
                     outputs
                 )
             );
-            if (inserted)
+            if (inserted) {
                 model->second.RecordCacheBindings(m_Workspace->CacheBindings);
+}
         }
     }
 }
 
 
 void LanguageModel::DefinePerLayerModels() {
-    if (!UsesPerLayerInputs())
+    if (!UsesPerLayerInputs()) {
         return;
+}
 
     const auto speculative_num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
     std::vector<uint16_t> num_tokens_vec = {
@@ -1009,5 +1015,5 @@ std::filesystem::path LanguageModel::GetElfPathLinear(
 }
 
 
-} // namespace llima
-} // namespace simaai
+} // namespace simaai::llima
+
