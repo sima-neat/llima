@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 
 #include "ReasoningParser.hpp"
+#include "TestSupport.hpp"
 #include "ToolCallParser.hpp"
 
 namespace
@@ -16,17 +17,7 @@ namespace
     using simaai::llima::ToolCallStreamParser;
     using simaai::llima::TryParseToolCalls;
 
-    int s_Failures = 0;
-
-    void Expect(bool condition, const std::string& message)
-    {
-        if (condition)
-        {
-            return;
-        }
-        std::cerr << "FAIL: " << message << '\n';
-        ++s_Failures;
-    }
+    using simaai::llima::test::Expect;
 
     nlohmann::json ExtractArguments(const nlohmann::json& calls, size_t index = 0)
     {
@@ -543,11 +534,5 @@ int main()
     TestPreservesStreamContentProvenance();
     TestGptossHarmonyPipeline();
 
-    if (s_Failures != 0)
-    {
-        std::cerr << s_Failures << " tool-call parser assertion(s) failed\n";
-        return 1;
-    }
-    std::cout << "Tool-call parser tests passed\n";
-    return 0;
+    return simaai::llima::test::FinishExpectations("Tool-call parser tests");
 }

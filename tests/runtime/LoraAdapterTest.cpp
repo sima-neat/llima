@@ -12,7 +12,7 @@
 
 #include "MlaModel.hpp"
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
+#include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 #include "VlmConfig.hpp"
 #include "mla/RuntimeContext.hpp"
@@ -75,13 +75,7 @@ namespace
         }
     };
 
-    void Require(bool ok, const char* message)
-    {
-        if (!ok)
-        {
-            throw std::runtime_error(message);
-        }
-    }
+    using simaai::llima::test::Require;
 
     fs::path GetPreElf(const fs::path& directory, unsigned width = 1)
     {
@@ -281,23 +275,20 @@ namespace
 
 int main(int argc, char** argv)
 {
-    bool connected = false;
     try
     {
         if (argc == 3 && std::string_view(argv[1]) == "--graph-widths")
         {
-            Connect({}, "/tmp/llima-lora-width-test.log", spdlog::level::warn);
-            connected = true;
+            test::Connection connection("/tmp/llima-lora-width-test.log", spdlog::level::warn);
             VerifyGraphWidths(argv[2]);
-            Disconnect();
+            connection.Close();
             return 0;
         }
         if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--queue-elf")
         {
-            Connect({}, "/tmp/llima-lora-queue-test.log", spdlog::level::warn);
-            connected = true;
+            test::Connection connection("/tmp/llima-lora-queue-test.log", spdlog::level::warn);
             VerifyMixedQueue(argv[2], GetPortLengths(argv[2]), argc == 4 ? argv[3] : "");
-            Disconnect();
+            connection.Close();
             std::cout << "Mixed-adapter queue matches both direct submissions\n";
             return 0;
         }
@@ -314,8 +305,9 @@ int main(int argc, char** argv)
             fs::create_directory_symlink(model / "npy_files" / argv[2], root / "adapter_a");
             fs::create_directory_symlink(model / "npy_files" / argv[3], root / "adapter_b");
         }
-        Connect({}, "/tmp/llima-lora-adapter-test.log", spdlog::level::warn);
-        connected            = true;
+
+        test::Connection connection("/tmp/llima-lora-adapter-test.log", spdlog::level::warn);
+
         const fs::path elf   = GetPreElf(package.Path / "elf_files");
         const auto     sizes = GetPortLengths(elf);
         const auto     ports = sizes.reloc_len_array.size();
@@ -357,19 +349,10 @@ int main(int argc, char** argv)
         {
             VerifyMixedQueue(elf, sizes);
         }
-        Disconnect();
+        connection.Close();
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                Disconnect();
-            }
-            catch (...)
-            {}
-        }
         std::cerr << "LoRA adapter test failed: " << error.what() << '\n';
         return 1;
     }

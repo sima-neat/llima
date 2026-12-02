@@ -5,6 +5,10 @@
 #include <stdexcept>
 #include <string>
 
+#include <spdlog/common.h>
+
+#include "Setup.hpp"
+
 namespace simaai::llima::test
 {
 
@@ -83,5 +87,46 @@ namespace simaai::llima::test
         }
         return asset;
     }
+
+    // Connects the runtime for a test and disconnects it on every exit path. Declare it before the
+    // models it serves so they are destroyed first. Close() reports a failed disconnect; the
+    // destructor then retries once and ignores the error.
+    class Connection
+    {
+    public:
+
+        Connection(const std::filesystem::path& log_file, spdlog::level::level_enum log_level)
+        {
+            Connect({}, log_file, log_level);
+        }
+
+        ~Connection()
+        {
+            if (!m_Connected)
+            {
+                return;
+            }
+            try
+            {
+                Disconnect();
+            }
+            catch (...)
+            {
+            }
+        }
+
+        Connection(const Connection&)            = delete;
+        Connection& operator=(const Connection&) = delete;
+
+        void Close()
+        {
+            Disconnect();
+            m_Connected = false;
+        }
+
+    private:
+
+        bool m_Connected = true;
+    };
 
 } // namespace simaai::llima::test

@@ -220,6 +220,7 @@ install(
         LanguageModelTestAccess.hpp
         pytest.ini
         RuntimeTestUtils.hpp
+        TestSupport.hpp
         test_cli_black_box.py
         test_http_black_box.py
         test_model_manager.py

@@ -1,6 +1,5 @@
 #include "MlaModel.hpp"
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
 #include "mla/RuntimeContext.hpp"
 #include <fstream>
 #include <iostream>
@@ -11,7 +10,6 @@ using namespace simaai::llima;
 
 int main()
 {
-    bool connected = false;
     try
     {
         const auto            root      = test::ResolveModelDir("SIMA_TEST_LLIMA_TEXT_MODEL",
@@ -38,8 +36,9 @@ int main()
         {
             throw std::runtime_error("No compiled language program found in " + directory.string());
         }
-        Connect({}, "/tmp/llima-program-lifetime.log", spdlog::level::warn);
-        connected     = true;
+
+        test::Connection connection("/tmp/llima-program-lifetime.log", spdlog::level::warn);
+
         auto& context = RuntimeContext::GetInstance();
         auto  owner   = std::make_unique<MlaModelWithBuffer>(path, std::vector<MlaBufferSlice> {}, std::vector<MlaBufferSlice> {});
         owner->Load();
@@ -85,20 +84,10 @@ int main()
         {
             throw std::runtime_error("Last lease did not unload its program");
         }
-        Disconnect();
-        connected = false;
+        connection.Close();
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                Disconnect();
-            }
-            catch (...)
-            {}
-        }
         std::cerr << "Program lifetime test failed: " << error.what() << '\n';
         return 1;
     }

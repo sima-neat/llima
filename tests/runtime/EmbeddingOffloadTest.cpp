@@ -5,32 +5,11 @@
 #include <stdexcept>
 #include <unistd.h>
 
+#include "TestSupport.hpp"
 #include "language/EmbeddingOffload.hpp"
 
-namespace
-{
-    void Require(bool condition, const char* message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
-    template <class T_Function>
-    void ExpectRejected(T_Function function)
-    {
-        bool rejected = false;
-        try
-        {
-            function();
-        }
-        catch (const std::exception&)
-        {
-            rejected = true;
-        }
-        Require(rejected, "Expected invalid input to fail");
-    }
-} // namespace
+using simaai::llima::test::Require;
+using simaai::llima::test::RequireThrows;
 
 int main(int argc, char** argv)
 {
@@ -84,12 +63,12 @@ int main(int argc, char** argv)
             }
             table.Gather({}, nullptr, stride);
             const uint32_t invalid = rows;
-            ExpectRejected([&] { table.Gather({ &invalid, 1 }, output.data(), stride); });
-            ExpectRejected([&] { table.Gather(ids, output.data(), bytes - 1); });
-            ExpectRejected([&] { DiskEmbeddingTable wrong(file, rows + 1, bytes); });
+            RequireThrows([&] { table.Gather({ &invalid, 1 }, output.data(), stride); }, "Out-of-range row ID was accepted");
+            RequireThrows([&] { table.Gather(ids, output.data(), bytes - 1); }, "Output stride shorter than a row was accepted");
+            RequireThrows([&] { DiskEmbeddingTable wrong(file, rows + 1, bytes); }, "Table larger than its file was accepted");
             std::filesystem::resize_file(file, 0);
-            ExpectRejected([&] { table.Gather(std::span<const uint32_t>(ids).first(1), output.data(), stride); });
-            ExpectRejected([&] { table.Gather(ids, output.data(), stride); });
+            RequireThrows([&] { table.Gather(std::span<const uint32_t>(ids).first(1), output.data(), stride); }, "Gathering one row from a truncated file succeeded");
+            RequireThrows([&] { table.Gather(ids, output.data(), stride); }, "Gathering rows from a truncated file succeeded");
         }
         unsetenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD");
         Require(GetEmbeddingOffloadMode() == EmbeddingOffloadMode::Auto, "default auto mode");
@@ -100,7 +79,7 @@ int main(int argc, char** argv)
         setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "on", 1);
         Require(GetEmbeddingOffloadMode() == EmbeddingOffloadMode::On, "on mode");
         setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "typo", 1);
-        ExpectRejected([] { GetEmbeddingOffloadMode(); });
+        RequireThrows([] { GetEmbeddingOffloadMode(); }, "Unknown embedding offload mode was accepted");
         const auto disk = root / "nvme0n1";
         std::filesystem::create_directories(disk / "device");
         std::filesystem::create_directories(root / "nvme");

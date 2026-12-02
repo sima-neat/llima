@@ -3,31 +3,16 @@
 #include <vector>
 
 #include "MlaModel.hpp"
-
-template <typename T_Type>
-void Expect(T_Type condition, const char* message)
-{
-    if (!condition)
-    {
-        throw std::runtime_error(message);
-    }
-}
+#include "TestSupport.hpp"
 
 // A path that does not exist must be registrable (deferred pull): the ctor
 // reserves it; presence is enforced later at load time, not at construction.
 void TestCtorToleratesAbsentPath()
 {
     const std::filesystem::path absent = "/tmp/does_not_exist_llima/elf_files/x.elf";
-    bool                        threw  = false;
-    try
-    {
-        simaai::llima::MlaModelWithBuffer m(absent, {}, {});
-    }
-    catch (const std::exception&)
-    {
-        threw = true;
-    }
-    Expect(!threw, "MLAModelWithBuffer must register an absent path without throwing");
+    simaai::llima::test::Require(
+        !simaai::llima::test::Throws([&] { simaai::llima::MlaModelWithBuffer m(absent, {}, {}); }),
+        "MLAModelWithBuffer must register an absent path without throwing");
 }
 
 int main()

@@ -12,7 +12,8 @@
 #include <nlohmann/json.hpp>
 
 #include "LanguageModelTestAccess.hpp"
-#include "Setup.hpp"
+#include "RuntimeTestUtils.hpp"
+#include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 #include "vlm/VlmHelper.hpp"
 
@@ -21,13 +22,7 @@ namespace
 
     using namespace simaai::llima;
 
-    void Require(bool condition, const std::string& message)
-    {
-        if (!condition)
-        {
-            throw std::runtime_error(message);
-        }
-    }
+    using simaai::llima::test::Require;
 
     struct Result
     {
@@ -43,7 +38,6 @@ namespace
 int main(int argc, char** argv)
 {
     using namespace simaai::llima;
-    bool connected = false;
     try
     {
         Require(argc == 3, "Usage: sima_lmm_gemma4_mtp_cache_test TARGET_DIR DRAFT_DIR");
@@ -88,8 +82,8 @@ int main(int argc, char** argv)
         Require(streamed_space == ideographic_space,
                 "Draft provenance boundary corrupted a split UTF-8 character");
 
-        Connect({}, "/tmp/llima-gemma4-mtp-cache.log", spdlog::level::info);
-        connected  = true;
+        test::Connection connection("/tmp/llima-gemma4-mtp-cache.log", spdlog::level::info);
+
         auto trace = GenerationTrace::Install();
 
         std::vector<uint32_t> public_prompt, public_reference;
@@ -295,21 +289,11 @@ int main(int argc, char** argv)
             Require(stream_ended.load(), "Token-ID request did not re-enable chat streaming");
             std::cout << "Gemma4 MTP public dispatch tests passed\n";
         }
-        Disconnect();
-        connected = false;
+        connection.Close();
         std::cout << "Gemma4 MTP prefix-cache tests passed\n";
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                Disconnect();
-            }
-            catch (...)
-            {}
-        }
         std::cerr << "Gemma4 MTP prefix-cache test failed: " << error.what() << '\n';
         return 1;
     }

@@ -1,41 +1,21 @@
 #include "language/CacheSlots.hpp"
+#include "TestSupport.hpp"
 
 #include <iostream>
 #include <stdexcept>
 
 using namespace simaai::llima;
-namespace
-{
-    void Require(bool value, const char* message)
-    {
-        if (!value)
-        {
-            throw std::runtime_error(message);
-        }
-    }
-    template <class T_Error, class T_Fn>
-    void ExpectRejected(T_Fn&& fn)
-    {
-        try
-        {
-            fn();
-        }
-        catch (const T_Error&)
-        {
-            return;
-        }
-        throw std::runtime_error("Expected cache admission error");
-    }
-} // namespace
+using simaai::llima::test::Require;
+using simaai::llima::test::RequireThrows;
 
 int main()
 {
     try
     {
-        ExpectRejected<std::invalid_argument>([] { CacheSlots slots(0); });
+        RequireThrows<std::invalid_argument>([] { CacheSlots slots(0); }, "Zero cache slots were accepted");
         CacheSlots slots(2);
         Require(slots.Count() == 0, "Capacity reservation assigned an identity");
-        ExpectRejected<std::invalid_argument>([&] { slots.Acquire(""); });
+        RequireThrows<std::invalid_argument>([&] { slots.Acquire(""); }, "An empty cache ID was accepted");
         const auto a = slots.Acquire("jarvic:router");
         const auto b = slots.Acquire("jarvic:planning");
         Require(a.AssignedNewId && b.AssignedNewId && a.Index != b.Index, "Roles share a physical slot");
@@ -43,8 +23,8 @@ int main()
         {
             Require(slots.Acquire("jarvic:router").Index == a.Index && !slots.Acquire("jarvic:planning").AssignedNewId, "Role identity changed on reuse");
         }
-        ExpectRejected<CacheCapacityError>([&] { slots.Acquire("jarvic:overflow"); });
-        ExpectRejected<CacheCapacityError>([&] { slots.Acquire(std::nullopt); });
+        RequireThrows<CacheCapacityError>([&] { slots.Acquire("jarvic:overflow"); }, "A named context bypassed the slot capacity");
+        RequireThrows<CacheCapacityError>([&] { slots.Acquire(std::nullopt); }, "The unnamed context bypassed the slot capacity");
         Require(slots.Count() == 2 && slots.Acquire("jarvic:router").Index == a.Index,
                 "Capacity failure evicted an existing context");
         Require(slots.Remove("jarvic:router") == a.Index && !slots.Remove("missing"),

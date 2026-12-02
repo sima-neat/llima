@@ -21,6 +21,7 @@
 #include <unistd.h>
 
 #include "FileProvider.hpp"
+#include "TestSupport.hpp"
 #include "WhisperModel.hpp"
 
 namespace
@@ -29,17 +30,8 @@ namespace
     using simaai::llima::DiskFileProvider;
     using simaai::llima::FileProvider;
 
-    int s_Failures = 0;
-
-    void Expect(bool condition, const std::string& message)
-    {
-        if (condition)
-        {
-            return;
-        }
-        std::cerr << "FAIL: " << message << '\n';
-        ++s_Failures;
-    }
+    using simaai::llima::test::Expect;
+    using simaai::llima::test::ExpectThrows;
 
     std::string ReadAll(std::istream& in)
     {
@@ -178,16 +170,9 @@ namespace
     {
         TempModel        model;
         DiskFileProvider provider(model.Root);
-        bool             threw = false;
-        try
-        {
-            provider.OpenStream("devkit/tokenizer.json");
-        } // not in TempModel
-        catch (const std::exception&)
-        {
-            threw = true;
-        }
-        Expect(threw, "open_stream of a missing file must throw, not return an empty stream");
+        // tokenizer.json is not in TempModel.
+        ExpectThrows([&] { provider.OpenStream("devkit/tokenizer.json"); },
+                     "open_stream of a missing file must throw, not return an empty stream");
     }
 
     void TestDiskDoesNotPullFiles()
@@ -254,11 +239,5 @@ int main()
         return 1;
     }
 
-    if (s_Failures == 0)
-    {
-        std::cout << "file_provider_test: all checks passed\n";
-        return 0;
-    }
-    std::cerr << "file_provider_test: " << s_Failures << " check(s) failed\n";
-    return 1;
+    return simaai::llima::test::FinishExpectations("file_provider_test");
 }

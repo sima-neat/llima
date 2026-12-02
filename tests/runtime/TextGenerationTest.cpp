@@ -6,7 +6,6 @@
 #include <spdlog/common.h>
 
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
 #include "VisionLanguageModel.hpp"
 
 namespace
@@ -19,7 +18,6 @@ namespace
 
 int main()
 {
-    bool connected = false;
     try
     {
         const std::filesystem::path model_dir =
@@ -30,11 +28,9 @@ int main()
                 "devkit/vlm_config.json");
         std::cout << "LLIMA_LLM model_dir=" << model_dir << '\n';
 
-        simaai::llima::Connect(
-            {},
+        simaai::llima::test::Connection connection(
             "/tmp/sima_lmm_text_generation_test.log",
             spdlog::level::info);
-        connected = true;
 
         std::string response;
         {
@@ -55,8 +51,7 @@ int main()
             response = simaai::llima::test::Trim(result.Text);
         }
 
-        simaai::llima::Disconnect();
-        connected = false;
+        connection.Close();
 
         std::cout << "LLIMA_LLM text=" << response << '\n';
         if (response != ExpectedText)
@@ -67,16 +62,6 @@ int main()
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                simaai::llima::Disconnect();
-            }
-            catch (...)
-            {
-            }
-        }
         std::cerr << "Text generation test failed: " << error.what() << '\n';
         return 1;
     }

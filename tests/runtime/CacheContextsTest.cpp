@@ -1,5 +1,5 @@
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
+#include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 
 #include <iostream>
@@ -12,13 +12,8 @@ using namespace simaai::llima;
 
 namespace
 {
-    void Require(bool ok, const char* message)
-    {
-        if (!ok)
-        {
-            throw std::runtime_error(message);
-        }
-    }
+    using simaai::llima::test::Require;
+    using simaai::llima::test::RequireThrows;
 
     void Exercise(const std::filesystem::path& path, const char* draft_path)
     {
@@ -42,16 +37,8 @@ namespace
         other.SetSystemPrompt("Answer briefly. " + system_prompt);
         other.AddQuery("What is the capital of France?");
         GenerationOptions oversized { .MaxNewTokens = UINT16_MAX, .RejectOversizedPrompt = true, .CacheId = "rejected" };
-        bool              rejected = false;
-        try
-        {
-            model.Generate(chat, oversized);
-        }
-        catch (const std::length_error&)
-        {
-            rejected = true;
-        }
-        Require(rejected && model.GetCacheCount() == 0, "Invalid first use claimed a slot");
+        Require(test::Throws<std::length_error>([&] { model.Generate(chat, oversized); }) && model.GetCacheCount() == 0,
+                "Invalid first use claimed a slot");
         auto run = [&](const Chat& prompt, std::optional<std::string> id, bool created, bool warm) {
             GenerationOptions options;
             options.MaxNewTokens       = 24;
@@ -75,31 +62,14 @@ namespace
         }
         for (const auto id : { std::optional<std::string> { "c" }, std::optional<std::string> {} })
         {
-            bool capacity = false;
-            try
-            {
-                run(chat, id, true, false);
-            }
-            catch (const CacheCapacityError&)
-            {
-                capacity = true;
-            }
-            Require(capacity, "new context bypassed capacity limit");
+            RequireThrows<CacheCapacityError>([&] { run(chat, id, true, false); }, "new context bypassed capacity limit");
         }
-        const auto require_full = [&](auto operation) {
-            try
-            {
-                operation();
-            }
-            catch (const CacheCapacityError&)
-            {
-                return;
-            }
-            throw std::runtime_error("An unnamed scoring or timing request bypassed cache capacity");
-        };
-        require_full([&] { model.RunModelForLogits(a.first); });
-        require_full([&] { model.RunModelForLoglikelihood(a.first, 0, a.first); });
-        require_full([&] { model.RunModelForTtnt(a.first, { .MaxNewTokens = 1 }); });
+        RequireThrows<CacheCapacityError>([&] { model.RunModelForLogits(a.first); },
+                                          "An unnamed scoring request bypassed cache capacity");
+        RequireThrows<CacheCapacityError>([&] { model.RunModelForLoglikelihood(a.first, 0, a.first); },
+                                          "An unnamed log-likelihood request bypassed cache capacity");
+        RequireThrows<CacheCapacityError>([&] { model.RunModelForTtnt(a.first, { .MaxNewTokens = 1 }); },
+                                          "An unnamed timing request bypassed cache capacity");
         Require(run(chat, "a", false, true) == a, "Rejected scoring changed A");
         Require(run(other, "b", false, true) == b, "Rejected timing changed B");
         Require(model.GetCacheCount() == 2, "capacity failure changed assignments");
@@ -135,14 +105,7 @@ namespace
             }
             Require(model.GetCacheCount() == 2, "cache count is unavailable during generation");
             workspace_bytes = model.GetWorkspaceMemoryBytes();
-            try
-            {
-                model.ClearCaches();
-            }
-            catch (const std::logic_error&)
-            {
-                busy_rejected = true;
-            }
+            busy_rejected   = test::Throws<std::logic_error>([&] { model.ClearCaches(); });
             model.StopModel();
         };
         auto story = model.CreateChat();
@@ -172,16 +135,7 @@ namespace
                 "terminal callback cancelled too late to affect the result");
         Require(model.GetCacheCount() == 1, "cancellation from the terminal callback retained a new slot");
         Require(run(chat, "a", true, false) == a, "cancelled first use left the slot unusable");
-        bool invalid = false;
-        try
-        {
-            run(chat, "", false, false);
-        }
-        catch (const std::invalid_argument&)
-        {
-            invalid = true;
-        }
-        Require(invalid, "empty cache ID accepted");
+        RequireThrows<std::invalid_argument>([&] { run(chat, "", false, false); }, "empty cache ID accepted");
         model.ClearCaches();
     }
 } // namespace
@@ -195,17 +149,10 @@ int main(int argc, char** argv)
                                                            test::DefaultTextModelName,
                                                            "text",
                                                            "devkit/vlm_config.json");
-        Connect({}, "/tmp/sima_lmm_cache_contexts_test.log", spdlog::level::info);
-        try
-        {
-            Exercise(path, argc > 2 ? argv[2] : nullptr);
-        }
-        catch (...)
-        {
-            Disconnect();
-            throw;
-        }
-        Disconnect();
+
+        test::Connection connection("/tmp/sima_lmm_cache_contexts_test.log", spdlog::level::info);
+        Exercise(path, argc > 2 ? argv[2] : nullptr);
+        connection.Close();
         std::cout << "CACHE_CONTEXTS result=PASS\n";
         return 0;
     }

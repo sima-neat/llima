@@ -1,3 +1,4 @@
+#include "TestSupport.hpp"
 #include "language/LanguageModelState.hpp"
 
 #include <iostream>
@@ -8,13 +9,8 @@ using namespace simaai::llima;
 
 namespace
 {
-    void Require(bool value, const char* message)
-    {
-        if (!value)
-        {
-            throw std::runtime_error(message);
-        }
-    }
+    using simaai::llima::test::Require;
+    using simaai::llima::test::RequireThrows;
 
     void CheckCancellation()
     {
@@ -37,20 +33,9 @@ namespace
 
         TextStreamer   stream(nullptr);
         RequestControl control({}, 32, stream);
-        auto           without_request = [&](auto&& operation) {
-            bool rejected = false;
-            try
-            {
-                operation();
-            }
-            catch (const std::logic_error&)
-            {
-                rejected = true;
-            }
-            Require(rejected, "Execution without a request was accepted");
-        };
-        without_request([&] { control.GetLimits(); });
-        without_request([&] { static_cast<void>(control.IsCancelled()); });
+        RequireThrows<std::logic_error>([&] { control.GetLimits(); }, "Reading limits without a request was accepted");
+        RequireThrows<std::logic_error>([&] { static_cast<void>(control.IsCancelled()); },
+                                        "Checking cancellation without a request was accepted");
         control.Active = &next;
         Require(&control.GetLimits() == &next.Limits && control.IsCancelled(),
                 "Execution did not use its active request");

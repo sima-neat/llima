@@ -38,7 +38,7 @@
 
 #include "FileProvider.hpp"
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
+#include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 
 namespace
@@ -46,17 +46,7 @@ namespace
 
     constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
 
-    int s_Failures = 0;
-
-    void Expect(bool condition, const std::string& message)
-    {
-        if (condition)
-        {
-            return;
-        }
-        std::cerr << "FAIL: " << message << '\n';
-        ++s_Failures;
-    }
+    using simaai::llima::test::Expect;
 
     // Wraps a real DiskFileProvider, records every requested name, then delegates.
     // The model loads for real; we inspect the recording afterwards.
@@ -123,7 +113,6 @@ namespace
 
 int main()
 {
-    bool connected = false;
     try
     {
         const std::filesystem::path model_dir =
@@ -138,11 +127,9 @@ int main()
         // Disable it so the resident provider path (sites 10/11) is under test.
         ::setenv("SIMA_LLIMA_RUN_EMBEDDING_OFFLOAD", "off", 1);
 
-        simaai::llima::Connect(
-            {},
+        simaai::llima::test::Connection connection(
             "/tmp/sima_lmm_file_provider_routing_test.log",
             spdlog::level::info);
-        connected = true;
 
         auto spy = std::make_shared<SpyFileProvider>(model_dir);
         {
@@ -153,8 +140,7 @@ int main()
                 { .Files = spy });
         }
 
-        simaai::llima::Disconnect();
-        connected = false;
+        connection.Close();
 
         std::cout << "SPY recorded " << spy->GetNames().size()
                   << " file request(s)\n";
@@ -188,26 +174,9 @@ int main()
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                simaai::llima::Disconnect();
-            }
-            catch (...)
-            {
-            }
-        }
         std::cerr << "File provider routing test failed: " << error.what() << '\n';
         return 1;
     }
 
-    if (s_Failures == 0)
-    {
-        std::cout << "File provider routing test passed\n";
-        return 0;
-    }
-    std::cerr << "File provider routing test: " << s_Failures
-              << " check(s) failed\n";
-    return 1;
+    return simaai::llima::test::FinishExpectations("File provider routing test");
 }

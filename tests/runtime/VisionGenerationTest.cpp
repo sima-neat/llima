@@ -8,7 +8,7 @@
 #include <spdlog/common.h>
 
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
+#include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 
 namespace
@@ -20,7 +20,6 @@ namespace
 
 int main()
 {
-    bool connected = false;
     try
     {
         const std::filesystem::path model_dir =
@@ -34,11 +33,9 @@ int main()
         std::cout << "LLIMA_VLM model_dir=" << model_dir << '\n';
         std::cout << "LLIMA_VLM image=" << image << '\n';
 
-        simaai::llima::Connect(
-            {},
+        simaai::llima::test::Connection connection(
             "/tmp/sima_lmm_vision_generation_test.log",
             spdlog::level::info);
-        connected = true;
 
         std::string response;
         {
@@ -83,15 +80,8 @@ int main()
             const auto                 workspace_bytes = model.GetWorkspaceMemoryBytes();
             auto                       invalid_options = options;
             invalid_options.CacheId                    = "mismatched-images";
-            bool rejected_count                        = false;
-            try
-            {
-                model.Generate(pair_chat, invalid_options);
-            }
-            catch (const std::invalid_argument&)
-            {
-                rejected_count = true;
-            }
+            const bool rejected_count                  = simaai::llima::test::Throws<std::invalid_argument>(
+                [&] { model.Generate(pair_chat, invalid_options); });
             if (!rejected_count || model.GetWorkspaceMemoryBytes() != workspace_bytes || model.GetCacheCount() != 1)
             {
                 throw std::runtime_error("Mismatched image count changed request state");
@@ -136,22 +126,11 @@ int main()
             }
         }
 
-        simaai::llima::Disconnect();
-        connected = false;
+        connection.Close();
         std::cout << "LLIMA_VLM text=" << response << '\n';
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                simaai::llima::Disconnect();
-            }
-            catch (...)
-            {
-            }
-        }
         std::cerr << "Vision generation test failed: " << error.what() << '\n';
         return 1;
     }

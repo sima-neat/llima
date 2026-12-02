@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "TestSupport.hpp"
 #include "language/speculative/Gemma4MtpHelpers.hpp"
 
 namespace
@@ -15,30 +16,8 @@ namespace
     using simaai::llima::gemma4_mtp_helpers::ResolveDraftTokens;
     using simaai::llima::gemma4_mtp_helpers::SelectCandidateTokens;
 
-    int s_Failures = 0;
-
-    void Expect(bool condition, const std::string& message)
-    {
-        if (condition)
-        {
-            return;
-        }
-        std::cerr << "FAIL: " << message << '\n';
-        ++s_Failures;
-    }
-
-    template <typename T_Callable>
-    void ExpectRuntimeError(T_Callable&& callable, const std::string& message)
-    {
-        try
-        {
-            callable();
-            Expect(false, message);
-        }
-        catch (const std::runtime_error&)
-        {
-        }
-    }
+    using simaai::llima::test::Expect;
+    using simaai::llima::test::ExpectThrows;
 
     void ExpectMaskRow(
         const std::vector<Eigen::bfloat16>& mask,
@@ -98,10 +77,10 @@ namespace
         {
             ExpectMaskRow(mask, 128, row, 0);
         }
-        ExpectRuntimeError([] { BuildCausalMask(7, 40, 0, 0, 128); }, "empty batch");
-        ExpectRuntimeError([] { BuildCausalMask(7, 40, 8, 0, 128); }, "too many rows");
-        ExpectRuntimeError([] { BuildCausalMask(7, 40, 7, 40, 128); }, "empty visible prefix");
-        ExpectRuntimeError([] { BuildCausalMask(7, 127, 7, 0, 128); }, "insufficient compiled width");
+        ExpectThrows<std::runtime_error>([] { BuildCausalMask(7, 40, 0, 0, 128); }, "empty batch");
+        ExpectThrows<std::runtime_error>([] { BuildCausalMask(7, 40, 8, 0, 128); }, "too many rows");
+        ExpectThrows<std::runtime_error>([] { BuildCausalMask(7, 40, 7, 40, 128); }, "empty visible prefix");
+        ExpectThrows<std::runtime_error>([] { BuildCausalMask(7, 127, 7, 0, 128); }, "insufficient compiled width");
     }
 
     void TestSelectsTokensFromTheHighestScoringCentroids()
@@ -139,12 +118,12 @@ namespace
         const std::vector<Eigen::bfloat16> centroid_logits(4, Eigen::bfloat16 { 0.0f });
         const std::vector<uint32_t>        ordering = { 0, 1, 2, 3, 4, 5, 6, 7 };
 
-        ExpectRuntimeError(
+        ExpectThrows<std::runtime_error>(
             [&] { SelectCandidateTokens(centroid_logits, ordering, 0); },
             "zero centroid top-k must be rejected");
         auto out_of_range = ordering;
         out_of_range[0]   = 8;
-        ExpectRuntimeError(
+        ExpectThrows<std::runtime_error>(
             [&] {
                 SelectCandidateTokens(
                     centroid_logits,
@@ -159,10 +138,10 @@ namespace
         Expect(
             GetDraftQueryPosition(124, 2048) == 123,
             "the draft query must use input_length minus one");
-        ExpectRuntimeError(
+        ExpectThrows<std::runtime_error>(
             [] { GetDraftQueryPosition(0, 2048); },
             "an empty input must be rejected");
-        ExpectRuntimeError(
+        ExpectThrows<std::runtime_error>(
             [] { GetDraftQueryPosition(2049, 2048); },
             "a draft query outside cache capacity must be rejected");
     }
@@ -188,10 +167,10 @@ namespace
         Expect(
             GetDraftVisibleSharedKvLen(124, 123, 2048) == 123,
             "the initial or full-match round must not expose an uncomputed bonus row");
-        ExpectRuntimeError(
+        ExpectThrows<std::runtime_error>(
             [] { GetDraftVisibleSharedKvLen(124, 0, 2048); },
             "an empty target KV cache must be rejected");
-        ExpectRuntimeError(
+        ExpectThrows<std::runtime_error>(
             [] { GetDraftVisibleSharedKvLen(124, 2049, 2048); },
             "target KV availability outside cache capacity must be rejected");
     }
@@ -255,7 +234,7 @@ namespace
     {
         const std::vector<uint32_t> drafts = { 10, 11 };
         const std::vector<uint32_t> target = { 10, 11 };
-        ExpectRuntimeError(
+        ExpectThrows<std::runtime_error>(
             [&] { ResolveDraftTokens(drafts, target); },
             "verification requires one more target result than draft tokens");
     }
@@ -279,5 +258,5 @@ int main()
     TestVerificationAcceptsAnEarlyExitResult();
     TestVerificationEmitsBonusAfterAFullMatch();
     TestVerificationRejectsAnIncompleteTargetResult();
-    return s_Failures == 0 ? 0 : 1;
+    return simaai::llima::test::FinishExpectations("Gemma4 MTP helper tests");
 }

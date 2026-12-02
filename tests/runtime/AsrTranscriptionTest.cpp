@@ -12,7 +12,7 @@
 #include <spdlog/common.h>
 
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
+#include "TestSupport.hpp"
 #include "WhisperModel.hpp"
 
 namespace
@@ -52,7 +52,6 @@ namespace
 
 int main()
 {
-    bool connected = false;
     try
     {
         const std::filesystem::path model_dir =
@@ -66,11 +65,9 @@ int main()
         std::cout << "LLIMA_ASR model_dir=" << model_dir << '\n';
         std::cout << "LLIMA_ASR audio=" << audio << '\n';
 
-        simaai::llima::Connect(
-            {},
+        simaai::llima::test::Connection connection(
             "/tmp/sima_lmm_asr_transcription_test.log",
             spdlog::level::info);
-        connected = true;
 
         simaai::llima::WhisperModel::TranscriptionResult result;
         {
@@ -85,13 +82,9 @@ int main()
             {
                 throw std::runtime_error("Cancelled ASR request processed its audio or reported completion");
             }
-            try
-            {
-                first->RunModel(audio, "invalid_language");
-                throw std::logic_error("Invalid ASR language was accepted");
-            }
-            catch (const std::runtime_error&)
-            {}
+            simaai::llima::test::RequireThrows<std::runtime_error>(
+                [&] { first->RunModel(audio, "invalid_language"); },
+                "Invalid ASR language was accepted");
             first->WaitForStreamerCompletion();
             if (first->RunModel(audio, "auto").Text != result.Text)
             {
@@ -131,15 +124,8 @@ int main()
                     throw std::runtime_error("Intentional ASR callback failure");
                 }
             };
-            bool callback_failed = false;
-            try
-            {
-                first->Transcribe(audio, options);
-            }
-            catch (const std::runtime_error&)
-            {
-                callback_failed = true;
-            }
+            const bool callback_failed = simaai::llima::test::Throws<std::runtime_error>(
+                [&] { first->Transcribe(audio, options); });
             if (!callback_failed || first->RunModel(audio, "auto").Text != result.Text)
             {
                 throw std::runtime_error("ASR callback failure/recovery failed");
@@ -169,8 +155,7 @@ int main()
             }
         }
 
-        simaai::llima::Disconnect();
-        connected = false;
+        connection.Close();
 
         const std::string transcript = NormalizeTranscript(result.Text);
         std::cout << "LLIMA_ASR text=" << result.Text << '\n';
@@ -196,16 +181,6 @@ int main()
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                simaai::llima::Disconnect();
-            }
-            catch (...)
-            {
-            }
-        }
         std::cerr << "ASR transcription test failed: " << error.what() << '\n';
         return 1;
     }

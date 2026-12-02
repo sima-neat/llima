@@ -1,6 +1,6 @@
 #include "LanguageModelTestAccess.hpp"
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
+#include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 #include "vlm/VlmHelper.hpp"
 #include <algorithm>
@@ -26,40 +26,8 @@ namespace
             s_ActiveModel->StopModel();
         }
     }
-    void Require(bool value, const char* message)
-    {
-        if (!value)
-        {
-            throw std::runtime_error(message);
-        }
-    }
-    template <class T_Function>
-    void ExpectRejected(T_Function&& action, const char* message)
-    {
-        try
-        {
-            action();
-        }
-        catch (const std::exception&)
-        {
-            return;
-        }
-        throw std::runtime_error(message);
-    }
-
-    template <class T_Operation>
-    void RequireCancelled(T_Operation&& operation, const char* message)
-    {
-        try
-        {
-            operation();
-        }
-        catch (const RequestCancelledError&)
-        {
-            return;
-        }
-        throw std::runtime_error(message);
-    }
+    using simaai::llima::test::Require;
+    using simaai::llima::test::RequireThrows;
 
     void CheckDirectPair(const std::filesystem::path& target_root, const std::filesystem::path& draft_root)
     {
@@ -103,7 +71,7 @@ namespace
         Require(generate(a) == gold_a && generate(b) == gold_b,
                 "Direct speculative output or draft acceptance changed after prompt reuse");
         const std::vector<uint32_t> invalid { cfg.lm_cfg.token_cfg.vocab_size };
-        ExpectRejected([&] { generate(invalid); }, "Direct speculative request accepted an invalid token");
+        RequireThrows([&] { generate(invalid); }, "Direct speculative request accepted an invalid token");
         Require(LanguageModelTestAccess::GetKvCacheLen(*draft) == 0 && LanguageModelTestAccess::GetKvCacheLen(target) == 0,
                 "A failed direct request retained target or draft cache state");
         Require(generate(b) == gold_b, "Direct speculative error recovery changed output or draft acceptance");
@@ -118,8 +86,8 @@ namespace
         Require(LanguageModelTestAccess::GetKvCacheLen(target) > 0, "Recovery did not populate the target cache");
         const auto previous_length       = LanguageModelTestAccess::GetKvCacheLen(target);
         const auto previous_draft_length = LanguageModelTestAccess::GetKvCacheLen(*draft);
-        ExpectRejected([&] { target.RunModel(a, { .MaxTotalTokens = limit_for(a) }, &target); },
-                       "Direct speculative generation accepted the target as its own draft");
+        RequireThrows([&] { target.RunModel(a, { .MaxTotalTokens = limit_for(a) }, &target); },
+                      "Direct speculative generation accepted the target as its own draft");
         Require(LanguageModelTestAccess::GetKvCacheLen(target) == previous_length && LanguageModelTestAccess::GetKvCacheLen(*draft) == previous_draft_length,
                 "Rejecting an incompatible draft changed a model cache");
         auto replacement = make_draft();
@@ -138,21 +106,20 @@ namespace
 
 int main(int argc, char** argv)
 {
-    bool connected = false;
     try
     {
         if (argc == 4 && std::string_view(argv[1]) == "--direct-pair")
         {
-            Connect({}, "/tmp/llima-direct-pair.log", spdlog::level::warn);
-            connected = true;
+            test::Connection connection("/tmp/llima-direct-pair.log", spdlog::level::warn);
             CheckDirectPair(argv[2], argv[3]);
-            Disconnect();
+            connection.Close();
             return 0;
         }
         const auto root = argc > 1 ? std::filesystem::path(argv[1]) : test::ResolveModelDir("SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName, "generation text", "devkit/vlm_config.json");
         const auto cfg  = json::parse(std::ifstream(root / "devkit/vlm_config.json")).get<VlmConfig>();
-        Connect({}, "/tmp/llima-request-generation.log", spdlog::level::warn);
-        connected  = true;
+
+        test::Connection connection("/tmp/llima-request-generation.log", spdlog::level::warn);
+
         auto trace = GenerationTrace::Install(cfg.lm_cfg.IsDflash() ? spdlog::level::debug : spdlog::level::info);
         std::signal(SIGINT, Interrupt);
         auto first    = std::make_unique<VisionLanguageModel>(root, ModelOptions { .SystemPrompt = std::string {}, .MaxCacheSlots = cfg.lm_cfg.IsDflash() ? 2u : 1u });
@@ -217,19 +184,8 @@ int main(int argc, char** argv)
             {
                 return;
             }
-            const auto busy = [](auto&& action) {
-                try
-                {
-                    action();
-                }
-                catch (const std::logic_error&)
-                {
-                    return true;
-                }
-                return false;
-            };
-            busy_rejected = busy([&] { first->UnsetReloc(); })
-                            && busy([&] { first->SetReloc("unused"); })
+            busy_rejected = test::Throws<std::logic_error>([&] { first->UnsetReloc(); })
+                            && test::Throws<std::logic_error>([&] { first->SetReloc("unused"); })
                             && first->GetWorkspaceMemoryBytes() == workspace;
             first->StopModel();
         };
@@ -242,7 +198,7 @@ int main(int argc, char** argv)
         Require(cancelled.Finish == FinishReason::Cancelled, "Cancelled request returned a completed response");
         Require(generate(a) == gold_a, "Cancellation recovery differs from fresh reference");
         const std::vector<uint32_t> invalid { cfg.lm_cfg.token_cfg.vocab_size };
-        ExpectRejected([&] { first->RunModel(invalid, { .MaxNewTokens = 64 }); }, "Out-of-vocabulary token was accepted");
+        RequireThrows([&] { first->RunModel(invalid, { .MaxNewTokens = 64 }); }, "Out-of-vocabulary token was accepted");
         Require(generate(b) == gold_b, "Exception recovery differs from fresh reference");
         std::cout << json { { "case", "cancel_exception_recovery" }, { "runtime_ok", true } }.dump() << '\n';
 
@@ -327,7 +283,7 @@ int main(int argc, char** argv)
                 throw std::runtime_error("Intentional request callback failure");
             }
         };
-        ExpectRejected([&] { first->Generate(option_chat, options); }, "Callback exception was swallowed");
+        RequireThrows([&] { first->Generate(option_chat, options); }, "Callback exception was swallowed");
         Require(generate(a) == gold_a, "Callback exception left the next request corrupted");
 
         unsigned completions   = 0;
@@ -350,8 +306,8 @@ int main(int argc, char** argv)
                 raw_stop.request_stop();
             }
         };
-        RequireCancelled([&] { first->RunModel(a, raw_options); },
-                         "The raw-token callback could not cancel its request");
+        RequireThrows<RequestCancelledError>([&] { first->RunModel(a, raw_options); },
+                                             "The raw-token callback could not cancel its request");
 
         std::stop_source retired;
         options.Stop                     = retired.get_token();
@@ -387,14 +343,14 @@ int main(int argc, char** argv)
         Require(skipped.Finish == FinishReason::Cancelled && skipped.TokenIds.empty()
                     && skipped.Text.empty() && skipped.Performance.GeneratedTokens == 0,
                 "An already-cancelled request generated output");
-        RequireCancelled([&] { first->RunModel(a, { .Stop = options.Stop }); },
-                         "Pre-cancelled token generation succeeded");
-        RequireCancelled([&] { first->RunModelForTtnt(a, { .Stop = options.Stop }); },
-                         "Pre-cancelled timing request succeeded");
-        RequireCancelled([&] { first->RunModelForLogits(a, options.Stop); },
-                         "Pre-cancelled logits request succeeded");
-        RequireCancelled([&] { first->RunModelForLoglikelihood(a, 0, a, { .Stop = options.Stop }); },
-                         "Pre-cancelled log-likelihood request succeeded");
+        RequireThrows<RequestCancelledError>([&] { first->RunModel(a, { .Stop = options.Stop }); },
+                                             "Pre-cancelled token generation succeeded");
+        RequireThrows<RequestCancelledError>([&] { first->RunModelForTtnt(a, { .Stop = options.Stop }); },
+                                             "Pre-cancelled timing request succeeded");
+        RequireThrows<RequestCancelledError>([&] { first->RunModelForLogits(a, options.Stop); },
+                                             "Pre-cancelled logits request succeeded");
+        RequireThrows<RequestCancelledError>([&] { first->RunModelForLoglikelihood(a, 0, a, { .Stop = options.Stop }); },
+                                             "Pre-cancelled log-likelihood request succeeded");
         options.Stop           = current.get_token();
         options.Callbacks.Info = [&](const std::string& key, double) {
             if (key == "END" || key == "FULL")
@@ -563,20 +519,10 @@ int main(int argc, char** argv)
         survivor.reset();
         Require(draft_files.expired(), "Draft runtime assets leaked after the last target was released");
         std::cout << json { { "case", "shared_program_lifetime" }, { "runtime_ok", true } }.dump() << '\n';
-        Disconnect();
-        connected = false;
+        connection.Close();
     }
     catch (const std::exception& e)
     {
-        if (connected)
-        {
-            try
-            {
-                Disconnect();
-            }
-            catch (...)
-            {}
-        }
         std::cerr << "Request generation test failed: " << e.what() << '\n';
         return 1;
     }

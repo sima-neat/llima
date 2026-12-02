@@ -6,7 +6,7 @@
 #include <unordered_set>
 
 #include "RuntimeTestUtils.hpp"
-#include "Setup.hpp"
+#include "TestSupport.hpp"
 #include "Tokenizer.hpp"
 #include "VisionLanguageModel.hpp"
 
@@ -52,7 +52,6 @@ namespace
 int main(int argc, char** argv)
 {
     using namespace simaai::llima;
-    bool connected = false;
     try
     {
         const auto dir         = argc > 1 ? std::filesystem::path(argv[1]) : test::ResolveModelDir("SIMA_TEST_LLIMA_EMBEDDING_MODEL", "Gemma-4-E2B-it-TextOnly-GPTQ-a16w4", "embedding offload", "devkit/vlm_config.json");
@@ -72,8 +71,9 @@ int main(int argc, char** argv)
         }
         const auto tokenizer = Tokenizer::FromHfJson(dir / "devkit/tokenizer.json");
         const auto seed      = tokenizer->Encode("The capital of Germany is Berlin. Explain the answer in simple words. ", true);
-        Connect({}, "/tmp/llima-embedding-generation.log", spdlog::level::warn);
-        connected = true;
+
+        test::Connection connection("/tmp/llima-embedding-generation.log", spdlog::level::warn);
+
         nlohmann::json baseline;
         const auto     memory_baseline = GetAllocatedBytes();
         uint64_t       resident_bytes  = 0;
@@ -138,16 +138,9 @@ int main(int argc, char** argv)
                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
                         model.StopModel();
                     });
-                    bool                  interrupted = false;
-                    try
-                    {
-                        model.RunModel(long_prompt,
-                                       { .MaxNewTokens = 1024, .StopTokenIds = std::set<uint32_t> {} });
-                    }
-                    catch (const RequestCancelledError&)
-                    {
-                        interrupted = true;
-                    }
+                    const bool            interrupted = test::Throws<RequestCancelledError>([&] {
+                        model.RunModel(long_prompt, { .MaxNewTokens = 1024, .StopTokenIds = std::set<uint32_t> {} });
+                    });
                     cancel.join();
                     if (!interrupted)
                     {
@@ -224,21 +217,11 @@ int main(int argc, char** argv)
                 throw std::runtime_error("SiMa allocation leak after model teardown");
             }
         }
-        Disconnect();
-        connected = false;
+        connection.Close();
         std::cout << "Embedding offload generation comparison passed\n";
     }
     catch (const std::exception& error)
     {
-        if (connected)
-        {
-            try
-            {
-                Disconnect();
-            }
-            catch (...)
-            {}
-        }
         std::cerr << error.what() << '\n';
         return 1;
     }

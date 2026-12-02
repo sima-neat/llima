@@ -8,10 +8,12 @@ find_path(FMT_INCLUDE_DIR fmt/format.h REQUIRED)
 find_path(SPDLOG_INCLUDE_DIR spdlog/spdlog.h REQUIRED)
 
 set(runtime_dir "${CMAKE_CURRENT_LIST_DIR}/../../../runtime")
+# TestSupport.hpp, shared with the runtime tests one level up.
+set(test_support_dir "${CMAKE_CURRENT_LIST_DIR}/..")
 add_executable(sima_lmm_attention_cache_test AttentionCacheTest.cpp
     "${runtime_dir}/src/language/speculative/Gemma4MtpHelpers.cpp")
 target_compile_features(sima_lmm_attention_cache_test PRIVATE cxx_std_20)
-target_include_directories(sima_lmm_attention_cache_test PRIVATE
+target_include_directories(sima_lmm_attention_cache_test PRIVATE "${test_support_dir}"
     "${runtime_dir}/src" "${runtime_dir}/include/sima_lmm" "${FMT_INCLUDE_DIR}" "${SPDLOG_INCLUDE_DIR}")
 target_link_libraries(sima_lmm_attention_cache_test PRIVATE Eigen3::Eigen nlohmann_json::nlohmann_json)
 target_compile_definitions(sima_lmm_attention_cache_test PRIVATE FMT_HEADER_ONLY SPDLOG_FMT_EXTERNAL)
@@ -27,7 +29,7 @@ set_tests_properties(runtime.eagle3_tree PROPERTIES LABELS "devkit;runtime;unit"
 
 add_executable(sima_lmm_cache_slots_test CacheSlotsTest.cpp)
 target_compile_features(sima_lmm_cache_slots_test PRIVATE cxx_std_20)
-target_include_directories(sima_lmm_cache_slots_test PRIVATE
+target_include_directories(sima_lmm_cache_slots_test PRIVATE "${test_support_dir}"
     "${runtime_dir}/src" "${runtime_dir}/include/sima_lmm")
 add_test(NAME runtime.cache_slots COMMAND sima_lmm_cache_slots_test)
 set_tests_properties(runtime.cache_slots PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)

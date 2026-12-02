@@ -1,4 +1,5 @@
 #include "language/AttentionCache.hpp"
+#include "TestSupport.hpp"
 #include "language/speculative/Gemma4MtpHelpers.hpp"
 
 #include <functional>
@@ -23,13 +24,7 @@ namespace
     using namespace simaai::llima;
     using enum LayerType;
 
-    void Require(bool passed, const std::string& message)
-    {
-        if (!passed)
-        {
-            throw std::runtime_error(message);
-        }
-    }
+    using simaai::llima::test::Require;
 
     void TestLayerConfig()
     {
