@@ -63,11 +63,12 @@ the Modalix 3.0.0 platform before APT resolves those runtime dependencies from
 the platform packages.
 
 `sima-lmm-core` requires that exact Runner build. When the Core packages listed
-above need a different one, the installer lets APT remove them, logs
-each removal, and refuses to remove anything else. Run `sima-cli neat install core`
-afterwards to install Core again with its matching Runner and LLiMa runtime. If
-any other installed package requires a different Runner build, the installer
-stops before APT runs and changes nothing.
+above need a different one, the installer lets APT remove them without asking,
+logs each removal, and refuses to remove anything else. Until NEAT is installed
+again, NEAT vision pipelines and the NEAT Python and C++ API are unavailable.
+Restore NEAT with `sima-cli neat install core`; that also replaces this LLiMa
+with the LLiMa of that NEAT release. If any other installed package requires a
+different Runner build, the installer stops before APT runs and changes nothing.
 
 Build consumers that only need to download the three LLiMa Debian packages,
 without the Runner packages, can use the download-only subpackage:

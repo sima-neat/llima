@@ -49,6 +49,10 @@ jobs:
             tests.ci.test_runtime_includes \
             tests.test_ci_sysroot \
             tests.test_platform_package_boundary
+          python3 -m venv "${RUNNER_TEMP}/installer-test-venv"
+          "${RUNNER_TEMP}/installer-test-venv/bin/python" -m pip install --no-cache-dir 'pytest>=8,<9'
+          "${RUNNER_TEMP}/installer-test-venv/bin/python" -m pytest -o addopts='' -p no:cacheprovider \
+            -q tests/test_install_llima_safety.py
 
       - name: Check runtime include boundaries
         run: python3 tools/ci/check_runtime_includes.py

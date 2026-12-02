@@ -277,6 +277,8 @@ log "Validated ${#debs[@]} Debian package(s); LLiMa version ${expected_version},
 # Core's NEAT packages that APT may remove when they need another Runner or Core
 # build. 'sima-cli neat install core' installs them again as a matching set.
 neat_removable=" sima-neat sima-neat-dev simaai-runtime simaai-scheduler simaai-scheduler-client-test-dev "
+neat_unavailable="Until NEAT is installed again, NEAT vision pipelines and the NEAT Python and C++ API are unavailable. \
+Restore NEAT with 'sima-cli neat install core'; that also replaces this LLiMa with the LLiMa of that NEAT release."
 
 # Any other installed package that pins another Runner build would block this
 # install. Stop before APT runs so that nothing on the board changes.
@@ -328,6 +330,7 @@ done
 removal_options=(--no-remove)
 if (( ${#allowed_removals[@]} )); then
   log "APT plans to remove Core packages: ${allowed_removals[*]}."
+  log "${neat_unavailable}"
   # Check APT's locked transaction too. Its v2 hook supplies package, old version,
   # direction, new version and action. Package names here come from the allowlist above.
   guard='NR == 1 && $0 != "VERSION 2" {exit 1}
@@ -361,5 +364,6 @@ llima --help >/dev/null
 log "LLiMa ${expected_version} installed successfully."
 mapfile -t removed_core < <(sed -n 's/^\[install_llima\] Removing //p' "${apt_log}")
 if (( ${#removed_core[@]} )); then
-  log "Removed Core packages: ${removed_core[*]}. Install a matching Core before using NEAT GenAI (sima-cli neat install core)."
+  log "Removed Core packages: ${removed_core[*]}."
+  log "${neat_unavailable}"
 fi

@@ -273,7 +273,12 @@ def test_installer_removes_the_neat_cohort_pinning_another_runner(tmp_path: Path
     assert f"APT plans to remove Core packages: {' '.join(NEAT_REMOVALS)}." in result.stdout
     for package in NEAT_REMOVALS:
         assert f"[install_llima] Removing {package} 3.0.0" in result.stdout
-    assert "Install a matching Core before using NEAT GenAI (sima-cli neat install core)" in result.stdout
+    # The loss and the restore command are stated before APT runs and again at the end.
+    notice = "NEAT vision pipelines and the NEAT Python and C++ API are unavailable"
+    restore = "Restore NEAT with 'sima-cli neat install core'"
+    assert result.stdout.count(notice) == 2 and result.stdout.count(restore) == 2
+    assert result.stdout.index(notice) < result.stdout.index("Installing LLiMa packages.")
+    assert result.stdout.rindex(restore) > result.stdout.index("Removed Core packages:")
     assert "--no-remove" not in (tmp_path / "apt-args").read_text().splitlines()
 
 
@@ -306,7 +311,7 @@ def test_installer_allows_core_removal(tmp_path: Path, packages: tuple[str, ...]
     assert result.stdout.index(plan) < result.stdout.index("Installing LLiMa packages.")
     removed = " ".join(f"{name} 3.0.0" for name in names)
     assert f"Removed Core packages: {removed}." in result.stdout
-    assert "Install a matching Core" in result.stdout
+    assert "Restore NEAT with 'sima-cli neat install core'" in result.stdout
     assert "--no-remove" not in (tmp_path / "apt-args").read_text().splitlines()
 
 
