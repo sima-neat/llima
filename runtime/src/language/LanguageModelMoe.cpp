@@ -6,61 +6,61 @@
 namespace simaai::llima
 {
 
-    void LanguageModel::InitMoeHostCache()
+    void LanguageModel::init_moe_host_cache()
     {
-        const auto&    moe         = m_Cfg.lm_cfg.moe_cfg.value();
+        const auto&    moe         = cfg_.lm_cfg.moe_cfg.value();
         const uint16_t num_experts = moe.num_experts;
         const uint16_t top_k       = moe.num_experts_per_tok;
 
         // Same num_tokens set the MoE buffers were defined for, and the set of moe_nt values
         // RunMoePost can ask for.
-        const std::vector<uint16_t> num_tokens_vec = GetCompiledWidths();
+        const std::vector<uint16_t> num_tokens_vec = get_compiled_widths();
 
-        m_MoeHost.clear();
-        m_MoeHost.reserve(num_tokens_vec.size());
+        moe_host_.clear();
+        moe_host_.reserve(num_tokens_vec.size());
         for (const auto& nt : num_tokens_vec)
         {
             MoeHostCache mh;
-            mh.NumTokens               = nt;
-            mh.Values                  = &GetBuffer(fmt::format("n{}_router_values", nt));
-            mh.Indices                 = &GetBuffer(fmt::format("n{}_router_indices", nt));
-            mh.Weights                 = &GetBuffer(fmt::format("n{}_router_weights", nt));
+            mh.num_tokens              = nt;
+            mh.values                  = &get_buffer(fmt::format("n{}_router_values", nt));
+            mh.indices                 = &get_buffer(fmt::format("n{}_router_indices", nt));
+            mh.weights                 = &get_buffer(fmt::format("n{}_router_weights", nt));
             const uint16_t num_outputs = nt == 1 ? top_k : num_experts;
-            mh.ExpertOut.reserve(num_outputs);
+            mh.expert_out.reserve(num_outputs);
             for (uint16_t e = 0; e < num_outputs; ++e)
             {
-                mh.ExpertOut.emplace_back(&GetBuffer(fmt::format("n{}_expert{}", nt, e)));
+                mh.expert_out.emplace_back(&get_buffer(fmt::format("n{}_expert{}", nt, e)));
             }
             // Only the single-token variant takes the slot-routing path in RunMoePost.
             if (nt == 1)
             {
-                mh.SlotOfm.resize(top_k);
+                mh.slot_ofm.resize(top_k);
                 for (uint16_t slot = 0; slot < top_k; ++slot)
                 {
-                    mh.SlotOfm[slot].emplace(
+                    mh.slot_ofm[slot].emplace(
                         std::piecewise_construct,
                         std::forward_as_tuple(0),
                         std::forward_as_tuple(
-                            mh.ExpertOut[slot],
+                            mh.expert_out[slot],
                             std::vector<uint32_t> { 0, 0 },
-                            std::vector<uint32_t> { 1, m_Cfg.lm_cfg.hidden_size }));
+                            std::vector<uint32_t> { 1, cfg_.lm_cfg.hidden_size }));
                 }
             }
-            mh.ValuesScratch.resize(static_cast<size_t>(nt) * top_k);
-            mh.IndicesScratch.resize(static_cast<size_t>(nt) * top_k);
-            mh.WeightsScratch.resize(static_cast<size_t>(nt) * num_experts);
-            mh.ActivatedScratch.resize(num_experts);
-            m_MoeHost.emplace_back(std::move(mh));
+            mh.values_scratch.resize(static_cast<size_t>(nt) * top_k);
+            mh.indices_scratch.resize(static_cast<size_t>(nt) * top_k);
+            mh.weights_scratch.resize(static_cast<size_t>(nt) * num_experts);
+            mh.activated_scratch.resize(num_experts);
+            moe_host_.emplace_back(std::move(mh));
         }
     }
 
 
-    LanguageModel::MoeHostCache& LanguageModel::GetMoeHost(uint16_t moe_nt)
+    LanguageModel::MoeHostCache& LanguageModel::get_moe_host(uint16_t moe_nt)
     {
         // At most two entries (single-token and group), so a scan beats any container.
-        for (auto& mh : m_MoeHost)
+        for (auto& mh : moe_host_)
         {
-            if (mh.NumTokens == moe_nt)
+            if (mh.num_tokens == moe_nt)
             {
                 return mh;
             }
@@ -70,34 +70,34 @@ namespace simaai::llima
     }
 
 
-    void LanguageModel::RunMoePost(
+    void LanguageModel::run_moe_post(
         std::map<uint8_t, MlaBufferSlice>* ifm_map,
         uint16_t                           num_tokens,
         uint8_t                            layer_idx)
     {
-        const auto&    moe         = m_Cfg.lm_cfg.moe_cfg.value();
+        const auto&    moe         = cfg_.lm_cfg.moe_cfg.value();
         const uint16_t num_experts = moe.num_experts;
         const uint16_t top_k       = moe.num_experts_per_tok;
-        const bool     is_last     = (layer_idx == m_Cfg.lm_cfg.num_hidden_layers - 1);
+        const bool     is_last     = (layer_idx == cfg_.lm_cfg.num_hidden_layers - 1);
         // The last layer processes only the last token (n1), like the non-MoE last post.
-        const uint16_t moe_nt = (is_last && !m_Cfg.lm_cfg.IsSpecDecode()) ? 1 : num_tokens;
+        const uint16_t moe_nt = (is_last && !cfg_.lm_cfg.is_spec_decode()) ? 1 : num_tokens;
 
         const LayerProgramKey model_key { num_tokens, layer_idx };
 
         // Router -> values + indices + residual + norm(h) (TopK+softmax on MLA).
-        m_Workspace->Stages.Router.at(model_key).AddToQueue(ifm_map);
+        workspace_->stages.router.at(model_key).add_to_queue(ifm_map);
 
         // Flush this layer's pre+cache+router (+ prev layer's experts+ws) so indices are ready.
-        MlaModelWithBuffer::RunQueue();
+        MlaModelWithBuffer::run_queue();
 
         // Host: scatter the k weights into dense router_weights (indices are int32 from the MLA).
-        MoeHostCache& mh        = GetMoeHost(moe_nt);
-        auto&         values    = mh.ValuesScratch;
-        auto&         indices   = mh.IndicesScratch;
-        auto&         weights   = mh.WeightsScratch;
-        auto&         activated = mh.ActivatedScratch;
-        mh.Values->Download(values.data());
-        mh.Indices->Download(indices.data());
+        MoeHostCache& mh        = get_moe_host(moe_nt);
+        auto&         values    = mh.values_scratch;
+        auto&         indices   = mh.indices_scratch;
+        auto&         weights   = mh.weights_scratch;
+        auto&         activated = mh.activated_scratch;
+        mh.values->download(values.data());
+        mh.indices->download(indices.data());
         std::fill(weights.begin(), weights.end(), Eigen::bfloat16(0.0f));
         std::fill(activated.begin(), activated.end(), uint8_t { 0 });
 
@@ -122,7 +122,7 @@ namespace simaai::llima
                 activated[expert]                                      = 1;
             }
         }
-        mh.Weights->Upload(weights.data());
+        mh.weights->upload(weights.data());
 
         // Experts. Prefill runs the selected experts (rest zeroed); decode runs the top-k,
         // routing each into the first combine slots.
@@ -132,11 +132,11 @@ namespace simaai::llima
             {
                 if (activated[e])
                 {
-                    m_Workspace->Stages.Experts.at({ num_tokens, layer_idx, e }).AddToQueue();
+                    workspace_->stages.experts.at({ num_tokens, layer_idx, e }).add_to_queue();
                 }
                 else
                 {
-                    mh.ExpertOut[e]->Clear();
+                    mh.expert_out[e]->clear();
                 }
             }
         }
@@ -146,13 +146,13 @@ namespace simaai::llima
             {
                 const uint16_t e = static_cast<uint16_t>(indices[slot]); // moe_nt==1 row 0
                 // Route this expert's output into combine slot `slot` (prebuilt override).
-                m_Workspace->Stages.Experts.at({ num_tokens, layer_idx, e })
-                    .AddToQueue(nullptr, &mh.SlotOfm[slot]);
+                workspace_->stages.experts.at({ num_tokens, layer_idx, e })
+                    .add_to_queue(nullptr, &mh.slot_ofm[slot]);
             }
         }
 
         // Weighted sum -> layer output. No flush: experts+ws ride to the next router flush.
-        m_Workspace->Stages.Weightedsum.at(model_key).AddToQueue();
+        workspace_->stages.weightedsum.at(model_key).add_to_queue();
     }
 
 } // namespace simaai::llima

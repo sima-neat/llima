@@ -22,8 +22,8 @@ namespace simaai::llima
     struct RuntimeRelocation;
     class LayerExecutor;
 
-    void ConnectMlaRt(const std::vector<std::string>& args);
-    void DisconnectMlaRt();
+    void connect_mla_rt(const std::vector<std::string>& args);
+    void disconnect_mla_rt();
 
     // Binds a compiled ELF program to input/output buffer slices and relocation data.
     // Shares the native program with other bindings. Queued runs keep its native resources alive.
@@ -40,80 +40,80 @@ namespace simaai::llima
             std::vector<MlaBufferSlice> ofms);
         ~MlaModelWithBuffer() = default;
 
-        void Load();
-        void Free();
-        void Run(
+        void load();
+        void free();
+        void run(
             std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr,
             std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr = nullptr);
-        void AddToQueue(
+        void add_to_queue(
             std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr,
             std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr = nullptr);
-        void UpdateReloc(const std::map<std::string, MlaBuffer*>& reloc_buffers);
-        void ResetReloc();
+        void update_reloc(const std::map<std::string, MlaBuffer*>& reloc_buffers);
+        void reset_reloc();
 
-        static void DiscardQueue();
-        static void RunQueue();
+        static void discard_queue();
+        static void run_queue();
         // Existing disk-loading overload.
-        static void LoadAllModels(
+        static void load_all_models(
             const std::optional<std::filesystem::path>& relative_dir = std::nullopt);
         // Loads through files (nullptr = from disk).
-        static void LoadAllModels(
+        static void load_all_models(
             const std::optional<std::filesystem::path>& relative_dir,
             FileProvider*                               files);
-        static void FreeAllModels(
+        static void free_all_models(
             const std::optional<std::filesystem::path>& relative_dir = std::nullopt);
 
-        static void ReadEnvVars()
+        static void read_env_vars()
         {
-            s_Profile     = GetEnvFlag("SIMA_LLIMA_RUN_PROFILE", s_Profile);
-            s_PrintInouts = GetEnvFlag("SIMA_LLIMA_RUN_PRINT_INOUTS", s_PrintInouts);
-            s_SaveInouts  = GetEnvFlag("SIMA_LLIMA_RUN_SAVE_INOUTS", s_SaveInouts);
-            if (s_SaveInouts)
+            s_profile      = get_env_flag("SIMA_LLIMA_RUN_PROFILE", s_profile);
+            s_print_inouts = get_env_flag("SIMA_LLIMA_RUN_PRINT_INOUTS", s_print_inouts);
+            s_save_inouts  = get_env_flag("SIMA_LLIMA_RUN_SAVE_INOUTS", s_save_inouts);
+            if (s_save_inouts)
             {
-                s_SaveInoutDir = GetEnvString(
+                s_save_inout_dir = get_env_string(
                     "SIMA_LLIMA_RUN_SAVE_INOUT_DIR",
-                    s_SaveInoutDir);
+                    s_save_inout_dir);
             }
-            s_EnableQueue = !GetEnvFlag(
+            s_enable_queue = !get_env_flag(
                 "SIMA_LLIMA_RUN_DISABLE_QUEUE",
-                !s_EnableQueue);
-            s_DisableParallelLoad = GetEnvFlag(
+                !s_enable_queue);
+            s_disable_parallel_load = get_env_flag(
                 "SIMA_LLIMA_RUN_DISABLE_PARALLEL_LOAD",
-                s_DisableParallelLoad);
+                s_disable_parallel_load);
         }
 
     private:
 
-        void RecordCacheBindings(
+        void record_cache_bindings(
             std::map<std::string, std::vector<MlaBuffer**>>& bindings);
-        std::shared_ptr<const RuntimeRelocation> PrepareReloc(
+        std::shared_ptr<const RuntimeRelocation> prepare_reloc(
             const std::map<std::string, MlaBuffer*>& buffers,
             bool                                     complete_sections = false);
-        void RefreshReloc();
-        void LogInputsAndOutputs(
+        void refresh_reloc();
+        void log_inputs_and_outputs(
             const std::string&                 name,
             std::map<uint8_t, MlaBufferSlice>* fm_map_ptr);
-        void BindIfm(
+        void bind_ifm(
             uint8_t                         index,
             MlaBuffer*                      buffer,
             std::initializer_list<uint32_t> begins);
-        void BindOfm(
+        void bind_ofm(
             uint8_t                         index,
             MlaBuffer*                      buffer,
             std::initializer_list<uint32_t> begins);
 
-        std::shared_ptr<RuntimeProgram>          m_Program;
-        std::vector<MlaBufferSlice>              m_Ifms;
-        std::vector<MlaBufferSlice>              m_Ofms;
-        std::map<std::string, MlaBuffer*>        m_RelocBuffers;
-        std::shared_ptr<const RuntimeRelocation> m_Relocation;
+        std::shared_ptr<RuntimeProgram>          program_;
+        std::vector<MlaBufferSlice>              ifms_;
+        std::vector<MlaBufferSlice>              ofms_;
+        std::map<std::string, MlaBuffer*>        reloc_buffers_;
+        std::shared_ptr<const RuntimeRelocation> relocation_;
 
-        static inline bool        s_Profile             = false;
-        static inline bool        s_PrintInouts         = false;
-        static inline bool        s_SaveInouts          = false;
-        static inline std::string s_SaveInoutDir        = "debug/model_io";
-        static inline bool        s_EnableQueue         = true;
-        static inline bool        s_DisableParallelLoad = false;
+        static inline bool        s_profile               = false;
+        static inline bool        s_print_inouts          = false;
+        static inline bool        s_save_inouts           = false;
+        static inline std::string s_save_inout_dir        = "debug/model_io";
+        static inline bool        s_enable_queue          = true;
+        static inline bool        s_disable_parallel_load = false;
     };
 
 } // namespace simaai::llima

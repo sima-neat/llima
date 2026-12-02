@@ -12,7 +12,7 @@ namespace simaai::llima
 {
 
     // Locks a model's request mutex to change `settings`; throws instead of waiting for a request.
-    inline std::unique_lock<std::mutex> AcquireIdleLock(std::mutex& mutex, std::string_view settings)
+    inline std::unique_lock<std::mutex> acquire_idle_lock(std::mutex& mutex, std::string_view settings)
     {
         std::unique_lock lock(mutex, std::try_to_lock);
         if (!lock.owns_lock())

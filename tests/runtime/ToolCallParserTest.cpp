@@ -12,26 +12,26 @@
 namespace
 {
 
-    using simaai::llima::GetToolCallFormatForModel;
+    using simaai::llima::get_tool_call_format_for_model;
     using simaai::llima::ToolCallFormat;
     using simaai::llima::ToolCallStreamParser;
-    using simaai::llima::TryParseToolCalls;
+    using simaai::llima::try_parse_tool_calls;
 
-    using simaai::llima::test::Expect;
+    using simaai::llima::test::expect;
 
-    nlohmann::json ExtractArguments(const nlohmann::json& calls, size_t index = 0)
+    nlohmann::json extract_arguments(const nlohmann::json& calls, size_t index = 0)
     {
         return nlohmann::json::parse(
             calls.at(index).at("function").at("arguments").get<std::string>());
     }
 
-    void TestParsesQwen35XmlToolCalls()
+    void test_parses_qwen35_xml_tool_calls()
     {
-        Expect(
-            GetToolCallFormatForModel("vlm-qwen3_5") == ToolCallFormat::Qwen35,
+        expect(
+            get_tool_call_format_for_model("vlm-qwen3_5") == ToolCallFormat::Qwen35,
             "Qwen3.5 models must select the XML tool-call parser");
 
-        const auto calls = TryParseToolCalls(
+        const auto calls = try_parse_tool_calls(
             ToolCallFormat::Qwen35,
             R"(I'll make those changes and check for you.
 <tool_call>
@@ -56,48 +56,48 @@ what is the temperature outside?
 </function>
 </tool_call>)",
             { "set_ac", "set_ac_temperature", "not_supported_delegate" });
-        Expect(!calls.is_null(), "Qwen3.5 XML calls with leading prose must parse");
+        expect(!calls.is_null(), "Qwen3.5 XML calls with leading prose must parse");
         if (calls.is_null())
         {
             return;
         }
 
-        Expect(calls.size() == 3, "all Qwen3.5 XML calls must be preserved");
-        Expect(
-            calls.at(0).at("function").at("name") == "set_ac" && ExtractArguments(calls).at("enabled") == true,
+        expect(calls.size() == 3, "all Qwen3.5 XML calls must be preserved");
+        expect(
+            calls.at(0).at("function").at("name") == "set_ac" && extract_arguments(calls).at("enabled") == true,
             "Qwen3.5 boolean arguments must be decoded");
-        Expect(
-            calls.at(1).at("function").at("name") == "set_ac_temperature" && ExtractArguments(calls, 1).at("temperature_celsius") == 25,
+        expect(
+            calls.at(1).at("function").at("name") == "set_ac_temperature" && extract_arguments(calls, 1).at("temperature_celsius") == 25,
             "Qwen3.5 numeric arguments must be decoded");
-        Expect(
-            calls.at(2).at("function").at("name") == "not_supported_delegate" && ExtractArguments(calls, 2).at("user_command") == "what is the temperature outside?",
+        expect(
+            calls.at(2).at("function").at("name") == "not_supported_delegate" && extract_arguments(calls, 2).at("user_command") == "what is the temperature outside?",
             "Qwen3.5 unquoted text arguments must remain strings");
     }
 
-    void TestRejectsInvalidQwen35XmlToolCalls()
+    void test_rejects_invalid_qwen35_xml_tool_calls()
     {
-        const auto unknown_tool = TryParseToolCalls(
+        const auto unknown_tool = try_parse_tool_calls(
             ToolCallFormat::Qwen35,
             R"(<tool_call><function=delete_everything></function></tool_call>)",
             { "set_ac" });
-        Expect(unknown_tool.is_null(), "Qwen3.5 XML must enforce the tool allowlist");
+        expect(unknown_tool.is_null(), "Qwen3.5 XML must enforce the tool allowlist");
 
-        const auto duplicate_parameter = TryParseToolCalls(
+        const auto duplicate_parameter = try_parse_tool_calls(
             ToolCallFormat::Qwen35,
             R"(<tool_call><function=set_ac><parameter=enabled>True</parameter><parameter=enabled>False</parameter></function></tool_call>)",
             { "set_ac" });
-        Expect(
+        expect(
             duplicate_parameter.is_null(),
             "Qwen3.5 XML must reject duplicate parameters");
     }
 
-    void TestPreservesArgumentOrder()
+    void test_preserves_argument_order()
     {
         struct TestCase
         {
-            ToolCallFormat Format;
-            std::string    Text;
-            std::string    Label;
+            ToolCallFormat format;
+            std::string    text;
+            std::string    label;
         };
         const std::vector<TestCase> test_cases = {
             { ToolCallFormat::Lfm,
@@ -125,164 +125,164 @@ what is the temperature outside?
 
         for (const auto& test_case : test_cases)
         {
-            const auto calls = TryParseToolCalls(
-                test_case.Format,
-                test_case.Text,
+            const auto calls = try_parse_tool_calls(
+                test_case.format,
+                test_case.text,
                 { "plan_route" });
-            Expect(!calls.is_null(), test_case.Label + " call with multiple arguments must parse");
+            expect(!calls.is_null(), test_case.label + " call with multiple arguments must parse");
             if (calls.is_null())
             {
                 continue;
             }
 
-            Expect(
+            expect(
                 calls.at(0).at("function").at("arguments") == R"({"origin":"Berlin","destination":"Paris"})",
-                test_case.Label + " argument serialization must preserve generated order");
+                test_case.label + " argument serialization must preserve generated order");
         }
     }
 
-    void TestStreamsQwen35XmlToolCalls()
+    void test_streams_qwen35_xml_tool_calls()
     {
         ToolCallStreamParser parser(ToolCallFormat::Qwen35, { "set_ac" });
-        Expect(
-            parser.Add("I'll turn it on.\n<tool_", false).empty(),
+        expect(
+            parser.add("I'll turn it on.\n<tool_", false).empty(),
             "Qwen3.5 output must remain buffered while its mode is undecided");
-        const auto events = parser.Add(
+        const auto events = parser.add(
             "call><function=set_ac><parameter=enabled>True</parameter></function></tool_call>",
             true);
-        Expect(events.size() == 1, "streamed Qwen3.5 XML must emit one event");
+        expect(events.size() == 1, "streamed Qwen3.5 XML must emit one event");
         if (events.size() == 1)
         {
             const auto* calls = std::get_if<ToolCallStreamParser::ToolCalls>(events.data());
-            Expect(
-                calls != nullptr && calls->Calls.size() == 1 && ExtractArguments(calls->Calls).at("enabled") == true,
+            expect(
+                calls != nullptr && calls->calls.size() == 1 && extract_arguments(calls->calls).at("enabled") == true,
                 "streamed Qwen3.5 XML must emit structured calls");
         }
 
         ToolCallStreamParser content_parser(ToolCallFormat::Qwen35, { "set_ac" });
-        Expect(content_parser.Add("ordinary ", false).empty(),
+        expect(content_parser.add("ordinary ", false).empty(),
                "Qwen3.5 content remains buffered until completion");
-        const auto content_events = content_parser.Add("response", true);
-        Expect(content_events.size() == 1, "ordinary Qwen3.5 content must be released");
+        const auto content_events = content_parser.add("response", true);
+        expect(content_events.size() == 1, "ordinary Qwen3.5 content must be released");
         if (content_events.size() == 1)
         {
             const auto* content = std::get_if<ToolCallStreamParser::Content>(content_events.data());
-            Expect(
-                content != nullptr && content->Text == "ordinary response",
+            expect(
+                content != nullptr && content->text == "ordinary response",
                 "ordinary Qwen3.5 content must remain unchanged");
         }
     }
 
-    void TestRejectsPrematureLfmStringClose()
+    void test_rejects_premature_lfm_string_close()
     {
         const std::vector<std::string> allowed_tools = { "send" };
-        const auto                     malformed     = TryParseToolCalls(
+        const auto                     malformed     = try_parse_tool_calls(
             ToolCallFormat::Lfm,
             "<|tool_call_start|>[send(message='a' + 'b')]<|tool_call_end|>",
             allowed_tools);
-        Expect(
+        expect(
             malformed.is_null(),
             "LFM values with an unescaped closing quote must fail closed");
 
-        const auto escaped = TryParseToolCalls(
+        const auto escaped = try_parse_tool_calls(
             ToolCallFormat::Lfm,
             R"(<|tool_call_start|>[send(message='a\'b')]<|tool_call_end|>)",
             allowed_tools);
-        Expect(!escaped.is_null(), "escaped LFM quotes must remain valid");
+        expect(!escaped.is_null(), "escaped LFM quotes must remain valid");
         if (!escaped.is_null())
         {
-            Expect(
-                ExtractArguments(escaped).at("message") == "a'b",
+            expect(
+                extract_arguments(escaped).at("message") == "a'b",
                 "escaped LFM quotes must be decoded");
         }
     }
 
-    void TestQuotesCompleteGemmaKeys()
+    void test_quotes_complete_gemma_keys()
     {
-        const auto calls = TryParseToolCalls(
+        const auto calls = try_parse_tool_calls(
             ToolCallFormat::Gemma,
             R"(<|tool_call>call:configure{user-id:<|"|>123<|"|>,endpoint-url:<|"|>https://example.com/a:b<|"|>,options:{retry-count:7}}<tool_call|>)",
             { "configure" });
-        Expect(!calls.is_null(), "Gemma keys containing hyphens must parse");
+        expect(!calls.is_null(), "Gemma keys containing hyphens must parse");
         if (calls.is_null())
         {
             return;
         }
 
-        const auto arguments = ExtractArguments(calls);
-        Expect(arguments.at("user-id") == "123", "the complete Gemma key must be preserved");
-        Expect(
+        const auto arguments = extract_arguments(calls);
+        expect(arguments.at("user-id") == "123", "the complete Gemma key must be preserved");
+        expect(
             arguments.at("endpoint-url") == "https://example.com/a:b",
             "Gemma marker strings and complete keys must both be preserved");
-        Expect(
+        expect(
             arguments.at("options").at("retry-count") == 7,
             "nested Gemma keys containing hyphens must be preserved");
     }
 
 
-    void TestParsesGemmaJsonToolCallEnvelope()
+    void test_parses_gemma_json_tool_call_envelope()
     {
-        const auto calls = TryParseToolCalls(
+        const auto calls = try_parse_tool_calls(
             ToolCallFormat::Gemma,
             R"({"tool_calls":[{"name":"set_fan_speed","arguments":{"level":3}},{"name":"set_ac","arguments":{"enabled":false}}],"content":""})",
             { "set_fan_speed", "set_ac" });
-        Expect(!calls.is_null(), "Gemma JSON tool-call envelopes must parse");
+        expect(!calls.is_null(), "Gemma JSON tool-call envelopes must parse");
         if (calls.is_null())
         {
             return;
         }
 
-        Expect(calls.size() == 2, "all Gemma JSON envelope calls must be preserved");
-        Expect(
-            calls.at(0).at("function").at("name") == "set_fan_speed" && ExtractArguments(calls).at("level") == 3,
+        expect(calls.size() == 2, "all Gemma JSON envelope calls must be preserved");
+        expect(
+            calls.at(0).at("function").at("name") == "set_fan_speed" && extract_arguments(calls).at("level") == 3,
             "the first Gemma JSON envelope call must preserve its arguments");
-        Expect(
+        expect(
             calls.at(1).at("function").at("name") == "set_ac" && nlohmann::json::parse(calls.at(1).at("function").at("arguments").get<std::string>()).at("enabled") == false,
             "the second Gemma JSON envelope call must preserve its arguments");
 
-        const auto wrapped_calls = TryParseToolCalls(
+        const auto wrapped_calls = try_parse_tool_calls(
             ToolCallFormat::Gemma,
             R"(<|tool_call>{"tool_calls":[{"name":"set_ac","arguments":{"enabled":false}}],"content":""}<tool_call|>)",
             { "set_ac" });
-        Expect(
+        expect(
             !wrapped_calls.is_null() && wrapped_calls.size() == 1 && wrapped_calls.at(0).at("function").at("name") == "set_ac",
             "wrapped Gemma JSON tool-call envelopes must parse");
     }
 
-    void TestRejectsUnsafeGemmaJsonToolCallEnvelopes()
+    void test_rejects_unsafe_gemma_json_tool_call_envelopes()
     {
-        const auto mixed_content = TryParseToolCalls(
+        const auto mixed_content = try_parse_tool_calls(
             ToolCallFormat::Gemma,
             R"({"tool_calls":[{"name":"set_ac","arguments":{"enabled":false}}],"content":"I also answered in prose"})",
             { "set_ac" });
-        Expect(mixed_content.is_null(), "Gemma JSON envelopes with prose must fail closed");
+        expect(mixed_content.is_null(), "Gemma JSON envelopes with prose must fail closed");
 
-        const auto unknown_tool = TryParseToolCalls(
+        const auto unknown_tool = try_parse_tool_calls(
             ToolCallFormat::Gemma,
             R"({"tool_calls":[{"name":"delete_everything","arguments":{}}],"content":""})",
             { "set_ac" });
-        Expect(unknown_tool.is_null(), "Gemma JSON envelopes must enforce the tool allowlist");
+        expect(unknown_tool.is_null(), "Gemma JSON envelopes must enforce the tool allowlist");
     }
 
-    void TestStreamsGemmaJsonToolCallEnvelope()
+    void test_streams_gemma_json_tool_call_envelope()
     {
         ToolCallStreamParser parser(ToolCallFormat::Gemma, { "set_ac" });
-        Expect(
-            parser.Add(R"({"tool_)", false).empty(),
+        expect(
+            parser.add(R"({"tool_)", false).empty(),
             "a partial Gemma JSON envelope must remain buffered");
-        const auto events = parser.Add(
+        const auto events = parser.add(
             R"(calls":[{"name":"set_ac","arguments":{"enabled":false}}],"content":""})",
             true);
-        Expect(events.size() == 1, "a complete Gemma JSON envelope must emit one event");
+        expect(events.size() == 1, "a complete Gemma JSON envelope must emit one event");
         if (events.size() != 1)
         {
             return;
         }
         const auto* calls = std::get_if<ToolCallStreamParser::ToolCalls>(events.data());
-        Expect(calls != nullptr, "the Gemma JSON envelope event must be structured tool calls");
+        expect(calls != nullptr, "the Gemma JSON envelope event must be structured tool calls");
         if (calls != nullptr)
         {
-            Expect(calls->Calls.size() == 1, "the streamed Gemma envelope call must be preserved");
+            expect(calls->calls.size() == 1, "the streamed Gemma envelope call must be preserved");
         }
 
         for (const auto content_value :
@@ -291,33 +291,33 @@ what is the temperature outside?
             ToolCallStreamParser content_first_parser(ToolCallFormat::Gemma, { "set_ac" });
             const std::string    prefix =
                 std::string(R"({"content":)") + std::string(content_value) + R"(,"tool_)";
-            Expect(
-                content_first_parser.Add(prefix, false).empty(),
+            expect(
+                content_first_parser.add(prefix, false).empty(),
                 "a content-first Gemma envelope prefix must remain buffered");
-            const auto content_first_events = content_first_parser.Add(
+            const auto content_first_events = content_first_parser.add(
                 R"(calls":[{"name":"set_ac","arguments":{"enabled":false}}]})",
                 true);
-            Expect(
+            expect(
                 content_first_events.size() == 1,
                 "a content-first Gemma envelope must emit one event");
             if (content_first_events.size() == 1)
             {
                 const auto* content_first_calls =
                     std::get_if<ToolCallStreamParser::ToolCalls>(content_first_events.data());
-                Expect(
-                    content_first_calls != nullptr && content_first_calls->Calls.size() == 1,
+                expect(
+                    content_first_calls != nullptr && content_first_calls->calls.size() == 1,
                     "empty and null content-first envelopes must emit structured tool calls");
             }
         }
 
         ToolCallStreamParser wrapped_parser(ToolCallFormat::Gemma, { "set_ac" });
-        Expect(
-            wrapped_parser.Add(R"(<|tool_call>{"tool_calls":)", false).empty(),
+        expect(
+            wrapped_parser.add(R"(<|tool_call>{"tool_calls":)", false).empty(),
             "a partial wrapped Gemma JSON envelope must remain buffered");
-        const auto wrapped_events = wrapped_parser.Add(
+        const auto wrapped_events = wrapped_parser.add(
             R"([{"name":"set_ac","arguments":{"enabled":false}}],"content":""}<tool_call|>)",
             true);
-        Expect(
+        expect(
             wrapped_events.size() == 1,
             "a complete wrapped Gemma JSON envelope must emit one event");
         if (wrapped_events.size() != 1)
@@ -326,55 +326,55 @@ what is the temperature outside?
         }
         const auto* wrapped_calls =
             std::get_if<ToolCallStreamParser::ToolCalls>(wrapped_events.data());
-        Expect(
-            wrapped_calls != nullptr && wrapped_calls->Calls.size() == 1,
+        expect(
+            wrapped_calls != nullptr && wrapped_calls->calls.size() == 1,
             "the streamed wrapped Gemma envelope must be structured tool calls");
     }
 
-    void TestStreamsNonToolGemmaJsonWithoutWaitingForEnd()
+    void test_streams_non_tool_gemma_json_without_waiting_for_end()
     {
         ToolCallStreamParser parser(ToolCallFormat::Gemma, { "set_ac" });
-        Expect(
-            parser.Add("{", false).empty(),
+        expect(
+            parser.add("{", false).empty(),
             "an opening JSON brace must remain undecided");
 
-        const auto events = parser.Add(R"("answer":42})", false);
-        Expect(
+        const auto events = parser.add(R"("answer":42})", false);
+        expect(
             events.size() == 1,
             "a non-tool Gemma JSON key must release buffered content before the stream ends");
         if (events.size() == 1)
         {
             const auto* content = std::get_if<ToolCallStreamParser::Content>(events.data());
-            Expect(
-                content != nullptr && content->Text == R"({"answer":42})",
+            expect(
+                content != nullptr && content->text == R"({"answer":42})",
                 "the released Gemma JSON content must preserve all buffered bytes");
         }
 
         ToolCallStreamParser content_parser(ToolCallFormat::Gemma, { "set_ac" });
-        Expect(
-            content_parser.Add(R"({"content":")", false).empty(),
+        expect(
+            content_parser.add(R"({"content":")", false).empty(),
             "a content value that may still be empty must remain undecided");
-        const auto content_events = content_parser.Add(R"(hello"})", false);
-        Expect(
+        const auto content_events = content_parser.add(R"(hello"})", false);
+        expect(
             content_events.size() == 1,
             "non-empty content must be released before the stream ends");
         if (content_events.size() == 1)
         {
             const auto* content =
                 std::get_if<ToolCallStreamParser::Content>(content_events.data());
-            Expect(
-                content != nullptr && content->Text == R"({"content":"hello"})",
+            expect(
+                content != nullptr && content->text == R"({"content":"hello"})",
                 "non-empty content-first JSON must preserve all buffered bytes");
         }
     }
 
     // Exercise the same reasoning -> tool parser boundary as CLI HTTP and Neat Core.
-    void TestGptossHarmonyPipeline()
+    void test_gptoss_harmony_pipeline()
     {
         using simaai::llima::ReasoningFormat;
         using simaai::llima::ReasoningStreamParser;
-        const auto format = GetToolCallFormatForModel("llm-gpt_oss");
-        Expect(format == ToolCallFormat::GptOss, "GPT-OSS must select Harmony tool parsing");
+        const auto format = get_tool_call_format_for_model("llm-gpt_oss");
+        expect(format == ToolCallFormat::GptOss, "GPT-OSS must select Harmony tool parsing");
         const std::string              arguments = R"({"a":1,"nested":{"text":"quoted \" braces {}"}})";
         const std::vector<std::string> messages {
             "to=functions.get<|channel|>commentary json<|message|>" + arguments,
@@ -396,16 +396,16 @@ what is the temperature outside?
                     ToolCallStreamParser  tools(format, { "get" });
                     std::string           content, analysis;
                     auto                  feed = [&](std::string_view chunk, bool done) {
-                        for (const auto& event : reasoning.Add(chunk, done))
+                        for (const auto& event : reasoning.add(chunk, done))
                         {
-                            if (event.Reasoning)
+                            if (event.reasoning)
                             {
-                                analysis += event.Text;
+                                analysis += event.text;
                             }
                             else
                             {
-                                content += event.Text;
-                                Expect(tools.Add(event.Text).empty(),
+                                content += event.text;
+                                expect(tools.add(event.text).empty(),
                                        "Harmony calls must stay buffered until completion");
                             }
                         }
@@ -423,34 +423,34 @@ what is the temperature outside?
                         }
                         feed("", true);
                     }
-                    const auto calls    = TryParseToolCalls(format, content, { "get" });
-                    const auto streamed = tools.Add("", true);
-                    Expect(!calls.is_null(), "Harmony recipient must reach non-streaming tool parsing");
+                    const auto calls    = try_parse_tool_calls(format, content, { "get" });
+                    const auto streamed = tools.add("", true);
+                    expect(!calls.is_null(), "Harmony recipient must reach non-streaming tool parsing");
                     const auto* event = streamed.size() == 1 ? std::get_if<ToolCallStreamParser::ToolCalls>(streamed.data()) : nullptr;
-                    Expect(event != nullptr, "Harmony recipient must reach streaming tool parsing");
+                    expect(event != nullptr, "Harmony recipient must reach streaming tool parsing");
                     if (!calls.is_null() && event)
                     {
-                        Expect(calls[0]["function"]["name"] == "get" && ExtractArguments(calls) == nlohmann::json::parse(arguments),
+                        expect(calls[0]["function"]["name"] == "get" && extract_arguments(calls) == nlohmann::json::parse(arguments),
                                "Harmony names and nested arguments must be preserved");
-                        Expect(event->Calls[0]["function"] == calls[0]["function"],
+                        expect(event->calls[0]["function"] == calls[0]["function"],
                                "streaming and non-streaming Harmony calls must agree");
                     }
-                    Expect(analysis == (enabled && message.starts_with("<|channel|>analysis") ? "Choose a tool." : ""),
+                    expect(analysis == (enabled && message.starts_with("<|channel|>analysis") ? "Choose a tool." : ""),
                            "Harmony headers must not leak into reasoning");
                 }
             }
         }
 
-        Expect(TryParseToolCalls(format, messages[0], { "other" }).is_null(),
+        expect(try_parse_tool_calls(format, messages[0], { "other" }).is_null(),
                "Harmony must retain the existing allowed-tool validation");
-        Expect(TryParseToolCalls(format,
-                                 "to=functions.get<|channel|>commentary json<|message|>{",
-                                 { "get" })
+        expect(try_parse_tool_calls(format,
+                                    "to=functions.get<|channel|>commentary json<|message|>{",
+                                    { "get" })
                    .is_null(),
                "truncated Harmony arguments must not create a tool call");
-        Expect(!TryParseToolCalls(format,
-                                  R"({"name":"get","arguments":{"a":1}})",
-                                  { "get" })
+        expect(!try_parse_tool_calls(format,
+                                     R"({"name":"get","arguments":{"a":1}})",
+                                     { "get" })
                     .is_null(),
                "GPT-OSS must retain generic JSON tool-call compatibility");
 
@@ -463,56 +463,56 @@ what is the temperature outside?
                                             "<|start|>assistant<|channel|>final<|message|>An ordinary answer.";
             for (char c : message)
             {
-                for (const auto& event : reasoning.Add(std::string_view(&c, 1)))
+                for (const auto& event : reasoning.add(std::string_view(&c, 1)))
                 {
-                    if (!event.Reasoning)
+                    if (!event.reasoning)
                     {
-                        content += event.Text;
+                        content += event.text;
                     }
                 }
             }
-            for (const auto& event : reasoning.Add("", true))
+            for (const auto& event : reasoning.add("", true))
             {
-                if (!event.Reasoning)
+                if (!event.reasoning)
                 {
-                    content += event.Text;
+                    content += event.text;
                 }
             }
-            Expect(content == "An ordinary answer.", "ordinary Harmony answers must remain intact");
-            const auto events = tools.Add(content, true);
-            Expect(events.size() == 1 && std::holds_alternative<ToolCallStreamParser::Content>(events[0]),
+            expect(content == "An ordinary answer.", "ordinary Harmony answers must remain intact");
+            const auto events = tools.add(content, true);
+            expect(events.size() == 1 && std::holds_alternative<ToolCallStreamParser::Content>(events[0]),
                    "ordinary Harmony answers must stay content");
         }
     }
 
-    void TestPreservesStreamContentProvenance()
+    void test_preserves_stream_content_provenance()
     {
         ToolCallStreamParser parser(ToolCallFormat::Lfm, { "send" });
 
-        const auto undecided = parser.Add("<", false, true);
-        Expect(undecided.empty(), "a partial LFM marker must remain buffered");
+        const auto undecided = parser.add("<", false, true);
+        expect(undecided.empty(), "a partial LFM marker must remain buffered");
 
-        const auto content = parser.Add("ordinary", false, false);
-        Expect(content.size() == 2, "buffered draft and target chunks must remain separate");
+        const auto content = parser.add("ordinary", false, false);
+        expect(content.size() == 2, "buffered draft and target chunks must remain separate");
         if (content.size() == 2)
         {
             const auto* draft  = std::get_if<ToolCallStreamParser::Content>(content.data());
             const auto* target = std::get_if<ToolCallStreamParser::Content>(&content[1]);
-            Expect(
-                draft != nullptr && draft->Text == "<" && draft->FromDraft,
+            expect(
+                draft != nullptr && draft->text == "<" && draft->from_draft,
                 "the buffered draft chunk must retain its provenance");
-            Expect(
-                target != nullptr && target->Text == "ordinary" && !target->FromDraft,
+            expect(
+                target != nullptr && target->text == "ordinary" && !target->from_draft,
                 "the target chunk must retain its provenance");
         }
 
-        const auto later_draft = parser.Add(" draft", false, true);
-        Expect(later_draft.size() == 1, "content mode must emit subsequent chunks");
+        const auto later_draft = parser.add(" draft", false, true);
+        expect(later_draft.size() == 1, "content mode must emit subsequent chunks");
         if (later_draft.size() == 1)
         {
             const auto* event = std::get_if<ToolCallStreamParser::Content>(later_draft.data());
-            Expect(
-                event != nullptr && event->Text == " draft" && event->FromDraft,
+            expect(
+                event != nullptr && event->text == " draft" && event->from_draft,
                 "content mode must propagate draft provenance");
         }
     }
@@ -521,18 +521,18 @@ what is the temperature outside?
 
 int main()
 {
-    TestParsesQwen35XmlToolCalls();
-    TestRejectsInvalidQwen35XmlToolCalls();
-    TestPreservesArgumentOrder();
-    TestStreamsQwen35XmlToolCalls();
-    TestRejectsPrematureLfmStringClose();
-    TestQuotesCompleteGemmaKeys();
-    TestParsesGemmaJsonToolCallEnvelope();
-    TestRejectsUnsafeGemmaJsonToolCallEnvelopes();
-    TestStreamsGemmaJsonToolCallEnvelope();
-    TestStreamsNonToolGemmaJsonWithoutWaitingForEnd();
-    TestPreservesStreamContentProvenance();
-    TestGptossHarmonyPipeline();
+    test_parses_qwen35_xml_tool_calls();
+    test_rejects_invalid_qwen35_xml_tool_calls();
+    test_preserves_argument_order();
+    test_streams_qwen35_xml_tool_calls();
+    test_rejects_premature_lfm_string_close();
+    test_quotes_complete_gemma_keys();
+    test_parses_gemma_json_tool_call_envelope();
+    test_rejects_unsafe_gemma_json_tool_call_envelopes();
+    test_streams_gemma_json_tool_call_envelope();
+    test_streams_non_tool_gemma_json_without_waiting_for_end();
+    test_preserves_stream_content_provenance();
+    test_gptoss_harmony_pipeline();
 
-    return simaai::llima::test::FinishExpectations("Tool-call parser tests");
+    return simaai::llima::test::finish_expectations("Tool-call parser tests");
 }

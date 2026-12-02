@@ -15,9 +15,9 @@ namespace simaai::llima
 
     struct LanguageModelTestAccess
     {
-        static uint16_t GetKvCacheLen(const LanguageModel& model) { return model.m_ActiveCache->KvCacheLen; }
-        static void     ResetCache(LanguageModel& model) { model.InvalidatePromptReuse(); }
-        static void     TruncateKv(LanguageModel& model, uint16_t length) { model.SetKvCacheLen(length); }
+        static uint16_t get_kv_cache_len(const LanguageModel& model) { return model.active_cache_->kv_cache_len; }
+        static void     reset_cache(LanguageModel& model) { model.invalidate_prompt_reuse(); }
+        static void     truncate_kv(LanguageModel& model, uint16_t length) { model.set_kv_cache_len(length); }
     };
 
     // Observe prefill positions and request cancellation from the generation thread.
@@ -25,7 +25,7 @@ namespace simaai::llima
     {
     public:
 
-        static std::shared_ptr<GenerationTrace> Install(spdlog::level::level_enum level = spdlog::level::info)
+        static std::shared_ptr<GenerationTrace> install(spdlog::level::level_enum level = spdlog::level::info)
         {
             auto trace    = std::make_shared<GenerationTrace>();
             auto previous = spdlog::get("llima");
@@ -41,25 +41,25 @@ namespace simaai::llima
             return trace;
         }
 
-        void Reset()
+        void reset()
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            m_Positions.clear();
-            m_Stop.reset();
+            positions_.clear();
+            stop_.reset();
         }
 
-        void CancelAt(std::string_view prefix, const std::stop_source& stop)
+        void cancel_at(std::string_view prefix, const std::stop_source& stop)
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            m_CancelPrefix     = prefix;
-            m_GenerationThread = std::this_thread::get_id();
-            m_Stop             = stop;
+            cancel_prefix_     = prefix;
+            generation_thread_ = std::this_thread::get_id();
+            stop_              = stop;
         }
 
-        std::vector<size_t> GetPositions()
+        std::vector<size_t> get_positions()
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            return m_Positions;
+            return positions_;
         }
 
     private:
@@ -70,21 +70,21 @@ namespace simaai::llima
             constexpr std::string_view prefix = "Processing token no. ";
             if (text.starts_with(prefix))
             {
-                m_Positions.push_back(std::stoul(std::string(text.substr(prefix.size()))));
+                positions_.push_back(std::stoul(std::string(text.substr(prefix.size()))));
             }
-            if (m_Stop && std::this_thread::get_id() == m_GenerationThread && text.starts_with(m_CancelPrefix))
+            if (stop_ && std::this_thread::get_id() == generation_thread_ && text.starts_with(cancel_prefix_))
             {
-                m_Stop->request_stop();
-                m_Stop.reset();
+                stop_->request_stop();
+                stop_.reset();
             }
         }
 
         void flush_() override {}
 
-        std::vector<size_t>             m_Positions;
-        std::string                     m_CancelPrefix;
-        std::thread::id                 m_GenerationThread;
-        std::optional<std::stop_source> m_Stop;
+        std::vector<size_t>             positions_;
+        std::string                     cancel_prefix_;
+        std::thread::id                 generation_thread_;
+        std::optional<std::stop_source> stop_;
     };
 
 } // namespace simaai::llima

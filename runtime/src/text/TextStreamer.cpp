@@ -20,18 +20,18 @@ namespace simaai::llima
         Tokenizer*                         tokenizer_ptr,
         const std::optional<InfoCallback>& info_callback,
         const std::optional<TextCallback>& text_callback) :
-        m_TokenizerPtr(tokenizer_ptr),
+        tokenizer_ptr_(tokenizer_ptr),
 
-        m_IsEnabled(true),
+        is_enabled_(true),
 
-        m_Defaults {
+        defaults_ {
             // Default info callback: do nothing.
             info_callback.value_or([](const std::string&, double) {}),
             // Default text callback: print to console. ANSI green wrap for
             // draft-accepted chunks when the highlight env var is set.
             text_callback.value_or(
                 [this](const std::string& text, bool stream_end, bool from_draft) {
-                    if (from_draft && m_HighlightDraftTokens && !text.empty())
+                    if (from_draft && highlight_draft_tokens_ && !text.empty())
                     {
                         std::cout << "\033[32m" << text << "\033[0m";
                     }
@@ -46,101 +46,101 @@ namespace simaai::llima
                     std::cout << std::flush;
                 })
         },
-        m_PopThread([this](const std::stop_token& token) { PopForever(token); })
+        pop_thread_([this](const std::stop_token& token) { pop_forever(token); })
     {
-        m_Logger = MakeComponentLogger("STREAM");
+        logger_ = make_component_logger("STREAM");
         // Read the env var once per process — initialized on the first
         // TextStreamer construction, reused across subsequent instances (target
         // and draft) so the value isn't logged twice.
-        static const bool Highlight = GetEnvFlag("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT", false);
-        m_HighlightDraftTokens      = Highlight;
+        static const bool Highlight = get_env_flag("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT", false);
+        highlight_draft_tokens_     = Highlight;
     }
 
 
     TextStreamer::~TextStreamer()
     {
-        m_PopThread.request_stop();
-        m_Cv.notify_all();
-        if (m_PopThread.joinable())
+        pop_thread_.request_stop();
+        cv_.notify_all();
+        if (pop_thread_.joinable())
         {
-            m_PopThread.join();
+            pop_thread_.join();
         }
     }
 
-    void TextStreamer::BeginLocked(RequestOptions options, RequestMode mode)
+    void TextStreamer::begin_locked(RequestOptions options, RequestMode mode)
     {
-        auto& cb  = options.Callbacks;
-        m_Request = {
-            cb.Info ? std::move(*cb.Info) : m_Defaults.Info,
-            cb.Text ? std::move(*cb.Text) : m_Defaults.Text,
-            options.PreservedMarkers ? std::move(*options.PreservedMarkers) : m_Defaults.PreservedMarkers,
-            options.PerformanceSummary.value_or(m_Defaults.PerformanceSummary)
+        auto& cb = options.callbacks;
+        request_ = {
+            cb.info ? std::move(*cb.info) : defaults_.info,
+            cb.text ? std::move(*cb.text) : defaults_.text,
+            options.preserved_markers ? std::move(*options.preserved_markers) : defaults_.preserved_markers,
+            options.performance_summary.value_or(defaults_.performance_summary)
         };
-        const bool streaming = options.Streaming && m_IsEnabled;
-        m_Mode               = streaming ? mode : RequestMode::Muted;
-        m_CompletionQueued   = !streaming;
-        m_IsStreaming.store(streaming);
+        const bool streaming = options.streaming && is_enabled_;
+        mode_                = streaming ? mode : RequestMode::Muted;
+        completion_queued_   = !streaming;
+        is_streaming_.store(streaming);
     }
 
-    void TextStreamer::Begin()
+    void TextStreamer::begin()
     {
-        BeginRequest({});
+        begin_request({});
     }
 
-    void TextStreamer::Begin(StreamCallbacks callbacks)
+    void TextStreamer::begin(StreamCallbacks callbacks)
     {
-        BeginRequest({ std::move(callbacks) });
+        begin_request({ std::move(callbacks) });
     }
 
-    void TextStreamer::BeginRequest(RequestOptions options)
+    void TextStreamer::begin_request(RequestOptions options)
     {
-        std::lock_guard lock(m_Mutex);
-        if (m_Mode == RequestMode::Explicit || m_Mode == RequestMode::Muted || m_IsStreaming)
+        std::lock_guard lock(mutex_);
+        if (mode_ == RequestMode::Explicit || mode_ == RequestMode::Muted || is_streaming_)
         {
             throw std::logic_error("Text streaming is already active");
         }
-        if (m_CallbackError)
+        if (callback_error_)
         {
-            std::rethrow_exception(std::exchange(m_CallbackError, {}));
+            std::rethrow_exception(std::exchange(callback_error_, {}));
         }
-        BeginLocked(std::move(options), RequestMode::Explicit);
+        begin_locked(std::move(options), RequestMode::Explicit);
     }
 
-    void TextStreamer::Finish()
+    void TextStreamer::finish()
     {
         {
-            std::lock_guard lock(m_Mutex);
-            if (!m_CompletionQueued)
+            std::lock_guard lock(mutex_);
+            if (!completion_queued_)
             {
-                m_Queue.push({ DecodeCallbackType::Stop, 0, 0 });
-                m_CompletionQueued = true;
-                m_Cv.notify_one();
+                queue_.push({ DecodeCallbackType::Stop, 0, 0 });
+                completion_queued_ = true;
+                cv_.notify_one();
             }
         }
-        WaitForCompletion(true);
+        wait_for_completion(true);
     }
 
-    void TextStreamer::WaitStreaming()
+    void TextStreamer::wait_streaming()
     {
-        WaitForCompletion(false);
+        wait_for_completion(false);
     }
 
-    void TextStreamer::WaitForCompletion(bool owner)
+    void TextStreamer::wait_for_completion(bool owner)
     {
-        m_IsStreaming.wait(true);
+        is_streaming_.wait(true);
         Settings           completed;
         std::exception_ptr error;
         {
-            std::lock_guard lock(m_Mutex);
+            std::lock_guard lock(mutex_);
             // An observer must not take the owning request's callback exception.
-            const bool explicit_request = m_Mode == RequestMode::Explicit || m_Mode == RequestMode::Muted;
-            if (m_IsStreaming || (explicit_request && !owner))
+            const bool explicit_request = mode_ == RequestMode::Explicit || mode_ == RequestMode::Muted;
+            if (is_streaming_ || (explicit_request && !owner))
             {
                 return;
             }
-            completed = std::move(m_Request);
-            error     = std::exchange(m_CallbackError, {});
-            m_Mode    = RequestMode::Idle;
+            completed = std::move(request_);
+            error     = std::exchange(callback_error_, {});
+            mode_     = RequestMode::Idle;
         }
         if (error)
         {
@@ -148,135 +148,135 @@ namespace simaai::llima
         }
     }
 
-    void TextStreamer::Push(DecodeCallbackData data)
+    void TextStreamer::push(DecodeCallbackData data)
     {
-        if (!m_IsEnabled)
+        if (!is_enabled_)
         {
             return;
         }
-        std::lock_guard lock(m_Mutex);
-        if (m_Mode == RequestMode::Muted)
+        std::lock_guard lock(mutex_);
+        if (mode_ == RequestMode::Muted)
         {
             return;
         }
-        if (m_CallbackError)
+        if (callback_error_)
         {
-            std::rethrow_exception(std::exchange(m_CallbackError, {}));
+            std::rethrow_exception(std::exchange(callback_error_, {}));
         }
-        if (!m_IsStreaming)
+        if (!is_streaming_)
         {
-            if (m_Mode == RequestMode::Explicit)
+            if (mode_ == RequestMode::Explicit)
             {
                 return;
             }
             // Legacy standalone callers can push without beginning a request.
-            BeginLocked({}, RequestMode::Implicit);
+            begin_locked({}, RequestMode::Implicit);
         }
-        if (data.Type == DecodeCallbackType::Stop || data.Type == DecodeCallbackType::CacheFull)
+        if (data.type == DecodeCallbackType::Stop || data.type == DecodeCallbackType::CacheFull)
         {
-            m_CompletionQueued = true;
+            completion_queued_ = true;
         }
-        else if (data.Type == DecodeCallbackType::Ttft)
+        else if (data.type == DecodeCallbackType::Ttft)
         {
-            m_CompletionQueued = false;
+            completion_queued_ = false;
         }
-        m_Queue.push(data);
-        m_Cv.notify_one();
+        queue_.push(data);
+        cv_.notify_one();
     }
 
 
-    void TextStreamer::PopForever(const std::stop_token& thread_stop_token)
+    void TextStreamer::pop_forever(const std::stop_token& thread_stop_token)
     {
         while (!thread_stop_token.stop_requested())
         {
-            std::unique_lock<std::mutex> lock(m_Mutex);
-            auto                         success = m_Cv.wait(lock, thread_stop_token, [this] { return !m_Queue.empty(); });
+            std::unique_lock<std::mutex> lock(mutex_);
+            auto                         success = cv_.wait(lock, thread_stop_token, [this] { return !queue_.empty(); });
 
             if (thread_stop_token.stop_requested() || !success)
             {
                 return;
             }
 
-            DecodeCallbackData data = m_Queue.front();
-            m_Queue.pop();
+            DecodeCallbackData data = queue_.front();
+            queue_.pop();
             lock.unlock();
 
             std::exception_ptr error;
-            const bool         completed = data.Type == DecodeCallbackType::Stop
-                                   || data.Type == DecodeCallbackType::CacheFull;
+            const bool         completed = data.type == DecodeCallbackType::Stop
+                                   || data.type == DecodeCallbackType::CacheFull;
             try
             {
-                switch (data.Type)
+                switch (data.type)
                 {
                     case DecodeCallbackType::Ttft:
-                        Put(data.TokenId, data.FromDraft);
-                        m_TimeToFirstToken = data.Duration;
-                        m_Request.Info("ttft", data.Duration);
+                        put(data.token_id, data.from_draft);
+                        time_to_first_token_ = data.duration;
+                        request_.info("ttft", data.duration);
                         break;
                     case DecodeCallbackType::Tps:
-                        Put(data.TokenId, data.FromDraft);
-                        m_TimeToNextTokenVec.emplace_back(data.Duration);
-                        m_Request.Info("tps", 1.0 / data.Duration);
+                        put(data.token_id, data.from_draft);
+                        time_to_next_token_vec_.emplace_back(data.duration);
+                        request_.info("tps", 1.0 / data.duration);
                         break;
                     case DecodeCallbackType::CacheFull:
-                        End();
-                        m_Request.Info("FULL", 0.0);
-                        m_Logger->info("Cache full. Please clear history.");
+                        end();
+                        request_.info("FULL", 0.0);
+                        logger_->info("Cache full. Please clear history.");
                         break;
                     case DecodeCallbackType::Stop:
-                        End();
-                        m_Request.Info("END", 0.0);
+                        end();
+                        request_.info("END", 0.0);
                         break;
                     default:
                         throw std::runtime_error(
-                            fmt::format("Unsupported callback type: {}", static_cast<uint32_t>(data.Type)));
+                            fmt::format("Unsupported callback type: {}", static_cast<uint32_t>(data.type)));
                 }
             }
             catch (...)
             {
                 error = std::current_exception();
-                m_CachedTokenIds.clear();
-                m_PrintLen         = 0;
-                m_ChunkFromDraft   = false;
-                m_DraftTokenCount  = 0;
-                m_TimeToFirstToken = -1;
-                m_TimeToNextTokenVec.clear();
+                cached_token_ids_.clear();
+                print_len_           = 0;
+                chunk_from_draft_    = false;
+                draft_token_count_   = 0;
+                time_to_first_token_ = -1;
+                time_to_next_token_vec_.clear();
             }
             if (completed || error)
             {
                 lock.lock();
                 if (error)
                 {
-                    m_CallbackError    = error;
-                    m_Queue            = {};
-                    m_CompletionQueued = true;
+                    callback_error_    = error;
+                    queue_             = {};
+                    completion_queued_ = true;
                 }
-                m_IsStreaming.store(false);
-                m_IsStreaming.notify_all();
+                is_streaming_.store(false);
+                is_streaming_.notify_all();
             }
         }
     }
 
 
-    void TextStreamer::Put(uint32_t token_id, bool from_draft)
+    void TextStreamer::put(uint32_t token_id, bool from_draft)
     {
-        const auto& settings = GetSettings();
+        const auto& settings = get_settings();
         // Preserve structural markers only while the current request needs them.
-        if (!settings.PreservedMarkers.empty())
+        if (!settings.preserved_markers.empty())
         {
             const auto preserved = std::find_if(
-                settings.PreservedMarkers.begin(),
-                settings.PreservedMarkers.end(),
+                settings.preserved_markers.begin(),
+                settings.preserved_markers.end(),
                 [token_id](const auto& token) { return token.first == token_id; });
-            if (preserved != settings.PreservedMarkers.end())
+            if (preserved != settings.preserved_markers.end())
             {
-                FlushCachedText();
+                flush_cached_text();
                 if (from_draft)
                 {
-                    ++m_DraftTokenCount;
+                    ++draft_token_count_;
                 }
-                m_ChunkFromDraft = from_draft;
-                OnFinalizedText(preserved->second);
+                chunk_from_draft_ = from_draft;
+                on_finalized_text(preserved->second);
                 return;
             }
         }
@@ -286,30 +286,30 @@ namespace simaai::llima
         // IDs and decode an incomplete prefix as U+FFFD. Flushing that prefix
         // permanently corrupts the streamed text. A deferred mixed-origin chunk
         // is conservatively treated as target-originated.
-        if (!m_CachedTokenIds.empty() && from_draft != m_ChunkFromDraft)
+        if (!cached_token_ids_.empty() && from_draft != chunk_from_draft_)
         {
-            const auto                 cached_text           = m_TokenizerPtr->Decode(m_CachedTokenIds, true);
+            const auto                 cached_text           = tokenizer_ptr_->decode(cached_token_ids_, true);
             constexpr std::string_view replacement_character = "\xEF\xBF\xBD";
             if (!cached_text.empty() && !cached_text.ends_with(replacement_character))
             {
-                FlushCachedText();
+                flush_cached_text();
             }
             else
             {
-                m_ChunkFromDraft = false;
+                chunk_from_draft_ = false;
             }
         }
-        if (m_CachedTokenIds.empty())
+        if (cached_token_ids_.empty())
         {
-            m_ChunkFromDraft = from_draft;
+            chunk_from_draft_ = from_draft;
         }
         if (from_draft)
         {
-            ++m_DraftTokenCount;
+            ++draft_token_count_;
         }
         // Add the new token to the cache and decodes all token ids.
-        m_CachedTokenIds.emplace_back(token_id);
-        auto text = m_TokenizerPtr->Decode(m_CachedTokenIds, true);
+        cached_token_ids_.emplace_back(token_id);
+        auto text = tokenizer_ptr_->decode(cached_token_ids_, true);
 
         std::string printable_text;
         if (text.empty())
@@ -320,74 +320,74 @@ namespace simaai::llima
         else if (text.back() == '\n')
         {
             // New line. Flush the cache.
-            printable_text = text.substr(m_PrintLen);
-            m_CachedTokenIds.clear();
-            m_PrintLen = 0;
+            printable_text = text.substr(print_len_);
+            cached_token_ids_.clear();
+            print_len_ = 0;
         }
-        else if (EndsWithChineseChar(text))
+        else if (ends_with_chinese_char(text))
         {
             // CJK charactor or other emoji charactors. Print now.
-            printable_text = text.substr(m_PrintLen);
-            m_PrintLen += printable_text.length();
+            printable_text = text.substr(print_len_);
+            print_len_ += printable_text.length();
         }
         else
         {
             // Print until the last space.
             auto last_space_pos = text.rfind(' ');
-            if (last_space_pos != std::string::npos && last_space_pos >= m_PrintLen)
+            if (last_space_pos != std::string::npos && last_space_pos >= print_len_)
             {
-                printable_text = text.substr(m_PrintLen, last_space_pos - m_PrintLen + 1);
-                m_PrintLen += printable_text.length();
+                printable_text = text.substr(print_len_, last_space_pos - print_len_ + 1);
+                print_len_ += printable_text.length();
             }
         }
-        OnFinalizedText(printable_text);
+        on_finalized_text(printable_text);
     }
 
 
-    void TextStreamer::End()
+    void TextStreamer::end()
     {
-        FlushCachedText(true);
+        flush_cached_text(true);
 
         // Print generation stats.
         std::vector<std::string> messages;
         messages.emplace_back("");
-        if (m_TimeToFirstToken < 0)
+        if (time_to_first_token_ < 0)
         {
             messages.emplace_back("Number of generated tokens: 0");
         }
-        else if (!m_TimeToNextTokenVec.empty())
+        else if (!time_to_next_token_vec_.empty())
         {
             // Find min/max.
-            auto [min_time_it, max_time_it] = std::ranges::minmax_element(m_TimeToNextTokenVec);
+            auto [min_time_it, max_time_it] = std::ranges::minmax_element(time_to_next_token_vec_);
             auto max_tps                    = static_cast<double>(1) / *min_time_it;
             auto min_tps                    = static_cast<double>(1) / *max_time_it;
 
             // Calculate average.
             auto accum_time = std::accumulate(
-                m_TimeToNextTokenVec.begin(),
-                m_TimeToNextTokenVec.end(),
+                time_to_next_token_vec_.begin(),
+                time_to_next_token_vec_.end(),
                 0.0);
-            auto avg_tps = static_cast<double>(m_TimeToNextTokenVec.size()) / accum_time;
+            auto avg_tps = static_cast<double>(time_to_next_token_vec_.size()) / accum_time;
 
             // Find median. Note that the vector is partially sorted after the nth_element.
-            size_t mid_pos = m_TimeToNextTokenVec.size() / 2;
+            size_t mid_pos = time_to_next_token_vec_.size() / 2;
             std::nth_element(
-                m_TimeToNextTokenVec.begin(),
-                m_TimeToNextTokenVec.begin() + mid_pos,
-                m_TimeToNextTokenVec.end());
-            auto mid_tps        = static_cast<double>(1) / m_TimeToNextTokenVec[mid_pos];
-            auto num_gen_tokens = m_TimeToNextTokenVec.size() + 1;
+                time_to_next_token_vec_.begin(),
+                time_to_next_token_vec_.begin() + mid_pos,
+                time_to_next_token_vec_.end());
+            auto mid_tps        = static_cast<double>(1) / time_to_next_token_vec_[mid_pos];
+            auto num_gen_tokens = time_to_next_token_vec_.size() + 1;
             messages.emplace_back(fmt::format("Number of generated tokens: {}", num_gen_tokens));
-            if (m_DraftTokenCount > 0)
+            if (draft_token_count_ > 0)
             {
-                const double accept_rate = 100.0 * static_cast<double>(m_DraftTokenCount)
+                const double accept_rate = 100.0 * static_cast<double>(draft_token_count_)
                                            / static_cast<double>(num_gen_tokens);
                 messages.emplace_back(fmt::format(
                     "Number of tokens contributed by speculative decoding: {} ({:.2f}%)",
-                    m_DraftTokenCount,
+                    draft_token_count_,
                     accept_rate));
             }
-            messages.emplace_back(fmt::format("TTFT: {:.2f}s", m_TimeToFirstToken));
+            messages.emplace_back(fmt::format("TTFT: {:.2f}s", time_to_first_token_));
             messages.emplace_back(
                 fmt::format(
                     "TPS: max={:.2f}, avg={:.2f}, mid={:.2f}, min={:.2f}",
@@ -399,57 +399,57 @@ namespace simaai::llima
         else
         {
             messages.emplace_back("Number of generated tokens: 1");
-            messages.emplace_back(fmt::format("TTFT: {:.2f}s", m_TimeToFirstToken));
+            messages.emplace_back(fmt::format("TTFT: {:.2f}s", time_to_first_token_));
         }
 
         for (const auto& message : messages)
         {
-            m_Logger->info(message);
-            if (GetSettings().PerformanceSummary)
+            logger_->info(message);
+            if (get_settings().performance_summary)
             {
                 std::cout << message << '\n';
             }
         }
 
         // Reset the stats.
-        m_TimeToFirstToken = -1;
-        m_TimeToNextTokenVec.clear();
-        m_DraftTokenCount = 0;
+        time_to_first_token_ = -1;
+        time_to_next_token_vec_.clear();
+        draft_token_count_ = 0;
     }
 
-    void TextStreamer::SetPreservedTokenIds(
+    void TextStreamer::set_preserved_token_ids(
         std::vector<std::pair<uint32_t, std::string>> tokens)
     {
-        std::lock_guard<std::mutex> lock(m_Mutex);
-        m_Defaults.PreservedMarkers = std::move(tokens);
+        std::lock_guard<std::mutex> lock(mutex_);
+        defaults_.preserved_markers = std::move(tokens);
     }
 
-    void TextStreamer::OnFinalizedText(const std::string& text, bool stream_end)
+    void TextStreamer::on_finalized_text(const std::string& text, bool stream_end)
     {
-        m_Logger->info("Finalized text: '{}'", text);
+        logger_->info("Finalized text: '{}'", text);
         // Pass the chunk-from-draft flag through; sinks decide how to render
         // (ANSI in the CLI default, HTML/metadata in web, ignored elsewhere).
-        GetSettings().Text(text, stream_end, m_ChunkFromDraft);
+        get_settings().text(text, stream_end, chunk_from_draft_);
     }
 
-    void TextStreamer::FlushCachedText(bool stream_end)
+    void TextStreamer::flush_cached_text(bool stream_end)
     {
         std::string printable_text;
-        if (!m_CachedTokenIds.empty())
+        if (!cached_token_ids_.empty())
         {
-            auto text      = m_TokenizerPtr->Decode(m_CachedTokenIds, true);
-            printable_text = text.substr(m_PrintLen);
-            m_CachedTokenIds.clear();
-            m_PrintLen = 0;
+            auto text      = tokenizer_ptr_->decode(cached_token_ids_, true);
+            printable_text = text.substr(print_len_);
+            cached_token_ids_.clear();
+            print_len_ = 0;
         }
         if (!printable_text.empty() || stream_end)
         {
-            OnFinalizedText(printable_text, stream_end);
+            on_finalized_text(printable_text, stream_end);
         }
     }
 
 
-    bool TextStreamer::EndsWithChineseChar(const std::string& text)
+    bool TextStreamer::ends_with_chinese_char(const std::string& text)
     {
         // Empty string is not expected.
         assert(!text.empty());

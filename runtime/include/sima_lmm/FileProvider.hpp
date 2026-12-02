@@ -18,31 +18,31 @@ namespace simaai::llima
 
         virtual ~FileProvider() = default;
 
-        virtual std::filesystem::path         GetPath(std::string_view name)    = 0;
-        virtual std::unique_ptr<std::istream> OpenStream(std::string_view name) = 0;
-        virtual void                          Release(std::string_view name) { (void) name; }
+        virtual std::filesystem::path         get_path(std::string_view name)    = 0;
+        virtual std::unique_ptr<std::istream> open_stream(std::string_view name) = 0;
+        virtual void                          release(std::string_view name) { (void) name; }
 
         // Probe optional assets. Deferred providers must distinguish missing
         // files from transfer errors; required reads must fail when unavailable.
-        virtual bool Exists(std::string_view name)
+        virtual bool exists(std::string_view name)
         {
-            return std::filesystem::exists(GetPath(name));
+            return std::filesystem::exists(get_path(name));
         }
 
         // Name a path without fetching it. Deferred providers must override this.
         // Reserve("elf_files") must match the constructor's model_path/elf_files.
-        virtual std::filesystem::path Reserve(std::string_view name)
+        virtual std::filesystem::path reserve(std::string_view name)
         {
-            return GetPath(name);
+            return get_path(name);
         }
 
         // Load-time hooks using paths returned by Reserve()/GetPath().
         // Disk providers retain files; deferred providers fetch and evict them.
-        virtual void Fetch(const std::filesystem::path& path) { (void) path; }
-        virtual void Evict(const std::filesystem::path& path) { (void) path; }
+        virtual void fetch(const std::filesystem::path& path) { (void) path; }
+        virtual void evict(const std::filesystem::path& path) { (void) path; }
 
         // Deferred assets require serial fetch -> MLA load -> evict.
-        [[nodiscard]] virtual bool PullsFiles() const { return false; }
+        [[nodiscard]] virtual bool pulls_files() const { return false; }
     };
 
     // Local or NFS-backed assets; Release(), Fetch(), and Evict() are no-ops.
@@ -52,12 +52,12 @@ namespace simaai::llima
 
         explicit DiskFileProvider(std::filesystem::path root);
 
-        std::filesystem::path         GetPath(std::string_view name) override;
-        std::unique_ptr<std::istream> OpenStream(std::string_view name) override;
+        std::filesystem::path         get_path(std::string_view name) override;
+        std::unique_ptr<std::istream> open_stream(std::string_view name) override;
 
     private:
 
-        std::filesystem::path m_Root;
+        std::filesystem::path root_;
     };
 
 } // namespace simaai::llima

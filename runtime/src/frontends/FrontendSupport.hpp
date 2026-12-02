@@ -26,9 +26,9 @@ namespace simaai::llima
             const std::optional<std::filesystem::path>& whisper_model_path = std::nullopt,
             const ModelOptions&                         options            = {});
 
-        std::unique_ptr<VisionLanguageModel> Target;
-        std::unique_ptr<WhisperModel>        Whisper;
-        std::unique_ptr<VisionLanguageModel> Draft;
+        std::unique_ptr<VisionLanguageModel> target;
+        std::unique_ptr<WhisperModel>        whisper;
+        std::unique_ptr<VisionLanguageModel> draft;
     };
 
 
@@ -42,7 +42,7 @@ namespace simaai::llima
 
         explicit SingleInstance(std::string_view name)
         {
-            if (s_Taken.exchange(true))
+            if (s_taken.exchange(true))
             {
                 throw std::runtime_error("Only one " + std::string(name) + " instance can be created");
             }
@@ -50,7 +50,7 @@ namespace simaai::llima
 
         ~SingleInstance()
         {
-            s_Taken = false;
+            s_taken = false;
         }
 
         SingleInstance(const SingleInstance&)            = delete;
@@ -58,7 +58,7 @@ namespace simaai::llima
 
     private:
 
-        inline static std::atomic<bool> s_Taken = false;
+        inline static std::atomic<bool> s_taken = false;
     };
 
 
@@ -74,17 +74,17 @@ namespace simaai::llima
 
         explicit SigintStop(T_Owner& owner)
         {
-            s_Owner                 = &owner;
+            s_owner                 = &owner;
             struct sigaction action = {};
-            action.sa_handler       = &HandleSigint;
+            action.sa_handler       = &handle_sigint;
             sigemptyset(&action.sa_mask);
-            sigaction(SIGINT, &action, &m_OldAction);
+            sigaction(SIGINT, &action, &old_action_);
         }
 
         ~SigintStop()
         {
-            sigaction(SIGINT, &m_OldAction, nullptr);
-            s_Owner = nullptr;
+            sigaction(SIGINT, &old_action_, nullptr);
+            s_owner = nullptr;
         }
 
         SigintStop(const SigintStop&)            = delete;
@@ -92,16 +92,16 @@ namespace simaai::llima
 
     private:
 
-        static void HandleSigint(int /*signal*/)
+        static void handle_sigint(int /*signal*/)
         {
-            if (T_Owner* owner = s_Owner.load())
+            if (T_Owner* owner = s_owner.load())
             {
-                owner->Stop();
+                owner->stop();
             }
         }
 
-        inline static std::atomic<T_Owner*> s_Owner     = nullptr;
-        struct sigaction                    m_OldAction = {};
+        inline static std::atomic<T_Owner*> s_owner     = nullptr;
+        struct sigaction                    old_action_ = {};
     };
 
 } // namespace simaai::llima

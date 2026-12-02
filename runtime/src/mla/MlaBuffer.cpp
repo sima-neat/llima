@@ -15,11 +15,11 @@ namespace simaai::llima
 {
 
     // Private hook into the MLA-RT import registry in MlaModel.cpp.
-    void ReleaseMlaBufferImport(const MlaBuffer* buffer) noexcept;
+    void release_mla_buffer_import(const MlaBuffer* buffer) noexcept;
 
     namespace
     {
-        std::atomic<uint64_t> s_NextAllocationGeneration { 1 };
+        std::atomic<uint64_t> s_next_allocation_generation { 1 };
 
 // MLA-RT performs partial cache maintenance the same way: the
 // cacheable DMA-BUF mapping gives userspace a VA and arm64 permits dc cvac/civac
@@ -29,7 +29,7 @@ namespace simaai::llima
 #if defined(__aarch64__)
         constexpr size_t A65CacheLineSize = 64;
 
-        void CleanCacheRange(const void* virtual_address, size_t size)
+        void clean_cache_range(const void* virtual_address, size_t size)
         {
             if (!virtual_address || size == 0)
             {
@@ -45,7 +45,7 @@ namespace simaai::llima
             __asm__ __volatile__("dsb sy" : : : "memory");
         }
 
-        void InvalidateCacheRange(const void* virtual_address, size_t size)
+        void invalidate_cache_range(const void* virtual_address, size_t size)
         {
             if (!virtual_address || size == 0)
             {
@@ -65,7 +65,7 @@ namespace simaai::llima
         }
 #endif
 
-        size_t CheckedMulSize(size_t lhs, size_t rhs, const char* what)
+        size_t checked_mul_size(size_t lhs, size_t rhs, const char* what)
         {
             if (rhs != 0 && lhs > std::numeric_limits<size_t>::max() / rhs)
             {
@@ -74,7 +74,7 @@ namespace simaai::llima
             return lhs * rhs;
         }
 
-        size_t CheckedRoundUpSize(size_t value, size_t alignment, const char* what)
+        size_t checked_round_up_size(size_t value, size_t alignment, const char* what)
         {
             if (alignment == 0)
             {
@@ -99,32 +99,32 @@ namespace simaai::llima
         std::vector<size_t> shape,
         std::string         dtype,
         bool                align_last_dim) :
-        m_Name(std::move(name)),
-        m_Shape(std::move(shape)),
-        m_Dtype(std::move(dtype)),
-        m_AlignLastDim(align_last_dim)
+        name_(std::move(name)),
+        shape_(std::move(shape)),
+        dtype_(std::move(dtype)),
+        align_last_dim_(align_last_dim)
     {
-        if (m_Shape.empty())
+        if (shape_.empty())
         {
             throw std::runtime_error(
-                std::string("Shape needs to have at least 1 dimension") + std::to_string(m_Shape.size()));
+                std::string("Shape needs to have at least 1 dimension") + std::to_string(shape_.size()));
         }
 
-        if (m_Dtype == "bfloat16")
+        if (dtype_ == "bfloat16")
         {
-            m_ElemSize = 2;
+            elem_size_ = 2;
         }
-        else if (m_Dtype == "int32")
+        else if (dtype_ == "int32")
         {
-            m_ElemSize = 4;
+            elem_size_ = 4;
         }
-        else if (m_Dtype == "int8")
+        else if (dtype_ == "int8")
         {
-            m_ElemSize = 1;
+            elem_size_ = 1;
         }
         else
         {
-            throw std::runtime_error(std::string("Dtype to elem size is not defined: ") + m_Dtype);
+            throw std::runtime_error(std::string("Dtype to elem size is not defined: ") + dtype_);
         }
 
         /*
@@ -132,61 +132,61 @@ namespace simaai::llima
          * arithmetic.  An overflow here would otherwise wrap into a small DMS0
          * allocation and make every later BufferView range check meaningless.
          */
-        m_Size = m_ElemSize;
-        for (const size_t dim : m_Shape)
+        size_ = elem_size_;
+        for (const size_t dim : shape_)
         {
             if (dim == 0)
             {
-                throw std::runtime_error(fmt::format("Invalid zero-sized shape: {}", m_Shape));
+                throw std::runtime_error(fmt::format("Invalid zero-sized shape: {}", shape_));
             }
-            m_Size = CheckedMulSize(m_Size, dim, "MLA buffer logical size overflow");
+            size_ = checked_mul_size(size_, dim, "MLA buffer logical size overflow");
         }
-        m_Stride                     = std::vector<uint64_t>(m_Shape.size());
-        m_Stride[m_Shape.size() - 1] = 1;
-        if (m_AlignLastDim)
+        stride_                    = std::vector<uint64_t>(shape_.size());
+        stride_[shape_.size() - 1] = 1;
+        if (align_last_dim_)
         {
-            const size_t logical_row_bytes = CheckedMulSize(
-                m_Shape.back(),
-                m_ElemSize,
+            const size_t logical_row_bytes = checked_mul_size(
+                shape_.back(),
+                elem_size_,
                 "MLA buffer row size overflow");
-            m_SizePadded = CheckedRoundUpSize(
+            size_padded_ = checked_round_up_size(
                 logical_row_bytes,
                 MlaRowSize,
                 "MLA buffer padded row size overflow");
-            for (uint32_t i = 0; i < m_Shape.size() - 1; ++i)
+            for (uint32_t i = 0; i < shape_.size() - 1; ++i)
             {
-                m_SizePadded = CheckedMulSize(
-                    m_SizePadded,
-                    m_Shape[i],
+                size_padded_ = checked_mul_size(
+                    size_padded_,
+                    shape_[i],
                     "MLA buffer padded size overflow");
             }
-            if (m_Shape.size() > 1)
+            if (shape_.size() > 1)
             {
-                m_Stride[m_Shape.size() - 2] = CheckedRoundUpSize(
-                                                   logical_row_bytes,
-                                                   MlaRowSize,
-                                                   "MLA buffer padded row size overflow")
-                                               / m_ElemSize;
+                stride_[shape_.size() - 2] = checked_round_up_size(
+                                                 logical_row_bytes,
+                                                 MlaRowSize,
+                                                 "MLA buffer padded row size overflow")
+                                             / elem_size_;
             }
         }
         else
         {
-            m_SizePadded = CheckedRoundUpSize(
-                m_Size,
+            size_padded_ = checked_round_up_size(
+                size_,
                 MlaRowSize,
                 "MLA buffer padded size overflow");
-            if (m_Shape.size() > 1)
+            if (shape_.size() > 1)
             {
-                m_Stride[m_Shape.size() - 2] = m_Shape.back();
+                stride_[shape_.size() - 2] = shape_.back();
             }
         }
-        if (m_Shape.size() > 2)
+        if (shape_.size() > 2)
         {
-            for (int i = m_Shape.size() - 3; i >= 0; --i)
+            for (int i = shape_.size() - 3; i >= 0; --i)
             {
-                m_Stride[i] = CheckedMulSize(
-                    m_Stride[i + 1],
-                    m_Shape[i + 1],
+                stride_[i] = checked_mul_size(
+                    stride_[i + 1],
+                    shape_[i + 1],
                     "MLA buffer stride overflow");
             }
         }
@@ -195,19 +195,19 @@ namespace simaai::llima
 
     MlaBuffer::~MlaBuffer()
     {
-        if (m_SimaaiDmabufPtr)
+        if (simaai_dmabuf_ptr_)
         {
-            Free();
+            free();
         }
     }
 
 
-    void MlaBuffer::Allocate()
+    void MlaBuffer::allocate()
     {
         // Check if the buffer is already allocated.
-        if (m_SimaaiDmabufPtr)
+        if (simaai_dmabuf_ptr_)
         {
-            throw std::runtime_error("Failed to allocate buffer (" + m_Name + "): Already allocated");
+            throw std::runtime_error("Failed to allocate buffer (" + name_ + "): Already allocated");
         }
 
         // Allocate the buffer.
@@ -218,236 +218,236 @@ namespace simaai::llima
         if (!heap)
         {
             throw std::runtime_error(
-                "Failed to open simaai,mla heap for buffer (" + m_Name + "): " + std::strerror(errno));
+                "Failed to open simaai,mla heap for buffer (" + name_ + "): " + std::strerror(errno));
         }
-        m_SimaaiDmabufPtr = simaai_heap_alloc(
+        simaai_dmabuf_ptr_ = simaai_heap_alloc(
             heap,
-            m_SizePadded,
+            size_padded_,
             SIMAAI_HEAP_FLAG_DEFAULT);
         const int allocation_errno = errno;
         simaai_heap_close(heap);
-        if (!m_SimaaiDmabufPtr)
+        if (!simaai_dmabuf_ptr_)
         {
             throw std::runtime_error(
-                "Failed to allocate buffer (" + m_Name + "): " + std::strerror(allocation_errno));
+                "Failed to allocate buffer (" + name_ + "): " + std::strerror(allocation_errno));
         }
 
         // Map to get the virtual address.
-        m_VirtualAddr = simaai_dmabuf_map(m_SimaaiDmabufPtr);
-        if (!m_VirtualAddr)
+        virtual_addr_ = simaai_dmabuf_map(simaai_dmabuf_ptr_);
+        if (!virtual_addr_)
         {
             const int map_errno = errno;
-            simaai_dmabuf_free(m_SimaaiDmabufPtr);
-            m_SimaaiDmabufPtr = nullptr;
+            simaai_dmabuf_free(simaai_dmabuf_ptr_);
+            simaai_dmabuf_ptr_ = nullptr;
             throw std::runtime_error(
-                "Failed to map buffer (" + m_Name + "): " + std::strerror(map_errno));
+                "Failed to map buffer (" + name_ + "): " + std::strerror(map_errno));
         }
 
-        m_PhysicalAddr = simaai_dmabuf_get_phys(m_SimaaiDmabufPtr);
-        if (m_PhysicalAddr == 0)
+        physical_addr_ = simaai_dmabuf_get_phys(simaai_dmabuf_ptr_);
+        if (physical_addr_ == 0)
         {
-            simaai_dmabuf_free(m_SimaaiDmabufPtr);
-            m_SimaaiDmabufPtr = nullptr;
-            m_VirtualAddr     = nullptr;
+            simaai_dmabuf_free(simaai_dmabuf_ptr_);
+            simaai_dmabuf_ptr_ = nullptr;
+            virtual_addr_      = nullptr;
             throw std::runtime_error(
-                "Failed to resolve physical address for buffer (" + m_Name + ")");
+                "Failed to resolve physical address for buffer (" + name_ + ")");
         }
-        m_AllocationGeneration = s_NextAllocationGeneration.fetch_add(
+        allocation_generation_ = s_next_allocation_generation.fetch_add(
             1,
             std::memory_order_relaxed);
     }
 
-    void MlaBuffer::Free()
+    void MlaBuffer::free()
     {
-        if (m_SimaaiDmabufPtr == nullptr)
+        if (simaai_dmabuf_ptr_ == nullptr)
         {
             return;
         }
-        ReleaseMlaBufferImport(this);
-        simaai_dmabuf_free(m_SimaaiDmabufPtr);
-        m_SimaaiDmabufPtr      = nullptr;
-        m_AllocationGeneration = 0;
-        m_VirtualAddr          = nullptr;
-        m_PhysicalAddr         = 0;
+        release_mla_buffer_import(this);
+        simaai_dmabuf_free(simaai_dmabuf_ptr_);
+        simaai_dmabuf_ptr_     = nullptr;
+        allocation_generation_ = 0;
+        virtual_addr_          = nullptr;
+        physical_addr_         = 0;
     }
 
 
-    int MlaBuffer::GetDmabufFd() const
+    int MlaBuffer::get_dmabuf_fd() const
     {
-        if (!m_SimaaiDmabufPtr)
+        if (!simaai_dmabuf_ptr_)
         {
             throw std::logic_error("cannot get the dma-buf fd of an unallocated MLA buffer");
         }
-        const int fd = simaai_dmabuf_get_fd(m_SimaaiDmabufPtr);
+        const int fd = simaai_dmabuf_get_fd(simaai_dmabuf_ptr_);
         if (fd < 0)
         {
             throw std::runtime_error(fmt::format(
                 "Failed to get dma-buf fd for MLA buffer {}",
-                m_Name));
+                name_));
         }
         return fd;
     }
 
-    void MlaBuffer::FlushCache() const
+    void MlaBuffer::flush_cache() const
     {
-        FlushCache(0, m_SizePadded);
+        flush_cache(0, size_padded_);
     }
 
-    void MlaBuffer::FlushCache(size_t offset, size_t size) const
+    void MlaBuffer::flush_cache(size_t offset, size_t size) const
     {
-        if (!m_SimaaiDmabufPtr)
+        if (!simaai_dmabuf_ptr_)
         {
             throw std::logic_error("cannot flush an unallocated MLA buffer");
         }
-        if (offset > m_SizePadded || size > m_SizePadded - offset)
+        if (offset > size_padded_ || size > size_padded_ - offset)
         {
             throw std::out_of_range(fmt::format(
                 "Cache flush range [{}, {}) exceeds buffer {} size {}",
                 offset,
                 offset + size,
-                m_Name,
-                m_SizePadded));
+                name_,
+                size_padded_));
         }
         if (size == 0)
         {
             return;
         }
 #if defined(__aarch64__)
-        const auto* address = static_cast<const uint8_t*>(m_VirtualAddr) + offset;
-        CleanCacheRange(address, size);
+        const auto* address = static_cast<const uint8_t*>(virtual_addr_) + offset;
+        clean_cache_range(address, size);
 #else
-        const int rc = simaai_dmabuf_flush(m_SimaaiDmabufPtr);
+        const int rc = simaai_dmabuf_flush(simaai_dmabuf_ptr_);
         if (rc < 0)
         {
             throw std::runtime_error(fmt::format(
                 "Failed to flush MLA buffer {}: {}",
-                m_Name,
+                name_,
                 std::strerror(-rc)));
         }
 #endif
     }
 
-    void MlaBuffer::InvalidateCache() const
+    void MlaBuffer::invalidate_cache() const
     {
-        InvalidateCache(0, m_SizePadded);
+        invalidate_cache(0, size_padded_);
     }
 
-    void MlaBuffer::InvalidateCache(size_t offset, size_t size) const
+    void MlaBuffer::invalidate_cache(size_t offset, size_t size) const
     {
-        if (!m_SimaaiDmabufPtr)
+        if (!simaai_dmabuf_ptr_)
         {
             throw std::logic_error("cannot invalidate an unallocated MLA buffer");
         }
-        if (offset > m_SizePadded || size > m_SizePadded - offset)
+        if (offset > size_padded_ || size > size_padded_ - offset)
         {
             throw std::out_of_range(fmt::format(
                 "Cache invalidate range [{}, {}) exceeds buffer {} size {}",
                 offset,
                 offset + size,
-                m_Name,
-                m_SizePadded));
+                name_,
+                size_padded_));
         }
         if (size == 0)
         {
             return;
         }
 #if defined(__aarch64__)
-        const auto* address = static_cast<const uint8_t*>(m_VirtualAddr) + offset;
-        InvalidateCacheRange(address, size);
+        const auto* address = static_cast<const uint8_t*>(virtual_addr_) + offset;
+        invalidate_cache_range(address, size);
 #else
-        const int rc = simaai_dmabuf_invalidate(m_SimaaiDmabufPtr);
+        const int rc = simaai_dmabuf_invalidate(simaai_dmabuf_ptr_);
         if (rc < 0)
         {
             throw std::runtime_error(fmt::format(
                 "Failed to invalidate MLA buffer {}: {}",
-                m_Name,
+                name_,
                 std::strerror(-rc)));
         }
 #endif
     }
 
-    void MlaBuffer::SwapStorage(MlaBuffer& other)
+    void MlaBuffer::swap_storage(MlaBuffer& other)
     {
-        if (m_SizePadded != other.m_SizePadded)
+        if (size_padded_ != other.size_padded_)
         {
             throw std::invalid_argument("Cannot swap MLA buffers with different allocation sizes");
         }
-        std::swap(m_SimaaiDmabufPtr, other.m_SimaaiDmabufPtr);
+        std::swap(simaai_dmabuf_ptr_, other.simaai_dmabuf_ptr_);
         // Keep allocation identity with storage so MLA-RT refreshes cached imports.
-        std::swap(m_AllocationGeneration, other.m_AllocationGeneration);
-        std::swap(m_PhysicalAddr, other.m_PhysicalAddr);
-        std::swap(m_VirtualAddr, other.m_VirtualAddr);
+        std::swap(allocation_generation_, other.allocation_generation_);
+        std::swap(physical_addr_, other.physical_addr_);
+        std::swap(virtual_addr_, other.virtual_addr_);
     }
 
-    void MlaBuffer::Clear(bool flush)
+    void MlaBuffer::clear(bool flush)
     {
-        if (!m_SimaaiDmabufPtr || !m_VirtualAddr)
+        if (!simaai_dmabuf_ptr_ || !virtual_addr_)
         {
             throw std::logic_error("cannot clear an unallocated MLA buffer");
         }
-        std::memset(m_VirtualAddr, 0, m_SizePadded);
+        std::memset(virtual_addr_, 0, size_padded_);
         if (flush)
         {
-            FlushCache();
+            flush_cache();
         }
     }
 
 
-    void MlaBuffer::LoadFile(const std::filesystem::path& file_name)
+    void MlaBuffer::load_file(const std::filesystem::path& file_name)
     {
         const size_t file_size = std::filesystem::file_size(file_name);
-        if (file_size != m_Size)
+        if (file_size != size_)
         {
             throw std::runtime_error(fmt::format(
                 "Invalid size for {}: expected {} bytes, got {}",
                 file_name.string(),
-                m_Size,
+                size_,
                 file_size));
         }
         std::ifstream stream(file_name, std::ios::binary);
-        LoadStream(stream);
+        load_stream(stream);
     }
 
 
-    void MlaBuffer::LoadStream(std::istream& stream)
+    void MlaBuffer::load_stream(std::istream& stream)
     {
-        if (!m_SimaaiDmabufPtr || !m_VirtualAddr)
+        if (!simaai_dmabuf_ptr_ || !virtual_addr_)
         {
             throw std::logic_error("cannot load an unallocated MLA buffer");
         }
-        const size_t row_size = CheckedMulSize(
-            m_Shape.back(),
-            m_ElemSize,
+        const size_t row_size = checked_mul_size(
+            shape_.back(),
+            elem_size_,
             "MLA stream row size overflow");
-        const size_t padded_row_size = CheckedRoundUpSize(
+        const size_t padded_row_size = checked_round_up_size(
             row_size,
             MlaRowSize,
             "MLA stream padded row size overflow");
-        if (m_AlignLastDim && row_size != padded_row_size)
+        if (align_last_dim_ && row_size != padded_row_size)
         {
-            const size_t num_rows = m_Size / row_size;
+            const size_t num_rows = size_ / row_size;
             for (size_t i = 0; i < num_rows; ++i)
             {
                 stream.read(
-                    reinterpret_cast<char*>(m_VirtualAddr) + i * padded_row_size,
+                    reinterpret_cast<char*>(virtual_addr_) + i * padded_row_size,
                     row_size);
             }
         }
         else
         {
-            stream.read(reinterpret_cast<char*>(m_VirtualAddr), m_Size);
+            stream.read(reinterpret_cast<char*>(virtual_addr_), size_);
         }
         if (!stream)
         {
-            throw std::runtime_error(fmt::format("Failed to load buffer {}", m_Name));
+            throw std::runtime_error(fmt::format("Failed to load buffer {}", name_));
         }
-        FlushCache();
+        flush_cache();
     }
 
 
-    void MlaBuffer::Upload(const void* data, size_t data_begin, size_t data_size, bool flush)
+    void MlaBuffer::upload(const void* data, size_t data_begin, size_t data_size, bool flush)
     {
-        if (!m_SimaaiDmabufPtr || !m_VirtualAddr)
+        if (!simaai_dmabuf_ptr_ || !virtual_addr_)
         {
             throw std::logic_error("cannot upload to an unallocated MLA buffer");
         }
@@ -462,71 +462,71 @@ namespace simaai::llima
                 throw std::invalid_argument(
                     "full MLA buffer upload must begin at byte zero");
             }
-            data_size = m_Size;
+            data_size = size_;
         }
         // Upload a full logical tensor, inserting physical MLA row padding when needed.
-        if (data_begin != 0 || data_size != m_Size)
+        if (data_begin != 0 || data_size != size_)
         {
-            UploadRaw(data, data_begin, data_size, flush);
+            upload_raw(data, data_begin, data_size, flush);
             return;
         }
 
-        const uint32_t last_dim        = m_Shape.back() * m_ElemSize;
-        const uint32_t last_dim_padded = RoundUpToRow(last_dim);
-        if (m_AlignLastDim && last_dim != last_dim_padded)
+        const uint32_t last_dim        = shape_.back() * elem_size_;
+        const uint32_t last_dim_padded = round_up_to_row(last_dim);
+        if (align_last_dim_ && last_dim != last_dim_padded)
         {
-            uint32_t num_last_dims = m_SizePadded / last_dim_padded;
+            uint32_t num_last_dims = size_padded_ / last_dim_padded;
 
             for (uint32_t i = 0; i < num_last_dims; ++i)
             {
                 std::memcpy(
-                    reinterpret_cast<uint8_t*>(m_VirtualAddr) + i * last_dim_padded,
+                    reinterpret_cast<uint8_t*>(virtual_addr_) + i * last_dim_padded,
                     reinterpret_cast<const uint8_t*>(data) + i * last_dim,
                     last_dim);
             }
         }
         else
         {
-            std::memcpy(reinterpret_cast<uint8_t*>(m_VirtualAddr) + data_begin, data, data_size);
+            std::memcpy(reinterpret_cast<uint8_t*>(virtual_addr_) + data_begin, data, data_size);
         }
         if (flush)
         {
-            FlushCache();
+            flush_cache();
         }
     }
 
 
-    void MlaBuffer::UploadRaw(
+    void MlaBuffer::upload_raw(
         const void* data,
         size_t      destination_offset,
         size_t      size,
         bool        flush)
     {
         // Copy bytes verbatim into a physical MLA buffer offset.
-        if (destination_offset > m_SizePadded || size > m_SizePadded - destination_offset)
+        if (destination_offset > size_padded_ || size > size_padded_ - destination_offset)
         {
             throw std::out_of_range(fmt::format(
                 "Upload range [{}, {}) exceeds buffer {} size {}",
                 destination_offset,
                 destination_offset + size,
-                m_Name,
-                m_SizePadded));
+                name_,
+                size_padded_));
         }
         if (size == 0)
         {
             return;
         }
-        std::memcpy(reinterpret_cast<uint8_t*>(m_VirtualAddr) + destination_offset, data, size);
+        std::memcpy(reinterpret_cast<uint8_t*>(virtual_addr_) + destination_offset, data, size);
         if (flush)
         {
-            FlushCache(destination_offset, size);
+            flush_cache(destination_offset, size);
         }
     }
 
 
-    void MlaBuffer::Download(void* data) const
+    void MlaBuffer::download(void* data) const
     {
-        if (!m_SimaaiDmabufPtr || !m_VirtualAddr)
+        if (!simaai_dmabuf_ptr_ || !virtual_addr_)
         {
             throw std::logic_error("cannot download an unallocated MLA buffer");
         }
@@ -534,47 +534,47 @@ namespace simaai::llima
         {
             throw std::invalid_argument("MLA buffer download destination is null");
         }
-        InvalidateCache();
+        invalidate_cache();
         const size_t logical_row_bytes =
-            CheckedMulSize(m_Shape.back(), m_ElemSize, "MLA download row overflow");
-        const size_t physical_row_bytes = CheckedRoundUpSize(
+            checked_mul_size(shape_.back(), elem_size_, "MLA download row overflow");
+        const size_t physical_row_bytes = checked_round_up_size(
             logical_row_bytes,
             MlaRowSize,
             "MLA download padded row overflow");
-        if (m_AlignLastDim && logical_row_bytes != physical_row_bytes)
+        if (align_last_dim_ && logical_row_bytes != physical_row_bytes)
         {
-            const size_t row_count = m_SizePadded / physical_row_bytes;
+            const size_t row_count = size_padded_ / physical_row_bytes;
 
-            std::memset(data, 0, m_Size);
+            std::memset(data, 0, size_);
             for (size_t i = 0; i < row_count; ++i)
             {
                 std::memcpy(
                     reinterpret_cast<uint8_t*>(data) + i * logical_row_bytes,
-                    reinterpret_cast<const uint8_t*>(m_VirtualAddr) + i * physical_row_bytes,
+                    reinterpret_cast<const uint8_t*>(virtual_addr_) + i * physical_row_bytes,
                     logical_row_bytes);
             }
         }
         else
         {
-            std::memcpy(data, m_VirtualAddr, m_Size);
+            std::memcpy(data, virtual_addr_, size_);
         }
     }
 
 
-    uint64_t MlaBuffer::GetBufAddrOffset(
+    uint64_t MlaBuffer::get_buf_addr_offset(
         const std::optional<std::vector<uint32_t>>& begin) const
     {
         if (!begin.has_value())
         {
             return 0;
         }
-        if (begin->size() != m_Shape.size())
+        if (begin->size() != shape_.size())
         {
             throw std::invalid_argument(fmt::format(
                 "Buffer {} slice rank {} does not match allocation rank {}",
-                m_Name,
+                name_,
                 begin->size(),
-                m_Shape.size()));
+                shape_.size()));
         }
 
         /*
@@ -583,17 +583,17 @@ namespace simaai::llima
          * row whenever align_last_dim was enabled.
          */
         uint64_t element_offset = 0;
-        for (std::size_t i = 0; i < m_Shape.size(); ++i)
+        for (std::size_t i = 0; i < shape_.size(); ++i)
         {
-            if ((*begin)[i] >= m_Shape[i])
+            if ((*begin)[i] >= shape_[i])
             {
                 throw std::out_of_range(fmt::format(
                     "Buffer {} slice index {} is outside dimension {}",
-                    m_Name,
+                    name_,
                     (*begin)[i],
-                    m_Shape[i]));
+                    shape_[i]));
             }
-            const uint64_t stride = static_cast<uint64_t>(m_Stride[i]);
+            const uint64_t stride = static_cast<uint64_t>(stride_[i]);
             if ((*begin)[i] != 0 && stride > std::numeric_limits<uint64_t>::max() / (*begin)[i])
             {
                 throw std::overflow_error("MLA buffer slice offset overflow");
@@ -605,12 +605,12 @@ namespace simaai::llima
             }
             element_offset += term;
         }
-        if (element_offset > std::numeric_limits<uint64_t>::max() / m_ElemSize)
+        if (element_offset > std::numeric_limits<uint64_t>::max() / elem_size_)
         {
             throw std::overflow_error("MLA buffer byte offset overflow");
         }
-        const uint64_t byte_offset = element_offset * m_ElemSize;
-        if (byte_offset >= m_SizePadded)
+        const uint64_t byte_offset = element_offset * elem_size_;
+        if (byte_offset >= size_padded_)
         {
             throw std::out_of_range("MLA buffer slice starts outside allocation");
         }
@@ -618,17 +618,17 @@ namespace simaai::llima
     }
 
 
-    uint64_t MlaBuffer::GetBufLen(const std::optional<std::vector<uint32_t>>& shape) const
+    uint64_t MlaBuffer::get_buf_len(const std::optional<std::vector<uint32_t>>& shape) const
     {
         if (shape.has_value())
         {
-            if (shape->size() != m_Shape.size())
+            if (shape->size() != shape_.size())
             {
                 throw std::invalid_argument(fmt::format(
                     "Buffer {} slice rank {} does not match allocation rank {}",
-                    m_Name,
+                    name_,
                     shape->size(),
-                    m_Shape.size()));
+                    shape_.size()));
             }
             for (const uint32_t dim : *shape)
             {
@@ -637,25 +637,25 @@ namespace simaai::llima
                     throw std::invalid_argument("MLA buffer slice has a zero-sized dimension");
                 }
             }
-            size_t size = CheckedMulSize(
+            size_t size = checked_mul_size(
                 shape->back(),
-                m_ElemSize,
+                elem_size_,
                 "MLA buffer slice row size overflow");
-            if (m_AlignLastDim)
+            if (align_last_dim_)
             {
-                size = CheckedRoundUpSize(
+                size = checked_round_up_size(
                     size,
                     MlaRowSize,
                     "MLA buffer slice padded row size overflow");
             }
             for (std::size_t i = 0; i + 1 < shape->size(); ++i)
             {
-                size = CheckedMulSize(
+                size = checked_mul_size(
                     size,
                     (*shape)[i],
                     "MLA buffer slice size overflow");
             }
-            if (size > m_SizePadded)
+            if (size > size_padded_)
             {
                 throw std::out_of_range("MLA buffer slice is larger than its allocation");
             }
@@ -663,91 +663,91 @@ namespace simaai::llima
         }
         else
         {
-            return m_SizePadded;
+            return size_padded_;
         }
     }
 
 
-    uint64_t MlaBuffer::GetBufAddr(
+    uint64_t MlaBuffer::get_buf_addr(
         const std::optional<std::vector<uint32_t>>& begin) const
     {
-        if (!m_SimaaiDmabufPtr || m_PhysicalAddr == 0)
+        if (!simaai_dmabuf_ptr_ || physical_addr_ == 0)
         {
             throw std::logic_error("cannot address an unallocated MLA buffer");
         }
-        const uint64_t offset = GetBufAddrOffset(begin);
-        if (offset > std::numeric_limits<uint64_t>::max() - m_PhysicalAddr)
+        const uint64_t offset = get_buf_addr_offset(begin);
+        if (offset > std::numeric_limits<uint64_t>::max() - physical_addr_)
         {
             throw std::overflow_error("MLA buffer physical address overflow");
         }
-        return m_PhysicalAddr + offset;
+        return physical_addr_ + offset;
     }
 
 
-    void MlaBuffer::Print(
+    void MlaBuffer::print(
         std::ostream&                               s,
         const std::optional<std::vector<uint32_t>>& override_begin,
         const std::optional<std::vector<uint32_t>>& override_shape) const
     {
         // Basic info.
-        assert(!m_Shape.empty());
-        s << m_Name << " (" << m_Shape[0];
-        for (uint32_t i = 1; i < m_Shape.size(); ++i)
+        assert(!shape_.empty());
+        s << name_ << " (" << shape_[0];
+        for (uint32_t i = 1; i < shape_.size(); ++i)
         {
-            s << ", " << m_Shape[i];
+            s << ", " << shape_[i];
         }
-        s << ") " << m_Dtype << '\n';
+        s << ") " << dtype_ << '\n';
 
-        std::vector<uint32_t> begin = override_begin.value_or(std::vector<uint32_t>(m_Shape.size(), 0));
-        std::vector<uint32_t> shape = override_shape.value_or(std::vector<uint32_t>(m_Shape.begin(), m_Shape.end()));
-        assert(begin.size() == m_Shape.size());
-        assert(shape.size() == m_Shape.size());
+        std::vector<uint32_t> begin = override_begin.value_or(std::vector<uint32_t>(shape_.size(), 0));
+        std::vector<uint32_t> shape = override_shape.value_or(std::vector<uint32_t>(shape_.begin(), shape_.end()));
+        assert(begin.size() == shape_.size());
+        assert(shape.size() == shape_.size());
         s << "begin = (" << begin[0];
         for (uint32_t i = 1; i < begin.size(); ++i)
         {
-            assert(begin[i] >= 0 && begin[i] < m_Shape[i]);
+            assert(begin[i] >= 0 && begin[i] < shape_[i]);
             s << ", " << begin[i];
         }
         s << "), shape = (" << shape[0];
         for (uint32_t i = 1; i < shape.size(); ++i)
         {
-            assert(shape[i] > 0 && begin[i] + shape[i] < m_Shape[i]);
+            assert(shape[i] > 0 && begin[i] + shape[i] < shape_[i]);
             s << ", " << shape[i];
         }
         s << ")" << '\n';
 
         // Invalidate the cache to ensure the content is up to date.
-        InvalidateCache();
+        invalidate_cache();
 
         // Array content.
-        if (m_Dtype == "int8")
+        if (dtype_ == "int8")
         {
-            PrintContent<int8_t>(s, 0, reinterpret_cast<int8_t*>(m_VirtualAddr), begin, shape);
+            print_content<int8_t>(s, 0, reinterpret_cast<int8_t*>(virtual_addr_), begin, shape);
         }
-        else if (m_Dtype == "uint8")
+        else if (dtype_ == "uint8")
         {
-            PrintContent<uint8_t>(s, 0, reinterpret_cast<uint8_t*>(m_VirtualAddr), begin, shape);
+            print_content<uint8_t>(s, 0, reinterpret_cast<uint8_t*>(virtual_addr_), begin, shape);
         }
-        else if (m_Dtype == "bfloat16")
+        else if (dtype_ == "bfloat16")
         {
-            PrintContent<Eigen::bfloat16>(
+            print_content<Eigen::bfloat16>(
                 s,
                 0,
-                reinterpret_cast<Eigen::bfloat16*>(m_VirtualAddr),
+                reinterpret_cast<Eigen::bfloat16*>(virtual_addr_),
                 begin,
                 shape);
         }
-        else if (m_Dtype == "float32")
+        else if (dtype_ == "float32")
         {
-            PrintContent<float>(s, 0, reinterpret_cast<float*>(m_VirtualAddr), begin, shape);
+            print_content<float>(s, 0, reinterpret_cast<float*>(virtual_addr_), begin, shape);
         }
-        else if (m_Dtype == "int32")
+        else if (dtype_ == "int32")
         {
-            PrintContent<int32_t>(s, 0, reinterpret_cast<int32_t*>(m_VirtualAddr), begin, shape);
+            print_content<int32_t>(s, 0, reinterpret_cast<int32_t*>(virtual_addr_), begin, shape);
         }
         else
         {
-            throw std::runtime_error(fmt::format("Unsupported print dtype: {}", m_Dtype));
+            throw std::runtime_error(fmt::format("Unsupported print dtype: {}", dtype_));
         }
 
         // Flush ostream.
@@ -756,7 +756,7 @@ namespace simaai::llima
 
 
     template <typename T_Type>
-    void MlaBuffer::PrintContent(
+    void MlaBuffer::print_content(
         std::ostream&                s,
         uint32_t                     level,
         const T_Type*                curr_ptr,
@@ -769,7 +769,7 @@ namespace simaai::llima
 
         // Array content.
         uint32_t curr_end = begin[level] + shape[level];
-        if (level + 1 == m_Shape.size())
+        if (level + 1 == shape_.size())
         {
             // Last level. Print all elements in one line.
             for (uint32_t i = 0; i < shape[level] && i < max_print_elems; ++i)
@@ -821,7 +821,7 @@ namespace simaai::llima
                 {
                     s << indent << " ... " << '\n';
                 }
-                PrintContent<T_Type>(s, level + 1, curr_ptr + m_Stride[level] * idx, begin, shape);
+                print_content<T_Type>(s, level + 1, curr_ptr + stride_[level] * idx, begin, shape);
                 prev_idx = idx;
             }
             s << indent << "]" << '\n';
@@ -831,72 +831,72 @@ namespace simaai::llima
 
     MlaBufferSlice::MlaBufferSlice(
         MlaBuffer* buf_ptr) :
-        m_BufPtr(buf_ptr), m_Begins(std::nullopt), m_Shapes(std::nullopt) {}
+        buf_ptr_(buf_ptr), begins_(std::nullopt), shapes_(std::nullopt) {}
 
 
     MlaBufferSlice::MlaBufferSlice(
         MlaBuffer*            buf_ptr,
         std::vector<uint32_t> begins) :
-        m_BufPtr(buf_ptr), m_Begins(std::move(begins)), m_Shapes(std::nullopt) {}
+        buf_ptr_(buf_ptr), begins_(std::move(begins)), shapes_(std::nullopt) {}
 
 
     MlaBufferSlice::MlaBufferSlice(
         MlaBuffer*            buf_ptr,
         std::vector<uint32_t> begins,
         std::vector<uint32_t> shapes) :
-        m_BufPtr(buf_ptr), m_Begins(std::move(begins)), m_Shapes(std::move(shapes)) {}
+        buf_ptr_(buf_ptr), begins_(std::move(begins)), shapes_(std::move(shapes)) {}
 
 
-    void MlaBufferSlice::Bind(
+    void MlaBufferSlice::bind(
         MlaBuffer*                      buf_ptr,
         std::initializer_list<uint32_t> begins)
     {
-        m_BufPtr = buf_ptr;
-        if (!m_Begins.has_value())
+        buf_ptr_ = buf_ptr;
+        if (!begins_.has_value())
         {
-            m_Begins.emplace();
+            begins_.emplace();
         }
-        m_Begins->assign(begins);
+        begins_->assign(begins);
     }
 
 
-    uint64_t MlaBufferSlice::GetBufAddr() const
+    uint64_t MlaBufferSlice::get_buf_addr() const
     {
-        return m_BufPtr ? m_BufPtr->GetBufAddr(m_Begins) : 0;
+        return buf_ptr_ ? buf_ptr_->get_buf_addr(begins_) : 0;
     }
 
 
-    uint64_t MlaBufferSlice::GetBufAddr(
+    uint64_t MlaBufferSlice::get_buf_addr(
         const std::optional<std::vector<uint32_t>>& begins) const
     {
-        return m_BufPtr ? m_BufPtr->GetBufAddr(begins) : 0;
+        return buf_ptr_ ? buf_ptr_->get_buf_addr(begins) : 0;
     }
 
 
-    uint64_t MlaBufferSlice::GetByteOffset() const
+    uint64_t MlaBufferSlice::get_byte_offset() const
     {
-        if (!m_BufPtr)
+        if (!buf_ptr_)
         {
             throw std::invalid_argument("MLA buffer slice has no parent");
         }
-        return m_BufPtr->GetBufAddrOffset(m_Begins);
+        return buf_ptr_->get_buf_addr_offset(begins_);
     }
 
 
-    void MlaBufferSlice::WriteToFile(const std::filesystem::path& file_name) const
+    void MlaBufferSlice::write_to_file(const std::filesystem::path& file_name) const
     {
         std::filesystem::create_directories(file_name.parent_path());
         std::ofstream out_file(file_name, std::ios::out | std::ios::binary);
 
-        assert(m_BufPtr != nullptr);
-        const uint64_t byte_offset = m_BufPtr->GetBufAddrOffset(m_Begins);
-        const uint64_t num_bytes   = m_BufPtr->GetBufLen(m_Shapes);
+        assert(buf_ptr_ != nullptr);
+        const uint64_t byte_offset = buf_ptr_->get_buf_addr_offset(begins_);
+        const uint64_t num_bytes   = buf_ptr_->get_buf_len(shapes_);
         /*
          * Size and offset are individually checked by MLABuffer.  Check their
          * combined envelope as well: a small slice near the end of an allocation
          * must not make a file export read beyond the mapped dma-buf.
          */
-        if (byte_offset > m_BufPtr->GetAllocationSize() || num_bytes > m_BufPtr->GetAllocationSize() - byte_offset)
+        if (byte_offset > buf_ptr_->get_allocation_size() || num_bytes > buf_ptr_->get_allocation_size() - byte_offset)
         {
             throw std::out_of_range("MLA buffer slice export exceeds allocation");
         }
@@ -904,8 +904,8 @@ namespace simaai::llima
         {
             throw std::overflow_error("MLA buffer slice is too large for stream I/O");
         }
-        m_BufPtr->InvalidateCache(byte_offset, num_bytes);
-        const char* ptr = reinterpret_cast<const char*>(m_BufPtr->GetVirtualAddr())
+        buf_ptr_->invalidate_cache(byte_offset, num_bytes);
+        const char* ptr = reinterpret_cast<const char*>(buf_ptr_->get_virtual_addr())
                           + byte_offset;
 
         out_file.write(ptr, static_cast<std::streamsize>(num_bytes));

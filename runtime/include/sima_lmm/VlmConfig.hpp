@@ -37,12 +37,12 @@ namespace simaai::llima
         "conv"
     };
 
-    inline std::string_view GetLayerTypeName(LayerType type)
+    inline std::string_view get_layer_type_name(LayerType type)
     {
         return LayerTypeNames.at(static_cast<size_t>(type));
     }
 
-    [[nodiscard]] constexpr bool IsAttentionLayer(LayerType type)
+    [[nodiscard]] constexpr bool is_attention_layer(LayerType type)
     {
         return type == LayerType::FullAttention || type == LayerType::SlidingAttention;
     }
@@ -58,7 +58,7 @@ namespace simaai::llima
         j = nlohmann::json::array();
         for (auto type : layers)
         {
-            j.push_back(GetLayerTypeName(type));
+            j.push_back(get_layer_type_name(type));
         }
     }
 
@@ -225,7 +225,7 @@ namespace simaai::llima
         std::optional<uint32_t> sliding_rope_dimension_count; // NOLINT(readability-identifier-naming): JSON key
         RopeScalingConfig       rope_scaling;                 // NOLINT(readability-identifier-naming): JSON key
 
-        [[nodiscard]] uint32_t GetRopeDimensionCount(LayerType layer_type) const
+        [[nodiscard]] uint32_t get_rope_dimension_count(LayerType layer_type) const
         {
             if (layer_type == LayerType::SlidingAttention && sliding_rope_dimension_count.has_value())
             {
@@ -256,7 +256,7 @@ namespace simaai::llima
         bool                    attn_output_gate = false; // Qwen3.5: per-head sigmoid gate on attention output. NOLINT(readability-identifier-naming): JSON key
 
 
-        [[nodiscard]] uint32_t GetHeadDim(LayerType layer_type) const
+        [[nodiscard]] uint32_t get_head_dim(LayerType layer_type) const
         {
             if (layer_type == LayerType::SlidingAttention && sliding_head_dim.has_value())
             {
@@ -264,13 +264,13 @@ namespace simaai::llima
             }
             return head_dim;
         }
-        [[nodiscard]] uint32_t GetQSize(LayerType layer_type) const
+        [[nodiscard]] uint32_t get_q_size(LayerType layer_type) const
         {
-            return num_attention_heads * GetHeadDim(layer_type);
+            return num_attention_heads * get_head_dim(layer_type);
         }
-        [[nodiscard]] uint32_t GetKvSize(LayerType layer_type) const
+        [[nodiscard]] uint32_t get_kv_size(LayerType layer_type) const
         {
-            return num_key_value_heads * GetHeadDim(layer_type);
+            return num_key_value_heads * get_head_dim(layer_type);
         }
     };
     NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
@@ -293,10 +293,10 @@ namespace simaai::llima
         uint32_t num_key_heads   = 0; // NOLINT(readability-identifier-naming): JSON key
         uint32_t num_value_heads = 0; // NOLINT(readability-identifier-naming): JSON key
 
-        [[nodiscard]] uint32_t GetKeyDim() const { return num_key_heads * key_head_dim; }
-        [[nodiscard]] uint32_t GetValueDim() const { return num_value_heads * value_head_dim; }
-        [[nodiscard]] uint32_t GetConvDim() const { return 2 * GetKeyDim() + GetValueDim(); }
-        [[nodiscard]] uint32_t GetRecurrentStateSize() const
+        [[nodiscard]] uint32_t get_key_dim() const { return num_key_heads * key_head_dim; }
+        [[nodiscard]] uint32_t get_value_dim() const { return num_value_heads * value_head_dim; }
+        [[nodiscard]] uint32_t get_conv_dim() const { return 2 * get_key_dim() + get_value_dim(); }
+        [[nodiscard]] uint32_t get_recurrent_state_size() const
         {
             return num_value_heads * key_head_dim * value_head_dim;
         }
@@ -323,9 +323,9 @@ namespace simaai::llima
         std::vector<uint8_t> target_layer_ids;   // NOLINT(readability-identifier-naming): JSON key
         int32_t              mask_token_id = -1; // NOLINT(readability-identifier-naming): JSON key
 
-        [[nodiscard]] bool IsDflash() const { return method == "dflash"; }
-        [[nodiscard]] bool IsEagle3() const { return method == "eagle3"; }
-        [[nodiscard]] bool IsGemma4Mtp() const { return method == "gemma4_mtp"; }
+        [[nodiscard]] bool is_dflash() const { return method == "dflash"; }
+        [[nodiscard]] bool is_eagle3() const { return method == "eagle3"; }
+        [[nodiscard]] bool is_gemma4_mtp() const { return method == "gemma4_mtp"; }
     };
     NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
         SpeculativeDecodingConfig,
@@ -374,20 +374,20 @@ namespace simaai::llima
         std::optional<MixtureOfExpertsConfig>    moe_cfg = std::nullopt;                     // NOLINT(readability-identifier-naming): JSON key
 
         // Mixture-of-Experts: the post block is replaced by router + experts + weighted-sum.
-        [[nodiscard]] bool IsMoe() const { return moe_cfg.has_value(); }
+        [[nodiscard]] bool is_moe() const { return moe_cfg.has_value(); }
         // gpt_oss feeds a per-head "sink" logit into the attention softmax as an extra
         // per-layer input to the (shared) cache model.
-        [[nodiscard]] bool UsesAttentionSinks() const { return arch == "gpt_oss"; }
+        [[nodiscard]] bool uses_attention_sinks() const { return arch == "gpt_oss"; }
 
-        [[nodiscard]] bool IsKvSharedLayer(uint8_t layer_idx) const
+        [[nodiscard]] bool is_kv_shared_layer(uint8_t layer_idx) const
         {
             uint8_t first_shared_layer = num_hidden_layers - num_kv_shared_layers;
             return num_kv_shared_layers > 0 && layer_idx >= first_shared_layer;
         }
 
-        [[nodiscard]] uint8_t GetKvSourceLayer(uint8_t layer_idx) const
+        [[nodiscard]] uint8_t get_kv_source_layer(uint8_t layer_idx) const
         {
-            if (!IsKvSharedLayer(layer_idx))
+            if (!is_kv_shared_layer(layer_idx))
             {
                 return layer_idx;
             }
@@ -401,66 +401,66 @@ namespace simaai::llima
             return layer_idx;
         }
 
-        [[nodiscard]] uint16_t GetSingleNumTokens() const
+        [[nodiscard]] uint16_t get_single_num_tokens() const
         {
             const auto& spec = speculative_decoding_cfg;
-            if (spec && !(spec->IsGemma4Mtp() && spec->is_draft))
+            if (spec && !(spec->is_gemma4_mtp() && spec->is_draft))
             {
                 return spec->speculative_budget;
             }
             return 1;
         }
 
-        [[nodiscard]] bool IsSpecDecode() const
+        [[nodiscard]] bool is_spec_decode() const
         {
             return speculative_decoding_cfg.has_value();
         }
 
-        [[nodiscard]] bool IsDflash() const
+        [[nodiscard]] bool is_dflash() const
         {
-            return IsSpecDecode() && speculative_decoding_cfg->IsDflash();
+            return is_spec_decode() && speculative_decoding_cfg->is_dflash();
         }
 
-        [[nodiscard]] bool IsSpeculativeDraft() const
+        [[nodiscard]] bool is_speculative_draft() const
         {
-            return IsSpecDecode() && speculative_decoding_cfg.value().is_draft;
+            return is_spec_decode() && speculative_decoding_cfg.value().is_draft;
         }
 
-        [[nodiscard]] bool IsDflashDraft() const
+        [[nodiscard]] bool is_dflash_draft() const
         {
-            return IsDflash() && speculative_decoding_cfg->is_draft;
+            return is_dflash() && speculative_decoding_cfg->is_draft;
         }
 
-        [[nodiscard]] bool IsDflashTarget() const
+        [[nodiscard]] bool is_dflash_target() const
         {
-            return IsDflash() && !speculative_decoding_cfg->is_draft;
+            return is_dflash() && !speculative_decoding_cfg->is_draft;
         }
 
-        [[nodiscard]] bool IsEagle3Draft() const
+        [[nodiscard]] bool is_eagle3_draft() const
         {
-            return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsEagle3();
+            return is_speculative_draft() && speculative_decoding_cfg.value().is_eagle3();
         }
 
-        [[nodiscard]] bool IsEagle3Target() const
+        [[nodiscard]] bool is_eagle3_target() const
         {
-            return IsSpecDecode() && speculative_decoding_cfg->IsEagle3()
+            return is_spec_decode() && speculative_decoding_cfg->is_eagle3()
                    && !speculative_decoding_cfg->is_draft;
         }
 
-        [[nodiscard]] bool IsGemma4MtpDraft() const
+        [[nodiscard]] bool is_gemma4_mtp_draft() const
         {
-            return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsGemma4Mtp();
+            return is_speculative_draft() && speculative_decoding_cfg.value().is_gemma4_mtp();
         }
 
-        [[nodiscard]] bool IsGemma4MtpTarget() const
+        [[nodiscard]] bool is_gemma4_mtp_target() const
         {
-            return IsSpecDecode() && speculative_decoding_cfg->IsGemma4Mtp()
+            return is_spec_decode() && speculative_decoding_cfg->is_gemma4_mtp()
                    && !speculative_decoding_cfg->is_draft;
         }
 
-        [[nodiscard]] uint32_t GetLmHeadOutputSize() const
+        [[nodiscard]] uint32_t get_lm_head_output_size() const
         {
-            if (IsSpeculativeDraft() && !IsDflash() && draft_vocab_size > 0)
+            if (is_speculative_draft() && !is_dflash() && draft_vocab_size > 0)
             {
                 return draft_vocab_size;
             }
@@ -571,14 +571,14 @@ namespace simaai::llima
         std::string                       language_model_name;    // NOLINT(readability-identifier-naming): JSON key
         std::string                       gguf_file_name;         // NOLINT(readability-identifier-naming): JSON key
 
-        [[nodiscard]] bool IsMultimodal() const { return vm_cfg.has_value(); }
-        [[nodiscard]] bool SupportsImage() const
+        [[nodiscard]] bool is_multimodal() const { return vm_cfg.has_value(); }
+        [[nodiscard]] bool supports_image() const
         {
-            static bool s_DisableVision = GetEnvFlag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
+            static bool s_disable_vision = get_env_flag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
             return (
-                IsMultimodal()
+                is_multimodal()
                 && !(model_type == "vlm-gemma3" && vm_cfg.value().image_sizes[0] > 448)
-                && !s_DisableVision);
+                && !s_disable_vision);
         }
     };
     NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(

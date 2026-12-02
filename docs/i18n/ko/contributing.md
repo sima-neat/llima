@@ -218,10 +218,10 @@ Code Hygiene CI 작업에서 실행됩니다. `third_party/`는 업스트림 스
 | 대상 | 규칙 | 예시 |
 | --- | --- | --- |
 | 유형(class, struct, enum class, 별칭) | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
-| 메서드 및 자유 함수 | `PascalCase()`, 보통 동사로 시작 | `Generate()`, `GetToolCallFormat()` |
-| 공개 데이터 필드 | `PascalCase` | `ChatResult::TokenIds` |
-| 비공개 및 보호된 멤버 | `m_PascalCase` | `m_Workspace` |
-| 정적 멤버 및 기타 정적 또는 전역 변수 | `s_PascalCase` | `s_Instances` |
+| 메서드 및 자유 함수 | `snake_case`, 보통 동사로 시작 | `generate()`, `get_tool_call_format()` |
+| 공개 데이터 필드 | `snake_case` | `ChatResult::token_ids` |
+| 비공개 및 보호된 멤버 | 끝에 밑줄을 붙인 `snake_case` | `workspace_` |
+| 정적 멤버 및 기타 정적 또는 전역 변수 | `s_snake_case` | `s_instances` |
 | `static const` / `constexpr` 구성 값 | `PascalCase` | `SampleRate` |
 | 매개변수 및 지역 변수 | `snake_case` | `input_token_ids` |
 | 템플릿 매개변수 | `T_PascalCase` | `T_Value` |
@@ -233,8 +233,8 @@ Code Hygiene CI 작업에서 실행됩니다. `third_party/`는 업스트림 스
 약어는 하나의 단어처럼 표기합니다: `MlaBuffer`, `KvCache`, `RopeConfig`, `VlmConfig`.
 
 함수 이름은 보통 동사로 시작하며, 불리언을 반환하는 경우에는 질문처럼 읽히도록 짓습니다. 아래
-표는 규칙이 아니라 읽기 좋은 이름을 위한 안내이며, 더 명확한 이름이 우선합니다(`EndsWithChineseChar`,
-`SupportsImage`).
+표는 규칙이 아니라 읽기 좋은 이름을 위한 안내이며, 더 명확한 이름이 우선합니다(`ends_with_chinese_char`,
+`supports_image`).
 
 | 접두사 | 의미 |
 | --- | --- |

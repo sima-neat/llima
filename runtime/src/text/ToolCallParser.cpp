@@ -15,7 +15,7 @@ namespace simaai::llima
     namespace
     {
 
-        std::string_view TrimLeftView(std::string_view text)
+        std::string_view trim_left_view(std::string_view text)
         {
             while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front())) != 0)
             {
@@ -24,9 +24,9 @@ namespace simaai::llima
             return text;
         }
 
-        std::string_view TrimView(std::string_view text)
+        std::string_view trim_view(std::string_view text)
         {
-            text = TrimLeftView(text);
+            text = trim_left_view(text);
             while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back())) != 0)
             {
                 text.remove_suffix(1);
@@ -34,7 +34,7 @@ namespace simaai::llima
             return text;
         }
 
-        bool IsPrefixOf(std::string_view prefix, std::string_view text)
+        bool is_prefix_of(std::string_view prefix, std::string_view text)
         {
             return prefix.size() <= text.size() && text.substr(0, prefix.size()) == prefix;
         }
@@ -46,18 +46,18 @@ namespace simaai::llima
             Mismatch
         };
 
-        JsonPrefixMatch MatchJsonPrefix(
+        JsonPrefixMatch match_json_prefix(
             std::string_view                        text,
             std::initializer_list<std::string_view> tokens)
         {
             for (const auto token : tokens)
             {
-                text = TrimLeftView(text);
+                text = trim_left_view(text);
                 if (text.size() < token.size())
                 {
-                    return IsPrefixOf(text, token) ? JsonPrefixMatch::Incomplete : JsonPrefixMatch::Mismatch;
+                    return is_prefix_of(text, token) ? JsonPrefixMatch::Incomplete : JsonPrefixMatch::Mismatch;
                 }
-                if (!IsPrefixOf(token, text))
+                if (!is_prefix_of(token, text))
                 {
                     return JsonPrefixMatch::Mismatch;
                 }
@@ -82,7 +82,7 @@ namespace simaai::llima
         constexpr std::string_view Qwen35ParameterOpen  = "<parameter=";
         constexpr std::string_view Qwen35ParameterClose = "</parameter>";
 
-        nlohmann::json BuildToolCallEntry(
+        nlohmann::json build_tool_call_entry(
             const nlohmann::ordered_json&   parsed,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
@@ -143,7 +143,7 @@ namespace simaai::llima
             };
         }
 
-        size_t FindMatchingBrace(
+        size_t find_matching_brace(
             std::string_view text,
             size_t           start,
             std::string_view quote_marker = {})
@@ -212,7 +212,7 @@ namespace simaai::llima
             return std::string_view::npos;
         }
 
-        std::string ConvertGemma4BareToJson(const std::string& text)
+        std::string convert_gemma4_bare_to_json(const std::string& text)
         {
             static const std::regex QuoteMarker(R"(<\|"\|>)");
             static const std::regex UnquotedKey(
@@ -251,7 +251,7 @@ namespace simaai::llima
                 const auto  match_pos = static_cast<size_t>(match.position());
                 const auto  value_pos = static_cast<size_t>(match.position(1) - match.position());
                 const auto  raw_value = match.str(1);
-                const auto  value     = TrimView(raw_value);
+                const auto  value     = trim_view(raw_value);
 
                 result.append(with_quoted_keys, previous, match_pos - previous);
                 result.append(match.str(), 0, value_pos);
@@ -264,7 +264,7 @@ namespace simaai::llima
             return result;
         }
 
-        nlohmann::json ParseJsonArrayToolCalls(
+        nlohmann::json parse_json_array_tool_calls(
             const nlohmann::ordered_json&   parsed,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
@@ -277,7 +277,7 @@ namespace simaai::llima
             nlohmann::json result = nlohmann::json::array();
             for (const auto& item : parsed)
             {
-                auto entry = BuildToolCallEntry(item, id_counter, allowed_tool_names);
+                auto entry = build_tool_call_entry(item, id_counter, allowed_tool_names);
                 if (entry.is_null())
                 {
                     return nullptr;
@@ -287,7 +287,7 @@ namespace simaai::llima
             return result;
         }
 
-        nlohmann::json ParseJsonToolCallEnvelope(
+        nlohmann::json parse_json_tool_call_envelope(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
@@ -312,13 +312,13 @@ namespace simaai::llima
                 return nullptr;
             }
 
-            return ParseJsonArrayToolCalls(
+            return parse_json_array_tool_calls(
                 parsed["tool_calls"],
                 id_counter,
                 allowed_tool_names);
         }
 
-        nlohmann::json ParsePlainJsonToolCalls(
+        nlohmann::json parse_plain_json_tool_calls(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names,
@@ -357,7 +357,7 @@ namespace simaai::llima
                 {
                     return nullptr;
                 }
-                auto close = FindMatchingBrace(text, pos);
+                auto close = find_matching_brace(text, pos);
                 if (close == std::string_view::npos)
                 {
                     return nullptr;
@@ -368,7 +368,7 @@ namespace simaai::llima
                 {
                     parsed = parsed["function"];
                 }
-                auto entry = BuildToolCallEntry(parsed, id_counter, allowed_tool_names);
+                auto entry = build_tool_call_entry(parsed, id_counter, allowed_tool_names);
                 if (entry.is_null())
                 {
                     return nullptr;
@@ -380,7 +380,7 @@ namespace simaai::llima
             return result.empty() ? nullptr : result;
         }
 
-        std::vector<std::string_view> SplitTopLevel(std::string_view text, char separator)
+        std::vector<std::string_view> split_top_level(std::string_view text, char separator)
         {
             std::vector<std::string_view> parts;
             size_t                        part_start   = 0;
@@ -454,9 +454,9 @@ namespace simaai::llima
             return parts;
         }
 
-        std::optional<nlohmann::ordered_json> ParsePythonValue(std::string_view value)
+        std::optional<nlohmann::ordered_json> parse_python_value(std::string_view value)
         {
-            value = TrimView(value);
+            value = trim_view(value);
             if (value.size() >= 2 && ((value.front() == '\'' && value.back() == '\'') || (value.front() == '"' && value.back() == '"')))
             {
                 const char  quote = value.front();
@@ -530,18 +530,18 @@ namespace simaai::llima
             }
         }
 
-        nlohmann::json ParseLfmToolCalls(
+        nlohmann::json parse_lfm_tool_calls(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
         {
-            text = TrimView(text);
+            text = trim_view(text);
             if (text.starts_with('[') && text.ends_with(']'))
             {
                 text.remove_prefix(1);
                 text.remove_suffix(1);
             }
-            const auto calls = SplitTopLevel(text, ',');
+            const auto calls = split_top_level(text, ',');
             if (calls.empty())
             {
                 return nullptr;
@@ -550,13 +550,13 @@ namespace simaai::llima
             nlohmann::json result = nlohmann::json::array();
             for (auto call : calls)
             {
-                call            = TrimView(call);
+                call            = trim_view(call);
                 const auto open = call.find('(');
                 if (open == std::string_view::npos || call.empty() || call.back() != ')')
                 {
                     return nullptr;
                 }
-                const auto name = TrimView(call.substr(0, open));
+                const auto name = trim_view(call.substr(0, open));
                 if (name.empty())
                 {
                     return nullptr;
@@ -564,9 +564,9 @@ namespace simaai::llima
 
                 nlohmann::ordered_json arguments = nlohmann::ordered_json::object();
                 const auto             raw_args  = call.substr(open + 1, call.size() - open - 2);
-                if (!TrimView(raw_args).empty())
+                if (!trim_view(raw_args).empty())
                 {
-                    const auto entries = SplitTopLevel(raw_args, ',');
+                    const auto entries = split_top_level(raw_args, ',');
                     if (entries.empty())
                     {
                         return nullptr;
@@ -578,8 +578,8 @@ namespace simaai::llima
                         {
                             return nullptr;
                         }
-                        const auto key   = TrimView(entry.substr(0, equal));
-                        const auto value = ParsePythonValue(entry.substr(equal + 1));
+                        const auto key   = trim_view(entry.substr(0, equal));
+                        const auto value = parse_python_value(entry.substr(equal + 1));
                         if (key.empty() || !value.has_value())
                         {
                             return nullptr;
@@ -587,7 +587,7 @@ namespace simaai::llima
                         arguments[std::string(key)] = *value;
                     }
                 }
-                auto parsed = BuildToolCallEntry(
+                auto parsed = build_tool_call_entry(
                     { { "name", std::string(name) }, { "arguments", arguments } },
                     id_counter,
                     allowed_tool_names);
@@ -600,12 +600,12 @@ namespace simaai::llima
             return result.empty() ? nullptr : result;
         }
 
-        nlohmann::json ParseGemmaToolCalls(
+        nlohmann::json parse_gemma_tool_calls(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
         {
-            text = TrimView(text);
+            text = trim_view(text);
             if (text.starts_with(GemmaOpen))
             {
                 if (!text.ends_with(GemmaClose))
@@ -614,11 +614,11 @@ namespace simaai::llima
                 }
                 text.remove_prefix(GemmaOpen.size());
                 text.remove_suffix(GemmaClose.size());
-                text = TrimView(text);
+                text = trim_view(text);
             }
             if (text.starts_with('{'))
             {
-                return ParseJsonToolCallEnvelope(text, id_counter, allowed_tool_names);
+                return parse_json_tool_call_envelope(text, id_counter, allowed_tool_names);
             }
             if (!text.starts_with(GemmaCall))
             {
@@ -648,15 +648,15 @@ namespace simaai::llima
                 {
                     return nullptr;
                 }
-                const auto name  = TrimView(text.substr(pos, brace - pos));
-                const auto close = FindMatchingBrace(text, brace, GemmaQuote);
+                const auto name  = trim_view(text.substr(pos, brace - pos));
+                const auto close = find_matching_brace(text, brace, GemmaQuote);
                 if (close == std::string_view::npos)
                 {
                     return nullptr;
                 }
-                const auto arguments = ConvertGemma4BareToJson(
+                const auto arguments = convert_gemma4_bare_to_json(
                     std::string(text.substr(brace, close - brace + 1)));
-                auto entry = BuildToolCallEntry(
+                auto entry = build_tool_call_entry(
                     { { "name", std::string(name) }, { "arguments", arguments } },
                     id_counter,
                     allowed_tool_names);
@@ -688,7 +688,7 @@ namespace simaai::llima
             return result.empty() ? nullptr : result;
         }
 
-        nlohmann::json ParseMistralToolCalls(
+        nlohmann::json parse_mistral_tool_calls(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
@@ -697,18 +697,18 @@ namespace simaai::llima
             {
                 return nullptr;
             }
-            text = TrimLeftView(text.substr(MistralPrefix.size()));
+            text = trim_left_view(text.substr(MistralPrefix.size()));
             if (text.empty())
             {
                 return nullptr;
             }
-            return ParseJsonArrayToolCalls(
+            return parse_json_array_tool_calls(
                 nlohmann::ordered_json::parse(std::string(text)),
                 id_counter,
                 allowed_tool_names);
         }
 
-        nlohmann::json ParseQwenToolCalls(
+        nlohmann::json parse_qwen_tool_calls(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
@@ -741,7 +741,7 @@ namespace simaai::llima
                 {
                     return nullptr;
                 }
-                auto entry = BuildToolCallEntry(
+                auto entry = build_tool_call_entry(
                     nlohmann::ordered_json::parse(
                         std::string(text.substr(content_start, tag_end - content_start))),
                     id_counter,
@@ -756,7 +756,7 @@ namespace simaai::llima
             return result.empty() ? nullptr : result;
         }
 
-        nlohmann::json ParseQwen35ToolCalls(
+        nlohmann::json parse_qwen35_tool_calls(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
@@ -766,7 +766,7 @@ namespace simaai::llima
             {
                 return nullptr;
             }
-            text = TrimView(text.substr(first_call));
+            text = trim_view(text.substr(first_call));
 
             nlohmann::json result = nlohmann::json::array();
             size_t         pos    = 0;
@@ -782,7 +782,7 @@ namespace simaai::llima
                 {
                     return nullptr;
                 }
-                auto body = TrimView(text.substr(body_start, body_end - body_start));
+                auto body = trim_view(text.substr(body_start, body_end - body_start));
 
                 if (!body.starts_with(Qwen35FunctionOpen))
                 {
@@ -793,7 +793,7 @@ namespace simaai::llima
                 {
                     return nullptr;
                 }
-                const auto function_name = TrimView(body.substr(
+                const auto function_name = trim_view(body.substr(
                     Qwen35FunctionOpen.size(),
                     function_name_end - Qwen35FunctionOpen.size()));
                 if (function_name.empty())
@@ -802,7 +802,7 @@ namespace simaai::llima
                 }
 
                 const auto function_end = body.rfind(Qwen35FunctionClose);
-                if (function_end == std::string_view::npos || !TrimView(body.substr(function_end + Qwen35FunctionClose.size())).empty())
+                if (function_end == std::string_view::npos || !trim_view(body.substr(function_end + Qwen35FunctionClose.size())).empty())
                 {
                     return nullptr;
                 }
@@ -811,7 +811,7 @@ namespace simaai::llima
                 auto                   parameters = body.substr(
                     function_name_end + 1,
                     function_end - function_name_end - 1);
-                while (!(parameters = TrimLeftView(parameters)).empty())
+                while (!(parameters = trim_left_view(parameters)).empty())
                 {
                     if (!parameters.starts_with(Qwen35ParameterOpen))
                     {
@@ -824,7 +824,7 @@ namespace simaai::llima
                     {
                         return nullptr;
                     }
-                    const auto parameter_name = TrimView(parameters.substr(
+                    const auto parameter_name = trim_view(parameters.substr(
                         Qwen35ParameterOpen.size(),
                         parameter_name_end - Qwen35ParameterOpen.size()));
                     if (parameter_name.empty() || arguments.contains(parameter_name))
@@ -839,10 +839,10 @@ namespace simaai::llima
                     {
                         return nullptr;
                     }
-                    const auto value                       = TrimView(parameters.substr(
+                    const auto value                       = trim_view(parameters.substr(
                         parameter_name_end + 1,
                         parameter_end - parameter_name_end - 1));
-                    const auto parsed_value                = ParsePythonValue(value);
+                    const auto parsed_value                = parse_python_value(value);
                     arguments[std::string(parameter_name)] = parsed_value.value_or(
                         nlohmann::ordered_json(std::string(value)));
                     parameters.remove_prefix(parameter_end + Qwen35ParameterClose.size());
@@ -851,7 +851,7 @@ namespace simaai::llima
                 nlohmann::ordered_json parsed_call;
                 parsed_call["name"]      = std::string(function_name);
                 parsed_call["arguments"] = std::move(arguments);
-                auto entry               = BuildToolCallEntry(parsed_call, id_counter, allowed_tool_names);
+                auto entry               = build_tool_call_entry(parsed_call, id_counter, allowed_tool_names);
                 if (entry.is_null())
                 {
                     return nullptr;
@@ -868,7 +868,7 @@ namespace simaai::llima
         }
 
         // Harmony carries the recipient in the header and only arguments in the body.
-        nlohmann::json ParseGptossToolCall(
+        nlohmann::json parse_gptoss_tool_call(
             std::string_view                text,
             int&                            id_counter,
             const std::vector<std::string>* allowed_tool_names)
@@ -876,7 +876,7 @@ namespace simaai::llima
             const auto message_pos = text.find(GptossMessage);
             if (message_pos == std::string_view::npos)
             {
-                return ParsePlainJsonToolCalls(text, id_counter, allowed_tool_names, false);
+                return parse_plain_json_tool_calls(text, id_counter, allowed_tool_names, false);
             }
             const auto header        = text.substr(0, message_pos);
             const auto recipient_pos = header.find("to=");
@@ -890,25 +890,25 @@ namespace simaai::llima
             {
                 name.remove_prefix(std::string_view("functions.").size());
             }
-            auto arguments = TrimView(text.substr(message_pos + GptossMessage.size()));
+            auto arguments = trim_view(text.substr(message_pos + GptossMessage.size()));
             if (arguments.ends_with(GptossCall))
             {
                 arguments.remove_suffix(GptossCall.size());
             }
             const auto parsed = nlohmann::ordered_json::parse(std::string(arguments));
-            const auto entry  = BuildToolCallEntry(
+            const auto entry  = build_tool_call_entry(
                 { { "name", std::string(name) }, { "arguments", parsed } },
                 id_counter,
                 allowed_tool_names);
             return entry.is_null() ? nlohmann::json(nullptr) : nlohmann::json::array({ entry });
         }
 
-        nlohmann::json TryParseToolCallsImpl(
+        nlohmann::json try_parse_tool_calls_impl(
             ToolCallFormat                  format,
             std::string_view                text,
             const std::vector<std::string>* allowed_tool_names)
         {
-            text = TrimView(text);
+            text = trim_view(text);
             if (text.empty())
             {
                 return nullptr;
@@ -924,35 +924,35 @@ namespace simaai::llima
                         {
                             return nullptr;
                         }
-                        return ParseLfmToolCalls(
+                        return parse_lfm_tool_calls(
                             text.substr(LfmOpen.size(), text.size() - LfmOpen.size() - LfmClose.size()),
                             id_counter,
                             allowed_tool_names);
                     case ToolCallFormat::Gemma:
-                        return ParseGemmaToolCalls(text, id_counter, allowed_tool_names);
+                        return parse_gemma_tool_calls(text, id_counter, allowed_tool_names);
                     case ToolCallFormat::Mistral:
-                        return ParseMistralToolCalls(text, id_counter, allowed_tool_names);
+                        return parse_mistral_tool_calls(text, id_counter, allowed_tool_names);
                     case ToolCallFormat::Qwen:
-                        return ParseQwenToolCalls(text, id_counter, allowed_tool_names);
+                        return parse_qwen_tool_calls(text, id_counter, allowed_tool_names);
                     case ToolCallFormat::Qwen35:
-                        return ParseQwen35ToolCalls(text, id_counter, allowed_tool_names);
+                        return parse_qwen35_tool_calls(text, id_counter, allowed_tool_names);
                     case ToolCallFormat::Llama:
-                        return ParsePlainJsonToolCalls(text, id_counter, allowed_tool_names, true);
+                        return parse_plain_json_tool_calls(text, id_counter, allowed_tool_names, true);
                     case ToolCallFormat::GptOss:
                         if (!text.starts_with('['))
                         {
-                            return ParseGptossToolCall(text, id_counter, allowed_tool_names);
+                            return parse_gptoss_tool_call(text, id_counter, allowed_tool_names);
                         }
                         [[fallthrough]];
                     case ToolCallFormat::GenericJson:
                         if (text.starts_with('['))
                         {
-                            return ParseJsonArrayToolCalls(
+                            return parse_json_array_tool_calls(
                                 nlohmann::ordered_json::parse(std::string(text)),
                                 id_counter,
                                 allowed_tool_names);
                         }
-                        return ParsePlainJsonToolCalls(text, id_counter, allowed_tool_names, false);
+                        return parse_plain_json_tool_calls(text, id_counter, allowed_tool_names, false);
                 }
             }
             catch (const nlohmann::json::exception&)
@@ -964,15 +964,15 @@ namespace simaai::llima
 
     } // namespace
 
-    nlohmann::json TryParseToolCalls(
+    nlohmann::json try_parse_tool_calls(
         ToolCallFormat                  format,
         std::string_view                text,
         const std::vector<std::string>& allowed_tool_names)
     {
-        return TryParseToolCallsImpl(format, text, &allowed_tool_names);
+        return try_parse_tool_calls_impl(format, text, &allowed_tool_names);
     }
 
-    ToolCallFormat GetToolCallFormatForModel(std::string_view model_type)
+    ToolCallFormat get_tool_call_format_for_model(std::string_view model_type)
     {
         if (model_type == "llm-lfm2" || model_type == "vlm-lfm2_vl")
         {
@@ -1005,7 +1005,7 @@ namespace simaai::llima
         return ToolCallFormat::GenericJson;
     }
 
-    std::vector<std::string> GetToolCallSpecialTokens(ToolCallFormat format)
+    std::vector<std::string> get_tool_call_special_tokens(ToolCallFormat format)
     {
         switch (format)
         {
@@ -1022,16 +1022,16 @@ namespace simaai::llima
         }
     }
 
-    PreservedTokens ResolveToolCallSpecialTokens(
+    PreservedTokens resolve_tool_call_special_tokens(
         ToolCallFormat   format,
         const Tokenizer& tokenizer)
     {
         PreservedTokens resolved;
-        for (const auto& token : GetToolCallSpecialTokens(format))
+        for (const auto& token : get_tool_call_special_tokens(format))
         {
             try
             {
-                resolved.emplace_back(tokenizer.TokenToId(token), token);
+                resolved.emplace_back(tokenizer.token_to_id(token), token);
             }
             catch (const std::exception&)
             {
@@ -1042,7 +1042,7 @@ namespace simaai::llima
         return resolved;
     }
 
-    std::string DecodeToolCallOutput(
+    std::string decode_tool_call_output(
         const Tokenizer&             tokenizer,
         const std::vector<uint32_t>& token_ids,
         const PreservedTokens&       preserved_tokens)
@@ -1052,7 +1052,7 @@ namespace simaai::llima
         const auto            flush_normal = [&]() {
             if (!normal_tokens.empty())
             {
-                result += tokenizer.Decode(normal_tokens, true);
+                result += tokenizer.decode(normal_tokens, true);
                 normal_tokens.clear();
             }
         };
@@ -1076,23 +1076,23 @@ namespace simaai::llima
     }
 
     ToolCallStreamParser::ToolCallStreamParser(ToolCallFormat format) :
-        m_Format(format)
+        format_(format)
     {
     }
 
     ToolCallStreamParser::ToolCallStreamParser(
         ToolCallFormat           format,
         std::vector<std::string> allowed_tool_names) :
-        m_Format(format), m_AllowedToolNames(std::move(allowed_tool_names))
+        format_(format), allowed_tool_names_(std::move(allowed_tool_names))
     {
     }
 
-    std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::Add(
+    std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::add(
         std::string_view text,
         bool             done,
         bool             from_draft)
     {
-        if (m_Mode == Mode::Content)
+        if (mode_ == Mode::Content)
         {
             if (text.empty())
             {
@@ -1100,28 +1100,28 @@ namespace simaai::llima
             }
             return { Content { std::string(text), from_draft } };
         }
-        if (m_Mode == Mode::Done)
+        if (mode_ == Mode::Done)
         {
             return {};
         }
 
-        m_Buffer.append(text);
-        BufferContent(text, from_draft);
+        buffer_.append(text);
+        buffer_content(text, from_draft);
 
-        if (m_Mode == Mode::Undecided)
+        if (mode_ == Mode::Undecided)
         {
-            auto decision = Decide(done);
+            auto decision = decide(done);
             if (decision == Mode::Undecided)
             {
                 return {};
             }
             if (decision == Mode::Content)
             {
-                m_Mode = Mode::Content;
-                m_Buffer.clear();
-                return TakeBufferedContent();
+                mode_ = Mode::Content;
+                buffer_.clear();
+                return take_buffered_content();
             }
-            m_Mode = decision;
+            mode_ = decision;
         }
 
         if (!done)
@@ -1129,67 +1129,67 @@ namespace simaai::llima
             return {};
         }
 
-        const auto parsed = TryParseToolCallsImpl(
-            m_Format,
-            m_Buffer,
-            m_AllowedToolNames.has_value() ? &*m_AllowedToolNames : nullptr);
+        const auto parsed = try_parse_tool_calls_impl(
+            format_,
+            buffer_,
+            allowed_tool_names_.has_value() ? &*allowed_tool_names_ : nullptr);
         if (!parsed.is_null())
         {
-            m_Mode = Mode::Done;
-            m_Buffer.clear();
-            m_ContentBuffer.clear();
+            mode_ = Mode::Done;
+            buffer_.clear();
+            content_buffer_.clear();
             return { ToolCalls { parsed } };
         }
 
-        m_Mode = Mode::Content;
-        m_Buffer.clear();
-        return TakeBufferedContent();
+        mode_ = Mode::Content;
+        buffer_.clear();
+        return take_buffered_content();
     }
 
-    void ToolCallStreamParser::BufferContent(std::string_view text, bool from_draft)
+    void ToolCallStreamParser::buffer_content(std::string_view text, bool from_draft)
     {
         if (text.empty())
         {
             return;
         }
-        if (!m_ContentBuffer.empty() && m_ContentBuffer.back().FromDraft == from_draft)
+        if (!content_buffer_.empty() && content_buffer_.back().from_draft == from_draft)
         {
-            m_ContentBuffer.back().Text.append(text);
+            content_buffer_.back().text.append(text);
             return;
         }
-        m_ContentBuffer.push_back(Content { std::string(text), from_draft });
+        content_buffer_.push_back(Content { std::string(text), from_draft });
     }
 
-    std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::TakeBufferedContent()
+    std::vector<ToolCallStreamParser::Event> ToolCallStreamParser::take_buffered_content()
     {
         std::vector<Event> events;
-        events.reserve(m_ContentBuffer.size());
-        for (auto& content : m_ContentBuffer)
+        events.reserve(content_buffer_.size());
+        for (auto& content : content_buffer_)
         {
             events.emplace_back(std::move(content));
         }
-        m_ContentBuffer.clear();
+        content_buffer_.clear();
         return events;
     }
 
-    ToolCallStreamParser::Mode ToolCallStreamParser::Decide(bool done) const
+    ToolCallStreamParser::Mode ToolCallStreamParser::decide(bool done) const
     {
-        const auto stripped = TrimLeftView(m_Buffer);
+        const auto stripped = trim_left_view(buffer_);
         if (stripped.empty())
         {
             return done ? Mode::Content : Mode::Undecided;
         }
 
         const auto marker_mode = [&](std::string_view marker) {
-            if (IsPrefixOf(stripped, marker))
+            if (is_prefix_of(stripped, marker))
             {
                 return stripped.size() == marker.size() ? Mode::ToolCall : done ? Mode::Content :
                                                                                   Mode::Undecided;
             }
-            return IsPrefixOf(marker, stripped) ? Mode::ToolCall : Mode::Content;
+            return is_prefix_of(marker, stripped) ? Mode::ToolCall : Mode::Content;
         };
 
-        switch (m_Format)
+        switch (format_)
         {
             case ToolCallFormat::Lfm:
                 return marker_mode(LfmOpen);
@@ -1197,13 +1197,13 @@ namespace simaai::llima
             {
                 if (stripped.front() == '{')
                 {
-                    const auto tool_calls_first = MatchJsonPrefix(
+                    const auto tool_calls_first = match_json_prefix(
                         stripped,
                         { "{", R"("tool_calls")", ":" });
-                    const auto empty_content_first = MatchJsonPrefix(
+                    const auto empty_content_first = match_json_prefix(
                         stripped,
                         { "{", R"("content")", ":", R"("")", ",", R"("tool_calls")", ":" });
-                    const auto null_content_first = MatchJsonPrefix(
+                    const auto null_content_first = match_json_prefix(
                         stripped,
                         { "{", R"("content")", ":", "null", ",", R"("tool_calls")", ":" });
 

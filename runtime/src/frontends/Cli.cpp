@@ -35,31 +35,31 @@ help               : print this page.
         std::optional<std::filesystem::path> draft_model_path,
         std::optional<std::string>           system_prompt,
         std::optional<std::string>           chat_template) :
-        m_Instance("CLI"),
-        m_Models(
+        instance_("CLI"),
+        models_(
             vlm_model_path,
             draft_model_path,
             whisper_model_path,
-            ModelOptions { .SystemPrompt = std::move(system_prompt), .ChatTemplate = std::move(chat_template) }),
-        m_Sigint(*this)
+            ModelOptions { .system_prompt = std::move(system_prompt), .chat_template = std::move(chat_template) }),
+        sigint_(*this)
     {
-        if (m_Models.Whisper)
+        if (models_.whisper)
         {
-            m_Models.Whisper->SetPerformanceSummaryEnabled(true);
+            models_.whisper->set_performance_summary_enabled(true);
         }
     }
 
 
     Cli::~Cli()
     {
-        Stop();
+        stop();
     }
 
 
-    void Cli::Run()
+    void Cli::run()
     {
         std::string language        = "en";
-        auto        chat            = m_Models.Target->CreateChat();
+        auto        chat            = models_.target->create_chat();
         const bool  highlight_draft = []() {
             const char* value = std::getenv("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT");
             return value != nullptr && (std::strcmp(value, "true") == 0 || std::strcmp(value, "1") == 0);
@@ -68,13 +68,13 @@ help               : print this page.
         ReadlineSupport readline_support;
         while (true)
         {
-            auto maybe_command = ReadlineSupport::ReadLine(">>> ");
+            auto maybe_command = ReadlineSupport::read_line(">>> ");
             if (!maybe_command)
             {
                 break;
             }
             std::string command = std::move(*maybe_command);
-            readline_support.AddToHistory(command);
+            readline_support.add_to_history(command);
 
             if (command == "quit")
             {
@@ -91,8 +91,8 @@ help               : print this page.
                 std::string    lora_name = command.substr(pos);
                 try
                 {
-                    m_Models.Target->SetReloc(lora_name);
-                    chat.ClearHistory();
+                    models_.target->set_reloc(lora_name);
+                    chat.clear_history();
                     std::cout << "Set LoRA and cleared chat history" << '\n';
                 }
                 catch (const std::exception& ex)
@@ -103,28 +103,28 @@ help               : print this page.
             }
             else if (command == "unset lora")
             {
-                m_Models.Target->UnsetReloc();
-                chat.ClearHistory();
+                models_.target->unset_reloc();
+                chat.clear_history();
                 std::cout << "Un-set LoRA and cleared chat history" << '\n';
                 continue;
             }
             else if (command == "enable-thinking")
             {
-                if (GetReasoningFormatForModel(m_Models.Target->GetModelType())
+                if (get_reasoning_format_for_model(models_.target->get_model_type())
                     == ReasoningFormat::None)
                 {
                     std::cout << "Thinking is not supported for this model." << '\n';
                     continue;
                 }
-                chat.SetEnableThinking(true);
-                chat.ClearHistory();
+                chat.set_enable_thinking(true);
+                chat.clear_history();
                 std::cout << "Enabled thinking and cleared chat history." << '\n';
                 continue;
             }
             else if (command == "disable-thinking")
             {
-                chat.SetEnableThinking(false);
-                chat.ClearHistory();
+                chat.set_enable_thinking(false);
+                chat.clear_history();
                 std::cout << "Disabled thinking and cleared chat history." << '\n';
                 continue;
             }
@@ -137,8 +137,8 @@ help               : print this page.
                     std::cout << "Reasoning effort must be low, medium or high." << '\n';
                     continue;
                 }
-                chat.SetReasoningEffort(effort);
-                chat.ClearHistory();
+                chat.set_reasoning_effort(effort);
+                chat.clear_history();
                 std::cout << "Set reasoning effort to " << effort << " and cleared chat history."
                           << '\n';
                 continue;
@@ -158,7 +158,7 @@ help               : print this page.
             {
                 constexpr auto        pos             = std::string("add image ").length();
                 std::filesystem::path image_file_name = command.substr(pos);
-                if (!m_Models.Target->SupportsImage())
+                if (!models_.target->supports_image())
                 {
                     std::cout << "Inference with image is not supported." << '\n';
                 }
@@ -168,7 +168,7 @@ help               : print this page.
                 }
                 else
                 {
-                    chat.AddImage(image_file_name);
+                    chat.add_image(image_file_name);
                 }
                 continue;
             }
@@ -181,32 +181,32 @@ help               : print this page.
             else if (command.starts_with("set system "))
             {
                 constexpr auto pos = std::string("set system ").length();
-                chat.SetSystemPrompt(command.substr(pos));
+                chat.set_system_prompt(command.substr(pos));
                 std::cout << "Set system message and cleared chat history." << '\n';
                 continue;
             }
             else if (command == "clear system")
             {
-                chat.ClearSystemPrompt();
+                chat.clear_system_prompt();
                 std::cout << "Cleared system message and chat history." << '\n';
                 continue;
             }
             else if (command == "clear history")
             {
-                chat.ClearHistory();
+                chat.clear_history();
                 std::cout << "Cleared chat history." << '\n';
                 continue;
             }
             else if (command == "print history")
             {
-                chat.PrintHistory();
+                chat.print_history();
                 continue;
             }
             else if (command.starts_with("set audio "))
             {
                 constexpr auto        pos             = std::string("set audio ").length();
                 std::filesystem::path audio_file_name = command.substr(pos);
-                if (!m_Models.Whisper)
+                if (!models_.whisper)
                 {
                     std::cout << "Audio model not available." << '\n';
                     continue;
@@ -218,30 +218,30 @@ help               : print this page.
                 }
                 std::cout << "Transcribed query: " << std::flush;
                 TranscriptionOptions options;
-                options.Language       = language;
-                options.Callbacks.Text = [](const std::string& text, bool stream_end, bool) {
+                options.language       = language;
+                options.callbacks.text = [](const std::string& text, bool stream_end, bool) {
                     std::cout << text << std::flush;
                     if (stream_end)
                     {
                         std::cout << '\n';
                     }
                 };
-                auto result = m_Models.Whisper->Transcribe(audio_file_name, options);
-                if (result.Finish == FinishReason::Cancelled)
+                auto result = models_.whisper->transcribe(audio_file_name, options);
+                if (result.finish == FinishReason::Cancelled)
                 {
                     std::cout << "Transcription interrupted." << '\n';
                     continue;
                 }
-                chat.AddQuery(result.Text);
+                chat.add_query(result.text);
             }
             else
             {
                 std::cout << "Query: " << command << '\n';
-                chat.AddQuery(command);
+                chat.add_query(command);
             }
             ReasoningStreamParser reasoning_parser(
-                GetReasoningFormatForModel(m_Models.Target->GetModelType()),
-                chat.IsThinkingEnabled());
+                get_reasoning_format_for_model(models_.target->get_model_type()),
+                chat.is_thinking_enabled());
             std::string final_response;
             bool        saw_reasoning = false;
             bool        saw_content   = false;
@@ -259,18 +259,18 @@ help               : print this page.
             };
 
             GenerationOptions options;
-            options.PerformanceSummary = true;
-            options.Callbacks.Text     = [&](const std::string& text, bool stream_end, bool from_draft) {
-                for (auto& event : reasoning_parser.Add(text, stream_end, from_draft))
+            options.performance_summary = true;
+            options.callbacks.text      = [&](const std::string& text, bool stream_end, bool from_draft) {
+                for (auto& event : reasoning_parser.add(text, stream_end, from_draft))
                 {
-                    if (event.Reasoning)
+                    if (event.reasoning)
                     {
                         if (!saw_reasoning)
                         {
                             std::cout << "Thinking:\n";
                             saw_reasoning = true;
                         }
-                        print_text(event.Text, event.FromDraft);
+                        print_text(event.text, event.from_draft);
                         continue;
                     }
 
@@ -279,8 +279,8 @@ help               : print this page.
                         std::cout << (saw_reasoning ? "\nAnswer:\n" : "Assistant: ");
                         saw_content = true;
                     }
-                    final_response += event.Text;
-                    print_text(event.Text, event.FromDraft);
+                    final_response += event.text;
+                    print_text(event.text, event.from_draft);
                 }
                 if (stream_end)
                 {
@@ -291,23 +291,23 @@ help               : print this page.
                     std::cout << '\n';
                 }
             };
-            const auto response = m_Models.Target->Generate(chat, options);
-            if (response.Finish != FinishReason::Cancelled)
+            const auto response = models_.target->generate(chat, options);
+            if (response.finish != FinishReason::Cancelled)
             {
-                auto answer = Trim(std::move(final_response));
+                auto answer = trim(std::move(final_response));
                 if (answer.empty())
                 {
-                    chat.ClearHistory();
+                    chat.clear_history();
                     std::cout << "No final answer generated. Cleared chat history." << '\n';
                 }
                 else
                 {
-                    chat.AddResponse(std::move(answer));
+                    chat.add_response(std::move(answer));
                 }
             }
             else
             {
-                chat.ClearHistory();
+                chat.clear_history();
                 std::cout << '\n'
                           << "User interrupt received. Cleared chat history." << '\n'
                           << "Type quit to quit." << '\n';
@@ -316,9 +316,9 @@ help               : print this page.
     }
 
 
-    void Cli::Stop()
+    void Cli::stop()
     {
-        m_Models.Target->StopModel();
+        models_.target->stop_model();
     }
 
 } // namespace simaai::llima

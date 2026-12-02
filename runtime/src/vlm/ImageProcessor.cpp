@@ -11,7 +11,7 @@ namespace simaai::llima
 {
 
 
-    uint16_t ConvertToBfloat16(float data)
+    uint16_t convert_to_bfloat16(float data)
     {
         uint32_t u    = std::bit_cast<uint32_t>(data);
         uint32_t bias = 0x7FFF + ((u >> 16) & 1);
@@ -28,28 +28,28 @@ namespace simaai::llima
         double                 rescale_factor,
         std::vector<double>    image_mean,
         std::vector<double>    image_std) :
-        m_VlmCfg(vlm_cfg),
-        m_TargetHeight(m_VlmCfg.vm_cfg.value().image_sizes[0]),
-        m_TargetWidth(m_VlmCfg.vm_cfg.value().image_sizes[1]),
-        m_DoPadToSquare(do_pad_to_square),
-        m_DoCenterCrop(do_center_crop),
-        m_Interpolation(interpolation),
-        m_RescaleFactor(rescale_factor),
-        m_ImageMean(std::move(image_mean)),
-        m_ImageStd(std::move(image_std))
+        vlm_cfg_(vlm_cfg),
+        target_height_(vlm_cfg_.vm_cfg.value().image_sizes[0]),
+        target_width_(vlm_cfg_.vm_cfg.value().image_sizes[1]),
+        do_pad_to_square_(do_pad_to_square),
+        do_center_crop_(do_center_crop),
+        interpolation_(interpolation),
+        rescale_factor_(rescale_factor),
+        image_mean_(std::move(image_mean)),
+        image_std_(std::move(image_std))
     {
-        if (m_DoPadToSquare)
+        if (do_pad_to_square_)
         {
-            assert(m_TargetHeight == m_TargetWidth);
+            assert(target_height_ == target_width_);
         }
-        if (m_DoCenterCrop)
+        if (do_center_crop_)
         {
-            assert(m_TargetHeight == m_TargetWidth);
+            assert(target_height_ == target_width_);
         }
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::Preprocess(const std::filesystem::path& image_path)
+    std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::filesystem::path& image_path)
     {
         if (image_path.extension() == ".bin")
         {
@@ -67,94 +67,94 @@ namespace simaai::llima
             auto image = cv::imread(image_path, cv::IMREAD_COLOR);
 
             // Convert from BGR (default) to RGB.
-            image = ConvertToRgb(std::move(image));
+            image = convert_to_rgb(std::move(image));
 
             // Preprocess.
-            return PreprocessImage(std::move(image));
+            return preprocess_image(std::move(image));
         }
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::Preprocess(const std::vector<uint8_t>& image_bytes)
+    std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::vector<uint8_t>& image_bytes)
     {
         // Decode the image from bytes.
         auto image = cv::imdecode(image_bytes, cv::IMREAD_COLOR);
 
         // Convert from BGR (default) to RGB.
-        image = ConvertToRgb(std::move(image));
+        image = convert_to_rgb(std::move(image));
 
         // Preprocess.
-        return PreprocessImage(std::move(image));
+        return preprocess_image(std::move(image));
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::Preprocess(const cv::Mat& rgb_image)
+    std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const cv::Mat& rgb_image)
     {
         if (rgb_image.type() != CV_8UC3)
         {
             throw std::runtime_error("ImageProcessor::preprocess requires CV_8UC3 RGB input");
         }
 
-        return PreprocessImage(rgb_image.clone());
+        return preprocess_image(rgb_image.clone());
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::PreprocessImage(cv::Mat image)
+    std::vector<Eigen::bfloat16> ImageProcessor::preprocess_image(cv::Mat image)
     {
-        if (m_DoPadToSquare)
+        if (do_pad_to_square_)
         {
-            image = PadToSquare(image);
+            image = pad_to_square(image);
         }
 
         int resize_height, resize_width;
-        if (m_DoCenterCrop)
+        if (do_center_crop_)
         {
             auto orig_height = image.rows;
             auto orig_width  = image.cols;
             if (orig_height < orig_width)
             {
-                resize_height = m_TargetHeight;
+                resize_height = target_height_;
                 resize_width  = static_cast<int>(
-                    static_cast<double>(orig_width * m_TargetHeight) / orig_height);
+                    static_cast<double>(orig_width * target_height_) / orig_height);
             }
             else
             {
-                resize_width  = m_TargetWidth;
+                resize_width  = target_width_;
                 resize_height = static_cast<int>(
-                    static_cast<double>(orig_height * m_TargetWidth) / orig_width);
+                    static_cast<double>(orig_height * target_width_) / orig_width);
             }
         }
         else
         {
-            resize_height = m_TargetHeight;
-            resize_width  = m_TargetWidth;
+            resize_height = target_height_;
+            resize_width  = target_width_;
         }
 
         // Note that the opencv resize is not using the same algorithm as PIL's resize used in the
         // transformers python library. It is expected that the outputs are not matching.
-        cv::resize(image, image, cv::Size(resize_width, resize_height), 0, 0, m_Interpolation);
+        cv::resize(image, image, cv::Size(resize_width, resize_height), 0, 0, interpolation_);
 
-        if (m_DoCenterCrop)
+        if (do_center_crop_)
         {
-            int top  = (image.rows - m_TargetHeight) / 2;
-            int left = (image.cols - m_TargetWidth) / 2;
-            image    = image(cv::Rect(left, top, m_TargetWidth, m_TargetHeight));
+            int top  = (image.rows - target_height_) / 2;
+            int left = (image.cols - target_width_) / 2;
+            image    = image(cv::Rect(left, top, target_width_, target_height_));
         }
 
         // Rescale and normalize.
-        image.convertTo(image, CV_32FC3, m_RescaleFactor);
-        cv::Mat transform_mat = (cv::Mat_<float>(3, 4) << 1.0 / m_ImageStd[0], 0, 0, -m_ImageMean[0] / m_ImageStd[0], 0, 1.0 / m_ImageStd[1], 0, -m_ImageMean[1] / m_ImageStd[1], 0, 0, 1.0 / m_ImageStd[2], -m_ImageMean[2] / m_ImageStd[2]);
+        image.convertTo(image, CV_32FC3, rescale_factor_);
+        cv::Mat transform_mat = (cv::Mat_<float>(3, 4) << 1.0 / image_std_[0], 0, 0, -image_mean_[0] / image_std_[0], 0, 1.0 / image_std_[1], 0, -image_mean_[1] / image_std_[1], 0, 0, 1.0 / image_std_[2], -image_mean_[2] / image_std_[2]);
         cv::transform(image, image, transform_mat);
 
         // Cast to bfloat16 and patchify.
-        auto cast_image = CastAndPatchify(image);
+        auto cast_image = cast_and_patchify(image);
 
         // Save the preprocessed images.
-        if (s_DoSavePreprocessedImages)
+        if (s_do_save_preprocessed_images)
         {
-            std::filesystem::create_directories(s_SaveImageDir);
-            auto          num_files = CountRegularFiles(s_SaveImageDir);
-            auto          file_name = s_SaveImageDir / fmt::format("image{}.bin", num_files);
+            std::filesystem::create_directories(s_save_image_dir);
+            auto          num_files = count_regular_files(s_save_image_dir);
+            auto          file_name = s_save_image_dir / fmt::format("image{}.bin", num_files);
             std::ofstream ofs(file_name, std::ios::binary);
             ofs.write(reinterpret_cast<char*>(cast_image.data()), cast_image.size() * 2);
             ofs.close();
@@ -163,7 +163,7 @@ namespace simaai::llima
     }
 
 
-    cv::Mat ImageProcessor::ConvertToRgb(cv::Mat image)
+    cv::Mat ImageProcessor::convert_to_rgb(cv::Mat image)
     {
         if (image.channels() == 1)
         {
@@ -182,7 +182,7 @@ namespace simaai::llima
     }
 
 
-    cv::Mat ImageProcessor::PadToSquare(cv::Mat image)
+    cv::Mat ImageProcessor::pad_to_square(cv::Mat image)
     {
         auto orig_height = image.rows;
         auto orig_width  = image.cols;
@@ -193,9 +193,9 @@ namespace simaai::llima
         }
 
         cv::Scalar background_color(
-            static_cast<uint8_t>(m_ImageMean[0] * 255),
-            static_cast<uint8_t>(m_ImageMean[1] * 255),
-            static_cast<uint8_t>(m_ImageMean[2] * 255));
+            static_cast<uint8_t>(image_mean_[0] * 255),
+            static_cast<uint8_t>(image_mean_[1] * 255),
+            static_cast<uint8_t>(image_mean_[2] * 255));
         auto    max_dim = std::max(orig_height, orig_width);
         cv::Mat result(max_dim, max_dim, image.type(), background_color);
         if (orig_width > orig_height)
@@ -210,16 +210,16 @@ namespace simaai::llima
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchify(const cv::Mat& image)
+    std::vector<Eigen::bfloat16> ImageProcessor::cast_and_patchify(const cv::Mat& image)
     {
-        if (m_VlmCfg.model_type.starts_with("vlm-lfm2")
-            || m_VlmCfg.model_type.starts_with("vlm-gemma4"))
+        if (vlm_cfg_.model_type.starts_with("vlm-lfm2")
+            || vlm_cfg_.model_type.starts_with("vlm-gemma4"))
         {
-            return CastAndPatchifyLfm2Gemma4(image);
+            return cast_and_patchify_lfm2_gemma4(image);
         }
-        else if (m_VlmCfg.model_type.starts_with("vlm-qwen"))
+        else if (vlm_cfg_.model_type.starts_with("vlm-qwen"))
         {
-            return CastAndPatchifyQwen(image);
+            return cast_and_patchify_qwen(image);
         }
         else
         {
@@ -234,10 +234,10 @@ namespace simaai::llima
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyLfm2Gemma4(const cv::Mat& image)
+    std::vector<Eigen::bfloat16> ImageProcessor::cast_and_patchify_lfm2_gemma4(const cv::Mat& image)
     {
         // Prepare parameters.
-        const auto&        vm_cfg             = m_VlmCfg.vm_cfg.value();
+        const auto&        vm_cfg             = vlm_cfg_.vm_cfg.value();
         const Eigen::Index channel            = 3;
         const Eigen::Index spatial_patch_size = vm_cfg.spatial_patch_size;
         const Eigen::Index num_patches_height = vm_cfg.num_spatial_patches[0];
@@ -249,8 +249,8 @@ namespace simaai::llima
         // Map the tensors to Eigen types.
         Eigen::TensorMap<Tensor3Df> image_tensor_map(
             reinterpret_cast<float*>(image.data),
-            m_TargetHeight,
-            m_TargetWidth,
+            target_height_,
+            target_width_,
             channel);
         Eigen::TensorMap<Tensor5Dbf> patched_tensor_map(
             patched_tensor.data(),
@@ -273,15 +273,15 @@ namespace simaai::llima
         Eigen::array<Eigen::Index, 5> transpose_axes = { 0, 2, 1, 3, 4 };
 
         // Reshape and transpose.
-        patched_tensor_map.device(GetEigenDevice()) = (image_tensor_map.cast<Eigen::bfloat16>().reshape(reshape_dims).shuffle(transpose_axes));
+        patched_tensor_map.device(get_eigen_device()) = (image_tensor_map.cast<Eigen::bfloat16>().reshape(reshape_dims).shuffle(transpose_axes));
         return patched_tensor;
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::CastAndPatchifyQwen(const cv::Mat& image)
+    std::vector<Eigen::bfloat16> ImageProcessor::cast_and_patchify_qwen(const cv::Mat& image)
     {
         // Prepare parameters.
-        const auto&        vm_cfg              = m_VlmCfg.vm_cfg.value();
+        const auto&        vm_cfg              = vlm_cfg_.vm_cfg.value();
         const Eigen::Index channel             = 3;
         const Eigen::Index temporal_patch_size = vm_cfg.temporal_patch_size;
         const Eigen::Index spatial_patch_size  = vm_cfg.spatial_patch_size;
@@ -297,8 +297,8 @@ namespace simaai::llima
         // Map the tensors to Eigen types.
         Eigen::TensorMap<Tensor3Df> image_tensor_map(
             reinterpret_cast<float*>(image.data),
-            m_TargetHeight,
-            m_TargetWidth,
+            target_height_,
+            target_width_,
             channel);
         Eigen::TensorMap<Tensor9Dbf> patched_tensor_map(
             patched_tensor.data(),
@@ -332,11 +332,11 @@ namespace simaai::llima
         Eigen::array<Eigen::Index, 9> broadcast_dims = { 1, 1, 1, 1, 1, 1, temporal_patch_size, 1, 1 };
 
         // Reshape and transpose.
-        patched_tensor_map.device(GetEigenDevice()) = (image_tensor_map.cast<Eigen::bfloat16>()
-                                                           .reshape(reshape_dims)
-                                                           .shuffle(transpose_axes)
-                                                           .eval()
-                                                           .broadcast(broadcast_dims));
+        patched_tensor_map.device(get_eigen_device()) = (image_tensor_map.cast<Eigen::bfloat16>()
+                                                             .reshape(reshape_dims)
+                                                             .shuffle(transpose_axes)
+                                                             .eval()
+                                                             .broadcast(broadcast_dims));
         return patched_tensor;
     }
 

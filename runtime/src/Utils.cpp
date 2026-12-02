@@ -11,10 +11,10 @@ namespace simaai::llima
 {
 
 
-    std::optional<std::filesystem::path> s_SampleImageFileName = std::nullopt;
-    std::optional<std::filesystem::path> s_SampleAudioFileName = std::nullopt;
+    std::optional<std::filesystem::path> s_sample_image_file_name = std::nullopt;
+    std::optional<std::filesystem::path> s_sample_audio_file_name = std::nullopt;
 
-    std::vector<uint8_t> DecodeBase64(std::string_view base64_data)
+    std::vector<uint8_t> decode_base64(std::string_view base64_data)
     {
         // Decode base64 data.
         std::vector<uint8_t> decoded_data(base64_data.size());
@@ -37,11 +37,11 @@ namespace simaai::llima
         return decoded_data;
     }
 
-    void SetSampleImageFileName(const std::filesystem::path& file_name)
+    void set_sample_image_file_name(const std::filesystem::path& file_name)
     {
         if (std::filesystem::is_regular_file(file_name))
         {
-            s_SampleImageFileName = file_name;
+            s_sample_image_file_name = file_name;
         }
         else
         {
@@ -49,11 +49,11 @@ namespace simaai::llima
         }
     }
 
-    void SetSampleAudioFileName(const std::filesystem::path& file_name)
+    void set_sample_audio_file_name(const std::filesystem::path& file_name)
     {
         if (std::filesystem::is_regular_file(file_name))
         {
-            s_SampleAudioFileName = file_name;
+            s_sample_audio_file_name = file_name;
         }
         else
         {

@@ -20,7 +20,7 @@ namespace simaai::llima::test
         "whisper-small-a16w8";
     inline constexpr const char* DefaultAssetsPath = "/usr/share/sima_lmm/assets";
 
-    inline std::string Trim(const std::string& value)
+    inline std::string trim(const std::string& value)
     {
         const auto first = value.find_first_not_of(" \t\r\n");
         if (first == std::string::npos)
@@ -31,19 +31,19 @@ namespace simaai::llima::test
         return value.substr(first, last - first + 1);
     }
 
-    inline std::string GetEnvValue(const char* name)
+    inline std::string get_env_value(const char* name)
     {
         const char* value = std::getenv(name);
-        return value == nullptr ? std::string {} : Trim(value);
+        return value == nullptr ? std::string {} : trim(value);
     }
 
-    inline std::filesystem::path ResolveModelDir(
+    inline std::filesystem::path resolve_model_dir(
         const char* model_env,
         const char* default_model_name,
         const char* model_kind,
         const char* expected_config)
     {
-        std::string model_name = GetEnvValue(model_env);
+        std::string model_name = get_env_value(model_env);
         if (model_name.empty())
         {
             model_name = default_model_name;
@@ -57,7 +57,7 @@ namespace simaai::llima::test
                 + " must be a model directory name under LLIMA_MODELS_PATH: " + model_name);
         }
 
-        std::string model_root = GetEnvValue(LlimaModelsPathEnv);
+        std::string model_root = get_env_value(LlimaModelsPathEnv);
         if (model_root.empty())
         {
             model_root = DefaultLlimaModelsPath;
@@ -73,9 +73,9 @@ namespace simaai::llima::test
         return model_dir;
     }
 
-    inline std::filesystem::path ResolveAsset(const char* file_name)
+    inline std::filesystem::path resolve_asset(const char* file_name)
     {
-        std::string assets_root = GetEnvValue("SIMA_LMM_TEST_ASSETS_PATH");
+        std::string assets_root = get_env_value("SIMA_LMM_TEST_ASSETS_PATH");
         if (assets_root.empty())
         {
             assets_root = DefaultAssetsPath;
@@ -97,18 +97,18 @@ namespace simaai::llima::test
 
         Connection(const std::filesystem::path& log_file, spdlog::level::level_enum log_level)
         {
-            Connect({}, log_file, log_level);
+            connect({}, log_file, log_level);
         }
 
         ~Connection()
         {
-            if (!m_Connected)
+            if (!connected_)
             {
                 return;
             }
             try
             {
-                Disconnect();
+                disconnect();
             }
             catch (...)
             {
@@ -118,15 +118,15 @@ namespace simaai::llima::test
         Connection(const Connection&)            = delete;
         Connection& operator=(const Connection&) = delete;
 
-        void Close()
+        void close()
         {
-            Disconnect();
-            m_Connected = false;
+            disconnect();
+            connected_ = false;
         }
 
     private:
 
-        bool m_Connected = true;
+        bool connected_ = true;
     };
 
 } // namespace simaai::llima::test

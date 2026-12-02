@@ -9,23 +9,23 @@ namespace simaai::llima
 
 
     Chat::Chat(VlmHelper& vlm_helper) :
-        m_IsMultimodal(vlm_helper.IsMultimodal()),
-        m_EnableThinking(vlm_helper.IsThinkingEnabled()),
-        m_ReasoningEffort(vlm_helper.GetReasoningEffort())
+        is_multimodal_(vlm_helper.is_multimodal()),
+        enable_thinking_(vlm_helper.is_thinking_enabled()),
+        reasoning_effort_(vlm_helper.get_reasoning_effort())
     {
-        auto system_prompt = vlm_helper.GetSystemPrompt().value_or("");
+        auto system_prompt = vlm_helper.get_system_prompt().value_or("");
         if (!system_prompt.empty())
         {
-            SetSystemPrompt(system_prompt);
+            set_system_prompt(system_prompt);
         }
     }
 
 
-    void Chat::SetSystemPrompt(std::string system_prompt)
+    void Chat::set_system_prompt(std::string system_prompt)
     {
         if (system_prompt.empty())
         {
-            ClearSystemPrompt();
+            clear_system_prompt();
             return;
         }
 
@@ -33,31 +33,31 @@ namespace simaai::llima
         nlohmann::ordered_json system_message;
         system_message["role"]    = "system";
         system_message["content"] = std::move(system_prompt);
-        m_Messages                = nlohmann::ordered_json::array({ system_message });
+        messages_                 = nlohmann::ordered_json::array({ system_message });
     }
 
 
-    void Chat::ClearSystemPrompt()
+    void Chat::clear_system_prompt()
     {
-        if (!m_Messages.empty() && m_Messages[0]["role"] == "system")
+        if (!messages_.empty() && messages_[0]["role"] == "system")
         {
-            m_Messages.erase(m_Messages.begin());
+            messages_.erase(messages_.begin());
         }
-        ClearHistory();
+        clear_history();
     }
 
 
-    void Chat::AddQuery(std::string query)
+    void Chat::add_query(std::string query)
     {
-        if (!m_IsMultimodal)
+        if (!is_multimodal_)
         {
-            m_Messages.push_back({ { "role", "user" }, { "content", std::move(query) } });
+            messages_.push_back({ { "role", "user" }, { "content", std::move(query) } });
             return;
         }
 
         // Check how many images need to be added to this message in addition to the query.
         uint32_t num_images_in_messages = 0;
-        for (const auto& message : m_Messages)
+        for (const auto& message : messages_)
         {
             const auto& content = message["content"];
             if (!content.is_array())
@@ -74,25 +74,25 @@ namespace simaai::llima
         }
 
         nlohmann::ordered_json content;
-        if (!m_Images.empty())
+        if (!images_.empty())
         {
-            for (uint32_t i = num_images_in_messages; i < m_Images.size(); ++i)
+            for (uint32_t i = num_images_in_messages; i < images_.size(); ++i)
             {
-                content.push_back({ { "type", "image" }, { "image", m_Images[i].string() } });
+                content.push_back({ { "type", "image" }, { "image", images_[i].string() } });
             }
         }
         content.push_back({ { "type", "text" }, { "text", std::move(query) } });
-        m_Messages.push_back({ { "role", "user" }, { "content", std::move(content) } });
+        messages_.push_back({ { "role", "user" }, { "content", std::move(content) } });
     }
 
 
-    std::string Chat::GetLastQuery() const
+    std::string Chat::get_last_query() const
     {
-        if (!m_Messages.empty() && m_Messages.back()["role"] == "user")
+        if (!messages_.empty() && messages_.back()["role"] == "user")
         {
-            if (m_IsMultimodal)
+            if (is_multimodal_)
             {
-                for (const auto& item : m_Messages.back()["content"])
+                for (const auto& item : messages_.back()["content"])
                 {
                     if (item["type"] == "text")
                     {
@@ -102,20 +102,20 @@ namespace simaai::llima
             }
             else
             {
-                return m_Messages.back()["content"];
+                return messages_.back()["content"];
             }
         }
         throw std::runtime_error("Unable to find the last query");
     }
 
 
-    void Chat::UpdateLastQuery(std::string query)
+    void Chat::update_last_query(std::string query)
     {
-        if (!m_Messages.empty() && m_Messages.back()["role"] == "user")
+        if (!messages_.empty() && messages_.back()["role"] == "user")
         {
-            if (m_IsMultimodal)
+            if (is_multimodal_)
             {
-                for (auto& item : m_Messages.back()["content"])
+                for (auto& item : messages_.back()["content"])
                 {
                     if (item["type"] == "text")
                     {
@@ -126,7 +126,7 @@ namespace simaai::llima
             }
             else
             {
-                m_Messages.back()["content"] = std::move(query);
+                messages_.back()["content"] = std::move(query);
                 return;
             }
         }
@@ -134,11 +134,11 @@ namespace simaai::llima
     }
 
 
-    void Chat::AddResponse(std::string response)
+    void Chat::add_response(std::string response)
     {
         nlohmann::ordered_json message;
         message["role"] = "assistant";
-        if (m_IsMultimodal)
+        if (is_multimodal_)
         {
             message["content"].push_back({ { "type", "text" }, { "text", std::move(response) } });
         }
@@ -146,53 +146,53 @@ namespace simaai::llima
         {
             message["content"] = std::move(response);
         }
-        m_Messages.push_back(message);
+        messages_.push_back(message);
     }
 
 
-    void Chat::SetMessages(nlohmann::ordered_json messages)
+    void Chat::set_messages(nlohmann::ordered_json messages)
     {
         if (messages.is_string())
         {
-            ClearHistory();
-            AddQuery(messages);
+            clear_history();
+            add_query(messages);
         }
         else
         {
-            assert(m_Images.empty());
-            m_Messages = std::move(messages);
+            assert(images_.empty());
+            messages_ = std::move(messages);
         }
     }
 
 
-    void Chat::ClearMessages()
+    void Chat::clear_messages()
     {
-        if (m_Messages.empty() || m_Messages[0]["role"] != "system")
+        if (messages_.empty() || messages_[0]["role"] != "system")
         {
-            m_Messages.clear();
+            messages_.clear();
         }
         else
         {
-            m_Messages.erase(m_Messages.begin() + 1, m_Messages.end());
+            messages_.erase(messages_.begin() + 1, messages_.end());
         }
     }
 
 
-    void Chat::SetTools(nlohmann::ordered_json tools)
+    void Chat::set_tools(nlohmann::ordered_json tools)
     {
-        m_Tools = std::move(tools);
+        tools_ = std::move(tools);
     }
 
 
-    void Chat::AddImage(std::filesystem::path image_path)
+    void Chat::add_image(std::filesystem::path image_path)
     {
-        m_Images.emplace_back(std::move(image_path));
+        images_.emplace_back(std::move(image_path));
     }
 
 
-    void Chat::ClearImages()
+    void Chat::clear_images()
     {
-        m_Images.clear();
+        images_.clear();
     }
 
 

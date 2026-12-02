@@ -220,10 +220,10 @@ llima run <model_dir> --mode cli
 | Що | Угода | Приклад |
 | --- | --- | --- |
 | Типи (class, struct, enum class, псевдоніми) | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
-| Методи та вільні функції | `PascalCase()`, зазвичай починається з дієслова | `Generate()`, `GetToolCallFormat()` |
-| Публічні поля даних | `PascalCase` | `ChatResult::TokenIds` |
-| Приватні та захищені члени | `m_PascalCase` | `m_Workspace` |
-| Статичні члени та інші статичні або глобальні змінні | `s_PascalCase` | `s_Instances` |
+| Методи та вільні функції | `snake_case`, зазвичай починається з дієслова | `generate()`, `get_tool_call_format()` |
+| Публічні поля даних | `snake_case` | `ChatResult::token_ids` |
+| Приватні та захищені члени | `snake_case` із підкресленням у кінці | `workspace_` |
+| Статичні члени та інші статичні або глобальні змінні | `s_snake_case` | `s_instances` |
 | Конфігураційні значення `static const` / `constexpr` | `PascalCase` | `SampleRate` |
 | Параметри та локальні змінні | `snake_case` | `input_token_ids` |
 | Параметри шаблонів | `T_PascalCase` | `T_Value` |
@@ -235,8 +235,8 @@ llima run <model_dir> --mode cli
 Абревіатури пишуться як слова: `MlaBuffer`, `KvCache`, `RopeConfig`, `VlmConfig`.
 
 Імена функцій зазвичай починаються з дієслова або звучать як запитання, якщо повертають булеве значення. Наведена
-далі таблиця підказує, що читається добре, а не встановлює правило: зрозуміліше ім’я має перевагу (`EndsWithChineseChar`,
-`SupportsImage`).
+далі таблиця підказує, що читається добре, а не встановлює правило: зрозуміліше ім’я має перевагу (`ends_with_chinese_char`,
+`supports_image`).
 
 | Префікс | Значення |
 | --- | --- |

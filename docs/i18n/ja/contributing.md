@@ -220,10 +220,10 @@ clang-tidy によって実行されます。`third_party/` はアップストリ
 | 対象 | 規則 | 例 |
 | --- | --- | --- |
 | 型（class、struct、enum class、エイリアス） | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
-| メソッドと自由関数 | `PascalCase()`、通常は動詞で始まる | `Generate()`, `GetToolCallFormat()` |
-| パブリックなデータフィールド | `PascalCase` | `ChatResult::TokenIds` |
-| プライベートメンバーとプロテクテッドメンバー | `m_PascalCase` | `m_Workspace` |
-| 静的メンバー、その他の静的変数とグローバル変数 | `s_PascalCase` | `s_Instances` |
+| メソッドと自由関数 | `snake_case`、通常は動詞で始まる | `generate()`, `get_tool_call_format()` |
+| パブリックなデータフィールド | `snake_case` | `ChatResult::token_ids` |
+| プライベートメンバーとプロテクテッドメンバー | 末尾にアンダースコアを付けた `snake_case` | `workspace_` |
+| 静的メンバー、その他の静的変数とグローバル変数 | `s_snake_case` | `s_instances` |
 | `static const` / `constexpr` の設定値 | `PascalCase` | `SampleRate` |
 | 引数とローカル変数 | `snake_case` | `input_token_ids` |
 | テンプレートパラメーター | `T_PascalCase` | `T_Value` |
@@ -235,8 +235,8 @@ clang-tidy によって実行されます。`third_party/` はアップストリ
 略語は単語として表記します：`MlaBuffer`、`KvCache`、`RopeConfig`、`VlmConfig`。
 
 関数名は通常、動詞で始めるか、真偽値を返す場合は問いとして読める名前にします。
-次の表は読みやすい名前の目安であり、規則ではありません。より明確な名前を優先します（`EndsWithChineseChar`、
-`SupportsImage`）。
+次の表は読みやすい名前の目安であり、規則ではありません。より明確な名前を優先します（`ends_with_chinese_char`、
+`supports_image`）。
 
 | 接頭辞 | 意味 |
 | --- | --- |

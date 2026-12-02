@@ -51,20 +51,20 @@ namespace simaai::llima
         {
             if (start_now)
             {
-                Start();
+                start();
             }
             else
             {
-                m_Begin = {};
+                begin_ = {};
             }
         };
-        void Start() { m_Begin = std::chrono::steady_clock::now(); };
+        void start() { begin_ = std::chrono::steady_clock::now(); };
 
         template <typename T_Type = std::ratio<1, 1>>
-        double Stop(bool restart = false)
+        double stop(bool restart = false)
         {
             auto   end      = std::chrono::steady_clock::now();
-            double duration = std::chrono::duration<double, T_Type>(end - m_Begin).count();
+            double duration = std::chrono::duration<double, T_Type>(end - begin_).count();
             if (SIMA_PERF_PROFILE)
             {
                 if constexpr (std::is_same_v<T_Type, std::ratio<1, 1>>)
@@ -74,37 +74,37 @@ namespace simaai::llima
             }
             if (restart)
             {
-                m_Begin = end;
+                begin_ = end;
             }
             return duration;
         };
 
     private:
 
-        std::chrono::steady_clock::time_point m_Begin;
+        std::chrono::steady_clock::time_point begin_;
     };
 
 
     // Useful size/dimension calculation functions.
     inline constexpr int MlaRowSize = 16;
 
-    inline auto CeilDiv(std::integral auto x, std::integral auto y)
+    inline auto ceil_div(std::integral auto x, std::integral auto y)
     {
         return (x + y - 1) / y;
     }
-    inline auto RoundUpTo(std::integral auto x, std::integral auto y)
+    inline auto round_up_to(std::integral auto x, std::integral auto y)
     {
-        return CeilDiv(x, y) * y;
+        return ceil_div(x, y) * y;
     }
-    inline auto RoundUpToRow(std::integral auto x)
+    inline auto round_up_to_row(std::integral auto x)
     {
-        return RoundUpTo(x, MlaRowSize);
+        return round_up_to(x, MlaRowSize);
     }
 
 
     // Return {maximum value, lowest index containing it}. Modalix always takes the
     // AArch64 path; the scalar fallback keeps host-side builds usable.
-    inline std::pair<float, uint32_t> ArgmaxBf16(
+    inline std::pair<float, uint32_t> argmax_bf16(
         const Eigen::bfloat16* values,
         uint32_t               size)
     {
@@ -185,7 +185,7 @@ namespace simaai::llima
     }
 
 
-    inline std::string Trim(std::string in)
+    inline std::string trim(std::string in)
     {
         auto is_space = [](unsigned char c) {
             return std::isspace(c);
@@ -200,10 +200,10 @@ namespace simaai::llima
     }
 
 
-    std::vector<uint8_t> DecodeBase64(std::string_view base64_data);
+    std::vector<uint8_t> decode_base64(std::string_view base64_data);
 
 
-    inline size_t CountRegularFiles(const std::filesystem::path& dir_path)
+    inline size_t count_regular_files(const std::filesystem::path& dir_path)
     {
         auto it = std::filesystem::directory_iterator(dir_path);
         return std::count_if(std::filesystem::begin(it), std::filesystem::end(it), [](const auto& entry) {
@@ -212,7 +212,7 @@ namespace simaai::llima
     }
 
 
-    inline bool GetEnvFlag(const std::string& name, bool default_value = false)
+    inline bool get_env_flag(const std::string& name, bool default_value = false)
     {
         auto var_ptr = std::getenv(name.c_str());
         if (var_ptr == nullptr)
@@ -232,7 +232,7 @@ namespace simaai::llima
     }
 
 
-    inline std::string GetEnvString(const std::string& name, std::string default_value = "")
+    inline std::string get_env_string(const std::string& name, std::string default_value = "")
     {
         auto var_ptr = std::getenv(name.c_str());
         if (var_ptr == nullptr)
@@ -252,32 +252,32 @@ namespace simaai::llima
 
 
     // Clone of the "llima" logger named after a component, or the default logger without one.
-    inline std::shared_ptr<spdlog::logger> MakeComponentLogger(std::string name)
+    inline std::shared_ptr<spdlog::logger> make_component_logger(std::string name)
     {
         auto llima_logger = spdlog::get("llima");
         return llima_logger ? llima_logger->clone(std::move(name)) : spdlog::default_logger();
     }
 
 
-    extern std::optional<std::filesystem::path> s_SampleImageFileName;
-    extern std::optional<std::filesystem::path> s_SampleAudioFileName;
+    extern std::optional<std::filesystem::path> s_sample_image_file_name;
+    extern std::optional<std::filesystem::path> s_sample_audio_file_name;
 
-    void SetSampleImageFileName(const std::filesystem::path& file_name);
-    void SetSampleAudioFileName(const std::filesystem::path& file_name);
+    void set_sample_image_file_name(const std::filesystem::path& file_name);
+    void set_sample_audio_file_name(const std::filesystem::path& file_name);
 
 
     // Top values and their original column indices, grouped by input row.
     template <typename T_Type>
     struct TopKResult
     {
-        std::vector<std::vector<T_Type>>  Values;
-        std::vector<std::vector<int32_t>> Indices;
+        std::vector<std::vector<T_Type>>  values;
+        std::vector<std::vector<int32_t>> indices;
     };
 
     // Portable batched top-K. Heap-based single-row body + OMP across rows. Returns
     // (indices, values) per row, sorted descending. k must be in [1, 32].
     template <typename T_Type>
-    TopKResult<T_Type> TopK(const T_Type* input, size_t rows, size_t cols, int k)
+    TopKResult<T_Type> top_k(const T_Type* input, size_t rows, size_t cols, int k)
     {
         if (k < 1 || k > 32)
         {
@@ -285,8 +285,8 @@ namespace simaai::llima
                 "topk: k out of supported range [1, 32]");
         }
         TopKResult<T_Type> result;
-        result.Values.resize(rows);
-        result.Indices.resize(rows);
+        result.values.resize(rows);
+        result.indices.resize(rows);
 
 #pragma omp parallel for schedule(static)
         for (size_t i = 0; i < rows; ++i)
@@ -338,8 +338,8 @@ namespace simaai::llima
                 }
             }
 
-            result.Values[i].resize(k);
-            result.Indices[i].resize(k);
+            result.values[i].resize(k);
+            result.indices[i].resize(k);
             for (int a = 0; a < k; ++a)
             {
                 int max_i = a;
@@ -350,8 +350,8 @@ namespace simaai::llima
                         max_i = b;
                     }
                 }
-                result.Values[i][a]  = heap_vals[max_i];
-                result.Indices[i][a] = heap_idx[max_i];
+                result.values[i][a]  = heap_vals[max_i];
+                result.indices[i][a] = heap_idx[max_i];
                 heap_vals[max_i]     = heap_vals[a];
                 heap_idx[max_i]      = heap_idx[a];
             }
@@ -362,7 +362,7 @@ namespace simaai::llima
     // Log-softmax over `n` values (converted to float). Returns a fresh vector of length n.
     // Numerically stable via the standard max-subtraction trick.
     template <typename T_Type>
-    inline std::vector<float> LogSoftmax(const T_Type* values, size_t n)
+    inline std::vector<float> log_softmax(const T_Type* values, size_t n)
     {
         float max_v = -std::numeric_limits<float>::infinity();
         for (size_t i = 0; i < n; ++i)
@@ -385,10 +385,10 @@ namespace simaai::llima
 
     // Pre-warm OMP + heap paths by running topk on tiny dummy data. Safe to call multiple
     // times — only the first call pays the libgomp init cost.
-    inline void WarmupOmp()
+    inline void warmup_omp()
     {
         float dummy[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };
-        (void) TopK<float>(dummy, 1, 8, 1);
+        (void) top_k<float>(dummy, 1, 8, 1);
     }
 
 

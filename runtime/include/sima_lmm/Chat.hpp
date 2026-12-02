@@ -21,52 +21,52 @@ namespace simaai::llima
     public:
 
         explicit Chat(VlmHelper& vlm_helper);
-        void SetSystemPrompt(std::string system_prompt);
-        void ClearSystemPrompt();
+        void set_system_prompt(std::string system_prompt);
+        void clear_system_prompt();
 
-        void                      AddQuery(std::string query);
-        [[nodiscard]] std::string GetLastQuery() const;
-        void                      UpdateLastQuery(std::string query);
+        void                      add_query(std::string query);
+        [[nodiscard]] std::string get_last_query() const;
+        void                      update_last_query(std::string query);
 
-        void AddResponse(std::string response);
+        void add_response(std::string response);
 
-        void                                        SetMessages(nlohmann::ordered_json messages);
-        [[nodiscard]] const nlohmann::ordered_json& GetMessages() const { return m_Messages; }
-        void                                        ClearMessages();
+        void                                        set_messages(nlohmann::ordered_json messages);
+        [[nodiscard]] const nlohmann::ordered_json& get_messages() const { return messages_; }
+        void                                        clear_messages();
 
-        void                                        SetTools(nlohmann::ordered_json tools);
-        [[nodiscard]] const nlohmann::ordered_json& GetTools() const { return m_Tools; }
-        [[nodiscard]] bool                          HasTools() const { return m_Tools.is_array() && !m_Tools.empty(); }
+        void                                        set_tools(nlohmann::ordered_json tools);
+        [[nodiscard]] const nlohmann::ordered_json& get_tools() const { return tools_; }
+        [[nodiscard]] bool                          has_tools() const { return tools_.is_array() && !tools_.empty(); }
 
-        void               SetEnableThinking(bool enable_thinking) { m_EnableThinking = enable_thinking; }
-        [[nodiscard]] bool IsThinkingEnabled() const { return m_EnableThinking; }
+        void               set_enable_thinking(bool enable_thinking) { enable_thinking_ = enable_thinking; }
+        [[nodiscard]] bool is_thinking_enabled() const { return enable_thinking_; }
 
-        void SetReasoningEffort(std::string reasoning_effort)
+        void set_reasoning_effort(std::string reasoning_effort)
         {
-            m_ReasoningEffort = std::move(reasoning_effort);
+            reasoning_effort_ = std::move(reasoning_effort);
         }
-        [[nodiscard]] const std::string& GetReasoningEffort() const { return m_ReasoningEffort; }
+        [[nodiscard]] const std::string& get_reasoning_effort() const { return reasoning_effort_; }
 
-        void                                                    AddImage(std::filesystem::path image_path);
-        void                                                    ClearImages();
-        [[nodiscard]] const std::vector<std::filesystem::path>& GetImages() const { return m_Images; }
+        void                                                    add_image(std::filesystem::path image_path);
+        void                                                    clear_images();
+        [[nodiscard]] const std::vector<std::filesystem::path>& get_images() const { return images_; }
 
-        void ClearHistory()
+        void clear_history()
         {
-            ClearMessages();
-            ClearImages();
+            clear_messages();
+            clear_images();
         }
-        void PrintHistory() const { std::cout << m_Messages << '\n'
-                                              << std::flush; }
+        void print_history() const { std::cout << messages_ << '\n'
+                                               << std::flush; }
 
     protected:
 
-        bool                               m_IsMultimodal;
-        nlohmann::ordered_json             m_Messages;
-        nlohmann::ordered_json             m_Tools;
-        std::vector<std::filesystem::path> m_Images;
-        bool                               m_EnableThinking  = false;
-        std::string                        m_ReasoningEffort = "low";
+        bool                               is_multimodal_;
+        nlohmann::ordered_json             messages_;
+        nlohmann::ordered_json             tools_;
+        std::vector<std::filesystem::path> images_;
+        bool                               enable_thinking_  = false;
+        std::string                        reasoning_effort_ = "low";
     };
 
 

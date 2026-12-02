@@ -49,45 +49,45 @@ namespace simaai::llima
     // Initial EAGLE3 proposal tree and first-token timing.
     struct LanguageModel::InitTreeResult
     {
-        EagleProposalTree                     Tree;
-        std::chrono::steady_clock::time_point RootReadyTime;
-        double                                TimeToFirstToken = 0;
+        EagleProposalTree                     tree;
+        std::chrono::steady_clock::time_point root_ready_time;
+        double                                time_to_first_token = 0;
     };
 
     // Hidden states and vocabulary logits produced by one EAGLE3 draft forward pass.
     struct LanguageModel::DraftForwardResult
     {
-        std::vector<Eigen::bfloat16> HiddenStates; // (seq_length, hidden_size)
-        std::vector<Eigen::bfloat16> Logits;       // (num_tokens, draft_vocab_size)
+        std::vector<Eigen::bfloat16> hidden_states; // (seq_length, hidden_size)
+        std::vector<Eigen::bfloat16> logits;        // (num_tokens, draft_vocab_size)
     };
 
     // Target predictions and captured features for all nodes in an EAGLE3 proposal tree.
     struct LanguageModel::TargetVerifyResult
     {
-        std::vector<uint32_t>                     NextTokenIds; // target argmax per node
-        std::vector<std::vector<Eigen::bfloat16>> HiddenStates; // 3 captures, each (num_tokens, hidden_size)
+        std::vector<uint32_t>                     next_token_ids; // target argmax per node
+        std::vector<std::vector<Eigen::bfloat16>> hidden_states;  // 3 captures, each (num_tokens, hidden_size)
     };
 
     // Target predictions rearranged by candidate path, with the captured tree hidden states.
     struct LanguageModel::TreeDecodingResult
     {
-        std::vector<int32_t>         NextTokenIds; // flat (n_paths × max_depth)
-        std::vector<Eigen::bfloat16> HiddenStates; // flat (K × 3 × hidden_size)
+        std::vector<int32_t>         next_token_ids; // flat (n_paths × max_depth)
+        std::vector<Eigen::bfloat16> hidden_states;  // flat (K × 3 × hidden_size)
     };
 
 
     namespace
     {
-        std::array<uint8_t, 3> GetEagleCaptureLayers(uint8_t layers)
+        std::array<uint8_t, 3> get_eagle_capture_layers(uint8_t layers)
         {
             return { 2, static_cast<uint8_t>(layers / 2), static_cast<uint8_t>(layers - 3) };
         }
 
-        std::vector<Eigen::bfloat16> PadEagleMask(std::span<const Eigen::bfloat16> mask,
-                                                  size_t                           rows,
-                                                  size_t                           cols,
-                                                  size_t                           compiled_rows,
-                                                  size_t                           compiled_cols)
+        std::vector<Eigen::bfloat16> pad_eagle_mask(std::span<const Eigen::bfloat16> mask,
+                                                    size_t                           rows,
+                                                    size_t                           cols,
+                                                    size_t                           compiled_rows,
+                                                    size_t                           compiled_cols)
         {
             if (rows > compiled_rows)
             {
@@ -103,30 +103,30 @@ namespace simaai::llima
         }
     } // namespace
 
-    void LanguageModel::CaptureEagle3Layer(uint16_t num_tokens, uint8_t layer_idx)
+    void LanguageModel::capture_eagle3_layer(uint16_t num_tokens, uint8_t layer_idx)
     {
-        const auto layers = GetEagleCaptureLayers(m_Cfg.lm_cfg.num_hidden_layers);
+        const auto layers = get_eagle_capture_layers(cfg_.lm_cfg.num_hidden_layers);
         const auto layer  = std::find(layers.begin(), layers.end(), layer_idx);
         if (layer == layers.end())
         {
             return;
         }
 
-        MlaModelWithBuffer::RunQueue();
-        auto& captures = m_Workspace->Eagle3.IntermediateHiddenStates;
+        MlaModelWithBuffer::run_queue();
+        auto& captures = workspace_->eagle3.intermediate_hidden_states;
         if (captures.size() < layers.size())
         {
             captures.resize(layers.size());
         }
         auto& capture = captures[std::distance(layers.begin(), layer)];
-        capture.resize(static_cast<size_t>(num_tokens) * m_Cfg.lm_cfg.hidden_size);
-        GetBuffer(fmt::format("n{}_buffer1", num_tokens)).Download(capture.data());
+        capture.resize(static_cast<size_t>(num_tokens) * cfg_.lm_cfg.hidden_size);
+        get_buffer(fmt::format("n{}_buffer1", num_tokens)).download(capture.data());
     }
 
     // Draft model forward pass. `this` is the draft LanguageModel. Two input
     // shapes: stacked target captures (prefill, triggers FC fusion) or already-
     // projected hidden_size hidden_states (decode, FC skipped).
-    LanguageModel::DraftForwardResult LanguageModel::RunEagle3DraftModel(
+    LanguageModel::DraftForwardResult LanguageModel::run_eagle3_draft_model(
         LanguageModel&                      target_lm,
         std::vector<Eigen::bfloat16>        hidden_states,
         std::vector<uint32_t>               input_ids,
@@ -135,9 +135,9 @@ namespace simaai::llima
         int                                 num_cached_tokens,
         bool                                is_prefill)
     {
-        auto           execution              = LayerExecutor::LockExecution();
+        auto           execution              = LayerExecutor::lock_execution();
         const size_t   seq_length             = input_ids.size();
-        const uint16_t num_tokens             = is_prefill ? m_Cfg.pipeline_cfg.input_token_group_size : m_Cfg.lm_cfg.GetSingleNumTokens();
+        const uint16_t num_tokens             = is_prefill ? cfg_.pipeline_cfg.input_token_group_size : cfg_.lm_cfg.get_single_num_tokens();
         size_t         seq_len_with_past      = seq_length;
         int            past_key_values_length = 0;
         if (num_cached_tokens > 0)
@@ -147,19 +147,19 @@ namespace simaai::llima
         }
 
         // Freq upload: sliced at position_ids if given, else pristine linear host copy.
-        auto& freq_real_buf = *m_Workspace->Rope.GlobalReal;
-        auto& freq_imag_buf = *m_Workspace->Rope.GlobalImag;
+        auto& freq_real_buf = *workspace_->rope.global_real;
+        auto& freq_imag_buf = *workspace_->rope.global_imag;
         if (position_ids.has_value())
         {
-            UploadRopeRows(m_Assets->GlobalFreqHost, *position_ids, num_tokens, freq_real_buf, freq_imag_buf);
+            upload_rope_rows(assets_->global_freq_host, *position_ids, num_tokens, freq_real_buf, freq_imag_buf);
         }
         else
         {
             const size_t freq_bytes =
-                static_cast<size_t>(num_tokens) * freq_real_buf.GetShape().back()
+                static_cast<size_t>(num_tokens) * freq_real_buf.get_shape().back()
                 * sizeof(Eigen::bfloat16);
-            freq_real_buf.UploadRaw(m_Assets->GlobalFreqHost.Re.data(), 0, freq_bytes);
-            freq_imag_buf.UploadRaw(m_Assets->GlobalFreqHost.Im.data(), 0, freq_bytes);
+            freq_real_buf.upload_raw(assets_->global_freq_host.re.data(), 0, freq_bytes);
+            freq_imag_buf.upload_raw(assets_->global_freq_host.im.data(), 0, freq_bytes);
         }
 
         // Default mask is all-ones; tree overlay applied by PrepareAttentionMask.
@@ -167,30 +167,30 @@ namespace simaai::llima
         {
             attention_mask = std::vector<uint8_t>(seq_len_with_past, 1);
         }
-        auto mask = eagle_helpers::PrepareAttentionMask(
+        auto mask = eagle_helpers::prepare_attention_mask(
             attention_mask,
             seq_length,
             past_key_values_length,
-            m_Workspace->Eagle3.TreeMask);
+            workspace_->eagle3.tree_mask);
 
         // Decode mask stride must match the cache ELF's compiled bucket; a wider
         // stride misaligns rows >= 1 and collapses the tree. Prefill group masks
         // are prepared separately before cache dispatch, so this local buffer is unused.
-        const uint16_t mask_bucket = GetCacheMaskSize(
+        const uint16_t mask_bucket = get_cache_mask_size(
             LayerType::FullAttention,
             seq_len_with_past,
             false);
         const size_t pad_rows    = num_tokens;
-        const size_t pad_cols    = is_prefill ? static_cast<size_t>(num_tokens) : static_cast<size_t>(RoundUpTo(static_cast<uint32_t>(seq_len_with_past), mask_bucket));
-        const auto   padded_mask = PadEagleMask(mask, seq_length, seq_len_with_past, pad_rows, pad_cols);
+        const size_t pad_cols    = is_prefill ? static_cast<size_t>(num_tokens) : static_cast<size_t>(round_up_to(static_cast<uint32_t>(seq_len_with_past), mask_bucket));
+        const auto   padded_mask = pad_eagle_mask(mask, seq_length, seq_len_with_past, pad_rows, pad_cols);
         // Decode (n5) uses this runtime mask; prefill (n128) uses the group-mask buffer.
         if (!is_prefill)
         {
-            GetBuffer("future_token_mask").UploadRaw(padded_mask.data(), 0, padded_mask.size() * sizeof(Eigen::bfloat16));
+            get_buffer("future_token_mask").upload_raw(padded_mask.data(), 0, padded_mask.size() * sizeof(Eigen::bfloat16));
         }
 
         // Drafts share the target's embedding table — read rows from target's buffer.
-        const uint32_t embed_size = target_lm.m_Cfg.lm_cfg.hidden_size;
+        const uint32_t embed_size = target_lm.cfg_.lm_cfg.hidden_size;
 
         // FC fusion: folds (seq_length, 3*hidden_size) stacked target captures down
         // to (seq_length, hidden_size). Skipped when input is already hidden_size wide.
@@ -204,11 +204,11 @@ namespace simaai::llima
             std::vector<Eigen::bfloat16> hidden_states_padded(fc_in_elems, Eigen::bfloat16 { 0.0f });
             std::memcpy(hidden_states_padded.data(), hidden_states.data(), valid_bytes);
 
-            auto& fc_input = GetBuffer(fmt::format("fc_n{}_input", num_tokens));
-            fc_input.Upload(hidden_states_padded.data());
+            auto& fc_input = get_buffer(fmt::format("fc_n{}_input", num_tokens));
+            fc_input.upload(hidden_states_padded.data());
 
-            auto it = m_Workspace->Stages.Fc.find(num_tokens);
-            if (it == m_Workspace->Stages.Fc.end())
+            auto it = workspace_->stages.fc.find(num_tokens);
+            if (it == workspace_->stages.fc.end())
             {
                 throw std::runtime_error(
                     "run_eagle3_draft_model: FC model not defined for n="
@@ -225,7 +225,7 @@ namespace simaai::llima
                     std::vector<uint32_t> { 0, 0 },
                     std::vector<uint32_t> { num_tokens, 3 * embed_size }));
 
-            it->second.AddToQueue(&ifm_map);
+            it->second.add_to_queue(&ifm_map);
         }
         else
         {
@@ -238,22 +238,22 @@ namespace simaai::llima
                 hidden_states_padded.data(),
                 hidden_states.data(),
                 seq_length * embed_size * sizeof(Eigen::bfloat16));
-            auto& fc_output = GetBuffer(fmt::format("fc_n{}_output", num_tokens));
-            fc_output.Upload(hidden_states_padded.data());
+            auto& fc_output = get_buffer(fmt::format("fc_n{}_output", num_tokens));
+            fc_output.upload(hidden_states_padded.data());
         }
         // Stage token embeds and, when quantized, their per-row dynamic-dequant scales.
-        const bool use_int8_embedding_staging = m_Cfg.pipeline_cfg.quantize_embeddings;
-        const auto embedding                  = LayerExecutor::StageTokens(*this, target_lm, input_ids, num_tokens);
-        auto&      token_embeds_buf           = *embedding.Values;
-        auto*      token_embedding_scales_buf = embedding.Scales;
+        const bool use_int8_embedding_staging = cfg_.pipeline_cfg.quantize_embeddings;
+        const auto embedding                  = LayerExecutor::stage_tokens(*this, target_lm, input_ids, num_tokens);
+        auto&      token_embeds_buf           = *embedding.values;
+        auto*      token_embedding_scales_buf = embedding.scales;
 
         const uint8_t  layer_idx     = 0;
         const uint16_t token_idx     = static_cast<uint16_t>(past_key_values_length);
-        auto&          fc_output_buf = GetBuffer(fmt::format("fc_n{}_output", num_tokens));
+        auto&          fc_output_buf = get_buffer(fmt::format("fc_n{}_output", num_tokens));
 
         if (is_prefill)
         {
-            UploadGroupFutureTokenMasks(num_tokens, token_idx);
+            upload_group_future_token_masks(num_tokens, token_idx);
         }
 
         // pre_model dispatch with explicit IFM begins/shapes for token embeds and FC output.
@@ -277,7 +277,7 @@ namespace simaai::llima
         // linear paths upload starting at row 0.
         {
             const uint8_t  freq_ifm_idx = use_int8_embedding_staging ? 3 : 2;
-            const uint32_t freq_dim     = freq_real_buf.GetShape().back();
+            const uint32_t freq_dim     = freq_real_buf.get_shape().back();
             pre_ifm_map.emplace(
                 std::piecewise_construct,
                 std::forward_as_tuple(freq_ifm_idx),
@@ -297,36 +297,36 @@ namespace simaai::llima
         // (same buffer pre_model used as IFM[1]); IFM[1] is statically wired.
         std::map<uint8_t, MlaBufferSlice> post_ifm_map;
         post_ifm_map.emplace(0, MlaBufferSlice { &fc_output_buf });
-        LayerExecutor::QueueLayer(*this, num_tokens, token_idx, layer_idx, token_embedding_scales_buf, 0, { .Input = &pre_ifm_map, .PostInput = &post_ifm_map });
+        LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer_idx, token_embedding_scales_buf, 0, { .input = &pre_ifm_map, .post_input = &post_ifm_map });
 
         // Download both outputs: hidden_states (n{N}_buffer5) and logits
         // (n{N}_buffer4, lm_head fused into post_model; single split for draft).
-        MlaModelWithBuffer::RunQueue();
-        const uint32_t     draft_vocab_size = m_Cfg.lm_cfg.GetLmHeadOutputSize();
+        MlaModelWithBuffer::run_queue();
+        const uint32_t     draft_vocab_size = cfg_.lm_cfg.get_lm_head_output_size();
         DraftForwardResult result;
         {
-            auto&        hidden_buf   = GetBuffer(fmt::format("n{}_buffer5", num_tokens));
+            auto&        hidden_buf   = get_buffer(fmt::format("n{}_buffer5", num_tokens));
             const size_t hidden_elems = static_cast<size_t>(num_tokens) * embed_size;
-            result.HiddenStates.resize(hidden_elems);
-            hidden_buf.Download(result.HiddenStates.data());
+            result.hidden_states.resize(hidden_elems);
+            hidden_buf.download(result.hidden_states.data());
             // Slice to seq_length rows (drop padded rows).
-            result.HiddenStates.resize(seq_length * embed_size);
+            result.hidden_states.resize(seq_length * embed_size);
         }
         {
-            auto&        logits_buf   = GetBuffer(fmt::format("n{}_buffer4", num_tokens));
+            auto&        logits_buf   = get_buffer(fmt::format("n{}_buffer4", num_tokens));
             const size_t logits_elems = static_cast<size_t>(num_tokens) * draft_vocab_size;
-            result.Logits.resize(logits_elems);
-            logits_buf.Download(result.Logits.data());
+            result.logits.resize(logits_elems);
+            logits_buf.download(result.logits.data());
         }
 
         return result;
     }
 
 
-    void LanguageModel::ValidateEagle3Target() const
+    void LanguageModel::validate_eagle3_target() const
     {
-        const auto& layers = m_Cfg.lm_cfg.layer_types;
-        if (layers.size() != m_Cfg.lm_cfg.num_hidden_layers)
+        const auto& layers = cfg_.lm_cfg.layer_types;
+        if (layers.size() != cfg_.lm_cfg.num_hidden_layers)
         {
             throw std::invalid_argument("EAGLE3 target layer count does not match its configuration");
         }
@@ -334,7 +334,7 @@ namespace simaai::llima
         {
             if (type != LayerType::FullAttention)
             {
-                throw std::invalid_argument(fmt::format("EAGLE3 target verification requires full attention, found {}", GetLayerTypeName(type)));
+                throw std::invalid_argument(fmt::format("EAGLE3 target verification requires full attention, found {}", get_layer_type_name(type)));
             }
         }
     }
@@ -343,24 +343,24 @@ namespace simaai::llima
     // (= tree_position_ids + input_ids.shape[-1]). `this` is the target. Loops
     // through all target layers, captures hidden states at layers 2, N/2, N-3,
     // downloads fused lm_head logits at the end.
-    LanguageModel::TargetVerifyResult LanguageModel::RunEagle3TargetVerify(
+    LanguageModel::TargetVerifyResult LanguageModel::run_eagle3_target_verify(
         std::vector<uint32_t> input_ids,
         std::vector<int32_t>  position_ids,
         uint16_t              start_position)
     {
-        auto execution = LayerExecutor::LockExecution();
-        if (m_RequestControl->IsCancelled())
+        auto execution = LayerExecutor::lock_execution();
+        if (request_control_->is_cancelled())
         {
             return {};
         }
 
         // Direct verification can also be called without first attaching a draft.
-        ValidateEagle3Target();
+        validate_eagle3_target();
 
         // num_tokens = 16 for target verify; seq_length is the valid candidate count.
-        const uint16_t num_tokens             = m_Cfg.lm_cfg.GetSingleNumTokens();
-        const uint8_t  num_layers             = m_Cfg.lm_cfg.num_hidden_layers;
-        const uint32_t hidden_size            = m_Cfg.lm_cfg.hidden_size;
+        const uint16_t num_tokens             = cfg_.lm_cfg.get_single_num_tokens();
+        const uint8_t  num_layers             = cfg_.lm_cfg.num_hidden_layers;
+        const uint32_t hidden_size            = cfg_.lm_cfg.hidden_size;
         const size_t   seq_length             = input_ids.size();
         const int      past_key_values_length = start_position;
         const size_t   seq_len_with_past      = seq_length + past_key_values_length;
@@ -373,51 +373,51 @@ namespace simaai::llima
                 seq_length));
         }
 
-        if (seq_length > num_tokens || seq_len_with_past > m_Cfg.pipeline_cfg.max_num_tokens || std::ranges::any_of(position_ids, [&](int32_t pos) { return pos < 0 || pos >= m_Cfg.pipeline_cfg.max_num_tokens; }))
+        if (seq_length > num_tokens || seq_len_with_past > cfg_.pipeline_cfg.max_num_tokens || std::ranges::any_of(position_ids, [&](int32_t pos) { return pos < 0 || pos >= cfg_.pipeline_cfg.max_num_tokens; }))
         {
             throw std::invalid_argument("EAGLE3 verification tree exceeds the compiled context or width");
         }
 
         // Gather rotary rows in tree order and zero-pad to the compiled verification width.
-        auto& freq_real_buf = *m_Workspace->Rope.GlobalReal;
-        auto& freq_imag_buf = *m_Workspace->Rope.GlobalImag;
-        UploadRopeRows(m_Assets->GlobalFreqHost, position_ids, num_tokens, freq_real_buf, freq_imag_buf);
-        const auto freq_dim = static_cast<uint32_t>(freq_real_buf.GetShape().back());
+        auto& freq_real_buf = *workspace_->rope.global_real;
+        auto& freq_imag_buf = *workspace_->rope.global_imag;
+        upload_rope_rows(assets_->global_freq_host, position_ids, num_tokens, freq_real_buf, freq_imag_buf);
+        const auto freq_dim = static_cast<uint32_t>(freq_real_buf.get_shape().back());
 
         // Attention mask: ones over seq_len_with_past, overlay tree_mask, pad to
         // (16, aligned_cols), upload to future_token_mask.
         auto attention_mask = std::optional<std::vector<uint8_t>> {
             std::vector<uint8_t>(seq_len_with_past, 1)
         };
-        auto mask = eagle_helpers::PrepareAttentionMask(
+        auto mask = eagle_helpers::prepare_attention_mask(
             attention_mask,
             seq_length,
             past_key_values_length,
-            m_Workspace->Eagle3.TreeMask);
+            workspace_->eagle3.tree_mask);
 
         // pad_cols must match the cache ELF's compiled stride: rounding up
         // seq_len_with_past to mask_bucket. Wider strides misalign rows >= 1.
-        const uint16_t mask_bucket = GetCacheMaskSize(
+        const uint16_t mask_bucket = get_cache_mask_size(
             LayerType::FullAttention,
             seq_len_with_past,
             false);
         const size_t pad_rows = num_tokens;
         const size_t pad_cols = static_cast<size_t>(
-            RoundUpTo(static_cast<uint32_t>(seq_len_with_past), mask_bucket));
-        const auto padded_mask = PadEagleMask(mask, seq_length, seq_len_with_past, pad_rows, pad_cols);
-        GetBuffer("future_token_mask").UploadRaw(padded_mask.data(), 0, padded_mask.size() * sizeof(Eigen::bfloat16));
+            round_up_to(static_cast<uint32_t>(seq_len_with_past), mask_bucket));
+        const auto padded_mask = pad_eagle_mask(mask, seq_length, seq_len_with_past, pad_rows, pad_cols);
+        get_buffer("future_token_mask").upload_raw(padded_mask.data(), 0, padded_mask.size() * sizeof(Eigen::bfloat16));
 
         // Stage arbitrary candidate rows into the dtype expected by layer 0.
-        const bool use_int8_embedding_staging = m_Cfg.pipeline_cfg.quantize_embeddings;
-        const auto embedding                  = LayerExecutor::StageTokens(*this, *this, input_ids, num_tokens, &GetBuffer("input_embeds"));
-        auto&      input_embeds_buf           = *embedding.Values;
-        auto*      input_embedding_scales_buf = embedding.Scales;
+        const bool use_int8_embedding_staging = cfg_.pipeline_cfg.quantize_embeddings;
+        const auto embedding                  = LayerExecutor::stage_tokens(*this, *this, input_ids, num_tokens, &get_buffer("input_embeds"));
+        auto&      input_embeds_buf           = *embedding.values;
+        auto*      input_embedding_scales_buf = embedding.scales;
 
         // Per-layer loop; capture hidden states at layers {2, N/2, N-3}.
         const uint16_t     token_idx      = static_cast<uint16_t>(past_key_values_length);
-        const auto         capture_layers = GetEagleCaptureLayers(num_layers);
+        const auto         capture_layers = get_eagle_capture_layers(num_layers);
         TargetVerifyResult result;
-        result.HiddenStates.resize(capture_layers.size());
+        result.hidden_states.resize(capture_layers.size());
 
         for (uint8_t layer_idx = 0; layer_idx < num_layers; ++layer_idx)
         {
@@ -455,37 +455,37 @@ namespace simaai::llima
                     std::vector<uint32_t> { 0, 0 },
                     std::vector<uint32_t> { num_tokens, freq_dim }));
 
-            LayerExecutor::QueueLayer(*this, num_tokens, token_idx, layer_idx, input_embedding_scales_buf, 0, { .Input = &pre_ifm_map, .PostInput = &ifm_map });
+            LayerExecutor::queue_layer(*this, num_tokens, token_idx, layer_idx, input_embedding_scales_buf, 0, { .input = &pre_ifm_map, .post_input = &ifm_map });
 
             // post_model.ofms[0] writes n{N}_buffer1 (next layer's IFM[0]), so
             // reading it here yields this layer's output.
             auto it = std::find(capture_layers.begin(), capture_layers.end(), layer_idx);
             if (it != capture_layers.end())
             {
-                MlaModelWithBuffer::RunQueue();
-                if (m_RequestControl->IsCancelled())
+                MlaModelWithBuffer::run_queue();
+                if (request_control_->is_cancelled())
                 {
                     return result;
                 }
                 const size_t                 cap_idx   = std::distance(capture_layers.begin(), it);
-                auto&                        buf       = GetBuffer(fmt::format("n{}_buffer1", num_tokens));
+                auto&                        buf       = get_buffer(fmt::format("n{}_buffer1", num_tokens));
                 const size_t                 num_elems = static_cast<size_t>(num_tokens) * hidden_size;
                 std::vector<Eigen::bfloat16> full_cap(num_elems);
-                buf.Download(full_cap.data());
+                buf.download(full_cap.data());
                 // Slice to seq_length rows (drop padding).
-                result.HiddenStates[cap_idx].assign(
+                result.hidden_states[cap_idx].assign(
                     full_cap.begin(),
                     full_cap.begin() + seq_length * hidden_size);
             }
         }
 
-        MlaModelWithBuffer::RunQueue();
-        if (m_RequestControl->IsCancelled())
+        MlaModelWithBuffer::run_queue();
+        if (request_control_->is_cancelled())
         {
-            result.NextTokenIds.resize(num_tokens, 0);
+            result.next_token_ids.resize(num_tokens, 0);
             return result;
         }
-        result.NextTokenIds = ArgmaxLmHeadRows(num_tokens, num_tokens, {});
+        result.next_token_ids = argmax_lm_head_rows(num_tokens, num_tokens, {});
 
         return result;
     }
@@ -493,36 +493,36 @@ namespace simaai::llima
 
     // Wraps RunEagle3TargetVerify with the position_ids shift and the
     // retrieve_indices logit gather. `this` is the target.
-    LanguageModel::TreeDecodingResult LanguageModel::DecodeTree(
+    LanguageModel::TreeDecodingResult LanguageModel::decode_tree(
         const EagleProposalTree&  tree,
         std::span<const uint32_t> input_ids)
     {
         // Absolute position_ids = tree_position_ids + input_ids length.
         const int32_t        shift = static_cast<int32_t>(input_ids.size());
-        std::vector<int32_t> position_ids(tree.TreePositionIds.size());
-        for (size_t i = 0; i < tree.TreePositionIds.size(); ++i)
+        std::vector<int32_t> position_ids(tree.tree_position_ids.size());
+        for (size_t i = 0; i < tree.tree_position_ids.size(); ++i)
         {
-            position_ids[i] = tree.TreePositionIds[i] + shift;
+            position_ids[i] = tree.tree_position_ids[i] + shift;
         }
 
-        auto target_out = RunEagle3TargetVerify(
-            tree.DraftTokens,
+        auto target_out = run_eagle3_target_verify(
+            tree.draft_tokens,
             std::move(position_ids),
-            tree.StartPosition);
-        if (m_RequestControl->IsCancelled())
+            tree.start_position);
+        if (request_control_->is_cancelled())
         {
             return {};
         }
 
         // Gather target predictions for each candidate path. -1 entries
         // (path-padding) map to the last tree row.
-        const auto&    retrieve_indices = tree.RetrieveIndices;
-        const uint16_t k                = m_Cfg.lm_cfg.GetSingleNumTokens();
+        const auto&    retrieve_indices = tree.retrieve_indices;
+        const uint16_t k                = cfg_.lm_cfg.get_single_num_tokens();
         const size_t   n_paths          = retrieve_indices.size();
         const size_t   max_depth        = n_paths ? retrieve_indices[0].size() : 0;
 
         TreeDecodingResult result;
-        result.NextTokenIds.resize(n_paths * max_depth);
+        result.next_token_ids.resize(n_paths * max_depth);
         for (size_t p = 0; p < n_paths; ++p)
         {
             for (size_t d = 0; d < max_depth; ++d)
@@ -532,23 +532,23 @@ namespace simaai::llima
                 {
                     idx = static_cast<int32_t>(k) - 1;
                 }
-                result.NextTokenIds[p * max_depth + d] = static_cast<int32_t>(
-                    target_out.NextTokenIds[static_cast<size_t>(idx)]);
+                result.next_token_ids[p * max_depth + d] = static_cast<int32_t>(
+                    target_out.next_token_ids[static_cast<size_t>(idx)]);
             }
         }
 
         // Concat the 3 layer captures along the feature axis:
         // row i = [cap0[i], cap1[i], cap2[i]].
-        const uint32_t hidden_size = m_Cfg.lm_cfg.hidden_size;
-        const size_t   valid_k     = target_out.HiddenStates.empty() ? 0 : target_out.HiddenStates[0].size() / hidden_size;
-        result.HiddenStates.resize(valid_k * 3 * hidden_size);
+        const uint32_t hidden_size = cfg_.lm_cfg.hidden_size;
+        const size_t   valid_k     = target_out.hidden_states.empty() ? 0 : target_out.hidden_states[0].size() / hidden_size;
+        result.hidden_states.resize(valid_k * 3 * hidden_size);
         for (size_t i = 0; i < valid_k; ++i)
         {
-            for (size_t cap = 0; cap < target_out.HiddenStates.size(); ++cap)
+            for (size_t cap = 0; cap < target_out.hidden_states.size(); ++cap)
             {
                 std::memcpy(
-                    result.HiddenStates.data() + (i * 3 + cap) * hidden_size,
-                    target_out.HiddenStates[cap].data() + i * hidden_size,
+                    result.hidden_states.data() + (i * 3 + cap) * hidden_size,
+                    target_out.hidden_states[cap].data() + i * hidden_size,
                     hidden_size * sizeof(Eigen::bfloat16));
             }
         }
@@ -559,7 +559,7 @@ namespace simaai::llima
 
     // Per-iteration update after target verify + accept/reject. `this` is the
     // target; `draft_lm` is the draft (for the next GenerateTopK call).
-    EagleProposalTree LanguageModel::UpdateInferenceInputs(
+    EagleProposalTree LanguageModel::update_inference_inputs(
         LanguageModel&                           draft_lm,
         std::vector<uint32_t>&                   input_ids,
         const std::vector<std::vector<int32_t>>& candidates,
@@ -569,7 +569,7 @@ namespace simaai::llima
         const std::vector<Eigen::bfloat16>&      hidden_state_new,
         uint32_t                                 bonus_token)
     {
-        const uint32_t hidden_size    = m_Cfg.lm_cfg.hidden_size;
+        const uint32_t hidden_size    = cfg_.lm_cfg.hidden_size;
         const size_t   prev_input_len = input_ids.size();
         const size_t   take           = static_cast<size_t>(accept_length) + 1;
 
@@ -590,7 +590,7 @@ namespace simaai::llima
         }
 
         // Move accepted-path KVs to contiguous positions [prev_input_len, +take).
-        CompactKvAfterAccept(select_indices, static_cast<uint16_t>(prev_input_len));
+        compact_kv_after_accept(select_indices, static_cast<uint16_t>(prev_input_len));
 
         // Gather `take` rows from hidden_state_new (K × 3*hidden_size, row-major).
         std::vector<Eigen::bfloat16> accept_hidden_state_new(
@@ -610,17 +610,17 @@ namespace simaai::llima
         input_ids_with_bonus.push_back(bonus_token);
 
         // Build the next tree from the accepted hidden states.
-        auto next_tree = draft_lm.GenerateTopK(
+        auto next_tree = draft_lm.generate_top_k(
             *this,
             std::move(input_ids_with_bonus),
             std::move(accept_hidden_state_new),
-            /*num_cached_tokens=*/static_cast<int>(draft_lm.m_ActiveCache->KvCacheLen),
+            /*num_cached_tokens=*/static_cast<int>(draft_lm.active_cache_->kv_cache_len),
             /*is_prefill=*/false);
 
         // Cache for next-turn prefix matching. input_ids excludes the bonus, so
-        // it matches target's m_ActiveCache->GetKvCacheLen after CompactKvAfterAccept.
-        m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), input_ids.end());
-        draft_lm.m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), input_ids.end());
+        // it matches target's active_cache_->kv_cache_len after compact_kv_after_accept.
+        active_cache_->cached_token_ids.assign(input_ids.begin(), input_ids.end());
+        draft_lm.active_cache_->cached_token_ids.assign(input_ids.begin(), input_ids.end());
 
         return next_tree;
     }
@@ -632,7 +632,7 @@ namespace simaai::llima
     // `this` is the draft.
     namespace
     {
-        EagleProposalTree FinalizeEagleTree(
+        EagleProposalTree finalize_eagle_tree(
             const std::vector<std::vector<std::vector<float>>>&    scores_list,
             const std::vector<std::vector<std::vector<uint32_t>>>& ss_token,
             const std::vector<std::vector<int32_t>>&               parents_list,
@@ -665,12 +665,12 @@ namespace simaai::llima
             }
 
             // Top `total_tokens` (= speculative_budget - 1) of the flat scores.
-            auto top_scores = simaai::llima::TopK<float>(
+            auto top_scores = simaai::llima::top_k<float>(
                 scores_list_flat.data(),
                 /*rows=*/1,
                 /*cols=*/scores_list_flat.size(),
                 total_tokens);
-            std::vector<int32_t> top_scores_index = std::move(top_scores.Indices[0]);
+            std::vector<int32_t> top_scores_index = std::move(top_scores.indices[0]);
 
             std::sort(top_scores_index.begin(), top_scores_index.end());
 
@@ -706,7 +706,7 @@ namespace simaai::llima
             {
                 queries[i] = static_cast<int32_t>(draft_parents[i] - 1);
             }
-            auto                 mask_index_raw = eagle_helpers::SearchSorted<int32_t>(top_scores_index, queries);
+            auto                 mask_index_raw = eagle_helpers::search_sorted<int32_t>(top_scores_index, queries);
             std::vector<int64_t> mask_index(mask_index_raw.size());
             for (size_t i = 0; i < mask_index_raw.size(); ++i)
             {
@@ -762,7 +762,7 @@ namespace simaai::llima
 
             // Wrap as 4D (1, 1, N, N) float tensor.
             eagle_helpers::EagleTreeMask final_tree_mask;
-            final_tree_mask.Data = std::vector<std::vector<std::vector<std::vector<float>>>>(
+            final_tree_mask.data = std::vector<std::vector<std::vector<std::vector<float>>>>(
                 1,
                 std::vector<std::vector<std::vector<float>>>(
                     1,
@@ -771,7 +771,7 @@ namespace simaai::llima
             {
                 for (int c = 0; c < n; ++c)
                 {
-                    final_tree_mask.Data[0][0][r][c] = static_cast<float>(tree_mask_2d[r][c]);
+                    final_tree_mask.data[0][0][r][c] = static_cast<float>(tree_mask_2d[r][c]);
                 }
             }
 
@@ -810,17 +810,17 @@ namespace simaai::llima
             }
 
             EagleProposalTree result;
-            result.StartPosition   = start_position;
-            result.DraftTokens     = std::move(draft_tokens);
-            result.RetrieveIndices = std::move(retrieve_indices);
-            result.TreeMask        = std::move(final_tree_mask);
-            result.TreePositionIds = std::move(tree_position_ids);
+            result.start_position    = start_position;
+            result.draft_tokens      = std::move(draft_tokens);
+            result.retrieve_indices  = std::move(retrieve_indices);
+            result.tree_mask         = std::move(final_tree_mask);
+            result.tree_position_ids = std::move(tree_position_ids);
 
             return result;
         }
     } // namespace
 
-    EagleProposalTree LanguageModel::GenerateTopK(
+    EagleProposalTree LanguageModel::generate_top_k(
         LanguageModel&               target_lm,
         std::vector<uint32_t>        input_ids,
         std::vector<Eigen::bfloat16> hidden_states,
@@ -828,7 +828,7 @@ namespace simaai::llima
         bool                         is_prefill)
     {
         EagleProposalTree result;
-        if (target_lm.m_RequestControl->IsCancelled())
+        if (target_lm.request_control_->is_cancelled())
         {
             return result;
         }
@@ -836,11 +836,11 @@ namespace simaai::llima
         // total_tokens = target's speculative_budget - 1 (typically 15 from 16).
         // topk = draft's speculative_budget (typically 5). Depth controls proposal expansion.
         const int total_tokens = static_cast<int>(
-                                     target_lm.m_Cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget)
+                                     target_lm.cfg_.lm_cfg.speculative_decoding_cfg.value().speculative_budget)
                                  - 1;
         constexpr int depth = 4;
         const int     topk  = static_cast<int>(
-            m_Cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget);
+            cfg_.lm_cfg.speculative_decoding_cfg.value().speculative_budget);
 
         const uint32_t sample_token = input_ids.back();
 
@@ -859,16 +859,16 @@ namespace simaai::llima
         size_t len_posi = input_ids.size();
 
         // Clear stale tree mask on both target and draft (shared shared_ptr).
-        m_Workspace->Eagle3.TreeMask.reset();
-        target_lm.m_Workspace->Eagle3.TreeMask.reset();
+        workspace_->eagle3.tree_mask.reset();
+        target_lm.workspace_->eagle3.tree_mask.reset();
 
         // Cross-round input_ids has one MORE entry than hidden_states (bonus_token
         // has no hidden state yet). Use hidden_rows, not input_ids.size(), for
         // stable_kv advance and last_hidden indexing.
-        const uint32_t embed_size_for_kv = m_Cfg.lm_cfg.hidden_size;
+        const uint32_t embed_size_for_kv = cfg_.lm_cfg.hidden_size;
         const size_t   hidden_rows       = hidden_states.size() / (3 * embed_size_for_kv);
-        const size_t   stable_kv_before  = m_ActiveCache->KvCacheLen;
-        input_ids.erase(input_ids.begin(), input_ids.begin() + m_ActiveCache->KvCacheLen);
+        const size_t   stable_kv_before  = active_cache_->kv_cache_len;
+        input_ids.erase(input_ids.begin(), input_ids.begin() + active_cache_->kv_cache_len);
 
         DraftForwardResult draft_out;
         size_t             last_row;
@@ -878,8 +878,8 @@ namespace simaai::llima
             // Multi-group draft prefill: input_ids can exceed the n=128 batch. Each
             // chunk writes K-cache at row `offset`; only the LAST chunk's outputs
             // are consumed. Per-chunk position_ids pick the correct freq slice.
-            const auto&    offsets             = m_Cfg.pipeline_cfg.input_token_group_offsets.value();
-            const uint16_t group_size          = m_Cfg.pipeline_cfg.input_token_group_size;
+            const auto&    offsets             = cfg_.pipeline_cfg.input_token_group_offsets.value();
+            const uint16_t group_size          = cfg_.pipeline_cfg.input_token_group_size;
             const uint16_t total_tokens        = static_cast<uint16_t>(input_ids.size());
             const size_t   row_stride_3h       = static_cast<size_t>(3) * embed_size_for_kv;
             uint16_t       last_valid_in_chunk = 0;
@@ -910,7 +910,7 @@ namespace simaai::llima
                     chunk_position_ids[j] = static_cast<int32_t>(offset + j);
                 }
 
-                draft_out = RunEagle3DraftModel(
+                draft_out = run_eagle3_draft_model(
                     target_lm,
                     std::move(chunk_hidden),
                     chunk_input_ids,
@@ -918,18 +918,18 @@ namespace simaai::llima
                     /*position_ids=*/chunk_position_ids,
                     /*num_cached_tokens=*/static_cast<int>(offset),
                     /*is_prefill=*/true);
-                if (target_lm.m_RequestControl->IsCancelled())
+                if (target_lm.request_control_->is_cancelled())
                 {
                     return result;
                 }
                 last_valid_in_chunk = valid;
             }
 
-            hidden_states = std::move(draft_out.HiddenStates);
+            hidden_states = std::move(draft_out.hidden_states);
             // Last valid row of the last chunk = where lm_head logits for the
             // final input position live.
             last_row = static_cast<size_t>(last_valid_in_chunk) - 1;
-            m_ActiveCache->KvCacheLen += hidden_rows;
+            active_cache_->kv_cache_len += hidden_rows;
         }
         else
         {
@@ -942,44 +942,44 @@ namespace simaai::llima
             }
             std::optional<std::vector<int32_t>> first_call_position_ids = std::move(pos);
 
-            draft_out = RunEagle3DraftModel(
+            draft_out = run_eagle3_draft_model(
                 target_lm,
                 std::move(hidden_states),
                 input_ids,
                 /*attention_mask=*/std::nullopt,
                 /*position_ids=*/first_call_position_ids,
-                /*num_cached_tokens=*/static_cast<int>(m_ActiveCache->KvCacheLen),
+                /*num_cached_tokens=*/static_cast<int>(active_cache_->kv_cache_len),
                 /*is_prefill=*/false);
-            if (target_lm.m_RequestControl->IsCancelled())
+            if (target_lm.request_control_->is_cancelled())
             {
                 return result;
             }
-            hidden_states = std::move(draft_out.HiddenStates);
+            hidden_states = std::move(draft_out.hidden_states);
             // Trim trailing bonus_token row (zero-FC slot, uninformative).
             hidden_states.resize(hidden_rows * embed_size_for_kv);
             last_row = hidden_rows - 1;
-            m_ActiveCache->KvCacheLen += hidden_rows;
+            active_cache_->kv_cache_len += hidden_rows;
         }
 
         // lm_head logits row for the final input position.
-        const uint32_t         draft_vocab_size = m_Cfg.lm_cfg.GetLmHeadOutputSize();
+        const uint32_t         draft_vocab_size = cfg_.lm_cfg.get_lm_head_output_size();
         const Eigen::bfloat16* lm_output_draft =
-            draft_out.Logits.data() + last_row * draft_vocab_size;
+            draft_out.logits.data() + last_row * draft_vocab_size;
 
         // Top-K over the lm_head logits row, then logsoftmax. Both shapes are
         // (1, topk) — leading 1 mirrors lm_output_draft's (1, vocab_size).
-        auto topk_result = simaai::llima::TopK<Eigen::bfloat16>(
+        auto topk_result = simaai::llima::top_k<Eigen::bfloat16>(
             lm_output_draft,
             /*rows=*/1,
             /*cols=*/draft_vocab_size,
             topk);
-        std::vector<std::vector<int32_t>>         topk_index = std::move(topk_result.Indices);
-        std::vector<std::vector<Eigen::bfloat16>> topk_p_raw = std::move(topk_result.Values);
+        std::vector<std::vector<int32_t>>         topk_index = std::move(topk_result.indices);
+        std::vector<std::vector<Eigen::bfloat16>> topk_p_raw = std::move(topk_result.values);
 
         std::vector<std::vector<float>> topk_p(topk_p_raw.size());
         for (size_t r = 0; r < topk_p_raw.size(); ++r)
         {
-            topk_p[r] = LogSoftmax<Eigen::bfloat16>(
+            topk_p[r] = log_softmax<Eigen::bfloat16>(
                 topk_p_raw[r].data(),
                 topk_p_raw[r].size());
         }
@@ -996,13 +996,13 @@ namespace simaai::llima
         for (size_t i = 0; i < topk_index[0].size(); ++i)
         {
             const int32_t draft_idx = topk_index[0][i];
-            target_tokens[i]        = static_cast<uint32_t>(draft_idx + m_Assets->D2t[draft_idx]);
+            target_tokens[i]        = static_cast<uint32_t>(draft_idx + assets_->d2t[draft_idx]);
         }
         ss_token.push_back({ target_tokens });
         input_ids = std::move(target_tokens); // (K,) for next draft_forward
 
         // last_hidden = last row of the draft forward's hidden_states.
-        const uint32_t               hidden_size = m_Cfg.lm_cfg.hidden_size;
+        const uint32_t               hidden_size = cfg_.lm_cfg.hidden_size;
         const size_t                 hs_rows     = hidden_states.size() / hidden_size;
         std::vector<Eigen::bfloat16> last_hidden(
             hidden_states.begin() + (hs_rows - 1) * hidden_size,
@@ -1020,24 +1020,24 @@ namespace simaai::llima
         }
 
         // Copy because the depth-loop concat rebinds `tree_mask` later.
-        auto tree_mask = m_Assets->Eagle3InitialMask;
+        auto tree_mask = assets_->eagle3_initial_mask;
 
         std::vector<int32_t> topk_cs_index(topk);
         std::iota(topk_cs_index.begin(), topk_cs_index.end(), 0);
 
         // Reuse the function parameter slot; the depth loop advances it by topk
         // each iter.
-        num_cached_tokens = static_cast<int>(m_ActiveCache->KvCacheLen);
+        num_cached_tokens = static_cast<int>(active_cache_->kv_cache_len);
 
         for (int i = 0; i < depth - 1; ++i)
         {
             // Share the current tree mask with the target via shared_ptr.
-            m_Workspace->Eagle3.TreeMask           = std::make_shared<eagle_helpers::EagleTreeMask>(tree_mask);
-            target_lm.m_Workspace->Eagle3.TreeMask = m_Workspace->Eagle3.TreeMask;
+            workspace_->eagle3.tree_mask           = std::make_shared<eagle_helpers::EagleTreeMask>(tree_mask);
+            target_lm.workspace_->eagle3.tree_mask = workspace_->eagle3.tree_mask;
 
             std::vector<int32_t> position_ids(topk, static_cast<int32_t>(len_posi));
 
-            auto draft_out_d = RunEagle3DraftModel(
+            auto draft_out_d = run_eagle3_draft_model(
                 target_lm,
                 std::move(input_hidden),
                 input_ids,
@@ -1045,29 +1045,29 @@ namespace simaai::llima
                 /*position_ids=*/position_ids,
                 /*num_cached_tokens=*/num_cached_tokens,
                 /*is_prefill=*/false);
-            if (target_lm.m_RequestControl->IsCancelled())
+            if (target_lm.request_control_->is_cancelled())
             {
                 return result;
             }
-            auto out_hidden = std::move(draft_out_d.HiddenStates);
+            auto out_hidden = std::move(draft_out_d.hidden_states);
 
             len_posi += 1;
             num_cached_tokens += topk;
 
             // Per-candidate top-K + logsoftmax. lm_head is fused into post_model,
             // so logits live in draft_out_d.logits at shape (topk, draft_vocab).
-            auto last_p_topk = simaai::llima::TopK<Eigen::bfloat16>(
-                draft_out_d.Logits.data(),
+            auto last_p_topk = simaai::llima::top_k<Eigen::bfloat16>(
+                draft_out_d.logits.data(),
                 /*rows=*/static_cast<size_t>(topk),
                 /*cols=*/draft_vocab_size,
                 topk);
-            std::vector<std::vector<int32_t>>         topk_index_d = std::move(last_p_topk.Indices);
-            std::vector<std::vector<Eigen::bfloat16>> topk_p_raw_d = std::move(last_p_topk.Values);
+            std::vector<std::vector<int32_t>>         topk_index_d = std::move(last_p_topk.indices);
+            std::vector<std::vector<Eigen::bfloat16>> topk_p_raw_d = std::move(last_p_topk.values);
 
             std::vector<std::vector<float>> topk_p_d(topk_p_raw_d.size());
             for (size_t r = 0; r < topk_p_raw_d.size(); ++r)
             {
-                topk_p_d[r] = LogSoftmax<Eigen::bfloat16>(
+                topk_p_d[r] = log_softmax<Eigen::bfloat16>(
                     topk_p_raw_d[r].data(),
                     topk_p_raw_d[r].size());
             }
@@ -1093,18 +1093,18 @@ namespace simaai::llima
                     flat_cu[r * topk + k] = cu_scores[r][k];
                 }
             }
-            auto cs_topk = simaai::llima::TopK<float>(
+            auto cs_topk = simaai::llima::top_k<float>(
                 flat_cu.data(),
                 /*rows=*/1,
                 /*cols=*/static_cast<size_t>(topk) * topk,
                 topk);
-            eagle_helpers::AdvanceTreeBeams(
+            eagle_helpers::advance_tree_beams(
                 topk_cs_index,
-                std::move(cs_topk.Indices[0]),
+                std::move(cs_topk.indices[0]),
                 topk,
                 i,
                 parents_list);
-            std::vector<float> topk_cs_p = std::move(cs_topk.Values[0]);
+            std::vector<float> topk_cs_p = std::move(cs_topk.values[0]);
             scores                       = topk_cs_p;
 
             // out_ids[k] = parent row in cu_scores for the k-th selected candidate.
@@ -1133,7 +1133,7 @@ namespace simaai::llima
             {
                 const size_t  flat_idx  = static_cast<size_t>(topk_cs_index[k]);
                 const int32_t draft_idx = topk_index_d[flat_idx / topk][flat_idx % topk];
-                input_ids[k]            = static_cast<uint32_t>(draft_idx + m_Assets->D2t[draft_idx]);
+                input_ids[k]            = static_cast<uint32_t>(draft_idx + assets_->d2t[draft_idx]);
             }
 
             // Map all (K, K) draft indices to target tokens via d2t.
@@ -1144,23 +1144,23 @@ namespace simaai::llima
                 for (size_t k = 0; k < topk_index_d[r].size(); ++k)
                 {
                     const int32_t draft_idx = topk_index_d[r][k];
-                    ss_token_entry_d[r][k]  = static_cast<uint32_t>(draft_idx + m_Assets->D2t[draft_idx]);
+                    ss_token_entry_d[r][k]  = static_cast<uint32_t>(draft_idx + assets_->d2t[draft_idx]);
                 }
             }
             ss_token.push_back(ss_token_entry_d);
             scores_list.push_back(cu_scores);
 
-            tree_mask = eagle_helpers::GrowTreeMask(tree_mask, m_Assets->Eagle3InitialMask, out_ids);
+            tree_mask = eagle_helpers::grow_tree_mask(tree_mask, assets_->eagle3_initial_mask, out_ids);
         }
 
-        return FinalizeEagleTree(scores_list, ss_token, parents_list, topk, depth, total_tokens, sample_token, m_ActiveCache->KvCacheLen);
+        return finalize_eagle_tree(scores_list, ss_token, parents_list, topk, depth, total_tokens, sample_token, active_cache_->kv_cache_len);
     }
 
 
     // Target prefill (per-layer loop with hidden-state captures at layers
     // 2, N/2, N-3) followed by GenerateTopK to seed the initial draft tree.
     // `this` is the target; `draft_lm` is the draft.
-    LanguageModel::InitTreeResult LanguageModel::InitializeTree(
+    LanguageModel::InitTreeResult LanguageModel::initialize_tree(
         LanguageModel&               draft_lm,
         std::vector<uint32_t>        input_ids,
         ChronoTimer                  timer_ttft,
@@ -1168,30 +1168,30 @@ namespace simaai::llima
     {
         InitTreeResult result;
 
-        const uint16_t num_tokens       = m_Cfg.pipeline_cfg.input_token_group_size;
+        const uint16_t num_tokens       = cfg_.pipeline_cfg.input_token_group_size;
         const uint16_t num_input_tokens = static_cast<uint16_t>(input_ids.size());
 
-        UploadRopeTables(m_Assets->GlobalFreqHost);
+        upload_rope_tables(assets_->global_freq_host);
 
         // Uploads token embeds and returns the prefix-match length against
-        // m_ActiveCache->cached_token_ids.
-        uint16_t prefix_cached = SetInputTextEmbeds(input_ids);
+        // active_cache_->cached_token_ids.
+        uint16_t prefix_cached = set_input_text_embeds(input_ids);
 
         // Full-match early-out: every input token and the prompt length match the
         // tree state saved last turn.
         if (prefix_cached == num_input_tokens
-            && m_ActiveCache->CachedEagle3PromptLen == num_input_tokens
-            && !m_ActiveCache->CachedEagle3Tree.DraftTokens.empty())
+            && active_cache_->cached_eagle3_prompt_len == num_input_tokens
+            && !active_cache_->cached_eagle3_tree.draft_tokens.empty())
         {
             if (performance)
             {
-                performance->CachedPromptTokens = num_input_tokens;
+                performance->cached_prompt_tokens = num_input_tokens;
             }
-            result.Tree                        = m_ActiveCache->CachedEagle3Tree;
-            draft_lm.m_ActiveCache->KvCacheLen = result.Tree.StartPosition;
-            result.RootReadyTime               = std::chrono::steady_clock::now();
-            result.TimeToFirstToken            = timer_ttft.Stop();
-            NotifyFirstToken(m_ActiveCache->CachedFirstGeneratedToken, result.TimeToFirstToken);
+            result.tree                          = active_cache_->cached_eagle3_tree;
+            draft_lm.active_cache_->kv_cache_len = result.tree.start_position;
+            result.root_ready_time               = std::chrono::steady_clock::now();
+            result.time_to_first_token           = timer_ttft.stop();
+            notify_first_token(active_cache_->cached_first_generated_token, result.time_to_first_token);
             return result;
         }
 
@@ -1205,8 +1205,8 @@ namespace simaai::llima
         // Multi-group target prefill. Per-group capture of intermediate hidden
         // states (layers 2, N/2, N-3) must be copied out before the next dispatch
         // overwrites the buffer.
-        const uint32_t hidden_size = m_Cfg.lm_cfg.hidden_size;
-        const auto&    offsets     = m_Cfg.pipeline_cfg.input_token_group_offsets.value();
+        const uint32_t hidden_size = cfg_.lm_cfg.hidden_size;
+        const auto&    offsets     = cfg_.pipeline_cfg.input_token_group_offsets.value();
 
         // Pre-allocate the 3 capture buffers at full input length; each group's
         // memcpy fills its slice.
@@ -1236,8 +1236,8 @@ namespace simaai::llima
 
             // The root token is only meaningful at the last group; earlier ones get
             // overwritten by subsequent dispatches.
-            root_token = RunModelOnce(num_tokens, offset, num_input_tokens, 0);
-            if (m_RequestControl->IsCancelled())
+            root_token = run_model_once(num_tokens, offset, num_input_tokens, 0);
+            if (request_control_->is_cancelled())
             {
                 return result;
             }
@@ -1248,25 +1248,25 @@ namespace simaai::llima
                 std::memcpy(
                     hidden_states[cap_idx].data()
                         + static_cast<size_t>(offset) * hidden_size,
-                    m_Workspace->Eagle3.IntermediateHiddenStates[cap_idx].data(),
+                    workspace_->eagle3.intermediate_hidden_states[cap_idx].data(),
                     static_cast<size_t>(valid_rows) * hidden_size * sizeof(Eigen::bfloat16));
             }
         }
 
         if (performance)
         {
-            performance->CachedPromptTokens = skipped;
+            performance->cached_prompt_tokens = skipped;
         }
-        m_Logger->info("root token: {}", root_token);
-        result.RootReadyTime    = std::chrono::steady_clock::now();
-        result.TimeToFirstToken = timer_ttft.Stop();
-        NotifyFirstToken(root_token, result.TimeToFirstToken);
+        logger_->info("root token: {}", root_token);
+        result.root_ready_time     = std::chrono::steady_clock::now();
+        result.time_to_first_token = timer_ttft.stop();
+        notify_first_token(root_token, result.time_to_first_token);
 
         // Cache for next-turn prefix matching. Must run BEFORE push_back so
         // input_ids still matches the pre-root-token prefill length.
-        m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), input_ids.end());
-        draft_lm.m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), input_ids.end());
-        m_ActiveCache->CachedFirstGeneratedToken = root_token;
+        active_cache_->cached_token_ids.assign(input_ids.begin(), input_ids.end());
+        draft_lm.active_cache_->cached_token_ids.assign(input_ids.begin(), input_ids.end());
+        active_cache_->cached_first_generated_token = root_token;
 
         input_ids.push_back(root_token);
 
@@ -1286,37 +1286,37 @@ namespace simaai::llima
         }
 
         // The draft skips the same cached chunks the target just skipped.
-        result.Tree = draft_lm.GenerateTopK(
+        result.tree = draft_lm.generate_top_k(
             *this,
             std::move(input_ids),
             std::move(hidden_states_concat),
             static_cast<int>(prefix_cached),
             /*is_prefill=*/true);
-        if (m_RequestControl->IsCancelled())
+        if (request_control_->is_cancelled())
         {
             return result;
         }
         // Cache tree state for the next turn's full-match early-out.
-        m_ActiveCache->CachedEagle3Tree      = result.Tree;
-        m_ActiveCache->CachedEagle3PromptLen = num_input_tokens;
+        active_cache_->cached_eagle3_tree       = result.tree;
+        active_cache_->cached_eagle3_prompt_len = num_input_tokens;
 
         return result;
     }
 
 
-    void LanguageModel::StopEagle3AtCacheLimit(LanguageModel& draft)
+    void LanguageModel::stop_eagle3_at_cache_limit(LanguageModel& draft)
     {
-        m_ActiveCache->CachedTokenIds.clear();
-        draft.m_ActiveCache->CachedTokenIds.clear();
-        m_ActiveCache->CachedEagle3Tree      = {};
-        m_ActiveCache->CachedEagle3PromptLen = 0;
-        NotifyCacheFull();
+        active_cache_->cached_token_ids.clear();
+        draft.active_cache_->cached_token_ids.clear();
+        active_cache_->cached_eagle3_tree       = {};
+        active_cache_->cached_eagle3_prompt_len = 0;
+        notify_cache_full();
     }
 
     // EAGLE3 speculative-decoding driver. Loops InitializeTree → DecodeTree →
     // UpdateInferenceInputs while streaming accepted tokens. Caller serializes
     // invocations (VLM wrapper holds the run mutex).
-    std::optional<std::vector<uint32_t>> LanguageModel::RunModelEagle3SpeculativeDecoding(
+    std::optional<std::vector<uint32_t>> LanguageModel::run_model_eagle3_speculative_decoding(
         LanguageModel&               draft_lm,
         std::span<const uint32_t>    input_token_ids,
         uint16_t                     max_length,
@@ -1327,7 +1327,7 @@ namespace simaai::llima
         const size_t          input_len = input_ids.size();
 
         const size_t spec_budget =
-            m_Cfg.lm_cfg.speculative_decoding_cfg.value().speculative_budget;
+            cfg_.lm_cfg.speculative_decoding_cfg.value().speculative_budget;
 
         // Pre-check: if the input itself already leaves no room for a verify
         // dispatch, bail out before InitializeTree. Going further would lead to
@@ -1335,44 +1335,44 @@ namespace simaai::llima
         // registered range, throwing map::at.
         if (input_len + spec_budget > max_length)
         {
-            m_Logger->info(
+            logger_->info(
                 "stop (pre-init): input_len {} + spec_budget {} > max_length {}",
                 input_len,
                 spec_budget,
                 max_length);
-            StopEagle3AtCacheLimit(draft_lm);
+            stop_eagle3_at_cache_limit(draft_lm);
             return std::nullopt;
         }
 
-        draft_lm.m_ActiveCache->KvCacheLen = 0;
+        draft_lm.active_cache_->kv_cache_len = 0;
 
         // Paired-clear keeps target and draft shared_ptr both null so neither
         // sees a stale mask from a previous run.
-        m_Workspace->Eagle3.TreeMask.reset();
-        draft_lm.m_Workspace->Eagle3.TreeMask.reset();
+        workspace_->eagle3.tree_mask.reset();
+        draft_lm.workspace_->eagle3.tree_mask.reset();
 
         std::vector<uint16_t> total_generated_tokens;
 
-        auto init = InitializeTree(draft_lm, input_ids, timer_ttft, performance_result);
-        if (m_RequestControl->IsCancelled())
+        auto init = initialize_tree(draft_lm, input_ids, timer_ttft, performance_result);
+        if (request_control_->is_cancelled())
         {
-            NotifyInterrupt();
+            notify_interrupt();
             return std::nullopt;
         }
 
         if (performance_result != nullptr)
         {
-            performance_result->TokenDurations.emplace_back(init.TimeToFirstToken);
-            performance_result->GeneratedTokens = 1;
+            performance_result->token_durations.emplace_back(init.time_to_first_token);
+            performance_result->generated_tokens = 1;
         }
 
         // Loop-carried state: seeded from InitializeTree, rebound each iter by
         // UpdateInferenceInputs.
-        auto tree = std::move(init.Tree);
+        auto tree = std::move(init.tree);
 
         // The root was already streamed by InitializeTree. Include the initial
         // draft-tree construction in the time to the next streamed token.
-        const auto run_model_begin = init.RootReadyTime;
+        const auto run_model_begin = init.root_ready_time;
         auto       iter_begin      = run_model_begin;
         bool       first_round     = true;
         bool       cache_full      = false;
@@ -1385,25 +1385,25 @@ namespace simaai::llima
             // registered, leading to a map::at throw.
             if (input_ids.size() + spec_budget > max_length)
             {
-                m_Logger->info(
+                logger_->info(
                     "[iter {}] stop (pre-verify): input_ids.size + spec_budget > max_length",
                     idx);
                 cache_full = true;
                 break;
             }
             // Share the current tree_mask across target and draft via shared_ptr.
-            m_Workspace->Eagle3.TreeMask          = std::make_shared<eagle_helpers::EagleTreeMask>(tree.TreeMask);
-            draft_lm.m_Workspace->Eagle3.TreeMask = m_Workspace->Eagle3.TreeMask;
+            workspace_->eagle3.tree_mask          = std::make_shared<eagle_helpers::EagleTreeMask>(tree.tree_mask);
+            draft_lm.workspace_->eagle3.tree_mask = workspace_->eagle3.tree_mask;
 
-            auto td = DecodeTree(tree, input_ids);
-            if (m_RequestControl->IsCancelled())
+            auto td = decode_tree(tree, input_ids);
+            if (request_control_->is_cancelled())
             {
                 break;
             }
 
             // candidates[p][d] = draft_tokens[retrieve_indices[p][d]]; -1 entries
             // mean "path padding" and stay as -1 in the output.
-            const auto&                       retrieve_indices = tree.RetrieveIndices;
+            const auto&                       retrieve_indices = tree.retrieve_indices;
             const size_t                      n_paths          = retrieve_indices.size();
             const size_t                      max_depth        = retrieve_indices[0].size();
             std::vector<std::vector<int32_t>> candidates_2d(
@@ -1418,23 +1418,23 @@ namespace simaai::llima
                     if (r_idx >= 0)
                     {
                         const int32_t tok =
-                            static_cast<int32_t>(tree.DraftTokens[r_idx]);
+                            static_cast<int32_t>(tree.draft_tokens[r_idx]);
                         candidates_2d[p][d]                = tok;
                         candidates_flat[p * max_depth + d] = tok;
                     }
                 }
             }
 
-            auto post = eagle_helpers::EvaluatePosterior(
-                td.NextTokenIds.data(),
+            auto post = eagle_helpers::evaluate_posterior(
+                td.next_token_ids.data(),
                 candidates_flat.data(),
                 n_paths,
                 max_depth);
-            const size_t accepted_count = static_cast<size_t>(post.AcceptLength) + 1;
+            const size_t accepted_count = static_cast<size_t>(post.accept_length) + 1;
             const bool   final_batch    = input_ids.size() + accepted_count + spec_budget > max_length;
             if (final_batch)
             {
-                m_Logger->info(
+                logger_->info(
                     "[iter {}] commit accepted path and stop: no room for next tree",
                     idx);
                 cache_full = true;
@@ -1448,21 +1448,21 @@ namespace simaai::llima
                 for (size_t i = 0; i < accepted_count; ++i)
                 {
                     input_ids.push_back(
-                        static_cast<uint32_t>(candidates_2d[post.BestCandidate][i]));
+                        static_cast<uint32_t>(candidates_2d[post.best_candidate][i]));
                 }
             }
             else
             {
-                auto next_tree = UpdateInferenceInputs(
+                auto next_tree = update_inference_inputs(
                     draft_lm,
                     input_ids,
                     candidates_2d,
-                    post.BestCandidate,
-                    post.AcceptLength,
+                    post.best_candidate,
+                    post.accept_length,
                     retrieve_indices,
-                    td.HiddenStates,
-                    post.BonusToken);
-                if (m_RequestControl->IsCancelled())
+                    td.hidden_states,
+                    post.bonus_token);
+                if (request_control_->is_cancelled())
                 {
                     break;
                 }
@@ -1485,15 +1485,15 @@ namespace simaai::llima
                 // round 1 because InitializeTree already emitted that root;
                 // offsets 1..accept_length are draft-accepted tokens.
                 const size_t offset     = i - prev_size;
-                const bool   from_draft = (offset > 0) && (offset <= post.AcceptLength);
-                m_RequestControl->Streamer.Push(DecodeCallbackType::Tps, input_ids[i], per_token, from_draft);
+                const bool   from_draft = (offset > 0) && (offset <= post.accept_length);
+                request_control_->streamer.push(DecodeCallbackType::Tps, input_ids[i], per_token, from_draft);
                 if (performance_result != nullptr)
                 {
-                    performance_result->TokenDurations.emplace_back(per_token);
-                    ++performance_result->GeneratedTokens;
+                    performance_result->token_durations.emplace_back(per_token);
+                    ++performance_result->generated_tokens;
                     if (from_draft)
                     {
-                        ++performance_result->AcceptedDraftTokens.value();
+                        ++performance_result->accepted_draft_tokens.value();
                     }
                 }
             }
@@ -1510,20 +1510,20 @@ namespace simaai::llima
 
             // Stop when any configured stop token appears in the generated tail.
             // Cache-overflow is checked at the top of the next iteration.
-            const auto& stop_token_ids = GetStopTokenIds();
+            const auto& stop_token_ids = get_stop_token_ids();
             if (std::any_of(
                     input_ids.begin() + input_len,
                     input_ids.end(),
                     [&](uint32_t t) { return stop_token_ids.contains(t); }))
             {
-                m_Logger->info("[iter {}] stop: stop token in generated tokens", idx);
+                logger_->info("[iter {}] stop: stop token in generated tokens", idx);
                 break;
             }
         }
 
-        if (m_RequestControl->IsCancelled())
+        if (request_control_->is_cancelled())
         {
-            NotifyInterrupt();
+            notify_interrupt();
             return std::nullopt;
         }
 
@@ -1536,12 +1536,12 @@ namespace simaai::llima
             total_generated_tokens.begin(),
             total_generated_tokens.end(),
             size_t { 0 });
-        m_Logger->info(
+        logger_->info(
             "EAGLE generated {} tokens in {:.2f}s. TPS = {:.2f}",
             total_tokens,
             run_model_duration,
             run_model_duration > 0.0 ? static_cast<double>(total_tokens) / run_model_duration : 0.0);
-        m_Logger->info(
+        logger_->info(
             "DECODING completed in {} rounds ({:.2f} tokens generated per round) | {:.2f}s per round",
             rounds,
             static_cast<double>(total_tokens) / static_cast<double>(rounds),
@@ -1552,26 +1552,26 @@ namespace simaai::llima
         // mirroring non-spec; the streamer prints the "Cache full" notice.
         if (cache_full)
         {
-            StopEagle3AtCacheLimit(draft_lm);
+            stop_eagle3_at_cache_limit(draft_lm);
         }
         else
         {
-            NotifyStop();
+            notify_stop();
         }
 
         return std::vector<uint32_t>(input_ids.begin() + input_len, input_ids.end());
     }
 
 
-    void LanguageModel::CompactKvAfterAccept(
+    void LanguageModel::compact_kv_after_accept(
         std::span<const uint16_t> select_indices,
         uint16_t                  prev_input_len)
     {
         const size_t   n              = select_indices.size();
-        const uint8_t  num_layers     = m_Cfg.lm_cfg.num_hidden_layers;
-        const auto&    layer_types    = m_Cfg.lm_cfg.layer_types;
-        const uint32_t max_num_tokens = m_Cfg.pipeline_cfg.max_num_tokens;
-        const uint32_t num_kv_heads   = m_Cfg.lm_cfg.attn_cfg.num_key_value_heads;
+        const uint8_t  num_layers     = cfg_.lm_cfg.num_hidden_layers;
+        const auto&    layer_types    = cfg_.lm_cfg.layer_types;
+        const uint32_t max_num_tokens = cfg_.pipeline_cfg.max_num_tokens;
+        const uint32_t num_kv_heads   = cfg_.lm_cfg.attn_cfg.num_key_value_heads;
 
         if (static_cast<size_t>(prev_input_len) + n > max_num_tokens)
         {
@@ -1587,7 +1587,7 @@ namespace simaai::llima
 
         if (n == 0)
         {
-            m_ActiveCache->KvCacheLen = prev_input_len;
+            active_cache_->kv_cache_len = prev_input_len;
             return;
         }
 
@@ -1599,8 +1599,8 @@ namespace simaai::llima
 
         std::vector<uint8_t> tmp;
         auto                 compact_buffer = [&](const std::string& name) {
-            auto&       buf   = GetBuffer(name);
-            const auto& shape = buf.GetShape();
+            auto&       buf   = get_buffer(name);
+            const auto& shape = buf.get_shape();
             if (shape.size() != 3 || shape[0] != num_kv_heads
                 || shape[1] != max_num_tokens)
             {
@@ -1608,12 +1608,12 @@ namespace simaai::llima
                     "Unsupported EAGLE3 KV buffer shape for {}",
                     name));
             }
-            const size_t row_bytes = buf.GetBufLen(
+            const size_t row_bytes = buf.get_buf_len(
                 std::vector<uint32_t> { 1, 1, static_cast<uint32_t>(shape[2]) });
             const size_t head_stride_bytes = max_num_tokens * row_bytes;
             tmp.resize(n * row_bytes);
 
-            auto* data = reinterpret_cast<uint8_t*>(buf.GetVirtualAddr());
+            auto* data = reinterpret_cast<uint8_t*>(buf.get_virtual_addr());
             for (uint32_t head = 0; head < num_kv_heads; ++head)
             {
                 const size_t head_offset = static_cast<size_t>(head) * head_stride_bytes;
@@ -1621,7 +1621,7 @@ namespace simaai::llima
 
                 const size_t source_offset = head_offset + min_src_pos * row_bytes;
                 const size_t source_size   = (max_src_pos - min_src_pos + 1) * row_bytes;
-                buf.InvalidateCache(source_offset, source_size);
+                buf.invalidate_cache(source_offset, source_size);
 
                 for (size_t row = 0; row < n; ++row)
                 {
@@ -1640,15 +1640,15 @@ namespace simaai::llima
 
                 const size_t destination_offset =
                     head_offset + static_cast<size_t>(prev_input_len) * row_bytes;
-                buf.FlushCache(destination_offset, n * row_bytes);
+                buf.flush_cache(destination_offset, n * row_bytes);
             }
         };
 
         // Gather accepted K/V rows and their quantization scales into contiguous positions.
         for (uint8_t layer_idx = 0; layer_idx < num_layers; ++layer_idx)
         {
-            if (!IsAttentionLayer(layer_types[layer_idx])
-                || m_Cfg.lm_cfg.IsKvSharedLayer(layer_idx))
+            if (!is_attention_layer(layer_types[layer_idx])
+                || cfg_.lm_cfg.is_kv_shared_layer(layer_idx))
             {
                 continue;
             }
@@ -1657,7 +1657,7 @@ namespace simaai::llima
             {
                 compact_buffer(fmt::format("{}{}", kind, layer_idx));
             }
-            if (m_Cfg.pipeline_cfg.quantize_kv_cache)
+            if (cfg_.pipeline_cfg.quantize_kv_cache)
             {
                 for (const std::string& kind : { "cache_key_scale_l", "cache_val_scale_l" })
                 {
@@ -1666,7 +1666,7 @@ namespace simaai::llima
             }
         }
 
-        m_ActiveCache->KvCacheLen = static_cast<uint16_t>(prev_input_len + n);
+        active_cache_->kv_cache_len = static_cast<uint16_t>(prev_input_len + n);
     }
 
 } // namespace simaai::llima

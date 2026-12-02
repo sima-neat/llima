@@ -25,11 +25,11 @@ namespace simaai::llima
     // Prepared prompt text, token IDs, reusable-prefix length and image tensors for one request.
     struct PreprocessedChat
     {
-        std::string                               FormattedPrompt;
-        std::vector<uint32_t>                     InputTokenIds;
-        uint16_t                                  StablePrefixTokenCount;
-        std::vector<std::vector<Eigen::bfloat16>> ImageTensors;
-        uint32_t                                  ImageCount = 0;
+        std::string                               formatted_prompt;
+        std::vector<uint32_t>                     input_token_ids;
+        uint16_t                                  stable_prefix_token_count;
+        std::vector<std::vector<Eigen::bfloat16>> image_tensors;
+        uint32_t                                  image_count = 0;
     };
 
     // Formats and tokenizes chat prompts and preprocesses media for execution.
@@ -53,50 +53,50 @@ namespace simaai::llima
             std::optional<std::string>        chat_template,
             bool                              enable_thinking  = false,
             std::string                       reasoning_effort = "low");
-        void                                     SetSystemPrompt(const std::optional<std::string>& system_prompt);
-        [[nodiscard]] std::optional<std::string> GetSystemPrompt() const { return m_SystemPrompt; }
-        void                                     SetEnableThinking(bool enable_thinking) { m_EnableThinking = enable_thinking; }
-        [[nodiscard]] bool                       IsThinkingEnabled() const { return m_EnableThinking; }
-        void                                     SetReasoningEffort(std::string reasoning_effort)
+        void                                     set_system_prompt(const std::optional<std::string>& system_prompt);
+        [[nodiscard]] std::optional<std::string> get_system_prompt() const { return system_prompt_; }
+        void                                     set_enable_thinking(bool enable_thinking) { enable_thinking_ = enable_thinking; }
+        [[nodiscard]] bool                       is_thinking_enabled() const { return enable_thinking_; }
+        void                                     set_reasoning_effort(std::string reasoning_effort)
         {
-            m_ReasoningEffort = std::move(reasoning_effort);
+            reasoning_effort_ = std::move(reasoning_effort);
         }
-        [[nodiscard]] const std::string& GetReasoningEffort() const { return m_ReasoningEffort; }
-        PreprocessedChat                 Preprocess(const Chat& chat);
-        PreprocessedChat                 Preprocess(const Chat& chat, bool load_images);
-        std::vector<Eigen::bfloat16>     PreprocessImage(const cv::Mat& image);
+        [[nodiscard]] const std::string& get_reasoning_effort() const { return reasoning_effort_; }
+        PreprocessedChat                 preprocess(const Chat& chat);
+        PreprocessedChat                 preprocess(const Chat& chat, bool load_images);
+        std::vector<Eigen::bfloat16>     preprocess_image(const cv::Mat& image);
 
-        [[nodiscard]] bool                    IsMultimodal() const { return m_VlmCfg.IsMultimodal(); }
-        [[nodiscard]] bool                    SupportsImage() const { return m_VlmCfg.SupportsImage(); }
-        Tokenizer*                            GetTokenizer() { return m_TokenizerPtr.get(); }
-        [[nodiscard]] std::set<uint32_t>      GetStopTokenIds() const { return m_StopTokenIds; }
-        [[nodiscard]] std::optional<uint32_t> GetImageTokenId() const { return m_ImageTokenId; }
-        [[nodiscard]] std::optional<uint32_t> GetPadTokenId() const { return m_PadTokenId; }
+        [[nodiscard]] bool                    is_multimodal() const { return vlm_cfg_.is_multimodal(); }
+        [[nodiscard]] bool                    supports_image() const { return vlm_cfg_.supports_image(); }
+        Tokenizer*                            get_tokenizer() { return tokenizer_ptr_.get(); }
+        [[nodiscard]] std::set<uint32_t>      get_stop_token_ids() const { return stop_token_ids_; }
+        [[nodiscard]] std::optional<uint32_t> get_image_token_id() const { return image_token_id_; }
+        [[nodiscard]] std::optional<uint32_t> get_pad_token_id() const { return pad_token_id_; }
 
     private:
 
-        void InitChatTemplate(
+        void init_chat_template(
             FileProvider&              files,
             const nlohmann::json&      tokenizer_config_json,
             std::optional<std::string> override_chat_template);
-        void InitStopTokenIds(
+        void init_stop_token_ids(
             FileProvider&         files,
             const nlohmann::json* tokenizer_config_json = nullptr);
-        void InitImageTokenId(const nlohmann::json& tokenizer_config_json);
-        void InitPadTokenId(const nlohmann::json& tokenizer_config_json);
-        void InitImageProcessor(FileProvider& files);
+        void init_image_token_id(const nlohmann::json& tokenizer_config_json);
+        void init_pad_token_id(const nlohmann::json& tokenizer_config_json);
+        void init_image_processor(FileProvider& files);
 
-        const VlmConfig&                      m_VlmCfg;
-        std::unique_ptr<Tokenizer>            m_TokenizerPtr;
-        std::unique_ptr<minja::chat_template> m_ChatTemplatePtr;
-        std::unique_ptr<ImageProcessor>       m_ImageProcessorPtr;
-        std::optional<std::string>            m_SystemPrompt;
-        bool                                  m_EnableThinking;
-        std::string                           m_ReasoningEffort;
-        std::string                           m_BosToken;
-        std::set<uint32_t>                    m_StopTokenIds;
-        std::optional<uint32_t>               m_ImageTokenId;
-        std::optional<uint32_t>               m_PadTokenId;
+        const VlmConfig&                      vlm_cfg_;
+        std::unique_ptr<Tokenizer>            tokenizer_ptr_;
+        std::unique_ptr<minja::chat_template> chat_template_ptr_;
+        std::unique_ptr<ImageProcessor>       image_processor_ptr_;
+        std::optional<std::string>            system_prompt_;
+        bool                                  enable_thinking_;
+        std::string                           reasoning_effort_;
+        std::string                           bos_token_;
+        std::set<uint32_t>                    stop_token_ids_;
+        std::optional<uint32_t>               image_token_id_;
+        std::optional<uint32_t>               pad_token_id_;
     };
 
 } // namespace simaai::llima

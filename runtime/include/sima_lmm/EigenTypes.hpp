@@ -29,10 +29,10 @@ using Tensor3Dbf = Eigen::Tensor<Eigen::bfloat16, 3, Eigen::RowMajor>;
 using Tensor5Dbf = Eigen::Tensor<Eigen::bfloat16, 5, Eigen::RowMajor>;
 using Tensor9Dbf = Eigen::Tensor<Eigen::bfloat16, 9, Eigen::RowMajor>;
 
-inline Eigen::ThreadPoolDevice& GetEigenDevice()
+inline Eigen::ThreadPoolDevice& get_eigen_device()
 {
-    static int                     s_NumThreads = std::thread::hardware_concurrency();
-    static Eigen::ThreadPool       s_Pool(s_NumThreads);
-    static Eigen::ThreadPoolDevice s_Device(&s_Pool, s_NumThreads);
-    return s_Device;
+    static int                     s_num_threads = std::thread::hardware_concurrency();
+    static Eigen::ThreadPool       s_pool(s_num_threads);
+    static Eigen::ThreadPoolDevice s_device(&s_pool, s_num_threads);
+    return s_device;
 }

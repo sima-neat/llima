@@ -45,32 +45,32 @@ namespace simaai::llima
             bool                                 enable_thinking = false);
         ~Web();
 
-        void Run();
-        void Stop();
+        void run();
+        void stop();
 
     private:
 
-        std::stop_token BeginChat();
-        void            StopChat();
-        ChatResult      RunChat(const Chat& chat, const GenerationOptions& options);
-        void            HandleStop(const httplib::Request& req, httplib::Response& res);
-        void            HandleSetLora(const httplib::Request& req, httplib::Response& res);
-        void            HandleUnsetLora(const httplib::Request& req, httplib::Response& res);
+        std::stop_token begin_chat();
+        void            stop_chat();
+        ChatResult      run_chat(const Chat& chat, const GenerationOptions& options);
+        void            handle_stop(const httplib::Request& req, httplib::Response& res);
+        void            handle_set_lora(const httplib::Request& req, httplib::Response& res);
+        void            handle_unset_lora(const httplib::Request& req, httplib::Response& res);
 
         // Endpoints Handlers
-        void HandleChatCompletions(
+        void handle_chat_completions(
             const httplib::Request& req,
             httplib::Response&      res,
             ChatProtocol            protocol);
-        void HandleAudioTranscriptions(
+        void handle_audio_transcriptions(
             const httplib::Request& req,
             httplib::Response&      res,
             const std::string&      task);
 
         // Helpers
-        void                   SetCorsHeaders(httplib::Response& res);
-        nlohmann::ordered_json ParseEndpointMessages(const nlohmann::json& messages);
-        std::string            FormatOpenaiSseChunk(
+        void                   set_cors_headers(httplib::Response& res);
+        nlohmann::ordered_json parse_endpoint_messages(const nlohmann::json& messages);
+        std::string            format_openai_sse_chunk(
                        const std::string&                content,
                        const std::string&                model,
                        const std::string&                completion_id,
@@ -81,7 +81,7 @@ namespace simaai::llima
                        std::optional<double>             tps           = std::nullopt,
                        bool                              from_draft    = false,
                        bool                              reasoning     = false);
-        std::string FormatOllamaNdjsonChunk(
+        std::string format_ollama_ndjson_chunk(
             const std::string&         content,
             const std::string&         model,
             ChatProtocol               protocol,
@@ -91,7 +91,7 @@ namespace simaai::llima
             std::optional<double>      tps           = std::nullopt,
             bool                       from_draft    = false,
             bool                       reasoning     = false);
-        std::string FormatAudioSseChunk(
+        std::string format_audio_sse_chunk(
             const std::string&                text,
             const std::string&                event_task,
             bool                              finished,
@@ -104,48 +104,48 @@ namespace simaai::llima
             std::optional<float>              avg_logprob    = std::nullopt);
 
         // Helpers for chat completion
-        std::optional<Chat> PrepareChatContext(
+        std::optional<Chat> prepare_chat_context(
             const httplib::Request& req,
             httplib::Response&      res,
             std::string&            model,
             bool&                   stream,
             ChatProtocol            protocol);
 
-        void ExecuteStreamingChat(
+        void execute_streaming_chat(
             httplib::Response&     res,
             Chat&                  chat,
             const std::string&     model,
             ChatProtocol           protocol,
             const std::stop_token& stop);
 
-        void ExecuteNormalChat(
+        void execute_normal_chat(
             httplib::Response& res,
             Chat&              chat,
             const std::string& model,
             ChatProtocol       protocol,
             std::stop_token    stop);
-        void ExecuteStreamingAudioTranscription(
+        void execute_streaming_audio_transcription(
             httplib::Response& res,
             const std::string& language,
             const std::string& task);
-        SingleInstance<Web> m_Instance; // First: claimed before any model loads.
-        FrontendModels      m_Models;
-        bool                m_EnableThinking;
-        std::mutex          m_StopMutex;
-        std::stop_source    m_ChatStop { std::nostopstate };
-        std::mutex          m_GenerationMutex; // Serialize generation with HTTP adapter changes.
+        SingleInstance<Web> instance_; // First: claimed before any model loads.
+        FrontendModels      models_;
+        bool                enable_thinking_;
+        std::mutex          stop_mutex_;
+        std::stop_source    chat_stop_ { std::nostopstate };
+        std::mutex          generation_mutex_; // Serialize generation with HTTP adapter changes.
 
         // HTTP server. For HTTPS, use SSLServer and define CPPHTTPLIB_OPENSSL_SUPPORT before
         // including the httplib.h header.
-        httplib::Server m_HttpServer;
+        httplib::Server http_server_;
 
         // Logging.
-        std::shared_ptr<spdlog::logger> m_Logger;
+        std::shared_ptr<spdlog::logger> logger_;
 
         inline static const uint32_t    ServerPort    = 9998;
         inline static const std::string AudioFileName = "/tmp/audio.webm";
 
-        SigintStop<Web> m_Sigint; // Last: see SigintStop.
+        SigintStop<Web> sigint_; // Last: see SigintStop.
     };
 
 

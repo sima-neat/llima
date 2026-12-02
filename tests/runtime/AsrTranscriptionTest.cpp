@@ -21,11 +21,11 @@ namespace
     constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_ASR_MODEL";
 
     static_assert(requires(simaai::llima::WhisperModel& model, const std::filesystem::path& audio, std::span<const float> pcm) {
-        model.RunModel(audio, {});
-        model.RunModelFromPcm(pcm, 16000, {});
+        model.run_model(audio, {});
+        model.run_model_from_pcm(pcm, 16000, {});
     });
 
-    std::string NormalizeTranscript(const std::string& value)
+    std::string normalize_transcript(const std::string& value)
     {
         std::string normalized;
         bool        pending_space = false;
@@ -55,13 +55,13 @@ int main()
     try
     {
         const std::filesystem::path model_dir =
-            simaai::llima::test::ResolveModelDir(
+            simaai::llima::test::resolve_model_dir(
                 ModelEnv,
                 simaai::llima::test::DefaultAsrModelName,
                 "LLiMa ASR",
                 "devkit/whisper_config.json");
         const std::filesystem::path audio =
-            simaai::llima::test::ResolveAsset("why_is_the_sky_blue.wav");
+            simaai::llima::test::resolve_asset("why_is_the_sky_blue.wav");
         std::cout << "LLIMA_ASR model_dir=" << model_dir << '\n';
         std::cout << "LLIMA_ASR audio=" << audio << '\n';
 
@@ -72,21 +72,21 @@ int main()
         simaai::llima::WhisperModel::TranscriptionResult result;
         {
             auto first = std::make_unique<simaai::llima::WhisperModel>(model_dir);
-            result     = first->RunModel(audio, "auto");
+            result     = first->run_model(audio, "auto");
             std::stop_source stop;
             stop.request_stop();
-            const simaai::llima::TranscriptionOptions pre_cancelled { .Stop = stop.get_token() };
-            const auto                                file_cancelled = first->Transcribe(audio / "missing.wav", pre_cancelled);
-            const auto                                pcm_cancelled  = first->TranscribeFromPcm({}, 0, pre_cancelled);
-            if (file_cancelled.Finish != simaai::llima::FinishReason::Cancelled || pcm_cancelled.Finish != simaai::llima::FinishReason::Cancelled || !file_cancelled.Text.empty() || !pcm_cancelled.Text.empty())
+            const simaai::llima::TranscriptionOptions pre_cancelled { .stop = stop.get_token() };
+            const auto                                file_cancelled = first->transcribe(audio / "missing.wav", pre_cancelled);
+            const auto                                pcm_cancelled  = first->transcribe_from_pcm({}, 0, pre_cancelled);
+            if (file_cancelled.finish != simaai::llima::FinishReason::Cancelled || pcm_cancelled.finish != simaai::llima::FinishReason::Cancelled || !file_cancelled.text.empty() || !pcm_cancelled.text.empty())
             {
                 throw std::runtime_error("Cancelled ASR request processed its audio or reported completion");
             }
-            simaai::llima::test::RequireThrows<std::runtime_error>(
-                [&] { first->RunModel(audio, "invalid_language"); },
+            simaai::llima::test::require_throws<std::runtime_error>(
+                [&] { first->run_model(audio, "invalid_language"); },
                 "Invalid ASR language was accepted");
-            first->WaitForStreamerCompletion();
-            if (first->RunModel(audio, "auto").Text != result.Text)
+            first->wait_for_streamer_completion();
+            if (first->run_model(audio, "auto").text != result.text)
             {
                 throw std::runtime_error("ASR exception recovery changed transcription");
             }
@@ -94,87 +94,87 @@ int main()
             unsigned    default_callbacks = 0;
             std::string streamed, nested_transcript;
             bool        stream_ended = false;
-            first->SetTextCallback([&](const std::string&, bool, bool) { ++default_callbacks; });
+            first->set_text_callback([&](const std::string&, bool, bool) { ++default_callbacks; });
             simaai::llima::TranscriptionOptions options;
-            options.Language       = "auto";
-            options.Callbacks.Text = [&](const std::string& chunk, bool done, bool) {
+            options.language       = "auto";
+            options.callbacks.text = [&](const std::string& chunk, bool done, bool) {
                 streamed += chunk;
                 stream_ended = done;
             };
-            options.Callbacks.Info = [&](const std::string& key, double) {
+            options.callbacks.info = [&](const std::string& key, double) {
                 // Keep later tokens queued until the first model releases the MLA transaction.
                 if (key == "ttft")
                 {
-                    nested_transcript = survivor->RunModel(audio, "auto").Text;
+                    nested_transcript = survivor->run_model(audio, "auto").text;
                 }
             };
-            const auto transcription = first->Transcribe(audio, options);
-            if (default_callbacks || !stream_ended || streamed != result.Text || transcription.Text != streamed || nested_transcript != result.Text)
+            const auto transcription = first->transcribe(audio, options);
+            if (default_callbacks || !stream_ended || streamed != result.text || transcription.text != streamed || nested_transcript != result.text)
             {
                 throw std::runtime_error("ASR streaming and final transcripts differ");
             }
-            first->RunModel(audio, "auto");
+            first->run_model(audio, "auto");
             if (!default_callbacks)
             {
                 throw std::runtime_error("ASR request callback leaked into defaults");
             }
-            options.Callbacks.Info = [](const std::string& key, double) {
+            options.callbacks.info = [](const std::string& key, double) {
                 if (key == "ttft")
                 {
                     throw std::runtime_error("Intentional ASR callback failure");
                 }
             };
-            const bool callback_failed = simaai::llima::test::Throws<std::runtime_error>(
-                [&] { first->Transcribe(audio, options); });
-            if (!callback_failed || first->RunModel(audio, "auto").Text != result.Text)
+            const bool callback_failed = simaai::llima::test::throws<std::runtime_error>(
+                [&] { first->transcribe(audio, options); });
+            if (!callback_failed || first->run_model(audio, "auto").text != result.text)
             {
                 throw std::runtime_error("ASR callback failure/recovery failed");
             }
-            options.Callbacks.Info = {};
-            options.Callbacks.Text = [&](const std::string&, bool done, bool) {
+            options.callbacks.info = {};
+            options.callbacks.text = [&](const std::string&, bool done, bool) {
                 if (done)
                 {
-                    first->StopModel();
+                    first->stop_model();
                 }
             };
-            if (first->Transcribe(audio, options).Finish != simaai::llima::FinishReason::Cancelled)
+            if (first->transcribe(audio, options).finish != simaai::llima::FinishReason::Cancelled)
             {
                 throw std::runtime_error("ASR terminal callback cancellation was lost");
             }
-            first->SetTextCallback([](const std::string&, bool, bool) {});
+            first->set_text_callback([](const std::string&, bool, bool) {});
             std::vector<float> silence(16000);
-            const auto         pcm = first->RunModelFromPcm(silence, 16000, "en");
+            const auto         pcm = first->run_model_from_pcm(silence, 16000, "en");
             first.reset();
-            if (survivor->RunModelFromPcm(silence, 16000, "en").Text != pcm.Text)
+            if (survivor->run_model_from_pcm(silence, 16000, "en").text != pcm.text)
             {
                 throw std::runtime_error("ASR PCM or shared-program lifetime changed transcription");
             }
-            if (survivor->RunModel(audio, "auto").Text != result.Text)
+            if (survivor->run_model(audio, "auto").text != result.text)
             {
                 throw std::runtime_error("Releasing one ASR wrapper corrupted the survivor");
             }
         }
 
-        connection.Close();
+        connection.close();
 
-        const std::string transcript = NormalizeTranscript(result.Text);
-        std::cout << "LLIMA_ASR text=" << result.Text << '\n';
-        std::cout << "LLIMA_ASR language=" << result.Language << '\n';
+        const std::string transcript = normalize_transcript(result.text);
+        std::cout << "LLIMA_ASR text=" << result.text << '\n';
+        std::cout << "LLIMA_ASR language=" << result.language << '\n';
         if (transcript.find("why is the sky blue") == std::string::npos)
         {
-            throw std::runtime_error("Unexpected ASR transcript: " + result.Text);
+            throw std::runtime_error("Unexpected ASR transcript: " + result.text);
         }
-        if (result.Language != "en")
+        if (result.language != "en")
         {
-            throw std::runtime_error("Unexpected ASR language: " + result.Language);
+            throw std::runtime_error("Unexpected ASR language: " + result.language);
         }
-        if (!std::isfinite(result.NoSpeechProb)
-            || result.NoSpeechProb < 0.0F
-            || result.NoSpeechProb > 1.0F)
+        if (!std::isfinite(result.no_speech_prob)
+            || result.no_speech_prob < 0.0F
+            || result.no_speech_prob > 1.0F)
         {
             throw std::runtime_error("ASR no_speech_prob is invalid");
         }
-        if (!result.AvgLogprob.has_value() || !std::isfinite(*result.AvgLogprob))
+        if (!result.avg_logprob.has_value() || !std::isfinite(*result.avg_logprob))
         {
             throw std::runtime_error("ASR avg_logprob is invalid");
         }

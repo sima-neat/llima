@@ -17,29 +17,29 @@ namespace simaai::llima
         RequestScope& operator=(const RequestScope&) = delete;
 
         // Select the cache and start execution after validating inputs.
-        void Start();
-        void StartTokenRequest();
-        void SetImageIdentity(std::string identity);
-        void InvalidatePromptReuse();
+        void start();
+        void start_token_request();
+        void set_image_identity(std::string identity);
+        void invalidate_prompt_reuse();
         // Wait for callbacks before recording the final cancellation state.
-        void                         Finish(GenerationPerformanceResult* performance = nullptr);
-        void                         ThrowIfCancelled() const;
-        [[nodiscard]] bool           IsCancelled() const { return m_Completed ? m_CancelledAtFinish : m_Request.IsCancelled(); }
-        [[nodiscard]] bool           IsLengthLimitReached() const { return m_Request.LengthLimitReached; }
-        [[nodiscard]] LanguageModel* GetDraft() const { return m_Draft; }
+        void                         finish(GenerationPerformanceResult* performance = nullptr);
+        void                         throw_if_cancelled() const;
+        [[nodiscard]] bool           is_cancelled() const { return completed_ ? cancelled_at_finish_ : request_.is_cancelled(); }
+        [[nodiscard]] bool           is_length_limit_reached() const { return request_.length_limit_reached; }
+        [[nodiscard]] LanguageModel* get_draft() const { return draft_; }
 
     private:
 
-        void Close(bool retain_cache, bool invalidate_cache);
+        void close(bool retain_cache, bool invalidate_cache);
 
-        LanguageModel&                       m_Target;
-        LanguageModel*                       m_Draft;
-        RequestState                         m_Request;
-        std::optional<std::string>           m_CacheId;
-        TextStreamer::RequestOptions         m_Stream;
-        std::optional<CacheSlots::Selection> m_Selection;
-        bool                                 m_Completed         = false;
-        bool                                 m_CancelledAtFinish = false;
+        LanguageModel&                       target_;
+        LanguageModel*                       draft_;
+        RequestState                         request_;
+        std::optional<std::string>           cache_id_;
+        TextStreamer::RequestOptions         stream_;
+        std::optional<CacheSlots::Selection> selection_;
+        bool                                 completed_           = false;
+        bool                                 cancelled_at_finish_ = false;
     };
 
 } // namespace simaai::llima

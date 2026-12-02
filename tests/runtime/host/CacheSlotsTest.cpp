@@ -5,38 +5,38 @@
 #include <stdexcept>
 
 using namespace simaai::llima;
-using simaai::llima::test::Require;
-using simaai::llima::test::RequireThrows;
+using simaai::llima::test::require;
+using simaai::llima::test::require_throws;
 
 int main()
 {
     try
     {
-        RequireThrows<std::invalid_argument>([] { CacheSlots slots(0); }, "Zero cache slots were accepted");
+        require_throws<std::invalid_argument>([] { CacheSlots slots(0); }, "Zero cache slots were accepted");
         CacheSlots slots(2);
-        Require(slots.Count() == 0, "Capacity reservation assigned an identity");
-        RequireThrows<std::invalid_argument>([&] { slots.Acquire(""); }, "An empty cache ID was accepted");
-        const auto a = slots.Acquire("jarvic:router");
-        const auto b = slots.Acquire("jarvic:planning");
-        Require(a.AssignedNewId && b.AssignedNewId && a.Index != b.Index, "Roles share a physical slot");
+        require(slots.count() == 0, "Capacity reservation assigned an identity");
+        require_throws<std::invalid_argument>([&] { slots.acquire(""); }, "An empty cache ID was accepted");
+        const auto a = slots.acquire("jarvic:router");
+        const auto b = slots.acquire("jarvic:planning");
+        require(a.assigned_new_id && b.assigned_new_id && a.index != b.index, "Roles share a physical slot");
         for (int i = 0; i < 100; ++i)
         {
-            Require(slots.Acquire("jarvic:router").Index == a.Index && !slots.Acquire("jarvic:planning").AssignedNewId, "Role identity changed on reuse");
+            require(slots.acquire("jarvic:router").index == a.index && !slots.acquire("jarvic:planning").assigned_new_id, "Role identity changed on reuse");
         }
-        RequireThrows<CacheCapacityError>([&] { slots.Acquire("jarvic:overflow"); }, "A named context bypassed the slot capacity");
-        RequireThrows<CacheCapacityError>([&] { slots.Acquire(std::nullopt); }, "The unnamed context bypassed the slot capacity");
-        Require(slots.Count() == 2 && slots.Acquire("jarvic:router").Index == a.Index,
+        require_throws<CacheCapacityError>([&] { slots.acquire("jarvic:overflow"); }, "A named context bypassed the slot capacity");
+        require_throws<CacheCapacityError>([&] { slots.acquire(std::nullopt); }, "The unnamed context bypassed the slot capacity");
+        require(slots.count() == 2 && slots.acquire("jarvic:router").index == a.index,
                 "Capacity failure evicted an existing context");
-        Require(slots.Remove("jarvic:router") == a.Index && !slots.Remove("missing"),
+        require(slots.remove("jarvic:router") == a.index && !slots.remove("missing"),
                 "Explicit removal changed the wrong context");
-        const auto legacy = slots.Acquire(std::nullopt);
-        Require(legacy.AssignedNewId && legacy.Index == a.Index && slots.Count() == 2,
+        const auto legacy = slots.acquire(std::nullopt);
+        require(legacy.assigned_new_id && legacy.index == a.index && slots.count() == 2,
                 "The unnamed context did not consume the freed slot");
-        Require(!slots.Acquire(std::nullopt).AssignedNewId, "Legacy context is not reusable");
-        slots.Clear();
-        Require(slots.Count() == 0, "Clear retained associations");
-        const auto named_legacy = slots.Acquire("legacy");
-        Require(named_legacy.AssignedNewId && slots.Acquire(std::nullopt).Index != named_legacy.Index,
+        require(!slots.acquire(std::nullopt).assigned_new_id, "Legacy context is not reusable");
+        slots.clear();
+        require(slots.count() == 0, "Clear retained associations");
+        const auto named_legacy = slots.acquire("legacy");
+        require(named_legacy.assigned_new_id && slots.acquire(std::nullopt).index != named_legacy.index,
                 "A named ID collided with the unnamed context");
         std::cout << "CACHE_SLOTS result=PASS\n";
     }

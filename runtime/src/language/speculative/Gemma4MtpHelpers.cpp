@@ -12,12 +12,12 @@ namespace simaai::llima::gemma4_mtp_helpers
 
     namespace
     {
-        uint8_t GetTargetKvLayer(const LanguageModelConfig& model, LayerType layer_type)
+        uint8_t get_target_kv_layer(const LanguageModelConfig& model, LayerType layer_type)
         {
             for (int idx = static_cast<int>(model.num_hidden_layers) - 1; idx >= 0; --idx)
             {
                 const auto layer_idx = static_cast<uint8_t>(idx);
-                if (!model.IsKvSharedLayer(layer_idx)
+                if (!model.is_kv_shared_layer(layer_idx)
                     && model.layer_types[layer_idx] == layer_type)
                 {
                     return layer_idx;
@@ -25,11 +25,11 @@ namespace simaai::llima::gemma4_mtp_helpers
             }
             throw std::runtime_error(fmt::format(
                 "No target KV layer found for Gemma4 MTP layer type {}",
-                GetLayerTypeName(layer_type)));
+                get_layer_type_name(layer_type)));
         }
     } // namespace
 
-    std::vector<uint8_t> ResolveTargetKvLayers(
+    std::vector<uint8_t> resolve_target_kv_layers(
         const VlmConfig& target,
         const VlmConfig& assistant)
     {
@@ -56,18 +56,18 @@ namespace simaai::llima::gemma4_mtp_helpers
         sources.reserve(assistant.lm_cfg.num_hidden_layers);
         for (const auto& layer_type : assistant.lm_cfg.layer_types)
         {
-            if (!IsAttentionLayer(layer_type))
+            if (!is_attention_layer(layer_type))
             {
                 throw std::runtime_error("Gemma4 MTP draft supports attention-only assistant layers");
             }
-            const uint8_t  source_layer      = GetTargetKvLayer(target.lm_cfg, layer_type);
-            const uint32_t source_head_dim   = target.lm_cfg.attn_cfg.GetHeadDim(layer_type);
-            const uint32_t consumer_head_dim = assistant.lm_cfg.attn_cfg.GetHeadDim(layer_type);
+            const uint8_t  source_layer      = get_target_kv_layer(target.lm_cfg, layer_type);
+            const uint32_t source_head_dim   = target.lm_cfg.attn_cfg.get_head_dim(layer_type);
+            const uint32_t consumer_head_dim = assistant.lm_cfg.attn_cfg.get_head_dim(layer_type);
             if (source_head_dim != consumer_head_dim || source_kv_heads != consumer_kv_heads)
             {
                 throw std::runtime_error(fmt::format(
                     "Gemma4 MTP shared KV shape mismatch for {}: target {}x{}, draft {}x{}",
-                    GetLayerTypeName(layer_type),
+                    get_layer_type_name(layer_type),
                     source_kv_heads,
                     source_head_dim,
                     consumer_kv_heads,
@@ -78,7 +78,7 @@ namespace simaai::llima::gemma4_mtp_helpers
         return sources;
     }
 
-    uint16_t GetDraftQueryPosition(size_t input_length, size_t max_num_tokens)
+    uint16_t get_draft_query_position(size_t input_length, size_t max_num_tokens)
     {
         if (input_length == 0)
         {
@@ -93,7 +93,7 @@ namespace simaai::llima::gemma4_mtp_helpers
         return static_cast<uint16_t>(position_id);
     }
 
-    uint16_t GetDraftVisibleSharedKvLen(
+    uint16_t get_draft_visible_shared_kv_len(
         size_t input_length,
         size_t available_shared_kv_len,
         size_t max_num_tokens)
@@ -114,7 +114,7 @@ namespace simaai::llima::gemma4_mtp_helpers
         return static_cast<uint16_t>(std::min(input_length, available_shared_kv_len));
     }
 
-    std::vector<Eigen::bfloat16> BuildCausalMask(
+    std::vector<Eigen::bfloat16> build_causal_mask(
         uint16_t num_tokens,
         uint16_t first_visible_token_count,
         uint16_t valid_tokens,
@@ -146,7 +146,7 @@ namespace simaai::llima::gemma4_mtp_helpers
         return mask;
     }
 
-    std::vector<std::pair<uint32_t, bool>> ResolveDraftTokens(
+    std::vector<std::pair<uint32_t, bool>> resolve_draft_tokens(
         std::span<const uint32_t> draft_token_ids,
         std::span<const uint32_t> target_next_token_ids)
     {
@@ -178,7 +178,7 @@ namespace simaai::llima::gemma4_mtp_helpers
             "Gemma4 MTP verification ended without a mismatch or bonus token");
     }
 
-    std::vector<uint32_t> SelectCandidateTokens(
+    std::vector<uint32_t> select_candidate_tokens(
         std::span<const Eigen::bfloat16> centroid_logits,
         std::span<const uint32_t>        token_ordering,
         uint32_t                         top_k_centroids)

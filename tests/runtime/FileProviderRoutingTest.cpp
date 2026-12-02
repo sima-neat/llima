@@ -46,7 +46,7 @@ namespace
 
     constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_TEXT_MODEL";
 
-    using simaai::llima::test::Expect;
+    using simaai::llima::test::expect;
 
     // Wraps a real DiskFileProvider, records every requested name, then delegates.
     // The model loads for real; we inspect the recording afterwards.
@@ -55,42 +55,42 @@ namespace
     public:
 
         explicit SpyFileProvider(std::filesystem::path root) :
-            m_Disk(std::move(root)) {}
+            disk_(std::move(root)) {}
 
-        std::filesystem::path GetPath(std::string_view name) override
+        std::filesystem::path get_path(std::string_view name) override
         {
-            Record("get_path", name);
-            return m_Disk.GetPath(name);
+            record("get_path", name);
+            return disk_.get_path(name);
         }
 
-        std::unique_ptr<std::istream> OpenStream(std::string_view name) override
+        std::unique_ptr<std::istream> open_stream(std::string_view name) override
         {
-            Record("open_stream", name);
-            return m_Disk.OpenStream(name);
+            record("open_stream", name);
+            return disk_.open_stream(name);
         }
 
-        void Release(std::string_view name) override
+        void release(std::string_view name) override
         {
-            Record("release", name);
-            m_Disk.Release(name);
+            record("release", name);
+            disk_.release(name);
         }
 
-        std::filesystem::path Reserve(std::string_view name) override
+        std::filesystem::path reserve(std::string_view name) override
         {
-            m_Reserved.emplace_back(name);
-            return m_Disk.Reserve(name);
+            reserved_.emplace_back(name);
+            return disk_.reserve(name);
         }
 
-        [[nodiscard]] const std::vector<std::string>& GetNames() const { return m_Names; }
+        [[nodiscard]] const std::vector<std::string>& get_names() const { return names_; }
 
-        [[nodiscard]] const std::vector<std::string>& GetReserved() const { return m_Reserved; }
+        [[nodiscard]] const std::vector<std::string>& get_reserved() const { return reserved_; }
 
         // True if any requested name contains the given substring.
-        [[nodiscard]] bool WasRequested(std::string_view needle) const
+        [[nodiscard]] bool was_requested(std::string_view needle) const
         {
             return std::any_of(
-                m_Names.begin(),
-                m_Names.end(),
+                names_.begin(),
+                names_.end(),
                 [&](const std::string& n) {
                     return n.find(needle) != std::string::npos;
                 });
@@ -98,13 +98,13 @@ namespace
 
     private:
 
-        simaai::llima::DiskFileProvider m_Disk;
-        std::vector<std::string>        m_Names;
-        std::vector<std::string>        m_Reserved;
+        simaai::llima::DiskFileProvider disk_;
+        std::vector<std::string>        names_;
+        std::vector<std::string>        reserved_;
 
-        void Record(const char* how, std::string_view name)
+        void record(const char* how, std::string_view name)
         {
-            m_Names.emplace_back(name);
+            names_.emplace_back(name);
             std::cout << "SPY " << how << ' ' << name << '\n';
         }
     };
@@ -116,7 +116,7 @@ int main()
     try
     {
         const std::filesystem::path model_dir =
-            simaai::llima::test::ResolveModelDir(
+            simaai::llima::test::resolve_model_dir(
                 ModelEnv,
                 simaai::llima::test::DefaultTextModelName,
                 "LLiMa text",
@@ -137,39 +137,39 @@ int main()
             // tokenizer, ELF definitions, embeddings, scales) plus a warmup.
             simaai::llima::VisionLanguageModel model(
                 model_dir,
-                { .Files = spy });
+                { .files = spy });
         }
 
-        connection.Close();
+        connection.close();
 
-        std::cout << "SPY recorded " << spy->GetNames().size()
+        std::cout << "SPY recorded " << spy->get_names().size()
                   << " file request(s)\n";
 
         // Always-present sites for a plain text model. If any of these were
         // reverted to a direct disk read, the spy would not have seen them.
-        Expect(spy->WasRequested("devkit/vlm_config.json"),
+        expect(spy->was_requested("devkit/vlm_config.json"),
                "vlm_config.json must be read through the provider (site 1)");
         // ELFs (site 9) are not GetPath'd: they are Reserve()d at define time
         // and fetched at load time (a deferred pull), checked below.
-        Expect(spy->WasRequested("tokenizer.json") || spy->WasRequested(".gguf"),
+        expect(spy->was_requested("tokenizer.json") || spy->was_requested(".gguf"),
                "the tokenizer source (tokenizer.json or GGUF) must go through "
                "the provider (sites 2/4)");
-        Expect(spy->WasRequested("_embeddings.bin") || spy->WasRequested("_embeddings.npy"),
+        expect(spy->was_requested("_embeddings.bin") || spy->was_requested("_embeddings.npy"),
                "the token embeddings must be read through the provider "
                "(sites 10/11)");
 
-        const auto& reserved         = spy->GetReserved();
+        const auto& reserved         = spy->get_reserved();
         const bool  any_elf_reserved = std::any_of(
             reserved.begin(),
             reserved.end(),
             [](const std::string& n) { return n.find("elf_files/") != std::string::npos; });
-        Expect(any_elf_reserved,
+        expect(any_elf_reserved,
                "ELF paths must be RESERVED at define time (deferred pull), not get_path'd "
                "(site 9)");
 
         // Guard against a silent no-op provider: a real load asks for many
         // files, so an almost-empty manifest means routing collapsed.
-        Expect(spy->GetNames().size() >= 4,
+        expect(spy->get_names().size() >= 4,
                "expected several file requests through the provider");
     }
     catch (const std::exception& error)
@@ -178,5 +178,5 @@ int main()
         return 1;
     }
 
-    return simaai::llima::test::FinishExpectations("File provider routing test");
+    return simaai::llima::test::finish_expectations("File provider routing test");
 }

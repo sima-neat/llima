@@ -21,7 +21,7 @@ int main()
     try
     {
         const std::filesystem::path model_dir =
-            simaai::llima::test::ResolveModelDir(
+            simaai::llima::test::resolve_model_dir(
                 ModelEnv,
                 simaai::llima::test::DefaultTextModelName,
                 "LLiMa text",
@@ -35,23 +35,23 @@ int main()
         std::string response;
         {
             simaai::llima::VisionLanguageModel model(model_dir);
-            if (model.SupportsImage())
+            if (model.supports_image())
             {
                 throw std::runtime_error("Text-only model unexpectedly supports images");
             }
 
-            auto chat = model.CreateChat();
-            chat.SetSystemPrompt("You are concise.");
-            chat.AddQuery("What is the capital of Germany?");
-            auto result = model.Generate(chat, { .MaxNewTokens = 24 });
-            if (result.Finish == simaai::llima::FinishReason::Cancelled)
+            auto chat = model.create_chat();
+            chat.set_system_prompt("You are concise.");
+            chat.add_query("What is the capital of Germany?");
+            auto result = model.generate(chat, { .max_new_tokens = 24 });
+            if (result.finish == simaai::llima::FinishReason::Cancelled)
             {
                 throw std::runtime_error("Text generation was interrupted");
             }
-            response = simaai::llima::test::Trim(result.Text);
+            response = simaai::llima::test::trim(result.text);
         }
 
-        connection.Close();
+        connection.close();
 
         std::cout << "LLIMA_LLM text=" << response << '\n';
         if (response != ExpectedText)

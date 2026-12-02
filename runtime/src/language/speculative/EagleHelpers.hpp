@@ -52,11 +52,11 @@ namespace simaai::llima::eagle_helpers
     // dim0 and dim1 are typically 1; the meaningful axes are rows (queries) x cols (keys)
     struct EagleTreeMask
     {
-        std::vector<std::vector<std::vector<std::vector<float>>>> Data;
+        std::vector<std::vector<std::vector<std::vector<float>>>> data;
     };
 
     // Record the current beams as one-based parents in the flattened tree, then advance them.
-    inline void AdvanceTreeBeams(
+    inline void advance_tree_beams(
         std::vector<int32_t>&              beam_indices,
         std::vector<int32_t>               next_indices,
         int                                width,
@@ -73,20 +73,20 @@ namespace simaai::llima::eagle_helpers
     }
 
     // Keep each selected parent's visibility and append the new level's identity mask.
-    inline EagleTreeMask GrowTreeMask(
+    inline EagleTreeMask grow_tree_mask(
         const EagleTreeMask&     tree_mask,
         const EagleTreeMask&     identity_mask,
         std::span<const int32_t> parent_rows)
     {
         EagleTreeMask result;
-        result.Data.resize(1);
-        result.Data[0].resize(1);
-        auto& rows = result.Data[0][0];
+        result.data.resize(1);
+        result.data[0].resize(1);
+        auto& rows = result.data[0][0];
         rows.resize(parent_rows.size());
         for (size_t row = 0; row < rows.size(); ++row)
         {
-            const auto& prefix = tree_mask.Data[0][0][parent_rows[row]];
-            const auto& suffix = identity_mask.Data[0][0][row];
+            const auto& prefix = tree_mask.data[0][0][parent_rows[row]];
+            const auto& suffix = identity_mask.data[0][0][row];
             rows[row].reserve(prefix.size() + suffix.size());
             rows[row].insert(rows[row].end(), prefix.begin(), prefix.end());
             rows[row].insert(rows[row].end(), suffix.begin(), suffix.end());
@@ -98,7 +98,7 @@ namespace simaai::llima::eagle_helpers
     // Build a causal attention mask of shape (tgt_len, past_kv_len + tgt_len) in bfloat16.
     // Past KV columns are all 0 (visible). Among the tgt_len new positions, position i can
     // attend to positions [0, i] within the new block (lower triangular); rest is -inf.
-    inline std::vector<Eigen::bfloat16> MakeCausalMask(
+    inline std::vector<Eigen::bfloat16> make_causal_mask(
         size_t tgt_len,
         size_t past_kv_len)
     {
@@ -125,7 +125,7 @@ namespace simaai::llima::eagle_helpers
 
     // Overlay a tree mask onto the bottom-right (tree_rows × tree_cols) region of
     // `mask`. Wherever tree[r,c] == 0, the corresponding mask slot is set to -inf.
-    inline void ApplyTreeMask(
+    inline void apply_tree_mask(
         std::vector<Eigen::bfloat16>& mask,
         size_t                        mask_rows,
         size_t                        mask_cols,
@@ -155,7 +155,7 @@ namespace simaai::llima::eagle_helpers
     //   2. Apply explicit attention_mask: cols with mask[c]==0 → -inf in every row.
     //   3. Overlay tree_mask at the bottom-right (reads from [0][0][r][c]).
     // Does NOT pad to (num_tokens, ...); caller pads per-stage.
-    inline std::vector<Eigen::bfloat16> PrepareAttentionMask(
+    inline std::vector<Eigen::bfloat16> prepare_attention_mask(
         const std::optional<std::vector<uint8_t>>& attention_mask,
         size_t                                     seq_length,
         size_t                                     past_key_values_length,
@@ -166,7 +166,7 @@ namespace simaai::llima::eagle_helpers
         std::vector<Eigen::bfloat16> mask;
         if (seq_length > 1)
         {
-            mask = MakeCausalMask(seq_length, past_key_values_length);
+            mask = make_causal_mask(seq_length, past_key_values_length);
         }
         else
         {
@@ -190,11 +190,11 @@ namespace simaai::llima::eagle_helpers
             }
         }
 
-        if (tree_mask && !tree_mask->Data.empty()
-            && !tree_mask->Data[0].empty()
-            && !tree_mask->Data[0][0].empty())
+        if (tree_mask && !tree_mask->data.empty()
+            && !tree_mask->data[0].empty()
+            && !tree_mask->data[0][0].empty())
         {
-            const auto&           tm2d      = tree_mask->Data[0][0]; // (rows, cols)
+            const auto&           tm2d      = tree_mask->data[0][0]; // (rows, cols)
             const size_t          tree_rows = tm2d.size();
             const size_t          tree_cols = tm2d[0].size();
             const Eigen::bfloat16 neg_inf { -std::numeric_limits<float>::infinity() };
@@ -221,12 +221,12 @@ namespace simaai::llima::eagle_helpers
     // target prediction at the rejection (or last) position is the bonus token.
     struct EvaluatePosteriorResult
     {
-        size_t   BestCandidate;
-        int32_t  AcceptLength;
-        uint32_t BonusToken;
+        size_t   best_candidate;
+        int32_t  accept_length;
+        uint32_t bonus_token;
     };
 
-    inline EvaluatePosteriorResult EvaluatePosterior(
+    inline EvaluatePosteriorResult evaluate_posterior(
         const int32_t* next_token_ids,
         const int32_t* candidates,
         size_t         num_paths,
@@ -260,9 +260,9 @@ namespace simaai::llima::eagle_helpers
         }
 
         EvaluatePosteriorResult result;
-        result.BestCandidate = best_c;
-        result.AcceptLength  = max_accept;
-        result.BonusToken    = static_cast<uint32_t>(
+        result.best_candidate = best_c;
+        result.accept_length  = max_accept;
+        result.bonus_token    = static_cast<uint32_t>(
             next_token_ids[best_c * candidate_len + max_accept]);
         return result;
     }
@@ -271,7 +271,7 @@ namespace simaai::llima::eagle_helpers
     // sorted. `right=false` uses std::lower_bound semantics; `right=true` uses
     // std::upper_bound.
     template <typename T_Type>
-    std::vector<size_t> SearchSorted(
+    std::vector<size_t> search_sorted(
         const std::vector<T_Type>& sorted_arr,
         const std::vector<T_Type>& queries,
         bool                       right = false)

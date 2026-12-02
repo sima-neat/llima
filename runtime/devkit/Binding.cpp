@@ -65,12 +65,12 @@ NB_MODULE(cpp_ext, m)
                         "Unable to convert python logging level to spdlog logging level: "
                         + std::to_string(log_level));
             }
-            Connect(mla_rt_args, log_file_name, spdlog_log_level);
+            connect(mla_rt_args, log_file_name, spdlog_log_level);
         },
         nb::arg("mla_rt_args"),
         nb::arg("log_file_name"),
         nb::arg("log_level") = 0);
-    m.def("disconnect_cpp", &Disconnect);
+    m.def("disconnect_cpp", &disconnect);
 
     nb::class_<Cli>(m, "CLI")
         .def(
@@ -85,7 +85,7 @@ NB_MODULE(cpp_ext, m)
             nb::arg("draft_model_path")   = nb::none(),
             nb::arg("system_prompt")      = nb::none(),
             nb::arg("chat_template")      = nb::none())
-        .def("run", &Cli::Run);
+        .def("run", &Cli::run);
 
     nb::class_<Web>(m, "WEB")
         .def(
@@ -102,7 +102,7 @@ NB_MODULE(cpp_ext, m)
             nb::arg("system_prompt")      = nb::none(),
             nb::arg("chat_template")      = nb::none(),
             nb::arg("enable_thinking")    = false)
-        .def("run", &Web::Run);
+        .def("run", &Web::run);
 
     nb::class_<ZmqServer>(m, "ZMQServer")
         .def(
@@ -113,6 +113,6 @@ NB_MODULE(cpp_ext, m)
             nb::arg("model_path"),
             nb::arg("port"),
             nb::arg("draft_model_path") = nb::none())
-        .def("run", &ZmqServer::Run)
-        .def("stop", &ZmqServer::Stop);
+        .def("run", &ZmqServer::run)
+        .def("stop", &ZmqServer::stop);
 }

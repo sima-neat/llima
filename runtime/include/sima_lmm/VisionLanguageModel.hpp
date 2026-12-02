@@ -40,7 +40,7 @@ namespace simaai::llima
 
     private:
 
-        std::shared_ptr<const EncodedImageData> m_Data;
+        std::shared_ptr<const EncodedImageData> data_;
         friend class VisionLanguageModel;
     };
 
@@ -51,50 +51,50 @@ namespace simaai::llima
     // The caller must keep the supplied image storage alive until the call returns.
     struct GenerationOptions
     {
-        std::optional<uint16_t>           MaxNewTokens; // Output budget, excluding the input tokens.
-        std::optional<std::set<uint32_t>> StopTokenIds;
-        std::stop_token                   Stop; // The caller owns cancellation for this request.
+        std::optional<uint16_t>           max_new_tokens; // Output budget, excluding the input tokens.
+        std::optional<std::set<uint32_t>> stop_token_ids;
+        std::stop_token                   stop; // The caller owns cancellation for this request.
         // Text and status events arrive on the streamer thread.
-        StreamCallbacks             Callbacks;
-        std::span<const ImageInput> Images; // In chat placeholder order.
-        bool                        PerformanceSummary       = false;
-        bool                        PreserveStructuralTokens = true;  // Keep active tool/reasoning markers in text and chunks.
-        bool                        RejectOversizedPrompt    = false; // Throw when the prompt cannot fit a generated token.
-        std::optional<std::string>  CacheId;                          // Omitted selects the unnamed context, which consumes one slot.
+        StreamCallbacks             callbacks;
+        std::span<const ImageInput> images; // In chat placeholder order.
+        bool                        performance_summary        = false;
+        bool                        preserve_structural_tokens = true;  // Keep active tool/reasoning markers in text and chunks.
+        bool                        reject_oversized_prompt    = false; // Throw when the prompt cannot fit a generated token.
+        std::optional<std::string>  cache_id;                           // Omitted selects the unnamed context, which consumes one slot.
     };
 
     // Generation settings when the caller provides token IDs instead of a chat.
     struct TokenGenerationOptions
     {
-        std::optional<uint16_t>           MaxNewTokens;
-        std::optional<std::set<uint32_t>> StopTokenIds;
-        std::stop_token                   Stop;
-        StreamCallbacks                   Callbacks;
-        std::optional<std::string>        CacheId;
+        std::optional<uint16_t>           max_new_tokens;
+        std::optional<std::set<uint32_t>> stop_token_ids;
+        std::stop_token                   stop;
+        StreamCallbacks                   callbacks;
+        std::optional<std::string>        cache_id;
     };
 
     // Scores a continuation, optionally batching the prefix with the grouped prefill graphs.
     struct LogLikelihoodOptions
     {
-        std::stop_token Stop;
-        bool            UseGroupPrefill = true;
+        std::stop_token stop;
+        bool            use_group_prefill = true;
     };
 
     // Measures cold token generation in the unnamed context.
     struct TimingOptions
     {
-        std::optional<uint16_t>           MaxNewTokens;
-        std::optional<std::set<uint32_t>> StopTokenIds;
-        std::stop_token                   Stop;
+        std::optional<uint16_t>           max_new_tokens;
+        std::optional<std::set<uint32_t>> stop_token_ids;
+        std::stop_token                   stop;
     };
 
     // Each slot owns full model-specific KV/recurrent storage. Weights and workspace are shared.
     struct ModelOptions
     {
-        std::optional<std::string>    SystemPrompt;
-        std::optional<std::string>    ChatTemplate;
-        std::shared_ptr<FileProvider> Files; // Empty loads from disk.
-        size_t                        MaxCacheSlots = 1;
+        std::optional<std::string>    system_prompt;
+        std::optional<std::string>    chat_template;
+        std::shared_ptr<FileProvider> files; // Empty loads from disk.
+        size_t                        max_cache_slots = 1;
     };
 
     // Public entry point for text and image/text generation, scoring and image encoding.
@@ -109,72 +109,72 @@ namespace simaai::llima
         VisionLanguageModel& operator=(const VisionLanguageModel&) = delete;
 
         // Returns generated token IDs, decoded text, metrics and the finish reason.
-        ChatResult Generate(const Chat& chat, const GenerationOptions& options = {});
+        ChatResult generate(const Chat& chat, const GenerationOptions& options = {});
         // Streams when callbacks are supplied. Throws RequestCancelledError on cancellation.
-        std::vector<uint32_t> RunModel(std::span<const uint32_t>     input_token_ids,
-                                       const TokenGenerationOptions& options = {});
+        std::vector<uint32_t> run_model(std::span<const uint32_t>     input_token_ids,
+                                        const TokenGenerationOptions& options = {});
         // Scoring and timing discard the unnamed context's reusable state.
         // Throws RequestCancelledError on cancellation.
-        std::vector<Eigen::bfloat16> RunModelForLogits(std::span<const uint32_t> input_token_ids,
-                                                       std::stop_token           stop = {});
-        LogLikelihoodResult          RunModelForLoglikelihood(
+        std::vector<Eigen::bfloat16> run_model_for_logits(std::span<const uint32_t> input_token_ids,
+                                                          std::stop_token           stop = {});
+        LogLikelihoodResult          run_model_for_loglikelihood(
                      std::span<const uint32_t>   input_token_ids,
                      size_t                      continuation_start,
                      std::span<const uint32_t>   continuation_token_ids,
                      const LogLikelihoodOptions& options = {});
         // Profiles sampled tokens, including the stop token.
-        GenerationPerformanceResult RunModelForTtnt(std::span<const uint32_t> input_token_ids,
-                                                    const TimingOptions&      options = {});
+        GenerationPerformanceResult run_model_for_ttnt(std::span<const uint32_t> input_token_ids,
+                                                       const TimingOptions&      options = {});
 
-        std::vector<EncodedImage> EncodeImages(std::span<const cv::Mat> images);
+        std::vector<EncodedImage> encode_images(std::span<const cv::Mat> images);
         // These size and cache queries are available during generation.
-        [[nodiscard]] size_t GetSharedResourceBytes() const;
-        [[nodiscard]] size_t GetWorkspaceMemoryBytes() const;
-        [[nodiscard]] size_t GetCacheCount() const;
-        [[nodiscard]] size_t GetCacheBytesPerSlot() const;
-        bool                 RemoveCache(const std::string& cache_id);
-        void                 ClearCaches();
+        [[nodiscard]] size_t get_shared_resource_bytes() const;
+        [[nodiscard]] size_t get_workspace_memory_bytes() const;
+        [[nodiscard]] size_t get_cache_count() const;
+        [[nodiscard]] size_t get_cache_bytes_per_slot() const;
+        bool                 remove_cache(const std::string& cache_id);
+        void                 clear_caches();
 
-        void StopModel();
+        void stop_model();
 
         // Retain the draft's runtime state; RunModel dispatches automatically.
         // The caller may release the draft wrapper after attachment.
-        void SetDraftVlm(VisionLanguageModel* draft_vlm);
+        void set_draft_vlm(VisionLanguageModel* draft_vlm);
 
-        Chat                           CreateChat();
-        [[nodiscard]] bool             SupportsImage() const;
-        [[nodiscard]] std::string_view GetModelType() const;
-        [[nodiscard]] ToolCallFormat   GetToolCallFormat() const;
+        Chat                           create_chat();
+        [[nodiscard]] bool             supports_image() const;
+        [[nodiscard]] std::string_view get_model_type() const;
+        [[nodiscard]] ToolCallFormat   get_tool_call_format() const;
 
-        void SetReloc(const std::string& reloc_name);
-        void UnsetReloc();
+        void set_reloc(const std::string& reloc_name);
+        void unset_reloc();
 
     private:
 
-        std::shared_ptr<LanguageRuntime> m_Language;
-        std::unique_ptr<VisionModel>     m_VisionModel;
+        std::shared_ptr<LanguageRuntime> language_;
+        std::unique_ptr<VisionModel>     vision_model_;
         // ZMQ also uses the model configuration and chat benchmark metadata.
         friend class ZmqServer;
 
         // Settings and prompt details for an internal benchmark that starts without cached tokens.
         struct ChatBenchmark
         {
-            uint16_t    MaxContext;
-            size_t      InputTokens = 0;
-            std::string FormattedPrompt;
+            uint16_t    max_context;
+            size_t      input_tokens = 0;
+            std::string formatted_prompt;
         };
-        [[nodiscard]] const VlmConfig& GetConfig() const;
-        ChatResult                     GenerateChat(
+        [[nodiscard]] const VlmConfig& get_config() const;
+        ChatResult                     generate_chat(
                                 const Chat&              chat,
                                 const GenerationOptions& options,
                                 ChatBenchmark*           benchmark);
         struct PreparedChatInputs;
-        PreparedChatInputs PrepareChatInputs(
+        PreparedChatInputs prepare_chat_inputs(
             const RequestScope&      request,
             const Chat&              chat,
             const GenerationOptions& options,
             ChatBenchmark*           benchmark);
-        void StageChatInputs(const RequestScope& request, const PreparedChatInputs& input, std::span<const ImageInput> images);
+        void stage_chat_inputs(const RequestScope& request, const PreparedChatInputs& input, std::span<const ImageInput> images);
     };
 
 } // namespace simaai::llima

@@ -40,10 +40,10 @@ namespace simaai::llima
     // Queued token or status event consumed by the streaming worker.
     struct DecodeCallbackData
     {
-        DecodeCallbackType Type;
-        uint32_t           TokenId;
-        double             Duration;
-        bool               FromDraft = false;
+        DecodeCallbackType type;
+        uint32_t           token_id;
+        double             duration;
+        bool               from_draft = false;
     };
 
 
@@ -56,10 +56,10 @@ namespace simaai::llima
         // Per-request overrides for callbacks, preserved markers, reporting and streaming.
         struct RequestOptions
         {
-            StreamCallbacks                Callbacks;
-            std::optional<PreservedTokens> PreservedMarkers;
-            std::optional<bool>            PerformanceSummary;
-            bool                           Streaming = true;
+            StreamCallbacks                callbacks;
+            std::optional<PreservedTokens> preserved_markers;
+            std::optional<bool>            performance_summary;
+            bool                           streaming = true;
         };
 
         // Defaults to writing text to stdout and printing a performance summary.
@@ -69,68 +69,68 @@ namespace simaai::llima
             const std::optional<TextCallback>& text_callback = std::nullopt);
         ~TextStreamer();
 
-        void Begin();
-        void Begin(StreamCallbacks callbacks);
-        void BeginRequest(RequestOptions options);
-        void Finish();
-        void Push(DecodeCallbackData data);
-        void Push(DecodeCallbackType type, uint32_t token_id, double duration)
+        void begin();
+        void begin(StreamCallbacks callbacks);
+        void begin_request(RequestOptions options);
+        void finish();
+        void push(DecodeCallbackData data);
+        void push(DecodeCallbackType type, uint32_t token_id, double duration)
         {
-            Push({ type, token_id, duration, false });
+            push({ type, token_id, duration, false });
         }
-        void Push(
+        void push(
             DecodeCallbackType type,
             uint32_t           token_id,
             double             duration,
             bool               from_draft)
         {
-            Push({ type, token_id, duration, from_draft });
+            push({ type, token_id, duration, from_draft });
         }
 
-        std::pair<InfoCallback, TextCallback> GetCallbacks()
+        std::pair<InfoCallback, TextCallback> get_callbacks()
         {
-            std::lock_guard<std::mutex> lock(m_Mutex);
-            return { m_Defaults.Info, m_Defaults.Text };
+            std::lock_guard<std::mutex> lock(mutex_);
+            return { defaults_.info, defaults_.text };
         }
 
-        void SetInfoCallback(InfoCallback callback)
+        void set_info_callback(InfoCallback callback)
         {
-            std::lock_guard<std::mutex> lock(m_Mutex);
-            m_Defaults.Info = std::move(callback);
+            std::lock_guard<std::mutex> lock(mutex_);
+            defaults_.info = std::move(callback);
         }
 
-        void SetTextCallback(TextCallback callback)
+        void set_text_callback(TextCallback callback)
         {
-            std::lock_guard<std::mutex> lock(m_Mutex);
-            m_Defaults.Text = std::move(callback);
+            std::lock_guard<std::mutex> lock(mutex_);
+            defaults_.text = std::move(callback);
         }
 
-        void SetPreservedTokenIds(
+        void set_preserved_token_ids(
             std::vector<std::pair<uint32_t, std::string>> tokens);
-        void SetPerformanceSummaryEnabled(bool enabled)
+        void set_performance_summary_enabled(bool enabled)
         {
-            std::lock_guard<std::mutex> lock(m_Mutex);
-            m_Defaults.PerformanceSummary = enabled;
+            std::lock_guard<std::mutex> lock(mutex_);
+            defaults_.performance_summary = enabled;
         }
 
-        void Put(uint32_t token_id, bool from_draft = false);
-        void End();
+        void put(uint32_t token_id, bool from_draft = false);
+        void end();
 
-        [[nodiscard]] bool IsEnabled() const { return m_IsEnabled; }
-        void               Enable() { m_IsEnabled = true; }
-        void               Disable() { m_IsEnabled = false; }
-        void               WaitStreaming();
+        [[nodiscard]] bool is_enabled() const { return is_enabled_; }
+        void               enable() { is_enabled_ = true; }
+        void               disable() { is_enabled_ = false; }
+        void               wait_streaming();
 
     private:
 
-        void PopForever(const std::stop_token& thread_stop_token);
+        void pop_forever(const std::stop_token& thread_stop_token);
         // Resolved callbacks and output settings used as defaults or for the active request.
         struct Settings
         {
-            InfoCallback                                  Info;
-            TextCallback                                  Text;
-            std::vector<std::pair<uint32_t, std::string>> PreservedMarkers;
-            bool                                          PerformanceSummary = true;
+            InfoCallback                                  info;
+            TextCallback                                  text;
+            std::vector<std::pair<uint32_t, std::string>> preserved_markers;
+            bool                                          performance_summary = true;
         };
         // Tracks who owns completion, including explicit requests with streaming disabled.
         enum class RequestMode : uint8_t
@@ -140,49 +140,49 @@ namespace simaai::llima
             Explicit,
             Muted
         };
-        void BeginLocked(RequestOptions options, RequestMode mode);
-        void WaitForCompletion(bool owner);
+        void begin_locked(RequestOptions options, RequestMode mode);
+        void wait_for_completion(bool owner);
         // Direct put/end callers are synchronous and use the current defaults.
-        [[nodiscard]] const Settings& GetSettings() const { return m_IsStreaming ? m_Request : m_Defaults; }
-        void                          OnFinalizedText(const std::string& text, bool stream_end = false);
-        void                          FlushCachedText(bool stream_end = false);
-        bool                          EndsWithChineseChar(const std::string& text);
+        [[nodiscard]] const Settings& get_settings() const { return is_streaming_ ? request_ : defaults_; }
+        void                          on_finalized_text(const std::string& text, bool stream_end = false);
+        void                          flush_cached_text(bool stream_end = false);
+        bool                          ends_with_chinese_char(const std::string& text);
 
-        Tokenizer*            m_TokenizerPtr;
-        std::vector<uint32_t> m_CachedTokenIds;
-        uint32_t              m_PrintLen { 0 };
-        std::atomic<bool>     m_IsEnabled; // Gate for starting streams and accepting events.
+        Tokenizer*            tokenizer_ptr_;
+        std::vector<uint32_t> cached_token_ids_;
+        uint32_t              print_len_ { 0 };
+        std::atomic<bool>     is_enabled_; // Gate for starting streams and accepting events.
         // from_draft flag for the tokens currently buffered in
-        // m_CachedTokenIds. Set when the buffer transitions from empty to
+        // cached_token_ids_. Set when the buffer transitions from empty to
         // non-empty; used to color the next emit. Put() force-flushes the
         // buffer when an incoming token's from_draft differs, so a single
         // emitted chunk is always all-draft or all-target.
-        bool m_ChunkFromDraft = false;
+        bool chunk_from_draft_ = false;
         // Gate for ANSI green wrap on draft-accepted text. Read once at
         // construction from SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT; default off.
-        bool m_HighlightDraftTokens = false;
+        bool highlight_draft_tokens_ = false;
         // Count of tokens accepted from the draft model this generation;
         // reported in End()'s stats and reset there.
-        uint32_t m_DraftTokenCount = 0;
+        uint32_t draft_token_count_ = 0;
 
-        double              m_TimeToFirstToken { -1 };
-        std::vector<double> m_TimeToNextTokenVec;
+        double              time_to_first_token_ { -1 };
+        std::vector<double> time_to_next_token_vec_;
 
-        std::queue<DecodeCallbackData> m_Queue;
-        bool                           m_CompletionQueued = true; // Finish() queues an end event only when this is false.
-        std::exception_ptr             m_CallbackError;
-        std::mutex                     m_Mutex;
-        std::condition_variable_any    m_Cv;
+        std::queue<DecodeCallbackData> queue_;
+        bool                           completion_queued_ = true; // Finish() queues an end event only when this is false.
+        std::exception_ptr             callback_error_;
+        std::mutex                     mutex_;
+        std::condition_variable_any    cv_;
 
-        Settings m_Defaults;
-        Settings m_Request;
+        Settings defaults_;
+        Settings request_;
         // BeginRequest() selects Explicit or Muted. Finish() returns the mode to Idle.
-        // The worker clears m_IsStreaming after the end callback, independently of the mode.
-        RequestMode       m_Mode        = RequestMode::Idle;
-        std::atomic<bool> m_IsStreaming = false;
-        std::jthread      m_PopThread;
+        // The worker clears is_streaming_ after the end callback, independently of the mode.
+        RequestMode       mode_         = RequestMode::Idle;
+        std::atomic<bool> is_streaming_ = false;
+        std::jthread      pop_thread_;
 
-        std::shared_ptr<spdlog::logger> m_Logger;
+        std::shared_ptr<spdlog::logger> logger_;
     };
 
 

@@ -10,10 +10,10 @@ namespace simaai::llima
 {
 
     // Reads a package .npy file into memory, then lets the provider drop its local copy.
-    inline cnpy::NpyArray LoadNpy(FileProvider& files, std::string_view name)
+    inline cnpy::NpyArray load_npy(FileProvider& files, std::string_view name)
     {
-        auto array = cnpy::npy_load(files.GetPath(name));
-        files.Release(name);
+        auto array = cnpy::npy_load(files.get_path(name));
+        files.release(name);
         return array;
     }
 

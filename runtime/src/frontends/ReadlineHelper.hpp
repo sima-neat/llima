@@ -16,9 +16,9 @@ namespace simaai::llima
     // One node in the CLI completion grammar, with child commands or a path argument.
     struct CompletionNode
     {
-        std::string                 Token;
-        std::vector<CompletionNode> Children;
-        bool                        ExpectsPath = false;
+        std::string                 token;
+        std::vector<CompletionNode> children;
+        bool                        expects_path = false;
     };
 
     // Installs CLI completion callbacks and loads/saves readline history for its lifetime.
@@ -30,12 +30,12 @@ namespace simaai::llima
         static constexpr char*  HistoryFilename   = ".llima_history";
 
         explicit ReadlineSupport(size_t max_entries = DefaultMaxEntries) :
-            m_MaxEntries(max_entries)
+            max_entries_(max_entries)
         {
-            s_Instance = this;
-            m_Path     = GetHistoryPath();
+            s_instance = this;
+            path_      = get_history_path();
 
-            m_Grammar = {
+            grammar_ = {
                 { "add", { { "image", {}, true } } },
                 { "clear", { { "image", {} }, { "system", {} }, { "history", {} } } },
                 { "set", { { "system", {} }, { "language", {} }, { "lora", {}, true }, { "audio", {}, true } } },
@@ -45,26 +45,26 @@ namespace simaai::llima
                 { "quit", {} },
             };
 
-            if (std::filesystem::is_regular_file(m_Path))
+            if (std::filesystem::is_regular_file(path_))
             {
-                read_history(m_Path.c_str());
+                read_history(path_.c_str());
             }
 
-            rl_attempted_completion_function = OnCompletion;
+            rl_attempted_completion_function = on_completion;
             rl_attempted_completion_over     = 1;
         }
 
         ~ReadlineSupport()
         {
-            write_history(m_Path.c_str());
-            history_truncate_file(m_Path.c_str(), m_MaxEntries);
-            s_Instance = nullptr;
+            write_history(path_.c_str());
+            history_truncate_file(path_.c_str(), max_entries_);
+            s_instance = nullptr;
         }
 
         ReadlineSupport(const ReadlineSupport&)            = delete;
         ReadlineSupport& operator=(const ReadlineSupport&) = delete;
 
-        static std::optional<std::string> ReadLine(const std::string& prompt)
+        static std::optional<std::string> read_line(const std::string& prompt)
         {
             char* raw = readline(prompt.c_str());
             if (!raw)
@@ -76,7 +76,7 @@ namespace simaai::llima
             return result;
         }
 
-        void AddToHistory(const std::string& line)
+        void add_to_history(const std::string& line)
         {
             if (line.empty())
             {
@@ -90,19 +90,19 @@ namespace simaai::llima
             }
 
             add_history(line.c_str());
-            append_history(1, m_Path.c_str());
+            append_history(1, path_.c_str());
         }
 
     private:
 
-        size_t                      m_MaxEntries;
-        std::filesystem::path       m_Path;
-        std::vector<CompletionNode> m_Grammar;
+        size_t                      max_entries_;
+        std::filesystem::path       path_;
+        std::vector<CompletionNode> grammar_;
 
         // Singleton pointer so the static readline callback can reach us.
-        static inline ReadlineSupport* s_Instance = nullptr;
+        static inline ReadlineSupport* s_instance = nullptr;
 
-        static std::filesystem::path GetHistoryPath()
+        static std::filesystem::path get_history_path()
         {
             const char* home = std::getenv("HOME");
             if (!home || !*home)
@@ -112,18 +112,18 @@ namespace simaai::llima
             return std::filesystem::path(home) / HistoryFilename;
         }
 
-        static char** OnCompletion(const char* text, int start, int end)
+        static char** on_completion(const char* text, int start, int end)
         {
             (void) end;
-            if (!s_Instance)
+            if (!s_instance)
             {
                 return nullptr;
             }
-            return s_Instance->GenerateCompletions(text, start);
+            return s_instance->generate_completions(text, start);
         }
 
         // Generates auto completion with the gnu-readline backed technique
-        char** GenerateCompletions(const char* text, int start) const
+        char** generate_completions(const char* text, int start) const
         {
             std::string buffer(rl_line_buffer, start);
 
@@ -147,7 +147,7 @@ namespace simaai::llima
                 }
             }
 
-            const std::vector<CompletionNode>* candidates           = &m_Grammar;
+            const std::vector<CompletionNode>* candidates           = &grammar_;
             bool                               should_complete_path = false;
 
             for (size_t i = 0; i < tokens.size() && candidates; ++i)
@@ -155,7 +155,7 @@ namespace simaai::llima
                 const CompletionNode* matched = nullptr;
                 for (const auto& node : *candidates)
                 {
-                    if (node.Token == tokens[i])
+                    if (node.token == tokens[i])
                     {
                         matched = &node;
                         break;
@@ -166,8 +166,8 @@ namespace simaai::llima
                     candidates = nullptr;
                     break;
                 }
-                should_complete_path = matched->ExpectsPath;
-                candidates           = &matched->Children;
+                should_complete_path = matched->expects_path;
+                candidates           = &matched->children;
             }
 
             if (should_complete_path || (candidates && candidates->empty() && should_complete_path))
@@ -186,9 +186,9 @@ namespace simaai::llima
             std::vector<std::string> matches;
             for (auto& node : *candidates)
             {
-                if (node.Token.compare(0, prefix.size(), prefix) == 0)
+                if (node.token.compare(0, prefix.size(), prefix) == 0)
                 {
-                    matches.push_back(node.Token);
+                    matches.push_back(node.token);
                 }
             }
 

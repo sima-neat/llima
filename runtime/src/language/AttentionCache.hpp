@@ -15,39 +15,39 @@ namespace simaai::llima
     // Resolves shared-KV layers to their source buffers.
     struct CacheLayerBuffers
     {
-        MlaBuffer* Key        = nullptr;
-        MlaBuffer* Value      = nullptr;
-        MlaBuffer* KeyScale   = nullptr;
-        MlaBuffer* ValueScale = nullptr;
-        MlaBuffer* Sinks      = nullptr;
+        MlaBuffer* key         = nullptr;
+        MlaBuffer* value       = nullptr;
+        MlaBuffer* key_scale   = nullptr;
+        MlaBuffer* value_scale = nullptr;
+        MlaBuffer* sinks       = nullptr;
 
         template <class T_Lookup>
-        static CacheLayerBuffers MakeForLayer(const VlmConfig& cfg, uint8_t layer, T_Lookup lookup)
+        static CacheLayerBuffers make_for_layer(const VlmConfig& cfg, uint8_t layer, T_Lookup lookup)
         {
             CacheLayerBuffers buffers;
             const auto&       model = cfg.lm_cfg;
             const auto        type  = model.layer_types.at(layer);
-            if (!IsAttentionLayer(type))
+            if (!is_attention_layer(type))
             {
                 return buffers;
             }
-            if (model.UsesAttentionSinks())
+            if (model.uses_attention_sinks())
             {
-                buffers.Sinks = lookup(fmt::format("sinks_l{}", layer));
+                buffers.sinks = lookup(fmt::format("sinks_l{}", layer));
             }
             // Shared assistant inputs are supplied by the paired target at execution.
-            if (model.IsGemma4MtpDraft() && model.IsKvSharedLayer(layer))
+            if (model.is_gemma4_mtp_draft() && model.is_kv_shared_layer(layer))
             {
                 return buffers;
             }
 
-            const auto source = model.GetKvSourceLayer(layer);
-            buffers.Key       = lookup(fmt::format("cache_key_l{}", source));
-            buffers.Value     = lookup(fmt::format("cache_val_l{}", source));
+            const auto source = model.get_kv_source_layer(layer);
+            buffers.key       = lookup(fmt::format("cache_key_l{}", source));
+            buffers.value     = lookup(fmt::format("cache_val_l{}", source));
             if (cfg.pipeline_cfg.quantize_kv_cache)
             {
-                buffers.KeyScale   = lookup(fmt::format("cache_key_scale_l{}", source));
-                buffers.ValueScale = lookup(fmt::format("cache_val_scale_l{}", source));
+                buffers.key_scale   = lookup(fmt::format("cache_key_scale_l{}", source));
+                buffers.value_scale = lookup(fmt::format("cache_val_scale_l{}", source));
             }
             return buffers;
         }
@@ -56,10 +56,10 @@ namespace simaai::llima
     // Identifies which cached KV rows are visible and how many query tokens use them.
     struct CacheWindow
     {
-        uint32_t Begin;         // First visible KV row in the backing buffer.
-        uint32_t CompiledWidth; // Compiled cache ELF's aligned context width.
-        uint32_t ValidRows;     // Valid context, before alignment.
-        uint32_t Queries;
+        uint32_t begin;          // First visible KV row in the backing buffer.
+        uint32_t compiled_width; // Compiled cache ELF's aligned context width.
+        uint32_t valid_rows;     // Valid context, before alignment.
+        uint32_t queries;
     };
 
     // Selects the shape and offset of the cache program's attention mask input.
@@ -77,99 +77,99 @@ namespace simaai::llima
     {
         static constexpr uint8_t Query = 0;
         static constexpr uint8_t Key   = 1;
-        std::optional<uint8_t>   KeyScale, Mask, Sinks, ValueScale;
-        uint8_t                  Value;
-        uint8_t                  Count;
-        CacheMaskLayout          MaskKind { CacheMaskLayout::None };
+        std::optional<uint8_t>   key_scale, mask, sinks, value_scale;
+        uint8_t                  value;
+        uint8_t                  count;
+        CacheMaskLayout          mask_kind { CacheMaskLayout::None };
 
         CachePorts(const VlmConfig& config, uint16_t queries, uint16_t mask_size)
         {
             const auto& language = config.lm_cfg;
-            if (queries == language.GetSingleNumTokens())
+            if (queries == language.get_single_num_tokens())
             {
                 if (mask_size > 1)
                 {
-                    MaskKind = language.IsSpecDecode() ? CacheMaskLayout::Speculative : CacheMaskLayout::Single;
+                    mask_kind = language.is_spec_decode() ? CacheMaskLayout::Speculative : CacheMaskLayout::Single;
                 }
             }
             else if (mask_size > queries)
             {
-                MaskKind = CacheMaskLayout::Group;
+                mask_kind = CacheMaskLayout::Group;
             }
             uint8_t next = Key + 1;
             if (config.pipeline_cfg.quantize_kv_cache)
             {
-                KeyScale = next++;
+                key_scale = next++;
             }
-            if (MaskKind != CacheMaskLayout::None)
+            if (mask_kind != CacheMaskLayout::None)
             {
-                Mask = next++;
+                mask = next++;
             }
-            if (language.UsesAttentionSinks())
+            if (language.uses_attention_sinks())
             {
-                Sinks = next++;
+                sinks = next++;
             }
-            Value = next++;
+            value = next++;
             if (config.pipeline_cfg.quantize_kv_cache)
             {
-                ValueScale = next++;
+                value_scale = next++;
             }
-            Count = next;
+            count = next;
         }
 
-        [[nodiscard]] uint32_t GetContextWidth(uint16_t aligned_index, uint16_t queries) const
+        [[nodiscard]] uint32_t get_context_width(uint16_t aligned_index, uint16_t queries) const
         {
-            const bool single_mask = MaskKind == CacheMaskLayout::Single || MaskKind == CacheMaskLayout::Speculative;
+            const bool single_mask = mask_kind == CacheMaskLayout::Single || mask_kind == CacheMaskLayout::Speculative;
             return static_cast<uint32_t>(aligned_index) + (single_mask ? 1u : queries);
         }
 
         // The builder materializes slices. The executor can update just pointers and offsets.
         using Dimensions = std::initializer_list<uint32_t>;
         template <class T_Bind>
-        void BindLayer(const CacheLayerBuffers& buffers, const VlmConfig& config, LayerType type, CacheWindow window, T_Bind bind) const
+        void bind_layer(const CacheLayerBuffers& buffers, const VlmConfig& config, LayerType type, CacheWindow window, T_Bind bind) const
         {
             const auto&    attention = config.lm_cfg.attn_cfg;
             const uint32_t heads     = attention.num_key_value_heads;
             const uint32_t capacity  = config.pipeline_cfg.max_num_tokens;
             auto           bind_pair = [&](Dimensions offset, Dimensions shape) {
-                bind(Key, buffers.Key, offset, shape);
-                bind(Value, buffers.Value, offset, shape);
+                bind(Key, buffers.key, offset, shape);
+                bind(value, buffers.value, offset, shape);
             };
             if (config.pipeline_cfg.use_strided_kv_cache)
             {
-                bind_pair({ 0, window.Begin, 0 }, { heads, capacity, attention.GetHeadDim(type) });
+                bind_pair({ 0, window.begin, 0 }, { heads, capacity, attention.get_head_dim(type) });
             }
             else
             {
-                bind_pair({ window.Begin, 0 }, { window.CompiledWidth, attention.GetKvSize(type) });
+                bind_pair({ window.begin, 0 }, { window.compiled_width, attention.get_kv_size(type) });
             }
-            if (KeyScale)
+            if (key_scale)
             {
-                bind(*KeyScale, buffers.KeyScale, { 0, window.Begin, 0 }, { heads, capacity, 1 });
-                bind(*ValueScale, buffers.ValueScale, { 0, window.Begin, 0 }, { heads, capacity, 1 });
+                bind(*key_scale, buffers.key_scale, { 0, window.begin, 0 }, { heads, capacity, 1 });
+                bind(*value_scale, buffers.value_scale, { 0, window.begin, 0 }, { heads, capacity, 1 });
             }
-            if (Sinks)
+            if (sinks)
             {
-                bind(*Sinks, buffers.Sinks, { 0, 0 }, { window.Queries, attention.num_attention_heads });
+                bind(*sinks, buffers.sinks, { 0, 0 }, { window.queries, attention.num_attention_heads });
             }
         }
 
         template <class T_Bind>
-        void BindMask(MlaBuffer* buffer, CacheWindow window, uint32_t capacity, bool packed_rows, T_Bind bind) const
+        void bind_mask(MlaBuffer* buffer, CacheWindow window, uint32_t capacity, bool packed_rows, T_Bind bind) const
         {
-            switch (MaskKind)
+            switch (mask_kind)
             {
                 case CacheMaskLayout::None:
                     break;
                 case CacheMaskLayout::Group:
-                    bind(*Mask, buffer, { 0 }, { window.Queries * window.CompiledWidth });
+                    bind(*mask, buffer, { 0 }, { window.queries * window.compiled_width });
                     break;
                 case CacheMaskLayout::Single:
-                    bind(*Mask, buffer, { capacity - window.ValidRows }, { window.CompiledWidth });
+                    bind(*mask, buffer, { capacity - window.valid_rows }, { window.compiled_width });
                     break;
                 case CacheMaskLayout::Speculative:
                     // DFlash and MTP upload packed rows relative to the bound KV slice.
-                    bind(*Mask, buffer, { 0, packed_rows ? 0u : window.Begin }, { window.Queries, window.CompiledWidth });
+                    bind(*mask, buffer, { 0, packed_rows ? 0u : window.begin }, { window.queries, window.compiled_width });
                     break;
             }
         }

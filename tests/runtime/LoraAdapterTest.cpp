@@ -24,7 +24,7 @@ namespace
 {
     struct TestPackage
     {
-        fs::path Path;
+        fs::path path;
         explicit TestPackage(const fs::path& model)
         {
             std::string directory = (fs::temp_directory_path() / "llima-lora-XXXXXX").string();
@@ -32,27 +32,27 @@ namespace
             {
                 throw std::runtime_error("Could not create test directory");
             }
-            Path = directory;
+            path = directory;
             try
             {
-                fs::create_directory(Path / "npy_files");
+                fs::create_directory(path / "npy_files");
                 for (const auto& entry : fs::directory_iterator(fs::absolute(model)))
                 {
                     if (entry.path().filename() != "npy_files")
                     {
-                        fs::create_symlink(entry.path(), Path / entry.path().filename());
+                        fs::create_symlink(entry.path(), path / entry.path().filename());
                     }
                 }
             }
             catch (...)
             {
-                fs::remove_all(Path);
+                fs::remove_all(path);
                 throw;
             }
         }
-        VlmConfig DisableGroupPrefill()
+        VlmConfig disable_group_prefill()
         {
-            const auto devkit = Path / "devkit";
+            const auto devkit = path / "devkit";
             const auto source = fs::read_symlink(devkit);
             fs::remove(devkit);
             fs::create_directory(devkit);
@@ -71,13 +71,13 @@ namespace
         ~TestPackage()
         {
             std::error_code ec;
-            fs::remove_all(Path, ec);
+            fs::remove_all(path, ec);
         }
     };
 
-    using simaai::llima::test::Require;
+    using simaai::llima::test::require;
 
-    fs::path GetPreElf(const fs::path& directory, unsigned width = 1)
+    fs::path get_pre_elf(const fs::path& directory, unsigned width = 1)
     {
         const std::regex pre("_n" + std::to_string(width) + R"(_pre_layer\d+_stage1_mla\.elf$)");
         fs::path         first;
@@ -95,15 +95,15 @@ namespace
         return first;
     }
 
-    MlaModelIFMOFMLengths GetPortLengths(const fs::path& elf)
+    MlaModelIFMOFMLengths get_port_lengths(const fs::path& elf)
     {
         MlaModelWithBuffer probe(elf, {}, {});
-        probe.Load();
-        auto& context = RuntimeContext::GetInstance();
-        return mla_get_ifm_ofm_len_vector(context.Models.at(context.Reserve(elf)->Index));
+        probe.load();
+        auto& context = RuntimeContext::get_instance();
+        return mla_get_ifm_ofm_len_vector(context.models.at(context.reserve(elf)->index));
     }
 
-    void ExpectMalformedRejected(const fs::path& path, const std::string& stem, size_t count)
+    void expect_malformed_rejected(const fs::path& path, const std::string& stem, size_t count)
     {
         fs::create_directory(path);
         const std::array<uint8_t, 16> bytes {};
@@ -115,11 +115,11 @@ namespace
         }
     }
 
-    void Reject(VisionLanguageModel& model, const char* adapter, std::string_view diagnostic)
+    void reject(VisionLanguageModel& model, const char* adapter, std::string_view diagnostic)
     {
         try
         {
-            model.SetReloc(adapter);
+            model.set_reloc(adapter);
         }
         catch (const std::invalid_argument& error)
         {
@@ -132,15 +132,15 @@ namespace
         throw std::runtime_error("Accepted an invalid adapter: " + std::string(adapter));
     }
 
-    void VerifyGraphWidths(const fs::path& model)
+    void verify_graph_widths(const fs::path& model)
     {
         TestPackage package(fs::absolute(model));
-        const auto  cfg   = package.DisableGroupPrefill();
-        const auto  width = cfg.lm_cfg.GetSingleNumTokens();
-        const auto  elf   = GetPreElf(package.Path / "elf_files", width);
-        const auto  root  = package.Path / "npy_files";
-        ExpectMalformedRejected(root / "unknown_width", "model_n65535_pre_layer0_stage1_mla", 1);
-        ExpectMalformedRejected(root / "wrong_count", elf.stem().string(), GetPortLengths(elf).reloc_len_array.size() + 1);
+        const auto  cfg   = package.disable_group_prefill();
+        const auto  width = cfg.lm_cfg.get_single_num_tokens();
+        const auto  elf   = get_pre_elf(package.path / "elf_files", width);
+        const auto  root  = package.path / "npy_files";
+        expect_malformed_rejected(root / "unknown_width", "model_n65535_pre_layer0_stage1_mla", 1);
+        expect_malformed_rejected(root / "wrong_count", elf.stem().string(), get_port_lengths(elf).reloc_len_array.size() + 1);
         if (cfg.pipeline_cfg.input_token_group_size != width && cfg.pipeline_cfg.input_token_group_size > 1)
         {
             const auto group = std::regex_replace(elf.filename().string(), std::regex("_n[0-9]+_pre"), "_n" + std::to_string(cfg.pipeline_cfg.input_token_group_size) + "_pre");
@@ -151,35 +151,35 @@ namespace
                 cnpy::npy_save(section.string(), bytes.data(), { bytes.size() });
             }
         }
-        VisionLanguageModel target(package.Path);
-        Reject(target, "unknown_width", "graph not present");
-        Reject(target, "wrong_count", "Relocation count");
+        VisionLanguageModel target(package.path);
+        reject(target, "unknown_width", "graph not present");
+        reject(target, "wrong_count", "Relocation count");
         std::cout << "Validated N" << width << " as the active width with grouped prefill disabled\n";
     }
 
     using Buffers = std::vector<std::unique_ptr<MlaBuffer>>;
 
-    Buffers Allocate(const std::vector<int>& lengths, const std::string& name, int pattern)
+    Buffers allocate(const std::vector<int>& lengths, const std::string& name, int pattern)
     {
         Buffers buffers;
         for (const auto n : lengths)
         {
-            Require(n > 0, "Expected nonempty ELF ports");
+            require(n > 0, "Expected nonempty ELF ports");
             const size_t size   = static_cast<size_t>(n);
             auto         buffer = std::make_unique<MlaBuffer>(name, std::vector<size_t> { size }, "int8", false);
-            buffer->Allocate();
+            buffer->allocate();
             std::vector<uint8_t> data(size);
             for (size_t i = 0; i < size; ++i)
             {
                 data[i] = pattern < 0 ? static_cast<uint8_t>(i * 31u + 7u) : static_cast<uint8_t>(pattern);
             }
-            buffer->Upload(data.data());
+            buffer->upload(data.data());
             buffers.push_back(std::move(buffer));
         }
         return buffers;
     }
 
-    std::vector<MlaBufferSlice> GetViews(const Buffers& buffers)
+    std::vector<MlaBufferSlice> get_views(const Buffers& buffers)
     {
         std::vector<MlaBufferSlice> slices;
         for (auto& buffer : buffers)
@@ -189,7 +189,7 @@ namespace
         return slices;
     }
 
-    std::map<std::string, MlaBuffer*> MakeRelocMap(const Buffers& buffers)
+    std::map<std::string, MlaBuffer*> make_reloc_map(const Buffers& buffers)
     {
         std::map<std::string, MlaBuffer*> result;
         for (size_t i = 0; i < buffers.size(); ++i)
@@ -199,77 +199,77 @@ namespace
         return result;
     }
 
-    std::vector<uint8_t> TakeSnapshot(const Buffers& buffers)
+    std::vector<uint8_t> take_snapshot(const Buffers& buffers)
     {
         std::vector<uint8_t> bytes;
         for (auto& buffer : buffers)
         {
             const auto begin = bytes.size();
-            bytes.resize(begin + buffer->GetNumElems());
-            buffer->InvalidateCache();
-            buffer->Download(bytes.data() + begin);
+            bytes.resize(begin + buffer->get_num_elems());
+            buffer->invalidate_cache();
+            buffer->download(bytes.data() + begin);
         }
         return bytes;
     }
 
-    void VerifyMixedQueue(const fs::path& elf, const MlaModelIFMOFMLengths& sizes, const fs::path& idle_model = {})
+    void verify_mixed_queue(const fs::path& elf, const MlaModelIFMOFMLengths& sizes, const fs::path& idle_model = {})
     {
-        Require(!sizes.reloc_len_array.empty(), "Expected relocatable N1 pre ELF");
-        auto               inputs = Allocate(sizes.ifm_len_array, "input", -1);
-        auto               out_a  = Allocate(sizes.ofm_len_array, "out_a", 0);
-        auto               out_b  = Allocate(sizes.ofm_len_array, "out_b", 0);
-        auto               rel_a  = Allocate(sizes.reloc_len_array, "rel_a", 0x5a);
-        auto               rel_b  = Allocate(sizes.reloc_len_array, "rel_b", 0xa5);
-        MlaModelWithBuffer a(elf, GetViews(inputs), GetViews(out_a));
-        MlaModelWithBuffer b(elf, GetViews(inputs), GetViews(out_b));
-        a.UpdateReloc(MakeRelocMap(rel_a));
-        a.Run();
-        const auto direct_a = TakeSnapshot(out_a);
-        auto&      context  = RuntimeContext::GetInstance();
-        const auto program  = context.Reserve(elf);
-        MlaModelWithBuffer::FreeAllModels(elf);
-        Require(!context.Models.at(program->Index), "Explicit unload kept an idle shared program resident");
+        require(!sizes.reloc_len_array.empty(), "Expected relocatable N1 pre ELF");
+        auto               inputs = allocate(sizes.ifm_len_array, "input", -1);
+        auto               out_a  = allocate(sizes.ofm_len_array, "out_a", 0);
+        auto               out_b  = allocate(sizes.ofm_len_array, "out_b", 0);
+        auto               rel_a  = allocate(sizes.reloc_len_array, "rel_a", 0x5a);
+        auto               rel_b  = allocate(sizes.reloc_len_array, "rel_b", 0xa5);
+        MlaModelWithBuffer a(elf, get_views(inputs), get_views(out_a));
+        MlaModelWithBuffer b(elf, get_views(inputs), get_views(out_b));
+        a.update_reloc(make_reloc_map(rel_a));
+        a.run();
+        const auto direct_a = take_snapshot(out_a);
+        auto&      context  = RuntimeContext::get_instance();
+        const auto program  = context.reserve(elf);
+        MlaModelWithBuffer::free_all_models(elf);
+        require(!context.models.at(program->index), "Explicit unload kept an idle shared program resident");
         for (auto& buffer : out_a)
         {
-            buffer->Clear();
+            buffer->clear();
         }
-        a.Run();
-        Require(TakeSnapshot(out_a) == direct_a, "Reloading a program lost the wrapper's adapter");
-        b.UpdateReloc(MakeRelocMap(rel_b));
-        b.Run();
-        const auto direct_b = TakeSnapshot(out_b);
-        Require(direct_a != direct_b, "Chosen ELF and input cannot distinguish the two relocations");
+        a.run();
+        require(take_snapshot(out_a) == direct_a, "Reloading a program lost the wrapper's adapter");
+        b.update_reloc(make_reloc_map(rel_b));
+        b.run();
+        const auto direct_b = take_snapshot(out_b);
+        require(direct_a != direct_b, "Chosen ELF and input cannot distinguish the two relocations");
         for (auto& buffer : out_a)
         {
-            buffer->Clear();
+            buffer->clear();
         }
         for (auto& buffer : out_b)
         {
-            buffer->Clear();
+            buffer->clear();
         }
         std::unique_ptr<VisionLanguageModel> idle;
         if (!idle_model.empty())
         {
             idle = std::make_unique<VisionLanguageModel>(idle_model);
         }
-        a.AddToQueue();
-        b.AddToQueue();
+        a.add_to_queue();
+        b.add_to_queue();
         idle.reset();
-        Require(program->QueuedRuns == 2, "Destroying an idle model consumed another model's queued work");
-        std::jthread([&] { MlaModelWithBuffer::FreeAllModels(elf); }).join();
-        Require(context.Models.at(program->Index), "Bulk unload freed another thread's queued program");
-        a.ResetReloc();
-        b.ResetReloc();
+        require(program->queued_runs == 2, "Destroying an idle model consumed another model's queued work");
+        std::jthread([&] { MlaModelWithBuffer::free_all_models(elf); }).join();
+        require(context.models.at(program->index), "Bulk unload freed another thread's queued program");
+        a.reset_reloc();
+        b.reset_reloc();
         rel_a.clear();
         rel_b.clear();
-        MlaModelWithBuffer::RunQueue();
-        Require(TakeSnapshot(out_a) == direct_a && TakeSnapshot(out_b) == direct_b,
+        MlaModelWithBuffer::run_queue();
+        require(take_snapshot(out_a) == direct_a && take_snapshot(out_b) == direct_b,
                 "Sharing an ELF changed the queued runs' adapter selection");
-        Require(!context.Models.at(program->Index), "Deferred unload kept the program after its final wait");
-        a.AddToQueue();
-        MlaModelWithBuffer::FreeAllModels(elf);
-        MlaModelWithBuffer::DiscardQueue();
-        Require(!context.Models.at(program->Index), "Discarding the pending run did not finish unloading");
+        require(!context.models.at(program->index), "Deferred unload kept the program after its final wait");
+        a.add_to_queue();
+        MlaModelWithBuffer::free_all_models(elf);
+        MlaModelWithBuffer::discard_queue();
+        require(!context.models.at(program->index), "Discarding the pending run did not finish unloading");
     }
 } // namespace
 
@@ -280,15 +280,15 @@ int main(int argc, char** argv)
         if (argc == 3 && std::string_view(argv[1]) == "--graph-widths")
         {
             test::Connection connection("/tmp/llima-lora-width-test.log", spdlog::level::warn);
-            VerifyGraphWidths(argv[2]);
-            connection.Close();
+            verify_graph_widths(argv[2]);
+            connection.close();
             return 0;
         }
         if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--queue-elf")
         {
             test::Connection connection("/tmp/llima-lora-queue-test.log", spdlog::level::warn);
-            VerifyMixedQueue(argv[2], GetPortLengths(argv[2]), argc == 4 ? argv[3] : "");
-            connection.Close();
+            verify_mixed_queue(argv[2], get_port_lengths(argv[2]), argc == 4 ? argv[3] : "");
+            connection.close();
             std::cout << "Mixed-adapter queue matches both direct submissions\n";
             return 0;
         }
@@ -297,9 +297,9 @@ int main(int argc, char** argv)
             throw std::invalid_argument("Usage: lora_adapter_test [MODEL_DIRECTORY [ADAPTER_A ADAPTER_B]] | --queue-elf ELF [IDLE_MODEL] | --graph-widths MODEL");
         }
         const fs::path model = argc > 1 ? fs::absolute(argv[1]) :
-                                          test::ResolveModelDir("SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName, "LoRA recovery", "devkit/vlm_config.json");
+                                          test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName, "LoRA recovery", "devkit/vlm_config.json");
         TestPackage    package(model);
-        const auto     root = package.Path / "npy_files";
+        const auto     root = package.path / "npy_files";
         if (argc == 4)
         {
             fs::create_directory_symlink(model / "npy_files" / argv[2], root / "adapter_a");
@@ -308,48 +308,48 @@ int main(int argc, char** argv)
 
         test::Connection connection("/tmp/llima-lora-adapter-test.log", spdlog::level::warn);
 
-        const fs::path elf   = GetPreElf(package.Path / "elf_files");
-        const auto     sizes = GetPortLengths(elf);
+        const fs::path elf   = get_pre_elf(package.path / "elf_files");
+        const auto     sizes = get_port_lengths(elf);
         const auto     ports = sizes.reloc_len_array.size();
-        ExpectMalformedRejected(root / "wrong_count", elf.stem().string(), ports > 1 ? ports - 1 : ports + 1);
-        ExpectMalformedRejected(root / "unknown_width", "model_n65535_pre_layer0_stage1_mla", 1);
-        ExpectMalformedRejected(root / "unknown_graph", "model_n1_pre_layer255_stage1_mla", 1);
+        expect_malformed_rejected(root / "wrong_count", elf.stem().string(), ports > 1 ? ports - 1 : ports + 1);
+        expect_malformed_rejected(root / "unknown_width", "model_n65535_pre_layer0_stage1_mla", 1);
+        expect_malformed_rejected(root / "unknown_graph", "model_n1_pre_layer255_stage1_mla", 1);
         {
-            VisionLanguageModel target(package.Path);
-            auto                chat = target.CreateChat();
-            chat.ClearSystemPrompt();
-            chat.AddQuery("Translate: the sky is blue.");
+            VisionLanguageModel target(package.path);
+            auto                chat = target.create_chat();
+            chat.clear_system_prompt();
+            chat.add_query("Translate: the sky is blue.");
             auto generate = [&] {
-                auto result = target.Generate(chat, { .MaxNewTokens = 32, .Callbacks = { .Text = [](const std::string&, bool, bool) {
-                                                                          } } })
-                                  .Text;
-                Require(!result.empty(), "Expected generated text");
+                auto result = target.generate(chat, { .max_new_tokens = 32, .callbacks = { .text = [](const std::string&, bool, bool) {
+                                                                            } } })
+                                  .text;
+                require(!result.empty(), "Expected generated text");
                 return result;
             };
             const auto base = generate();
-            Reject(target, "unknown_width", "graph not present");
-            Reject(target, "unknown_graph", "graph not present");
-            Reject(target, "wrong_count", "Relocation count");
-            target.UnsetReloc();
-            Require(generate() == base, "Rejected adapter changed base generation");
+            reject(target, "unknown_width", "graph not present");
+            reject(target, "unknown_graph", "graph not present");
+            reject(target, "wrong_count", "Relocation count");
+            target.unset_reloc();
+            require(generate() == base, "Rejected adapter changed base generation");
             if (argc == 4)
             {
-                target.SetReloc("adapter_a");
+                target.set_reloc("adapter_a");
                 const auto a = generate();
-                Reject(target, "wrong_count", "Relocation count");
-                Require(generate() == a, "Rejected adapter displaced the selected adapter");
-                target.SetReloc("adapter_b");
-                Require(generate() != a, "Adapters A and B generated identical text");
-                target.SetReloc("adapter_a");
-                Require(generate() == a, "Adapter A was not restored");
-                target.UnsetReloc();
+                reject(target, "wrong_count", "Relocation count");
+                require(generate() == a, "Rejected adapter displaced the selected adapter");
+                target.set_reloc("adapter_b");
+                require(generate() != a, "Adapters A and B generated identical text");
+                target.set_reloc("adapter_a");
+                require(generate() == a, "Adapter A was not restored");
+                target.unset_reloc();
             }
         }
         if (argc == 4)
         {
-            VerifyMixedQueue(elf, sizes);
+            verify_mixed_queue(elf, sizes);
         }
-        connection.Close();
+        connection.close();
     }
     catch (const std::exception& error)
     {

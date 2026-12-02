@@ -9,72 +9,72 @@
 namespace simaai::llima
 {
 
-    std::vector<std::map<uint8_t, MlaBufferSlice>> LanguageModel::CreateInputBuffers(
+    std::vector<std::map<uint8_t, MlaBufferSlice>> LanguageModel::create_input_buffers(
         std::span<const uint32_t> input_token_ids)
     {
         // Log.
-        m_Logger->info("Input token ids: [{}]", fmt::join(input_token_ids, ", "));
+        logger_->info("Input token ids: [{}]", fmt::join(input_token_ids, ", "));
 
         // Determine the shape of the buffer for input embeds.
         const uint16_t num_input_tokens        = input_token_ids.size();
         uint16_t       num_padded_input_tokens = num_input_tokens;
-        if (m_UseGroupTokenModels)
+        if (use_group_token_models_)
         {
-            for (const auto& offset : m_Cfg.pipeline_cfg.input_token_group_offsets.value())
+            for (const auto& offset : cfg_.pipeline_cfg.input_token_group_offsets.value())
             {
-                if (offset + m_Cfg.pipeline_cfg.input_token_group_size > num_input_tokens)
+                if (offset + cfg_.pipeline_cfg.input_token_group_size > num_input_tokens)
                 {
-                    num_padded_input_tokens = offset + m_Cfg.pipeline_cfg.input_token_group_size;
+                    num_padded_input_tokens = offset + cfg_.pipeline_cfg.input_token_group_size;
                     break;
                 }
             }
         }
 
         // Allocate the input embeds with padding to the buffer.
-        if (m_Assets->OffloadedEmbeddings)
+        if (assets_->offloaded_embeddings)
         {
-            m_Workspace->OffloadChunkStaging = !m_ImageTokenId.has_value()
-                                               || std::find(input_token_ids.begin(), input_token_ids.end(), *m_ImageTokenId) == input_token_ids.end();
-            if (m_Workspace->OffloadChunkStaging)
+            workspace_->offload_chunk_staging = !image_token_id_.has_value()
+                                                || std::find(input_token_ids.begin(), input_token_ids.end(), *image_token_id_) == input_token_ids.end();
+            if (workspace_->offload_chunk_staging)
             {
                 num_padded_input_tokens = std::max<uint16_t>(
-                    m_Cfg.lm_cfg.GetSingleNumTokens(),
-                    m_UseGroupTokenModels ? m_Cfg.pipeline_cfg.input_token_group_size : 1);
+                    cfg_.lm_cfg.get_single_num_tokens(),
+                    use_group_token_models_ ? cfg_.pipeline_cfg.input_token_group_size : 1);
             }
         }
-        DefineBuffer(
+        define_buffer(
             "input_embeds",
-            { num_padded_input_tokens, m_Cfg.lm_cfg.hidden_size },
-            m_Cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16");
-        MlaBuffer& input_embeds_buf = GetBuffer("input_embeds");
-        input_embeds_buf.Allocate();
-        input_embeds_buf.Clear();
-        if (m_Cfg.pipeline_cfg.quantize_embeddings)
+            { num_padded_input_tokens, cfg_.lm_cfg.hidden_size },
+            cfg_.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16");
+        MlaBuffer& input_embeds_buf = get_buffer("input_embeds");
+        input_embeds_buf.allocate();
+        input_embeds_buf.clear();
+        if (cfg_.pipeline_cfg.quantize_embeddings)
         {
-            DefineBuffer("input_embedding_scales", { num_padded_input_tokens, 1 });
-            auto& scale_buf = GetBuffer("input_embedding_scales");
-            scale_buf.Allocate();
-            scale_buf.Clear();
+            define_buffer("input_embedding_scales", { num_padded_input_tokens, 1 });
+            auto& scale_buf = get_buffer("input_embedding_scales");
+            scale_buf.allocate();
+            scale_buf.clear();
         }
 
         std::vector<std::map<uint8_t, MlaBufferSlice>> vision_ofm_maps;
-        if (m_Cfg.vm_cfg.has_value())
+        if (cfg_.vm_cfg.has_value())
         {
             // Allocate the deepstack feature caches for qwen3 with the same size as input embeds.
-            for (size_t i = 0; i < m_Cfg.vm_cfg.value().deepstack_visual_indexes.size(); ++i)
+            for (size_t i = 0; i < cfg_.vm_cfg.value().deepstack_visual_indexes.size(); ++i)
             {
-                auto& buf = GetBuffer(fmt::format("deepstack_feature_l{}_active_cache", i));
-                buf.Clear();
+                auto& buf = get_buffer(fmt::format("deepstack_feature_l{}_active_cache", i));
+                buf.clear();
             }
 
             // Find all the start idx of the image tokens and create the ofm_maps for each image.
-            auto     mm_tokens_per_image = m_Cfg.mm_cfg.value().mm_tokens_per_image;
+            auto     mm_tokens_per_image = cfg_.mm_cfg.value().mm_tokens_per_image;
             uint32_t token_idx           = 0;
             do {
                 auto it = std::find(
                     input_token_ids.begin() + token_idx,
                     input_token_ids.end(),
-                    m_ImageTokenId);
+                    image_token_id_);
                 if (it == input_token_ids.end())
                 {
                     break;
@@ -89,104 +89,104 @@ namespace simaai::llima
                     std::piecewise_construct,
                     std::forward_as_tuple(0),
                     std::forward_as_tuple(
-                        &GetBuffer("input_embeds"),
+                        &get_buffer("input_embeds"),
                         std::vector<uint32_t> { token_idx, 0 },
-                        std::vector<uint32_t> { mm_tokens_per_image, m_Cfg.lm_cfg.hidden_size }));
-                const uint8_t deepstack_ofm_begin = m_Cfg.pipeline_cfg.quantize_embeddings ? 2 : 1;
-                if (m_Cfg.pipeline_cfg.quantize_embeddings)
+                        std::vector<uint32_t> { mm_tokens_per_image, cfg_.lm_cfg.hidden_size }));
+                const uint8_t deepstack_ofm_begin = cfg_.pipeline_cfg.quantize_embeddings ? 2 : 1;
+                if (cfg_.pipeline_cfg.quantize_embeddings)
                 {
                     ofm_map.emplace(
                         std::piecewise_construct,
                         std::forward_as_tuple(1),
                         std::forward_as_tuple(
-                            &GetBuffer("input_embedding_scales"),
+                            &get_buffer("input_embedding_scales"),
                             std::vector<uint32_t> { token_idx, 0 },
                             std::vector<uint32_t> { mm_tokens_per_image, 1 }));
                 }
-                for (size_t i = 0; i < m_Cfg.vm_cfg.value().deepstack_visual_indexes.size(); ++i)
+                for (size_t i = 0; i < cfg_.vm_cfg.value().deepstack_visual_indexes.size(); ++i)
                 {
                     ofm_map.emplace(
                         std::piecewise_construct,
                         std::forward_as_tuple(i + deepstack_ofm_begin),
                         std::forward_as_tuple(
-                            &GetBuffer(fmt::format("deepstack_feature_l{}_active_cache", i)),
+                            &get_buffer(fmt::format("deepstack_feature_l{}_active_cache", i)),
                             std::vector<uint32_t> { token_idx, 0 },
-                            std::vector<uint32_t> { mm_tokens_per_image, m_Cfg.lm_cfg.hidden_size }));
+                            std::vector<uint32_t> { mm_tokens_per_image, cfg_.lm_cfg.hidden_size }));
                 }
                 vision_ofm_maps.emplace_back(ofm_map);
-                token_idx += m_Cfg.mm_cfg.value().mm_tokens_per_image;
+                token_idx += cfg_.mm_cfg.value().mm_tokens_per_image;
             } while (token_idx < input_token_ids.size());
         }
-        m_Workspace->PublishBufferBytes();
+        workspace_->publish_buffer_bytes();
         return vision_ofm_maps;
     }
 
-    void LanguageModel::PrepareOffloadedPrompt(uint16_t num_tokens, uint16_t token_idx)
+    void LanguageModel::prepare_offloaded_prompt(uint16_t num_tokens, uint16_t token_idx)
     {
-        auto& state       = *m_Workspace;
-        auto& destination = GetBuffer("input_embeds");
-        auto* scales      = m_Cfg.pipeline_cfg.quantize_embeddings ? &GetBuffer("input_embedding_scales") : nullptr;
-        if (state.OffloadChunkStaging)
+        auto& state       = *workspace_;
+        auto& destination = get_buffer("input_embeds");
+        auto* scales      = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
+        if (state.offload_chunk_staging)
         {
-            destination.Clear(false);
+            destination.clear(false);
             if (scales)
             {
-                scales->Clear(false);
+                scales->clear(false);
             }
         }
-        const size_t end   = std::min<size_t>(state.OffloadPromptIds.size(), static_cast<size_t>(token_idx) + num_tokens);
+        const size_t end   = std::min<size_t>(state.offload_prompt_ids.size(), static_cast<size_t>(token_idx) + num_tokens);
         size_t       begin = token_idx;
         while (begin < end)
         {
-            if (m_ImageTokenId && state.OffloadPromptIds[begin] == *m_ImageTokenId)
+            if (image_token_id_ && state.offload_prompt_ids[begin] == *image_token_id_)
             {
                 ++begin; // Vision has already written this position.
                 continue;
             }
             size_t next = begin + 1;
-            while (next < end && (!m_ImageTokenId || state.OffloadPromptIds[next] != *m_ImageTokenId))
+            while (next < end && (!image_token_id_ || state.offload_prompt_ids[next] != *image_token_id_))
             {
                 ++next;
             }
-            GatherEmbeddingRows(
-                std::span<const uint32_t>(state.OffloadPromptIds).subspan(begin, next - begin),
+            gather_embedding_rows(
+                std::span<const uint32_t>(state.offload_prompt_ids).subspan(begin, next - begin),
                 destination,
                 scales,
-                state.OffloadChunkStaging ? begin - token_idx : begin);
+                state.offload_chunk_staging ? begin - token_idx : begin);
             begin = next;
         }
-        if (state.OffloadChunkStaging)
+        if (state.offload_chunk_staging)
         {
-            destination.FlushCache();
+            destination.flush_cache();
             if (scales)
             {
-                scales->FlushCache();
+                scales->flush_cache();
             }
         }
     }
 
 
-    uint16_t LanguageModel::SetInputTextEmbeds(std::span<const uint32_t> input_token_ids)
+    uint16_t LanguageModel::set_input_text_embeds(std::span<const uint32_t> input_token_ids)
     {
         // Log.
-        m_Logger->info("Cached token ids: [{}]", fmt::join(m_ActiveCache->CachedTokenIds, ", "));
+        logger_->info("Cached token ids: [{}]", fmt::join(active_cache_->cached_token_ids, ", "));
 
         const uint16_t num_input_tokens = input_token_ids.size();
-        if (m_Assets->OffloadedEmbeddings)
+        if (assets_->offloaded_embeddings)
         {
-            m_Workspace->OffloadPromptIds.assign(input_token_ids.begin(), input_token_ids.end());
+            workspace_->offload_prompt_ids.assign(input_token_ids.begin(), input_token_ids.end());
         }
-        MlaBuffer& buf               = GetBuffer("input_embeds");
-        MlaBuffer* scales_buf        = m_Cfg.pipeline_cfg.quantize_embeddings ? &GetBuffer("input_embedding_scales") : nullptr;
+        MlaBuffer& buf               = get_buffer("input_embeds");
+        MlaBuffer* scales_buf        = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
         uint32_t   token_idx         = 0;
         uint32_t   num_images        = 0;
         uint16_t   num_cached_tokens = 0;
         while (token_idx < num_input_tokens)
         {
             const auto& token_id = input_token_ids[token_idx];
-            if (m_ImageTokenId.has_value() && token_id == m_ImageTokenId.value())
+            if (image_token_id_.has_value() && token_id == image_token_id_.value())
             {
-                auto next_token_idx = token_idx + m_Cfg.mm_cfg.value().mm_tokens_per_image;
+                auto next_token_idx = token_idx + cfg_.mm_cfg.value().mm_tokens_per_image;
                 ++num_images;
                 token_idx = next_token_idx;
             }
@@ -194,14 +194,14 @@ namespace simaai::llima
             {
                 auto next_token_idx = token_idx + 1;
                 while (next_token_idx < num_input_tokens
-                       && (!m_ImageTokenId
-                           || input_token_ids[next_token_idx] != *m_ImageTokenId))
+                       && (!image_token_id_
+                           || input_token_ids[next_token_idx] != *image_token_id_))
                 {
                     ++next_token_idx;
                 }
-                if (!m_Assets->OffloadedEmbeddings)
+                if (!assets_->offloaded_embeddings)
                 {
-                    GatherEmbeddingRows(
+                    gather_embedding_rows(
                         input_token_ids.subspan(token_idx, next_token_idx - token_idx),
                         buf,
                         scales_buf,
@@ -211,8 +211,8 @@ namespace simaai::llima
                 {
                     if (num_images == 0
                         && idx == num_cached_tokens
-                        && idx < m_ActiveCache->CachedTokenIds.size()
-                        && input_token_ids[idx] == m_ActiveCache->CachedTokenIds[idx])
+                        && idx < active_cache_->cached_token_ids.size()
+                        && input_token_ids[idx] == active_cache_->cached_token_ids[idx])
                     {
                         ++num_cached_tokens;
                     }
@@ -221,41 +221,41 @@ namespace simaai::llima
             }
         }
         // Update rope table if needed.
-        if (m_Cfg.lm_cfg.rope_cfg.rope_scaling.rope_type == "mrope"
-            && (m_Workspace->Rope.HasImagePositions || num_images > 0))
+        if (cfg_.lm_cfg.rope_cfg.rope_scaling.rope_type == "mrope"
+            && (workspace_->rope.has_image_positions || num_images > 0))
         {
             // Previous or current input has image.
-            m_Logger->info("Update rope table");
-            auto rope_table = CalcMropeWithImage(
-                m_Cfg,
-                m_Assets->MasterRopeTable,
-                m_ImageTokenId.value(),
+            logger_->info("Update rope table");
+            auto rope_table = calc_mrope_with_image(
+                cfg_,
+                assets_->master_rope_table,
+                image_token_id_.value(),
                 input_token_ids);
-            UploadRopeTables(rope_table);
+            upload_rope_tables(rope_table);
         }
-        m_Workspace->Rope.HasImagePositions = num_images > 0;
+        workspace_->rope.has_image_positions = num_images > 0;
 
-        m_Logger->info("Matching prompt tokens: {:d}", num_cached_tokens);
+        logger_->info("Matching prompt tokens: {:d}", num_cached_tokens);
         return num_cached_tokens;
     }
 
 
-    std::vector<uint32_t> LanguageModel::GetPerLayerTokenIds(
+    std::vector<uint32_t> LanguageModel::get_per_layer_token_ids(
         std::span<const uint32_t> input_token_ids) const
     {
         // Text-only Gemma4 uses per-layer inputs without defining an image token.
-        if (!m_ImageTokenId.has_value())
+        if (!image_token_id_.has_value())
         {
             return std::vector<uint32_t>(input_token_ids.begin(), input_token_ids.end());
         }
 
-        const uint32_t img_id = m_ImageTokenId.value();
+        const uint32_t img_id = image_token_id_.value();
         if (std::find(input_token_ids.begin(), input_token_ids.end(), img_id) == input_token_ids.end())
         {
             return std::vector<uint32_t>(input_token_ids.begin(), input_token_ids.end());
         }
         std::vector<uint32_t> token_ids(input_token_ids.begin(), input_token_ids.end());
-        const uint32_t        pad_id = m_PadTokenId.value();
+        const uint32_t        pad_id = pad_token_id_.value();
         for (auto& token_id : token_ids)
         {
             if (token_id == img_id)
@@ -267,12 +267,12 @@ namespace simaai::llima
     }
 
 
-    void LanguageModel::UploadPerLayerEmbeddingRows(
+    void LanguageModel::upload_per_layer_embedding_rows(
         std::span<const uint32_t> token_ids,
         uint16_t                  num_tokens,
         uint16_t                  valid_tokens)
     {
-        if (!UsesPerLayerInputs())
+        if (!uses_per_layer_inputs())
         {
             return;
         }
@@ -284,37 +284,37 @@ namespace simaai::llima
         {
             throw std::runtime_error("Invalid per-layer embedding staging row count");
         }
-        auto&          staging        = GetBuffer(fmt::format("per_layer_emb_staging_n{}", num_tokens));
-        const size_t   row_size       = staging.GetShape().back() * staging.GetElemSize();
-        auto*          dst            = reinterpret_cast<uint8_t*>(staging.GetVirtualAddr());
+        auto&          staging        = get_buffer(fmt::format("per_layer_emb_staging_n{}", num_tokens));
+        const size_t   row_size       = staging.get_shape().back() * staging.get_elem_size();
+        auto*          dst            = reinterpret_cast<uint8_t*>(staging.get_virtual_addr());
         MlaBuffer*     scale_staging  = nullptr;
         const uint8_t* scale_src_base = nullptr;
         size_t         scale_row_size = 0;
         uint8_t*       scale_dst      = nullptr;
-        if (m_Cfg.pipeline_cfg.quantize_embeddings)
+        if (cfg_.pipeline_cfg.quantize_embeddings)
         {
-            scale_staging = &GetBuffer(
+            scale_staging = &get_buffer(
                 fmt::format("per_layer_emb_staging_scale_n{}", num_tokens));
-            scale_row_size = scale_staging->GetBufLen(std::vector<uint32_t> { 1, 1 });
-            scale_dst      = reinterpret_cast<uint8_t*>(scale_staging->GetVirtualAddr());
+            scale_row_size = scale_staging->get_buf_len(std::vector<uint32_t> { 1, 1 });
+            scale_dst      = reinterpret_cast<uint8_t*>(scale_staging->get_virtual_addr());
             scale_src_base = reinterpret_cast<const uint8_t*>(
-                GetBuffer("per_layer_embedding_scales").GetVirtualAddr());
+                get_buffer("per_layer_embedding_scales").get_virtual_addr());
         }
-        if (m_Assets->OffloadedEmbeddings)
+        if (assets_->offloaded_embeddings)
         {
-            m_Assets->OffloadedEmbeddings->PerLayer->Gather(
+            assets_->offloaded_embeddings->per_layer->gather(
                 token_ids.first(valid_tokens),
                 dst,
                 row_size);
         }
         for (uint16_t i = 0; i < valid_tokens; ++i)
         {
-            if (!m_Assets->OffloadedEmbeddings)
+            if (!assets_->offloaded_embeddings)
             {
-                const size_t shard_idx    = token_ids[i] / m_Assets->PerLayerEmbeddingRowsPerShard;
-                const size_t row_in_shard = token_ids[i] % m_Assets->PerLayerEmbeddingRowsPerShard;
+                const size_t shard_idx    = token_ids[i] / assets_->per_layer_embedding_rows_per_shard;
+                const size_t row_in_shard = token_ids[i] % assets_->per_layer_embedding_rows_per_shard;
                 const auto*  src          = reinterpret_cast<const uint8_t*>(
-                                      m_Assets->PerLayerEmbeddingShards[shard_idx]->GetVirtualAddr())
+                                      assets_->per_layer_embedding_shards[shard_idx]->get_virtual_addr())
                                   + row_in_shard * row_size;
                 std::memcpy(dst + i * row_size, src, row_size);
             }
@@ -325,15 +325,15 @@ namespace simaai::llima
                 std::memcpy(scale_dst + i * scale_row_size, scale_src, scale_row_size);
             }
         }
-        staging.FlushCache();
+        staging.flush_cache();
         if (scale_staging != nullptr)
         {
-            scale_staging->FlushCache();
+            scale_staging->flush_cache();
         }
     }
 
 
-    void LanguageModel::ComputeAndUploadPerLayerInputsPrefill(
+    void LanguageModel::compute_and_upload_per_layer_inputs_prefill(
         uint16_t num_tokens,
         uint16_t token_idx,
         uint16_t num_input_tokens)
@@ -342,99 +342,99 @@ namespace simaai::llima
         const auto            num_prompt_tokens = std::min<uint16_t>(num_tokens, num_input_tokens - token_idx);
         for (uint16_t i = 0; i < num_prompt_tokens; ++i)
         {
-            token_ids[i] = m_Workspace->PromptPerLayerTokenIds[token_idx + i];
+            token_ids[i] = workspace_->prompt_per_layer_token_ids[token_idx + i];
         }
-        UploadPerLayerEmbeddingRows(token_ids, num_tokens);
+        upload_per_layer_embedding_rows(token_ids, num_tokens);
     }
 
-    void LanguageModel::UploadRopeTables(const RopeTable& global, const RopeTable* local)
+    void LanguageModel::upload_rope_tables(const RopeTable& global, const RopeTable* local)
     {
-        const auto& rope = m_Workspace->Rope;
-        rope.GlobalReal->Upload(global.Re.data());
-        rope.GlobalImag->Upload(global.Im.data());
+        const auto& rope = workspace_->rope;
+        rope.global_real->upload(global.re.data());
+        rope.global_imag->upload(global.im.data());
         if (local)
         {
-            rope.LocalReal->Upload(local->Re.data());
-            rope.LocalImag->Upload(local->Im.data());
+            rope.local_real->upload(local->re.data());
+            rope.local_imag->upload(local->im.data());
         }
     }
 
-    void LanguageModel::UploadRopeRows(const RopeTable& host, std::span<const int32_t> positions, uint16_t width, MlaBuffer& real, MlaBuffer& imag)
+    void LanguageModel::upload_rope_rows(const RopeTable& host, std::span<const int32_t> positions, uint16_t width, MlaBuffer& real, MlaBuffer& imag)
     {
         if (positions.size() > width)
         {
             throw std::invalid_argument("RoPE row count exceeds the compiled width");
         }
-        const auto                   dim = real.GetShape().back();
+        const auto                   dim = real.get_shape().back();
         std::vector<Eigen::bfloat16> real_rows(static_cast<size_t>(width) * dim, Eigen::bfloat16 { 0.0f });
         std::vector<Eigen::bfloat16> imag_rows(real_rows.size(), Eigen::bfloat16 { 0.0f });
         for (size_t row = 0; row < positions.size(); ++row)
         {
             const auto position = positions[row];
-            if (position < 0 || (static_cast<size_t>(position) + 1) * dim > std::min(host.Re.size(), host.Im.size()))
+            if (position < 0 || (static_cast<size_t>(position) + 1) * dim > std::min(host.re.size(), host.im.size()))
             {
                 throw std::out_of_range("RoPE position exceeds the host table");
             }
             const auto source = static_cast<size_t>(position) * dim;
-            std::copy_n(host.Re.data() + source, dim, real_rows.data() + row * dim);
-            std::copy_n(host.Im.data() + source, dim, imag_rows.data() + row * dim);
+            std::copy_n(host.re.data() + source, dim, real_rows.data() + row * dim);
+            std::copy_n(host.im.data() + source, dim, imag_rows.data() + row * dim);
         }
         const auto bytes = real_rows.size() * sizeof(Eigen::bfloat16);
-        real.UploadRaw(real_rows.data(), 0, bytes);
-        imag.UploadRaw(imag_rows.data(), 0, bytes);
+        real.upload_raw(real_rows.data(), 0, bytes);
+        imag.upload_raw(imag_rows.data(), 0, bytes);
     }
 
-    LanguageModel::StepInput LanguageModel::DecodeEmbedding(uint32_t token_id)
+    LanguageModel::StepInput LanguageModel::decode_embedding(uint32_t token_id)
     {
-        const bool offloaded = static_cast<bool>(m_Assets->OffloadedEmbeddings);
-        auto&      values    = GetBuffer(offloaded ? "offload_decode_embeds" : "embeddings");
-        auto*      scales    = m_Cfg.pipeline_cfg.quantize_embeddings ? &GetBuffer(offloaded ? "offload_decode_scales" : "embedding_scales") : nullptr;
+        const bool offloaded = static_cast<bool>(assets_->offloaded_embeddings);
+        auto&      values    = get_buffer(offloaded ? "offload_decode_embeds" : "embeddings");
+        auto*      scales    = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer(offloaded ? "offload_decode_scales" : "embedding_scales") : nullptr;
         if (offloaded)
         {
-            GatherEmbeddingRows({ &token_id, 1 }, values, scales);
+            gather_embedding_rows({ &token_id, 1 }, values, scales);
         }
         return { &values, scales, offloaded ? 0 : token_id, 1 };
     }
 
-    std::vector<Eigen::bfloat16> LanguageModel::ReadEmbeddingRowBf16(uint32_t token_id)
+    std::vector<Eigen::bfloat16> LanguageModel::read_embedding_row_bf16(uint32_t token_id)
     {
-        if (token_id >= m_Cfg.lm_cfg.token_cfg.vocab_size)
+        if (token_id >= cfg_.lm_cfg.token_cfg.vocab_size)
         {
             throw std::out_of_range(fmt::format("Embedding token ID {} is outside the vocabulary", token_id));
         }
-        const auto  input      = DecodeEmbedding(token_id);
-        auto&       embeddings = *input.Values;
-        const auto& shape      = embeddings.GetShape();
-        if (shape.size() != 2 || input.Row >= shape.front())
+        const auto  input      = decode_embedding(token_id);
+        auto&       embeddings = *input.values;
+        const auto& shape      = embeddings.get_shape();
+        if (shape.size() != 2 || input.row >= shape.front())
         {
             throw std::runtime_error("Invalid token embedding table");
         }
         const uint32_t hidden_size = static_cast<uint32_t>(shape.back());
-        const size_t   row_bytes   = embeddings.GetBufLen(
+        const size_t   row_bytes   = embeddings.get_buf_len(
             std::vector<uint32_t> { 1, hidden_size });
         const auto* row_base = reinterpret_cast<const uint8_t*>(
-                                   embeddings.GetVirtualAddr())
-                               + static_cast<size_t>(input.Row) * row_bytes;
+                                   embeddings.get_virtual_addr())
+                               + static_cast<size_t>(input.row) * row_bytes;
 
         std::vector<Eigen::bfloat16> row(hidden_size);
-        if (embeddings.GetDtype() == "bfloat16")
+        if (embeddings.get_dtype() == "bfloat16")
         {
             std::memcpy(row.data(), row_base, hidden_size * sizeof(Eigen::bfloat16));
             return row;
         }
 
-        if (embeddings.GetDtype() != "int8")
+        if (embeddings.get_dtype() != "int8")
         {
             throw std::runtime_error(fmt::format(
                 "Unsupported embedding dtype: {}",
-                embeddings.GetDtype()));
+                embeddings.get_dtype()));
         }
 
-        auto&        scales          = *input.Scales;
-        const size_t scale_row_bytes = scales.GetBufLen(std::vector<uint32_t> { 1, 1 });
+        auto&        scales          = *input.scales;
+        const size_t scale_row_bytes = scales.get_buf_len(std::vector<uint32_t> { 1, 1 });
         const auto*  scale_base      = reinterpret_cast<const uint8_t*>(
-                                     scales.GetVirtualAddr())
-                                 + static_cast<size_t>(input.Row) * scale_row_bytes;
+                                     scales.get_virtual_addr())
+                                 + static_cast<size_t>(input.row) * scale_row_bytes;
         const auto  scale     = *reinterpret_cast<const Eigen::bfloat16*>(scale_base);
         const float scale_f   = static_cast<float>(scale) / 127.0f;
         const auto* quantized = reinterpret_cast<const int8_t*>(row_base);
@@ -445,36 +445,36 @@ namespace simaai::llima
         return row;
     }
 
-    void LanguageModel::GatherEmbeddingRows(std::span<const uint32_t> ids, MlaBuffer& destination, MlaBuffer* scales, size_t row_begin)
+    void LanguageModel::gather_embedding_rows(std::span<const uint32_t> ids, MlaBuffer& destination, MlaBuffer* scales, size_t row_begin)
     {
-        const auto& shape = destination.GetShape();
-        const auto  dtype = m_Cfg.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16";
-        if (shape.size() != 2 || shape.back() != m_Cfg.lm_cfg.hidden_size || row_begin > shape.front() || ids.size() > shape.front() - row_begin || destination.GetDtype() != dtype || (m_Cfg.pipeline_cfg.quantize_embeddings != (scales != nullptr)))
+        const auto& shape = destination.get_shape();
+        const auto  dtype = cfg_.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16";
+        if (shape.size() != 2 || shape.back() != cfg_.lm_cfg.hidden_size || row_begin > shape.front() || ids.size() > shape.front() - row_begin || destination.get_dtype() != dtype || (cfg_.pipeline_cfg.quantize_embeddings != (scales != nullptr)))
         {
             throw std::runtime_error("Invalid embedding staging shape or dtype");
         }
         const size_t stride =
-            destination.GetBufLen(std::vector<uint32_t> { 1, m_Cfg.lm_cfg.hidden_size });
-        auto* dst = static_cast<uint8_t*>(destination.GetVirtualAddr()) + row_begin * stride;
-        if (m_Assets->OffloadedEmbeddings)
+            destination.get_buf_len(std::vector<uint32_t> { 1, cfg_.lm_cfg.hidden_size });
+        auto* dst = static_cast<uint8_t*>(destination.get_virtual_addr()) + row_begin * stride;
+        if (assets_->offloaded_embeddings)
         {
-            m_Assets->OffloadedEmbeddings->Normal->Gather(ids, dst, stride);
+            assets_->offloaded_embeddings->normal->gather(ids, dst, stride);
         }
         else
         {
-            const auto& source = GetBuffer("embeddings");
-            if (source.GetShape().size() != 2 || source.GetShape().back() != shape.back() || source.GetDtype() != destination.GetDtype() || source.GetBufLen(std::vector<uint32_t> { 1, m_Cfg.lm_cfg.hidden_size }) != stride)
+            const auto& source = get_buffer("embeddings");
+            if (source.get_shape().size() != 2 || source.get_shape().back() != shape.back() || source.get_dtype() != destination.get_dtype() || source.get_buf_len(std::vector<uint32_t> { 1, cfg_.lm_cfg.hidden_size }) != stride)
             {
                 throw std::runtime_error("Embedding staging source shape, dtype, or stride mismatch");
             }
             for (auto id : ids)
             {
-                if (id >= source.GetShape().front())
+                if (id >= source.get_shape().front())
                 {
                     throw std::out_of_range("Embedding token ID exceeds vocabulary");
                 }
             }
-            const auto* src = static_cast<const uint8_t*>(source.GetVirtualAddr());
+            const auto* src = static_cast<const uint8_t*>(source.get_virtual_addr());
             for (size_t i = 0; i < ids.size(); ++i)
             {
                 std::memcpy(dst + i * stride, src + ids[i] * stride, stride);
@@ -482,58 +482,58 @@ namespace simaai::llima
         }
         if (scales)
         {
-            if (scales->GetShape().size() != 2 || scales->GetShape().back() != 1 || row_begin > scales->GetShape().front() || ids.size() > scales->GetShape().front() - row_begin)
+            if (scales->get_shape().size() != 2 || scales->get_shape().back() != 1 || row_begin > scales->get_shape().front() || ids.size() > scales->get_shape().front() - row_begin)
             {
                 throw std::runtime_error("Invalid embedding scale staging shape");
             }
-            auto&        source       = GetBuffer("embedding_scales");
-            const size_t scale_stride = source.GetBufLen(std::vector<uint32_t> { 1, 1 });
-            if (scales->GetBufLen(std::vector<uint32_t> { 1, 1 }) != scale_stride)
+            auto&        source       = get_buffer("embedding_scales");
+            const size_t scale_stride = source.get_buf_len(std::vector<uint32_t> { 1, 1 });
+            if (scales->get_buf_len(std::vector<uint32_t> { 1, 1 }) != scale_stride)
             {
                 throw std::runtime_error("Invalid embedding scale stride");
             }
             for (size_t i = 0; i < ids.size(); ++i)
             {
                 std::memcpy(
-                    static_cast<uint8_t*>(scales->GetVirtualAddr()) + (row_begin + i) * scale_stride,
-                    static_cast<const uint8_t*>(source.GetVirtualAddr()) + ids[i] * scale_stride,
+                    static_cast<uint8_t*>(scales->get_virtual_addr()) + (row_begin + i) * scale_stride,
+                    static_cast<const uint8_t*>(source.get_virtual_addr()) + ids[i] * scale_stride,
                     scale_stride);
             }
             if (!ids.empty())
             {
-                scales->FlushCache(row_begin * scale_stride, ids.size() * scale_stride);
+                scales->flush_cache(row_begin * scale_stride, ids.size() * scale_stride);
             }
         }
         if (!ids.empty())
         {
-            destination.FlushCache(row_begin * stride, ids.size() * stride);
+            destination.flush_cache(row_begin * stride, ids.size() * stride);
         }
     }
 
-    void LanguageModel::StageEmbeddingRows(LanguageModel&            source_model,
-                                           std::span<const uint32_t> token_ids,
-                                           MlaBuffer&                destination,
-                                           MlaBuffer*                destination_scales)
+    void LanguageModel::stage_embedding_rows(LanguageModel&            source_model,
+                                             std::span<const uint32_t> token_ids,
+                                             MlaBuffer&                destination,
+                                             MlaBuffer*                destination_scales)
     {
         const bool fills_destination =
-            (destination.GetShape().size() == 2 && token_ids.size() == destination.GetShape().front() && (destination_scales == nullptr || (destination_scales->GetShape().size() == 2 && token_ids.size() == destination_scales->GetShape().front())));
+            (destination.get_shape().size() == 2 && token_ids.size() == destination.get_shape().front() && (destination_scales == nullptr || (destination_scales->get_shape().size() == 2 && token_ids.size() == destination_scales->get_shape().front())));
         if (!fills_destination)
         {
-            destination.Clear(false);
+            destination.clear(false);
             if (destination_scales)
             {
-                destination_scales->Clear(false);
+                destination_scales->clear(false);
             }
         }
-        source_model.GatherEmbeddingRows(token_ids, destination, destination_scales);
+        source_model.gather_embedding_rows(token_ids, destination, destination_scales);
         // Speculative batches can have fewer valid rows than their MLA shape.
         // Publish the cleared padding as well as the gathered rows.
         if (!fills_destination)
         {
-            destination.FlushCache();
+            destination.flush_cache();
             if (destination_scales)
             {
-                destination_scales->FlushCache();
+                destination_scales->flush_cache();
             }
         }
     }

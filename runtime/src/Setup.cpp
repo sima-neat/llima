@@ -17,15 +17,15 @@ namespace simaai::llima
 
     namespace
     {
-        std::shared_ptr<spdlog::logger> s_LlamaLogger = nullptr;
+        std::shared_ptr<spdlog::logger> s_llama_logger = nullptr;
 
-        void SetupLlamaCppLogger()
+        void setup_llama_cpp_logger()
         {
-            s_LlamaLogger = MakeComponentLogger("llama");
+            s_llama_logger = make_component_logger("llama");
 
             llama_log_set(
                 [](enum ggml_log_level level, const char* text, void* user_data) {
-                    if (!text || !s_LlamaLogger || !s_LlamaLogger->should_log(spdlog::level::debug))
+                    if (!text || !s_llama_logger || !s_llama_logger->should_log(spdlog::level::debug))
                     {
                         return;
                     }
@@ -45,13 +45,13 @@ namespace simaai::llima
                     {
                         msg.pop_back();
                     }
-                    s_LlamaLogger->log(msg_level, "{}", msg);
+                    s_llama_logger->log(msg_level, "{}", msg);
                 },
                 nullptr);
         }
     } // namespace
 
-    void SetLogLevel(spdlog::level::level_enum log_level)
+    void set_log_level(spdlog::level::level_enum log_level)
     {
         spdlog::set_level(log_level);
         if (auto default_logger = spdlog::default_logger())
@@ -67,14 +67,14 @@ namespace simaai::llima
         }
     }
 
-    void InitializeDefaultSampleFiles()
+    void initialize_default_sample_files()
     {
         const std::filesystem::path assets_dir = SIMA_LMM_DEFAULT_ASSETS_DIR;
-        SetSampleImageFileName(assets_dir / "sjc.jpg");
-        SetSampleAudioFileName(assets_dir / "why_is_the_sky_blue.wav");
+        set_sample_image_file_name(assets_dir / "sjc.jpg");
+        set_sample_audio_file_name(assets_dir / "why_is_the_sky_blue.wav");
     }
 
-    void Connect(
+    void connect(
         const std::vector<std::string>& mla_rt_args,
         const std::filesystem::path&    log_file_name,
         const spdlog::level::level_enum log_level)
@@ -83,30 +83,30 @@ namespace simaai::llima
         auto logger = spdlog::basic_logger_mt<spdlog::async_factory>("llima", log_file_name, true);
         logger->set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%n] [%l] %v");
         spdlog::set_default_logger(logger);
-        SetLogLevel(log_level);
+        set_log_level(log_level);
         spdlog::flush_every(std::chrono::seconds(1));
 
         // Configure the llama.cpp log level.
-        SetupLlamaCppLogger();
+        setup_llama_cpp_logger();
 
         // Connect to MLA-RT.
-        ConnectMlaRt(mla_rt_args);
+        connect_mla_rt(mla_rt_args);
 
         // Read environment variables.
-        MlaModelWithBuffer::ReadEnvVars();
-        ImageProcessor::ReadEnvVars();
+        MlaModelWithBuffer::read_env_vars();
+        ImageProcessor::read_env_vars();
 
         // Setup eigen device.
-        GetEigenDevice();
+        get_eigen_device();
 
         // Set default warm-up sample files.
-        InitializeDefaultSampleFiles();
+        initialize_default_sample_files();
     }
 
 
-    void Disconnect()
+    void disconnect()
     {
-        DisconnectMlaRt();
+        disconnect_mla_rt();
         spdlog::shutdown();
     }
 

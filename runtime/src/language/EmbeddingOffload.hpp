@@ -17,9 +17,9 @@ namespace simaai::llima
         Off,
         On
     };
-    EmbeddingOffloadMode GetEmbeddingOffloadMode();
-    bool                 IsEmbeddingFileOnNvme(const std::filesystem::path& path);
-    bool                 IsEmbeddingDeviceOnNvme(const std::filesystem::path& device);
+    EmbeddingOffloadMode get_embedding_offload_mode();
+    bool                 is_embedding_file_on_nvme(const std::filesystem::path& path);
+    bool                 is_embedding_device_on_nvme(const std::filesystem::path& device);
 
     // Owns an open embedding file and gathers requested rows into caller-provided memory.
     class DiskEmbeddingTable
@@ -32,21 +32,21 @@ namespace simaai::llima
         DiskEmbeddingTable& operator=(const DiskEmbeddingTable&) = delete;
         // Copies only requested rows; caller owns MLA cache maintenance. Repeated
         // token IDs within a gather reuse the first destination row.
-        void Gather(std::span<const uint32_t> ids, void* destination, size_t stride);
+        void gather(std::span<const uint32_t> ids, void* destination, size_t stride);
 
     private:
 
-        int                   m_Fd = -1;
-        size_t                m_Rows;
-        size_t                m_RowBytes;
-        std::filesystem::path m_Path;
+        int                   fd_ = -1;
+        size_t                rows_;
+        size_t                row_bytes_;
+        std::filesystem::path path_;
     };
 
     // Owns the disk-backed token and optional per-layer embedding tables shared by a model.
     struct EmbeddingOffload
     {
-        std::unique_ptr<DiskEmbeddingTable> Normal;
-        std::unique_ptr<DiskEmbeddingTable> PerLayer;
+        std::unique_ptr<DiskEmbeddingTable> normal;
+        std::unique_ptr<DiskEmbeddingTable> per_layer;
     };
 
 } // namespace simaai::llima

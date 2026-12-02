@@ -333,10 +333,10 @@ Code Hygiene CI job. `third_party/` keeps its upstream style.
 | What | Convention | Example |
 | --- | --- | --- |
 | Types (class, struct, enum class, aliases) | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
-| Methods and free functions | `PascalCase()`, usually starting with a verb | `Generate()`, `GetToolCallFormat()` |
-| Public data fields | `PascalCase` | `ChatResult::TokenIds` |
-| Private and protected members | `m_PascalCase` | `m_Workspace` |
-| Static members and other static or global variables | `s_PascalCase` | `s_Instances` |
+| Methods and free functions | `snake_case`, usually starting with a verb | `generate()`, `get_tool_call_format()` |
+| Public data fields | `snake_case` | `ChatResult::token_ids` |
+| Private and protected members | `snake_case` with a trailing underscore | `workspace_` |
+| Static members and other static or global variables | `s_snake_case` | `s_instances` |
 | `static const` / `constexpr` configuration values | `PascalCase` | `SampleRate` |
 | Parameters and local variables | `snake_case` | `input_token_ids` |
 | Template parameters | `T_PascalCase` | `T_Value` |
@@ -348,8 +348,8 @@ Code Hygiene CI job. `third_party/` keeps its upstream style.
 Acronyms are written as words: `MlaBuffer`, `KvCache`, `RopeConfig`, `VlmConfig`.
 
 Function names usually start with a verb, or read as a question when they return a boolean. The
-table is a guide to what reads well, not a rule: a clearer name wins (`EndsWithChineseChar`,
-`SupportsImage`).
+table is a guide to what reads well, not a rule: a clearer name wins (`ends_with_chinese_char`,
+`supports_image`).
 
 | Prefix | Meaning |
 | --- | --- |

@@ -44,8 +44,8 @@ namespace simaai::llima
         explicit WhisperPreprocessor(const std::shared_ptr<FileProvider>& files);
         ~WhisperPreprocessor();
 
-        ArrayXXbf Preprocess(const std::filesystem::path& audio_file_name);
-        ArrayXXbf PreprocessPcm(std::span<const float> pcm, uint32_t sample_rate);
+        ArrayXXbf preprocess(const std::filesystem::path& audio_file_name);
+        ArrayXXbf preprocess_pcm(std::span<const float> pcm, uint32_t sample_rate);
 
         static constexpr uint32_t SampleRate  = 16000;
         static constexpr uint32_t NFft        = 400;
@@ -60,14 +60,14 @@ namespace simaai::llima
         WhisperPreprocessor(std::shared_ptr<FileProvider> files, const std::filesystem::path& identity);
         explicit WhisperPreprocessor(std::unique_ptr<std::istream> config);
         explicit WhisperPreprocessor(std::shared_ptr<const WhisperPreprocessResources> resources);
-        ArrayXf   LoadAudioFfmpeg(const std::filesystem::path& audio_file_name);
-        ArrayXXbf LogMelSpectrogram(ArrayXf& audio_tensor);
+        ArrayXf   load_audio_ffmpeg(const std::filesystem::path& audio_file_name);
+        ArrayXXbf log_mel_spectrogram(ArrayXf& audio_tensor);
 
-        std::shared_ptr<const WhisperPreprocessResources> m_Resources;
-        ArrayXf                                           m_PaddedAudioTensor;
-        double*                                           m_FftIn;
-        fftw_complex*                                     m_FftOut;
-        fftw_plan                                         m_FftPlan;
+        std::shared_ptr<const WhisperPreprocessResources> resources_;
+        ArrayXf                                           padded_audio_tensor_;
+        double*                                           fft_in_;
+        fftw_complex*                                     fft_out_;
+        fftw_plan                                         fft_plan_;
     };
 
 
@@ -81,10 +81,10 @@ namespace simaai::llima
     // Language, task, callbacks and cancellation for one transcription request.
     struct TranscriptionOptions
     {
-        std::string     Language = "en";
-        std::string     Task     = "transcribe";
-        StreamCallbacks Callbacks;
-        std::stop_token Stop; // Cooperative cancellation of this transcription.
+        std::string     language = "en";
+        std::string     task     = "transcribe";
+        StreamCallbacks callbacks;
+        std::stop_token stop; // Cooperative cancellation of this transcription.
     };
 
     // Runs audio encoding and autoregressive transcription or translation.
@@ -96,79 +96,79 @@ namespace simaai::llima
         // Decoded transcript with the selected language, task and speech-confidence values.
         struct TranscriptionResult
         {
-            std::string          Text;
-            std::string          Language;
-            std::string          Task;
-            float                NoSpeechProb;
-            std::optional<float> AvgLogprob;
-            FinishReason         Finish = FinishReason::Stop;
+            std::string          text;
+            std::string          language;
+            std::string          task;
+            float                no_speech_prob;
+            std::optional<float> avg_logprob;
+            FinishReason         finish = FinishReason::Stop;
         };
 
         explicit WhisperModel(const std::filesystem::path& model_path);
         WhisperModel(const std::filesystem::path& model_path, std::shared_ptr<FileProvider> files);
         virtual ~WhisperModel();
 
-        TranscriptionResult RunModel(
+        TranscriptionResult run_model(
             const std::filesystem::path& audio_file_name,
             const std::string&           language,
             const std::string&           task = "transcribe");
-        TranscriptionResult RunModelFromPcm(
+        TranscriptionResult run_model_from_pcm(
             std::span<const float> pcm,
             uint32_t               sample_rate,
             const std::string&     language,
             const std::string&     task = "transcribe");
-        TranscriptionResult Transcribe(const std::filesystem::path& audio_file,
+        TranscriptionResult transcribe(const std::filesystem::path& audio_file,
                                        const TranscriptionOptions&  options);
-        TranscriptionResult TranscribeFromPcm(std::span<const float> pcm, uint32_t sample_rate, const TranscriptionOptions& options);
-        void                SetInfoCallback(InfoCallback callback);
-        void                SetTextCallback(TextCallback callback);
-        void                SetPerformanceSummaryEnabled(bool enabled);
-        void                WaitForStreamerCompletion();
-        void                StopModel();
+        TranscriptionResult transcribe_from_pcm(std::span<const float> pcm, uint32_t sample_rate, const TranscriptionOptions& options);
+        void                set_info_callback(InfoCallback callback);
+        void                set_text_callback(TextCallback callback);
+        void                set_performance_summary_enabled(bool enabled);
+        void                wait_for_streamer_completion();
+        void                stop_model();
 
     private:
 
-        std::shared_ptr<ModelResources<WhisperConfig>> m_Resources;
-        const WhisperConfig&                           m_Cfg;
-        const std::filesystem::path&                   m_ElfDir;
-        const std::filesystem::path&                   m_DevkitDir;
-        const std::shared_ptr<FileProvider>&           m_Files;
-        std::shared_ptr<spdlog::logger>                m_Logger;
-        std::unique_ptr<WhisperWorkspace>              m_Workspace;
-        void                                           DefineBuffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16", bool align_last_dim = true);
-        void                                           DefineResourceBuffer(const std::string& name, const std::vector<size_t>& shape);
-        MlaBuffer&                                     GetBuffer(const std::string& name);
+        std::shared_ptr<ModelResources<WhisperConfig>> resources_;
+        const WhisperConfig&                           cfg_;
+        const std::filesystem::path&                   elf_dir_;
+        const std::filesystem::path&                   devkit_dir_;
+        const std::shared_ptr<FileProvider>&           files_;
+        std::shared_ptr<spdlog::logger>                logger_;
+        std::unique_ptr<WhisperWorkspace>              workspace_;
+        void                                           define_buffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16", bool align_last_dim = true);
+        void                                           define_resource_buffer(const std::string& name, const std::vector<size_t>& shape);
+        MlaBuffer&                                     get_buffer(const std::string& name);
 
-        void Initialize();
+        void initialize();
         template <class T_MakeMel>
-        TranscriptionResult TranscribeWith(const TranscriptionOptions& options, const T_MakeMel& make_mel);
-        WhisperDecodeResult TranscribeMel(
+        TranscriptionResult transcribe_with(const TranscriptionOptions& options, const T_MakeMel& make_mel);
+        WhisperDecodeResult transcribe_mel(
             const ArrayXXbf&   mel,
             const std::string& language,
             const std::string& task,
             std::stop_token    stop);
 
-        void DefineBuffers();
-        void DefineModels();
+        void define_buffers();
+        void define_models();
 
         // ELF of one compiled stage: <elf dir>/<model name>_<stage>_stage1_mla.elf.
-        [[nodiscard]] std::filesystem::path GetElfPath(std::string_view stage) const;
-        void                                RunEncoder();
-        [[nodiscard]] bool                  IsAutoLanguage(const std::string& language) const;
+        [[nodiscard]] std::filesystem::path get_elf_path(std::string_view stage) const;
+        void                                run_encoder();
+        [[nodiscard]] bool                  is_auto_language(const std::string& language) const;
         // Language candidate index and no-speech probability from the detection graph.
         struct LanguageDetectResult
         {
-            uint32_t LanguageIndex;
-            float    NoSpeechProb;
+            uint32_t language_index;
+            float    no_speech_prob;
         };
-        LanguageDetectResult      RunLanguageDetect();
-        float                     ComputeTokenLogprob(MlaBuffer& logits_buf, uint32_t token_id);
-        float                     ComputeTokenProb(MlaBuffer& logits_buf, uint32_t token_id);
-        [[nodiscard]] uint32_t    GetLanguageToken(uint32_t language_idx) const;
-        void                      SetLanguageToken(uint32_t token_id);
-        [[nodiscard]] std::string GetLanguageCode(uint32_t token_id) const;
-        std::string               UpdateLanguage(const std::string& language);
-        std::string               UpdateTask(const std::string& task);
+        LanguageDetectResult      run_language_detect();
+        float                     compute_token_logprob(MlaBuffer& logits_buf, uint32_t token_id);
+        float                     compute_token_prob(MlaBuffer& logits_buf, uint32_t token_id);
+        [[nodiscard]] uint32_t    get_language_token(uint32_t language_idx) const;
+        void                      set_language_token(uint32_t token_id);
+        [[nodiscard]] std::string get_language_code(uint32_t token_id) const;
+        std::string               update_language(const std::string& language);
+        std::string               update_task(const std::string& task);
 
 
         static const std::map<std::string, std::string> ToLanguageCode;

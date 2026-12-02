@@ -94,30 +94,30 @@ namespace simaai::llima
             std::optional<std::filesystem::path> draft_model_path = std::nullopt);
         ~ZmqServer();
 
-        void Run();
-        void Stop();
+        void run();
+        void stop();
 
     private:
 
-        std::string FormatMultimodalInfo();
-        std::string GenerateMultimodal(
+        std::string format_multimodal_info();
+        std::string generate_multimodal(
             const ZmqRequestMetadata& metadata,
             const std::string&        payload,
             ZmqResponseMetadata&      response,
             bool                      for_performance = false);
-        SingleInstance<ZmqServer>  m_Instance; // First: claimed before any model loads.
-        std::filesystem::path      m_ModelPath;
-        std::optional<std::string> m_MultimodalIdentity;
-        uint32_t                   m_Port;
-        zmq::context_t             m_ZmqCtx;
-        zmq::socket_t              m_ZmqSocket;
+        SingleInstance<ZmqServer>  instance_; // First: claimed before any model loads.
+        std::filesystem::path      model_path_;
+        std::optional<std::string> multimodal_identity_;
+        uint32_t                   port_;
+        zmq::context_t             zmq_ctx_;
+        zmq::socket_t              zmq_socket_;
 
-        FrontendModels m_Models;
+        FrontendModels models_;
 
-        std::shared_ptr<spdlog::logger> m_Logger;
-        std::atomic<bool>               m_IsRunning;
+        std::shared_ptr<spdlog::logger> logger_;
+        std::atomic<bool>               is_running_;
 
-        SigintStop<ZmqServer> m_Sigint; // Last: see SigintStop.
+        SigintStop<ZmqServer> sigint_; // Last: see SigintStop.
     };
 
 } // namespace simaai::llima

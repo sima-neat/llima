@@ -5,7 +5,7 @@
 
 #include "ReasoningParser.hpp"
 
-using simaai::llima::GetReasoningFormatForModel;
+using simaai::llima::get_reasoning_format_for_model;
 using simaai::llima::ReasoningFormat;
 using simaai::llima::ReasoningStreamParser;
 
@@ -14,34 +14,34 @@ namespace
 
     struct ParsedText
     {
-        std::string       Reasoning;
-        std::string       Content;
-        std::vector<bool> ReasoningProvenance;
-        std::vector<bool> ContentProvenance;
+        std::string       reasoning;
+        std::string       content;
+        std::vector<bool> reasoning_provenance;
+        std::vector<bool> content_provenance;
     };
 
-    void AppendEvents(
+    void append_events(
         ParsedText&                                      parsed,
         const std::vector<ReasoningStreamParser::Event>& events)
     {
         for (auto& event : events)
         {
-            if (event.Reasoning)
+            if (event.reasoning)
             {
-                parsed.Reasoning += event.Text;
-                parsed.ReasoningProvenance.push_back(event.FromDraft);
+                parsed.reasoning += event.text;
+                parsed.reasoning_provenance.push_back(event.from_draft);
             }
             else
             {
-                parsed.Content += event.Text;
-                parsed.ContentProvenance.push_back(event.FromDraft);
+                parsed.content += event.text;
+                parsed.content_provenance.push_back(event.from_draft);
             }
         }
     }
 
-    void AssertNoMarkers(const ParsedText& parsed)
+    void assert_no_markers(const ParsedText& parsed)
     {
-        const auto combined = parsed.Reasoning + parsed.Content;
+        const auto combined = parsed.reasoning + parsed.content;
         assert(combined.find("<think>") == std::string::npos);
         assert(combined.find("</think>") == std::string::npos);
         assert(combined.find("<|channel>") == std::string::npos);
@@ -50,145 +50,145 @@ namespace
         assert(combined.find("<|message|>") == std::string::npos);
     }
 
-    void TestModelMapping()
+    void test_model_mapping()
     {
-        assert(GetReasoningFormatForModel("llm-qwen3") == ReasoningFormat::Qwen);
-        assert(GetReasoningFormatForModel("vlm-qwen3_vl") == ReasoningFormat::Qwen);
-        assert(GetReasoningFormatForModel("llm-qwen3_5") == ReasoningFormat::Qwen);
-        assert(GetReasoningFormatForModel("vlm-qwen3_5_vl") == ReasoningFormat::Qwen);
-        assert(GetReasoningFormatForModel("vlm-gemma4") == ReasoningFormat::Gemma4);
-        assert(GetReasoningFormatForModel("llm-qwen2") == ReasoningFormat::None);
+        assert(get_reasoning_format_for_model("llm-qwen3") == ReasoningFormat::Qwen);
+        assert(get_reasoning_format_for_model("vlm-qwen3_vl") == ReasoningFormat::Qwen);
+        assert(get_reasoning_format_for_model("llm-qwen3_5") == ReasoningFormat::Qwen);
+        assert(get_reasoning_format_for_model("vlm-qwen3_5_vl") == ReasoningFormat::Qwen);
+        assert(get_reasoning_format_for_model("vlm-gemma4") == ReasoningFormat::Gemma4);
+        assert(get_reasoning_format_for_model("llm-qwen2") == ReasoningFormat::None);
     }
 
-    void TestQwenGeneratedOpenAndSplitClose()
+    void test_qwen_generated_open_and_split_close()
     {
         ReasoningStreamParser parser(ReasoningFormat::Qwen, true);
         ParsedText            parsed;
-        AppendEvents(parsed, parser.Add("\n<thi"));
-        AppendEvents(parsed, parser.Add("nk>reasoning </thi", false, true));
-        AppendEvents(parsed, parser.Add("nk>final", true));
+        append_events(parsed, parser.add("\n<thi"));
+        append_events(parsed, parser.add("nk>reasoning </thi", false, true));
+        append_events(parsed, parser.add("nk>final", true));
 
-        assert(parsed.Reasoning == "reasoning ");
-        assert(parsed.Content == "final");
-        assert(parsed.ReasoningProvenance == std::vector<bool>({ true }));
-        assert(parsed.ContentProvenance == std::vector<bool>({ false }));
-        AssertNoMarkers(parsed);
+        assert(parsed.reasoning == "reasoning ");
+        assert(parsed.content == "final");
+        assert(parsed.reasoning_provenance == std::vector<bool>({ true }));
+        assert(parsed.content_provenance == std::vector<bool>({ false }));
+        assert_no_markers(parsed);
     }
 
-    void TestQwenPromptOpenedAndTruncated()
+    void test_qwen_prompt_opened_and_truncated()
     {
         ReasoningStreamParser complete(ReasoningFormat::Qwen, true);
         ParsedText            parsed;
-        AppendEvents(parsed, complete.Add("reasoning", false, true));
-        AppendEvents(parsed, complete.Add("</think>answer", true, false));
-        assert(parsed.Reasoning == "reasoning");
-        assert(parsed.Content == "answer");
-        assert(parsed.ReasoningProvenance == std::vector<bool>({ true }));
-        assert(parsed.ContentProvenance == std::vector<bool>({ false }));
+        append_events(parsed, complete.add("reasoning", false, true));
+        append_events(parsed, complete.add("</think>answer", true, false));
+        assert(parsed.reasoning == "reasoning");
+        assert(parsed.content == "answer");
+        assert(parsed.reasoning_provenance == std::vector<bool>({ true }));
+        assert(parsed.content_provenance == std::vector<bool>({ false }));
 
         ReasoningStreamParser truncated(ReasoningFormat::Qwen, true);
         ParsedText            truncated_text;
-        AppendEvents(truncated_text, truncated.Add("unfinished</thi", true));
-        assert(truncated_text.Reasoning == "unfinished");
-        assert(truncated_text.Content.empty());
-        AssertNoMarkers(truncated_text);
+        append_events(truncated_text, truncated.add("unfinished</thi", true));
+        assert(truncated_text.reasoning == "unfinished");
+        assert(truncated_text.content.empty());
+        assert_no_markers(truncated_text);
     }
 
-    void TestGemmaGeneratedAndPromptOpenedBoundaries()
+    void test_gemma_generated_and_prompt_opened_boundaries()
     {
         ReasoningStreamParser generated(ReasoningFormat::Gemma4, true);
         ParsedText            parsed;
-        AppendEvents(parsed, generated.Add("\n<|channel>tho"));
-        AppendEvents(parsed, generated.Add("ught\nreason", false, true));
-        AppendEvents(parsed, generated.Add("ing<channel"));
-        AppendEvents(parsed, generated.Add("|>answer", true));
-        assert(parsed.Reasoning == "reasoning");
-        assert(parsed.Content == "answer");
-        assert(parsed.ReasoningProvenance == std::vector<bool>({ true, false }));
-        AssertNoMarkers(parsed);
+        append_events(parsed, generated.add("\n<|channel>tho"));
+        append_events(parsed, generated.add("ught\nreason", false, true));
+        append_events(parsed, generated.add("ing<channel"));
+        append_events(parsed, generated.add("|>answer", true));
+        assert(parsed.reasoning == "reasoning");
+        assert(parsed.content == "answer");
+        assert(parsed.reasoning_provenance == std::vector<bool>({ true, false }));
+        assert_no_markers(parsed);
 
         ReasoningStreamParser prompt_opened(ReasoningFormat::Gemma4, true, true);
         ParsedText            continued;
-        AppendEvents(continued, prompt_opened.Add("tool result reasoning<channel|>done", true));
-        assert(continued.Reasoning == "tool result reasoning");
-        assert(continued.Content == "done");
-        AssertNoMarkers(continued);
+        append_events(continued, prompt_opened.add("tool result reasoning<channel|>done", true));
+        assert(continued.reasoning == "tool result reasoning");
+        assert(continued.content == "done");
+        assert_no_markers(continued);
     }
 
     // gpt-oss tags every message with a channel header. Reasoning ends at any header,
     // and the role name that precedes it must not reach the output.
-    void TestGptossAnalysisToFinal()
+    void test_gptoss_analysis_to_final()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, true);
         ParsedText            parsed;
-        AppendEvents(parsed, parser.Add("<|channel|>analysis<|message|>Need answer."));
+        append_events(parsed, parser.add("<|channel|>analysis<|message|>Need answer."));
         // The role arrives before the header it belongs to, in its own chunk.
-        AppendEvents(parsed, parser.Add("assistant"));
-        AppendEvents(parsed, parser.Add("<|channel|>final<|message|>Paris is the capital of France.", true));
+        append_events(parsed, parser.add("assistant"));
+        append_events(parsed, parser.add("<|channel|>final<|message|>Paris is the capital of France.", true));
 
-        assert(parsed.Reasoning == "Need answer.");
-        assert(parsed.Content == "Paris is the capital of France.");
-        AssertNoMarkers(parsed);
+        assert(parsed.reasoning == "Need answer.");
+        assert(parsed.content == "Paris is the capital of France.");
+        assert_no_markers(parsed);
     }
 
-    void TestGptossCommentaryIsHiddenButFinalSurvives()
+    void test_gptoss_commentary_is_hidden_but_final_survives()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, true);
         ParsedText            parsed;
-        AppendEvents(parsed, parser.Add("<|channel|>analysis<|message|>thinking."));
-        AppendEvents(parsed, parser.Add("<|channel|>commentary<|message|>aside."));
-        AppendEvents(parsed, parser.Add("<|channel|>final<|message|>answer.", true));
+        append_events(parsed, parser.add("<|channel|>analysis<|message|>thinking."));
+        append_events(parsed, parser.add("<|channel|>commentary<|message|>aside."));
+        append_events(parsed, parser.add("<|channel|>final<|message|>answer.", true));
 
         // A plain commentary message is the model talking to itself.
-        assert(parsed.Reasoning == "thinking.aside.");
-        assert(parsed.Content == "answer.");
-        AssertNoMarkers(parsed);
+        assert(parsed.reasoning == "thinking.aside.");
+        assert(parsed.content == "answer.");
+        assert_no_markers(parsed);
     }
 
-    void TestGptossToolCallCommentaryIsShown()
+    void test_gptoss_tool_call_commentary_is_shown()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, true);
         ParsedText            parsed;
-        AppendEvents(parsed, parser.Add("<|channel|>analysis<|message|>pick a tool."));
-        AppendEvents(
+        append_events(parsed, parser.add("<|channel|>analysis<|message|>pick a tool."));
+        append_events(
             parsed,
-            parser.Add("<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}", true));
+            parser.add("<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}", true));
 
-        assert(parsed.Reasoning == "pick a tool.");
-        assert(parsed.Content == "<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}");
+        assert(parsed.reasoning == "pick a tool.");
+        assert(parsed.content == "<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}");
     }
 
-    void TestGptossHiddenReasoningStillYieldsFinal()
+    void test_gptoss_hidden_reasoning_still_yields_final()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, false);
         ParsedText            parsed;
-        AppendEvents(parsed, parser.Add("<|channel|>analysis<|message|>thinking."));
-        AppendEvents(parsed, parser.Add("<|channel|>commentary<|message|>aside."));
-        AppendEvents(parsed, parser.Add("<|cha"));
-        AppendEvents(parsed, parser.Add("nnel|>final<|mess"));
-        AppendEvents(parsed, parser.Add("age|>The final answer must remain visible.", true));
+        append_events(parsed, parser.add("<|channel|>analysis<|message|>thinking."));
+        append_events(parsed, parser.add("<|channel|>commentary<|message|>aside."));
+        append_events(parsed, parser.add("<|cha"));
+        append_events(parsed, parser.add("nnel|>final<|mess"));
+        append_events(parsed, parser.add("age|>The final answer must remain visible.", true));
 
-        assert(parsed.Reasoning.empty());
-        assert(parsed.Content == "The final answer must remain visible.");
-        AssertNoMarkers(parsed);
+        assert(parsed.reasoning.empty());
+        assert(parsed.content == "The final answer must remain visible.");
+        assert_no_markers(parsed);
     }
 
     // A response that ends on commentary never reaches a final channel, so the answer
     // has to come out of the commentary message or it is lost.
-    void TestGptossToolCallCommentaryWithoutFinal()
+    void test_gptoss_tool_call_commentary_without_final()
     {
         ReasoningStreamParser parser(ReasoningFormat::GptOss, false);
         ParsedText            parsed;
-        AppendEvents(parsed, parser.Add("<|channel|>analysis<|message|>pick a tool."));
-        AppendEvents(
+        append_events(parsed, parser.add("<|channel|>analysis<|message|>pick a tool."));
+        append_events(
             parsed,
-            parser.Add("<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}", true));
+            parser.add("<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}", true));
 
-        assert(parsed.Reasoning.empty());
-        assert(parsed.Content == "<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}");
+        assert(parsed.reasoning.empty());
+        assert(parsed.content == "<|start|>assistant to=functions.get<|channel|>commentary json<|message|>{\"a\":1}");
     }
 
-    void TestDisabledAndUnsupportedPassThrough()
+    void test_disabled_and_unsupported_pass_through()
     {
         for (auto parser : {
                  ReasoningStreamParser(ReasoningFormat::Qwen, false),
@@ -196,10 +196,10 @@ namespace
              })
         {
             ParsedText parsed;
-            AppendEvents(parsed, parser.Add("ordinary answer", true, true));
-            assert(parsed.Reasoning.empty());
-            assert(parsed.Content == "ordinary answer");
-            assert(parsed.ContentProvenance == std::vector<bool>({ true }));
+            append_events(parsed, parser.add("ordinary answer", true, true));
+            assert(parsed.reasoning.empty());
+            assert(parsed.content == "ordinary answer");
+            assert(parsed.content_provenance == std::vector<bool>({ true }));
         }
     }
 
@@ -207,16 +207,16 @@ namespace
 
 int main()
 {
-    TestModelMapping();
-    TestQwenGeneratedOpenAndSplitClose();
-    TestQwenPromptOpenedAndTruncated();
-    TestGemmaGeneratedAndPromptOpenedBoundaries();
-    TestGptossAnalysisToFinal();
-    TestGptossCommentaryIsHiddenButFinalSurvives();
-    TestGptossToolCallCommentaryIsShown();
-    TestGptossHiddenReasoningStillYieldsFinal();
-    TestGptossToolCallCommentaryWithoutFinal();
-    TestDisabledAndUnsupportedPassThrough();
+    test_model_mapping();
+    test_qwen_generated_open_and_split_close();
+    test_qwen_prompt_opened_and_truncated();
+    test_gemma_generated_and_prompt_opened_boundaries();
+    test_gptoss_analysis_to_final();
+    test_gptoss_commentary_is_hidden_but_final_survives();
+    test_gptoss_tool_call_commentary_is_shown();
+    test_gptoss_hidden_reasoning_still_yields_final();
+    test_gptoss_tool_call_commentary_without_final();
+    test_disabled_and_unsupported_pass_through();
     std::cout << "reasoning parser tests passed\n";
     return 0;
 }

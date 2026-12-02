@@ -19,8 +19,8 @@ namespace simaai::llima
         GptOss,
     };
 
-    ReasoningFormat                 GetReasoningFormatForModel(std::string_view model_type);
-    std::array<std::string_view, 2> GetReasoningSpecialTokens(ReasoningFormat format);
+    ReasoningFormat                 get_reasoning_format_for_model(std::string_view model_type);
+    std::array<std::string_view, 2> get_reasoning_special_tokens(ReasoningFormat format);
 
     // Tracks model-specific reasoning markers across streamed chunks.
     // Separates reasoning from answer text and records whether each chunk came from the draft model.
@@ -31,9 +31,9 @@ namespace simaai::llima
         // One parsed text chunk, labeled as reasoning or answer and as target or draft output.
         struct Event
         {
-            std::string Text;
-            bool        Reasoning = false;
-            bool        FromDraft = false;
+            std::string text;
+            bool        reasoning  = false;
+            bool        from_draft = false;
         };
 
         ReasoningStreamParser(
@@ -41,7 +41,7 @@ namespace simaai::llima
             bool            enabled,
             bool            prompt_opens_reasoning = false);
 
-        std::vector<Event> Add(
+        std::vector<Event> add(
             std::string_view text,
             bool             done       = false,
             bool             from_draft = false);
@@ -58,21 +58,21 @@ namespace simaai::llima
             Done,
         };
 
-        void Emit(
+        void emit(
             std::vector<Event>& events,
             std::string         text,
             bool                reasoning,
             bool                from_draft);
-        [[nodiscard]] size_t GetPartialMarkerSize(std::string_view marker) const;
+        [[nodiscard]] size_t get_partial_marker_size(std::string_view marker) const;
 
-        std::string_view m_StartMarker;
-        std::string_view m_EndMarker;
-        Mode             m_Mode          = Mode::Content;
-        bool             m_OptionalStart = false;
+        std::string_view start_marker_;
+        std::string_view end_marker_;
+        Mode             mode_           = Mode::Content;
+        bool             optional_start_ = false;
         // gpt-oss ends a message at any channel header, not one fixed marker.
-        bool        m_ChannelHeaders = false;
-        std::string m_Pending;
-        bool        m_PendingFromDraft = false;
+        bool        channel_headers_ = false;
+        std::string pending_;
+        bool        pending_from_draft_ = false;
     };
 
 } // namespace simaai::llima

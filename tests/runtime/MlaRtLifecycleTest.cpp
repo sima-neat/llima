@@ -7,37 +7,37 @@
 
 // A path that does not exist must be registrable (deferred pull): the ctor
 // reserves it; presence is enforced later at load time, not at construction.
-void TestCtorToleratesAbsentPath()
+void test_ctor_tolerates_absent_path()
 {
     const std::filesystem::path absent = "/tmp/does_not_exist_llima/elf_files/x.elf";
-    simaai::llima::test::Require(
-        !simaai::llima::test::Throws([&] { simaai::llima::MlaModelWithBuffer m(absent, {}, {}); }),
+    simaai::llima::test::require(
+        !simaai::llima::test::throws([&] { simaai::llima::MlaModelWithBuffer m(absent, {}, {}); }),
         "MLAModelWithBuffer must register an absent path without throwing");
 }
 
 int main()
 {
-    using simaai::llima::ConnectMlaRt;
-    using simaai::llima::DisconnectMlaRt;
+    using simaai::llima::connect_mla_rt;
+    using simaai::llima::disconnect_mla_rt;
 
     try
     {
-        ConnectMlaRt({});
-        ConnectMlaRt({});
-        DisconnectMlaRt();
+        connect_mla_rt({});
+        connect_mla_rt({});
+        disconnect_mla_rt();
 
-        ConnectMlaRt({});
-        DisconnectMlaRt();
+        connect_mla_rt({});
+        disconnect_mla_rt();
 
         // Test that the constructor tolerates absent paths (deferred pull).
-        TestCtorToleratesAbsentPath();
+        test_ctor_tolerates_absent_path();
     }
     catch (const std::exception& error)
     {
         std::cerr << "MLA-RT lifecycle test failed: " << error.what() << '\n';
         try
         {
-            DisconnectMlaRt();
+            disconnect_mla_rt();
         }
         catch (...)
         {

@@ -38,8 +38,8 @@ namespace simaai::llima
     // its draft. Callbacks can request cancellation. Exceptions fail the request.
     struct StreamCallbacks
     {
-        std::optional<InfoCallback> Info;
-        std::optional<TextCallback> Text;
+        std::optional<InfoCallback> info;
+        std::optional<TextCallback> text;
     };
 
     using PreservedTokens = std::vector<std::pair<uint32_t, std::string>>;
@@ -47,18 +47,18 @@ namespace simaai::llima
     // Log-probability of the continuation and whether greedy decoding would produce every scored token.
     struct LogLikelihoodResult
     {
-        double Logprob;
-        bool   IsGreedy;
+        double logprob;
+        bool   is_greedy;
     };
 
     // Timing and token counts collected for one generation, including draft acceptance.
     struct GenerationPerformanceResult
     {
-        std::vector<double>     TokenDurations;
-        uint32_t                GeneratedTokens = 0;
-        std::optional<uint32_t> AcceptedDraftTokens;
-        uint32_t                CachedPromptTokens = 0;
-        bool                    CacheCreated       = false;
+        std::vector<double>     token_durations;
+        uint32_t                generated_tokens = 0;
+        std::optional<uint32_t> accepted_draft_tokens;
+        uint32_t                cached_prompt_tokens = 0;
+        bool                    cache_created        = false;
     };
 
     enum class FinishReason
@@ -71,10 +71,10 @@ namespace simaai::llima
     // Completed generation output: token IDs, decoded text, finish reason and performance.
     struct ChatResult
     {
-        std::vector<uint32_t>       TokenIds;
-        std::string                 Text;
-        FinishReason                Finish = FinishReason::Stop;
-        GenerationPerformanceResult Performance;
+        std::vector<uint32_t>       token_ids;
+        std::string                 text;
+        FinishReason                finish = FinishReason::Stop;
+        GenerationPerformanceResult performance;
     };
 
 } // namespace simaai::llima

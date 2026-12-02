@@ -12,10 +12,10 @@ int main()
 {
     try
     {
-        const auto            root      = test::ResolveModelDir("SIMA_TEST_LLIMA_TEXT_MODEL",
-                                                test::DefaultTextModelName,
-                                                "program lifetime",
-                                                "devkit/vlm_config.json");
+        const auto            root      = test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL",
+                                                  test::DefaultTextModelName,
+                                                  "program lifetime",
+                                                  "devkit/vlm_config.json");
         const auto            cfg       = nlohmann::json::parse(std::ifstream(root / "devkit/vlm_config.json"));
         const auto            directory = root / "elf_files";
         const auto            prefix    = cfg.at("language_model_name").get<std::string>() + "_";
@@ -39,22 +39,22 @@ int main()
 
         test::Connection connection("/tmp/llima-program-lifetime.log", spdlog::level::warn);
 
-        auto& context = RuntimeContext::GetInstance();
+        auto& context = RuntimeContext::get_instance();
         auto  owner   = std::make_unique<MlaModelWithBuffer>(path, std::vector<MlaBufferSlice> {}, std::vector<MlaBufferSlice> {});
-        owner->Load();
-        auto       old_lease = context.Reserve(path);
-        const auto index     = old_lease->Index;
-        MlaModelWithBuffer::FreeAllModels(path);
-        if (context.Models.at(index))
+        owner->load();
+        auto       old_lease = context.reserve(path);
+        const auto index     = old_lease->index;
+        MlaModelWithBuffer::free_all_models(path);
+        if (context.models.at(index))
         {
             throw std::runtime_error("Bulk unload retained an idle wrapper's program");
         }
-        owner->Load();
+        owner->load();
         std::weak_ptr<RuntimeProgram> expired = old_lease;
         old_lease.reset();
 
         // Force the last destructor to wait while a replacement reserves/loads the same path.
-        std::unique_lock lock(context.ExecutionMutex);
+        std::unique_lock lock(context.execution_mutex);
         std::jthread     retiring([instance = std::move(owner)]() mutable { instance.reset(); });
         while (!expired.expired())
         {
@@ -64,7 +64,7 @@ int main()
         try
         {
             survivor = std::make_unique<MlaModelWithBuffer>(path, std::vector<MlaBufferSlice> {}, std::vector<MlaBufferSlice> {});
-            survivor->Load();
+            survivor->load();
         }
         catch (...)
         {
@@ -72,19 +72,19 @@ int main()
             retiring.join();
             throw;
         }
-        const auto replacement = context.Models.at(index);
+        const auto replacement = context.models.at(index);
         lock.unlock();
         retiring.join();
-        if (!replacement || context.Models.at(index) != replacement)
+        if (!replacement || context.models.at(index) != replacement)
         {
             throw std::runtime_error("Retiring lease unloaded the replacement program");
         }
         survivor.reset();
-        if (context.Models.at(index))
+        if (context.models.at(index))
         {
             throw std::runtime_error("Last lease did not unload its program");
         }
-        connection.Close();
+        connection.close();
     }
     catch (const std::exception& error)
     {

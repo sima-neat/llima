@@ -16,7 +16,7 @@ namespace simaai::llima
 {
 
 
-    uint32_t FindAndReplaceAll(
+    uint32_t find_and_replace_all(
         std::string&       text,
         const std::string& search,
         const std::string& replace)
@@ -42,24 +42,24 @@ namespace simaai::llima
         public:
 
             explicit DevkitDirProvider(std::filesystem::path devkit_dir) :
-                m_Disk(std::move(devkit_dir)) {}
-            std::filesystem::path GetPath(std::string_view name) override
+                disk_(std::move(devkit_dir)) {}
+            std::filesystem::path get_path(std::string_view name) override
             {
-                return m_Disk.GetPath(Strip(name));
+                return disk_.get_path(strip(name));
             }
-            std::unique_ptr<std::istream> OpenStream(std::string_view name) override
+            std::unique_ptr<std::istream> open_stream(std::string_view name) override
             {
-                return m_Disk.OpenStream(Strip(name));
+                return disk_.open_stream(strip(name));
             }
 
         private:
 
-            static std::string_view Strip(std::string_view name)
+            static std::string_view strip(std::string_view name)
             {
                 constexpr std::string_view prefix = "devkit/";
                 return name.substr(0, prefix.size()) == prefix ? name.substr(prefix.size()) : name;
             }
-            DiskFileProvider m_Disk;
+            DiskFileProvider disk_;
         };
     } // namespace
 
@@ -89,180 +89,180 @@ namespace simaai::llima
         std::optional<std::string>        chat_template,
         bool                              enable_thinking,
         std::string                       reasoning_effort) :
-        m_VlmCfg(vlm_cfg), m_EnableThinking(enable_thinking),
-        m_ReasoningEffort(std::move(reasoning_effort))
+        vlm_cfg_(vlm_cfg), enable_thinking_(enable_thinking),
+        reasoning_effort_(std::move(reasoning_effort))
     {
         if (system_prompt.has_value())
         {
-            m_SystemPrompt = system_prompt;
+            system_prompt_ = system_prompt;
         }
         else
         {
-            m_SystemPrompt = m_VlmCfg.pipeline_cfg.system_prompt;
+            system_prompt_ = vlm_cfg_.pipeline_cfg.system_prompt;
         }
 
         // Spec drafts ship no tokenization files and reuse the target's tokenizer;
         // skip init entirely (the draft's vlm_helper is never used for preprocess).
-        if (m_VlmCfg.lm_cfg.IsSpeculativeDraft())
+        if (vlm_cfg_.lm_cfg.is_speculative_draft())
         {
             return;
         }
 
-        if (m_VlmCfg.gguf_file_name.empty())
+        if (vlm_cfg_.gguf_file_name.empty())
         {
-            m_TokenizerPtr = Tokenizer::FromHfJson(*files.OpenStream("devkit/tokenizer.json"));
+            tokenizer_ptr_ = Tokenizer::from_hf_json(*files.open_stream("devkit/tokenizer.json"));
             // Huggingface format.
             auto tokenizer_config_json = nlohmann::json::parse(
-                *files.OpenStream("devkit/tokenizer_config.json"));
-            InitChatTemplate(files, tokenizer_config_json, std::move(chat_template));
-            InitStopTokenIds(files, &tokenizer_config_json);
-            if (m_VlmCfg.IsMultimodal())
+                *files.open_stream("devkit/tokenizer_config.json"));
+            init_chat_template(files, tokenizer_config_json, std::move(chat_template));
+            init_stop_token_ids(files, &tokenizer_config_json);
+            if (vlm_cfg_.is_multimodal())
             {
-                InitImageTokenId(tokenizer_config_json);
-                InitPadTokenId(tokenizer_config_json);
-                InitImageProcessor(files);
+                init_image_token_id(tokenizer_config_json);
+                init_pad_token_id(tokenizer_config_json);
+                init_image_processor(files);
             }
         }
         else
         {
             // GGUf format.
-            assert(!m_VlmCfg.IsMultimodal());
-            const std::string gguf_name = "devkit/" + m_VlmCfg.gguf_file_name;
-            m_TokenizerPtr              = Tokenizer::FromGguf(files.GetPath(gguf_name));
+            assert(!vlm_cfg_.is_multimodal());
+            const std::string gguf_name = "devkit/" + vlm_cfg_.gguf_file_name;
+            tokenizer_ptr_              = Tokenizer::from_gguf(files.get_path(gguf_name));
             // The tokenizer loads only the vocabulary (vocab_only: no tensors, no
             // mmap) and keeps no hold on the file. For a model compiled from GGUF
             // this file is the whole source model (GBs), so let a pulling provider
             // (PCIe) delete it now instead of keeping it for the whole run. The
             // disk provider keeps it (release() does nothing there).
-            files.Release(gguf_name);
-            auto chat_template_str = m_TokenizerPtr->GetChatTemplate();
-            m_BosToken             = m_TokenizerPtr->GetBosToken();
-            auto eos_token         = m_TokenizerPtr->GetEosToken();
-            m_ChatTemplatePtr      = std::make_unique<minja::chat_template>(
+            files.release(gguf_name);
+            auto chat_template_str = tokenizer_ptr_->get_chat_template();
+            bos_token_             = tokenizer_ptr_->get_bos_token();
+            auto eos_token         = tokenizer_ptr_->get_eos_token();
+            chat_template_ptr_     = std::make_unique<minja::chat_template>(
                 chat_template_str,
-                m_BosToken,
+                bos_token_,
                 eos_token);
-            InitStopTokenIds(files);
+            init_stop_token_ids(files);
         }
     }
 
 
-    void VlmHelper::SetSystemPrompt(const std::optional<std::string>& system_prompt)
+    void VlmHelper::set_system_prompt(const std::optional<std::string>& system_prompt)
     {
-        m_SystemPrompt = system_prompt;
+        system_prompt_ = system_prompt;
     }
 
 
-    std::vector<Eigen::bfloat16> VlmHelper::PreprocessImage(const cv::Mat& image)
+    std::vector<Eigen::bfloat16> VlmHelper::preprocess_image(const cv::Mat& image)
     {
-        if (!m_ImageProcessorPtr)
+        if (!image_processor_ptr_)
         {
             throw std::logic_error("Model does not support images");
         }
-        return m_ImageProcessorPtr->Preprocess(image);
+        return image_processor_ptr_->preprocess(image);
     }
 
-    PreprocessedChat VlmHelper::Preprocess(const Chat& chat)
+    PreprocessedChat VlmHelper::preprocess(const Chat& chat)
     {
-        return Preprocess(chat, true);
+        return preprocess(chat, true);
     }
 
-    PreprocessedChat VlmHelper::Preprocess(const Chat& chat, bool load_images)
+    PreprocessedChat VlmHelper::preprocess(const Chat& chat, bool load_images)
     {
         // Apply chat template.
         minja::chat_template_inputs inputs;
-        inputs.messages                         = chat.GetMessages();
-        inputs.tools                            = chat.GetTools();
-        inputs.extra_context["enable_thinking"] = chat.IsThinkingEnabled();
+        inputs.messages                         = chat.get_messages();
+        inputs.tools                            = chat.get_tools();
+        inputs.extra_context["enable_thinking"] = chat.is_thinking_enabled();
         // gpt-oss (harmony) renders this into the system block as "Reasoning: <effort>".
         // Leave it unset when empty so the template keeps its own default.
-        if (!chat.GetReasoningEffort().empty())
+        if (!chat.get_reasoning_effort().empty())
         {
-            inputs.extra_context["reasoning_effort"] = chat.GetReasoningEffort();
+            inputs.extra_context["reasoning_effort"] = chat.get_reasoning_effort();
         }
-        auto formatted_prompt = m_ChatTemplatePtr->apply(inputs);
+        auto formatted_prompt = chat_template_ptr_->apply(inputs);
 
         // Construct the actual prompt with full image tokens. Manually process the prompt because there
         // is no known automatic way.
         std::vector<std::vector<Eigen::bfloat16>> image_tensors;
         uint32_t                                  num_images = 0;
-        if (m_VlmCfg.SupportsImage())
+        if (vlm_cfg_.supports_image())
         {
-            if (m_VlmCfg.model_type == "vlm-llava")
+            if (vlm_cfg_.model_type == "vlm-llava")
             {
                 std::string search = "<image>";
                 std::string replace;
-                for (uint32_t i = 0; i < m_VlmCfg.mm_cfg.value().mm_tokens_per_image; ++i)
+                for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i)
                 {
                     replace += "<image>";
                 }
-                num_images = FindAndReplaceAll(formatted_prompt, search, replace);
+                num_images = find_and_replace_all(formatted_prompt, search, replace);
             }
-            else if (m_VlmCfg.model_type == "vlm-gemma3")
+            else if (vlm_cfg_.model_type == "vlm-gemma3")
             {
                 std::string search  = "<start_of_image>";
                 std::string replace = "\n\n<start_of_image>";
-                for (uint32_t i = 0; i < m_VlmCfg.mm_cfg.value().mm_tokens_per_image; ++i)
+                for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i)
                 {
                     replace += "<image_soft_token>";
                 }
                 replace += "<end_of_image>\n\n";
-                num_images = FindAndReplaceAll(formatted_prompt, search, replace);
+                num_images = find_and_replace_all(formatted_prompt, search, replace);
             }
-            else if (m_VlmCfg.model_type.starts_with("vlm-lfm2"))
+            else if (vlm_cfg_.model_type.starts_with("vlm-lfm2"))
             {
                 std::string search  = "<image>";
                 std::string replace = "<|image_start|>";
-                for (uint32_t i = 0; i < m_VlmCfg.mm_cfg.value().mm_tokens_per_image; ++i)
+                for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i)
                 {
                     replace += "<image>";
                 }
                 replace += "<|image_end|>";
-                num_images = FindAndReplaceAll(formatted_prompt, search, replace);
+                num_images = find_and_replace_all(formatted_prompt, search, replace);
             }
-            else if (m_VlmCfg.model_type.starts_with("vlm-qwen"))
+            else if (vlm_cfg_.model_type.starts_with("vlm-qwen"))
             {
                 std::string search = "<|image_pad|>";
                 std::string replace;
-                for (uint32_t i = 0; i < m_VlmCfg.mm_cfg.value().mm_tokens_per_image; ++i)
+                for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i)
                 {
                     // Use <|image_pad|> instead of <|placeholder|> so that the language model can find
                     // the image_token locations.
                     replace += "<|image_pad|>";
                 }
-                num_images = FindAndReplaceAll(formatted_prompt, search, replace);
+                num_images = find_and_replace_all(formatted_prompt, search, replace);
             }
-            else if (m_VlmCfg.model_type == "vlm-smolvlm")
+            else if (vlm_cfg_.model_type == "vlm-smolvlm")
             {
                 std::string replace = "<fake_token_around_image><global-img>";
-                for (uint32_t i = 0; i < m_VlmCfg.mm_cfg.value().mm_tokens_per_image; ++i)
+                for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i)
                 {
                     replace += "<image>";
                 }
                 replace += "<fake_token_around_image>";
-                num_images = FindAndReplaceAll(formatted_prompt, "<image>", replace);
+                num_images = find_and_replace_all(formatted_prompt, "<image>", replace);
             }
-            else if (m_VlmCfg.model_type == "vlm-gemma4")
+            else if (vlm_cfg_.model_type == "vlm-gemma4")
             {
                 std::string search = "<|image|>";
                 std::string replace;
-                for (uint32_t i = 0; i < m_VlmCfg.mm_cfg.value().mm_tokens_per_image; ++i)
+                for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i)
                 {
                     replace += "<|image|>";
                 }
-                num_images = FindAndReplaceAll(formatted_prompt, search, replace);
+                num_images = find_and_replace_all(formatted_prompt, search, replace);
             }
             else
             {
                 throw std::runtime_error(
-                    fmt::format("Image support for {} is not implemented", m_VlmCfg.model_type));
+                    fmt::format("Image support for {} is not implemented", vlm_cfg_.model_type));
             }
 
             // Preprocess images.
-            if (load_images && chat.GetImages().empty())
+            if (load_images && chat.get_images().empty())
             {
                 // Images are embedded in the messages.
-                for (const auto& message : chat.GetMessages())
+                for (const auto& message : chat.get_messages())
                 {
                     const auto& content = message.at("content");
                     // OpenAI-compatible history may mix plain-string text messages with array content.
@@ -287,23 +287,23 @@ namespace simaai::llima
                             {
                                 throw std::invalid_argument("Expected a base64 PNG or JPEG image");
                             }
-                            auto image_bytes = DecodeBase64(image_str.substr(comma + 1));
-                            image_tensors.emplace_back(m_ImageProcessorPtr->Preprocess(image_bytes));
+                            auto image_bytes = decode_base64(image_str.substr(comma + 1));
+                            image_tensors.emplace_back(image_processor_ptr_->preprocess(image_bytes));
                         }
                         else
                         {
                             // Assume regular file.
                             assert(std::filesystem::is_regular_file(image_str));
-                            image_tensors.emplace_back(m_ImageProcessorPtr->Preprocess(image_str));
+                            image_tensors.emplace_back(image_processor_ptr_->preprocess(image_str));
                         }
                     }
                 }
             }
             else if (load_images)
             {
-                for (const auto& image_file_name : chat.GetImages())
+                for (const auto& image_file_name : chat.get_images())
                 {
-                    image_tensors.emplace_back(m_ImageProcessorPtr->Preprocess(image_file_name));
+                    image_tensors.emplace_back(image_processor_ptr_->preprocess(image_file_name));
                 }
             }
             if (load_images && image_tensors.size() != num_images)
@@ -313,13 +313,13 @@ namespace simaai::llima
         }
 
         // Encode the formatted prompt to token ids.
-        auto add_special_tokens = !formatted_prompt.starts_with(m_BosToken);
-        auto input_token_ids    = m_TokenizerPtr->Encode(formatted_prompt, add_special_tokens);
+        auto add_special_tokens = !formatted_prompt.starts_with(bos_token_);
+        auto input_token_ids    = tokenizer_ptr_->encode(formatted_prompt, add_special_tokens);
 
         uint16_t    stable_prefix_token_count = 0;
-        const auto& messages                  = chat.GetMessages();
-        const auto& layer_types               = m_VlmCfg.lm_cfg.layer_types;
-        const auto& group_offsets             = m_VlmCfg.pipeline_cfg.input_token_group_offsets;
+        const auto& messages                  = chat.get_messages();
+        const auto& layer_types               = vlm_cfg_.lm_cfg.layer_types;
+        const auto& group_offsets             = vlm_cfg_.pipeline_cfg.input_token_group_offsets;
         const bool  uses_state_checkpoints    = group_offsets.has_value() && !group_offsets->empty()
                                             && std::any_of(
                                                 layer_types.begin(),
@@ -343,10 +343,10 @@ namespace simaai::llima
                 }
                 stable_inputs.messages.push_back(*first_user);
                 stable_inputs.messages.back()["content"] = "__llima_stable_prefix_end__";
-                auto stable_prompt                       = m_ChatTemplatePtr->apply(stable_inputs);
-                auto stable_token_ids                    = m_TokenizerPtr->Encode(
+                auto stable_prompt                       = chat_template_ptr_->apply(stable_inputs);
+                auto stable_token_ids                    = tokenizer_ptr_->encode(
                     stable_prompt,
-                    !stable_prompt.starts_with(m_BosToken));
+                    !stable_prompt.starts_with(bos_token_));
                 const auto mismatch = std::mismatch(
                     stable_token_ids.begin(),
                     stable_token_ids.end(),
@@ -366,7 +366,7 @@ namespace simaai::llima
     }
 
 
-    void VlmHelper::InitChatTemplate(
+    void VlmHelper::init_chat_template(
         FileProvider&              files,
         const nlohmann::json&      tokenizer_config_json,
         std::optional<std::string> override_chat_template)
@@ -381,24 +381,24 @@ namespace simaai::llima
             // Use custom chat template if specified by user.
             chat_template_str = override_chat_template.value();
         }
-        else if (m_VlmCfg.pipeline_cfg.chat_template.has_value())
+        else if (vlm_cfg_.pipeline_cfg.chat_template.has_value())
         {
             // Use custom chat template if specified by user.
-            chat_template_str = m_VlmCfg.pipeline_cfg.chat_template.value();
+            chat_template_str = vlm_cfg_.pipeline_cfg.chat_template.value();
         }
-        else if (files.Exists("devkit/chat_template.jinja"))
+        else if (files.exists("devkit/chat_template.jinja"))
         {
             // Try the chat_template.jinja.
-            auto stream = files.OpenStream("devkit/chat_template.jinja");
+            auto stream = files.open_stream("devkit/chat_template.jinja");
             chat_template_str.assign(
                 std::istreambuf_iterator<char>(*stream),
                 std::istreambuf_iterator<char>());
         }
-        else if (files.Exists("devkit/chat_template.json"))
+        else if (files.exists("devkit/chat_template.json"))
         {
             // Try the chat_template.json.
             auto chat_template_json = nlohmann::json::parse(
-                *files.OpenStream("devkit/chat_template.json"));
+                *files.open_stream("devkit/chat_template.json"));
             chat_template_str = chat_template_json.at("chat_template");
         }
         else if (tokenizer_config_json.contains("chat_template")
@@ -415,7 +415,7 @@ namespace simaai::llima
                     "--chat_template, --chat_template_file, devkit/chat_template.jinja, "
                     "devkit/chat_template.json, or tokenizer_config.json['chat_template']. "
                     "Use an instruct/chat model or provide a template.",
-                    m_VlmCfg.model_name));
+                    vlm_cfg_.model_name));
         }
 
         auto        bos_token_json = tokenizer_config_json.at("bos_token");
@@ -423,15 +423,15 @@ namespace simaai::llima
         std::string eos_token;
         if (bos_token_json.is_null())
         {
-            m_BosToken = "";
+            bos_token_ = "";
         }
         else if (bos_token_json.is_string())
         {
-            m_BosToken = bos_token_json.get<std::string>();
+            bos_token_ = bos_token_json.get<std::string>();
         }
         else if (bos_token_json.contains("content"))
         {
-            m_BosToken = bos_token_json["content"].get<std::string>();
+            bos_token_ = bos_token_json["content"].get<std::string>();
         }
         else
         {
@@ -453,20 +453,20 @@ namespace simaai::llima
         {
             throw std::runtime_error("Failed to find eos token");
         }
-        m_ChatTemplatePtr = std::make_unique<minja::chat_template>(
+        chat_template_ptr_ = std::make_unique<minja::chat_template>(
             chat_template_str,
-            m_BosToken,
+            bos_token_,
             eos_token);
     }
 
 
-    void VlmHelper::InitStopTokenIds(
+    void VlmHelper::init_stop_token_ids(
         FileProvider&         files,
         const nlohmann::json* tokenizer_config_json)
     {
         // Draft models use the target's tokenization scheme; stop tokens come from
         // the target model, not the draft.
-        if (m_VlmCfg.lm_cfg.IsSpeculativeDraft())
+        if (vlm_cfg_.lm_cfg.is_speculative_draft())
         {
             return;
         }
@@ -474,17 +474,17 @@ namespace simaai::llima
         // generation_config.json is OPTIONAL — fall back to tokenizer_config when
         // absent, so probe with exists() rather than GetPath() (which throws on a
         // missing file) and skip the pull entirely when it is not present.
-        if (files.Exists("devkit/generation_config.json"))
+        if (files.exists("devkit/generation_config.json"))
         {
-            auto json         = nlohmann::json::parse(*files.OpenStream("devkit/generation_config.json"));
+            auto json         = nlohmann::json::parse(*files.open_stream("devkit/generation_config.json"));
             auto eos_token_id = json.at("eos_token_id");
             if (eos_token_id.is_number_integer() || eos_token_id.is_number_unsigned())
             {
-                m_StopTokenIds.emplace(eos_token_id.get<uint32_t>());
+                stop_token_ids_.emplace(eos_token_id.get<uint32_t>());
             }
             else
             {
-                eos_token_id.get_to(m_StopTokenIds);
+                eos_token_id.get_to(stop_token_ids_);
             }
         }
         else if (tokenizer_config_json != nullptr)
@@ -503,34 +503,34 @@ namespace simaai::llima
             {
                 throw std::runtime_error("Failed to determine the eos token from tokenizer_config.json");
             }
-            m_StopTokenIds.emplace(m_TokenizerPtr->TokenToId(eos_token));
+            stop_token_ids_.emplace(tokenizer_ptr_->token_to_id(eos_token));
         }
-        else if (!m_VlmCfg.gguf_file_name.empty())
+        else if (!vlm_cfg_.gguf_file_name.empty())
         {
-            auto eos_token_id = m_TokenizerPtr->GetEosTokenId();
-            m_StopTokenIds.emplace(eos_token_id);
+            auto eos_token_id = tokenizer_ptr_->get_eos_token_id();
+            stop_token_ids_.emplace(eos_token_id);
         }
         else
         {
             throw std::runtime_error("Failed to determine the stop token ids");
         }
 
-        if (m_VlmCfg.model_type == "vlm-qwen3_5" && tokenizer_config_json != nullptr)
+        if (vlm_cfg_.model_type == "vlm-qwen3_5" && tokenizer_config_json != nullptr)
         {
-            m_StopTokenIds.emplace(m_TokenizerPtr->TokenToId(
+            stop_token_ids_.emplace(tokenizer_ptr_->token_to_id(
                 tokenizer_config_json->at("eos_token").get<std::string>()));
         }
     }
 
 
-    void VlmHelper::InitImageTokenId(const nlohmann::json& tokenizer_config_json)
+    void VlmHelper::init_image_token_id(const nlohmann::json& tokenizer_config_json)
     {
         std::string image_token;
         if (tokenizer_config_json.contains("image_token"))
         {
             image_token = tokenizer_config_json["image_token"];
         }
-        else if (m_VlmCfg.model_type.find("qwen") != std::string::npos)
+        else if (vlm_cfg_.model_type.find("qwen") != std::string::npos)
         {
             // Qwen sets default image token as <|image_pad|>.
             image_token = "<|image_pad|>";
@@ -539,27 +539,27 @@ namespace simaai::llima
         {
             throw std::runtime_error("Failed to find image token");
         }
-        m_ImageTokenId = m_TokenizerPtr->TokenToId(image_token);
+        image_token_id_ = tokenizer_ptr_->token_to_id(image_token);
     }
 
 
-    void VlmHelper::InitPadTokenId(const nlohmann::json& tokenizer_config_json)
+    void VlmHelper::init_pad_token_id(const nlohmann::json& tokenizer_config_json)
     {
         if (!tokenizer_config_json.contains("pad_token") || tokenizer_config_json["pad_token"].is_null())
         {
             return;
         }
-        m_PadTokenId = m_TokenizerPtr->TokenToId(tokenizer_config_json["pad_token"].get<std::string>());
+        pad_token_id_ = tokenizer_ptr_->token_to_id(tokenizer_config_json["pad_token"].get<std::string>());
     }
 
 
-    void VlmHelper::InitImageProcessor(FileProvider& files)
+    void VlmHelper::init_image_processor(FileProvider& files)
     {
         // preprocessor_config.json is OPTIONAL — models without it use
         // processor_config.json instead. Probe with exists() (GetPath() would
         // throw on the missing file) so the choice does not pull the wrong file.
-        const bool  use_preprocessor = files.Exists("devkit/preprocessor_config.json");
-        auto        json_root        = nlohmann::json::parse(*files.OpenStream(
+        const bool  use_preprocessor = files.exists("devkit/preprocessor_config.json");
+        auto        json_root        = nlohmann::json::parse(*files.open_stream(
             use_preprocessor ? "devkit/preprocessor_config.json" : "devkit/processor_config.json"));
         const auto& json             = json_root.contains("image_processor") ? json_root["image_processor"] : json_root;
 
@@ -568,8 +568,8 @@ namespace simaai::llima
         {
             do_pad_to_square = json["do_pad"];
         }
-        else if (m_VlmCfg.model_type.starts_with("vlm-lfm2")
-                 || m_VlmCfg.model_type.starts_with("vlm-qwen"))
+        else if (vlm_cfg_.model_type.starts_with("vlm-lfm2")
+                 || vlm_cfg_.model_type.starts_with("vlm-qwen"))
         {
             do_pad_to_square = true;
         }
@@ -610,8 +610,8 @@ namespace simaai::llima
         std::vector<double> image_mean     = json["image_mean"];
         std::vector<double> image_std      = json["image_std"];
 
-        m_ImageProcessorPtr = std::make_unique<ImageProcessor>(
-            m_VlmCfg,
+        image_processor_ptr_ = std::make_unique<ImageProcessor>(
+            vlm_cfg_,
             do_pad_to_square,
             do_center_crop,
             interpolation,

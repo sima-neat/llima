@@ -33,16 +33,16 @@ namespace simaai::llima
             std::optional<std::string>           chat_template);
         ~Cli();
 
-        void Run();
-        void Stop();
+        void run();
+        void stop();
 
     private:
 
         static const std::string Commands;
 
-        SingleInstance<Cli> m_Instance; // First: claimed before any model loads.
-        FrontendModels      m_Models;
-        SigintStop<Cli>     m_Sigint; // Last: see SigintStop.
+        SingleInstance<Cli> instance_; // First: claimed before any model loads.
+        FrontendModels      models_;
+        SigintStop<Cli>     sigint_; // Last: see SigintStop.
     };
 
 

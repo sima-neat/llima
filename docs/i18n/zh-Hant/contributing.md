@@ -217,10 +217,10 @@ clang-tidy 18 執行。`third_party/` 保留其上游風格。
 | 項目 | 慣例 | 範例 |
 | --- | --- | --- |
 | 型別（class、struct、enum class、別名） | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
-| 方法與自由函式 | `PascalCase()`，通常以動詞開頭 | `Generate()`, `GetToolCallFormat()` |
-| 公開資料欄位 | `PascalCase` | `ChatResult::TokenIds` |
-| 私有與受保護成員 | `m_PascalCase` | `m_Workspace` |
-| 靜態成員及其他靜態或全域變數 | `s_PascalCase` | `s_Instances` |
+| 方法與自由函式 | `snake_case`，通常以動詞開頭 | `generate()`, `get_tool_call_format()` |
+| 公開資料欄位 | `snake_case` | `ChatResult::token_ids` |
+| 私有與受保護成員 | 尾端加底線的 `snake_case` | `workspace_` |
+| 靜態成員及其他靜態或全域變數 | `s_snake_case` | `s_instances` |
 | `static const` / `constexpr` 設定值 | `PascalCase` | `SampleRate` |
 | 參數與區域變數 | `snake_case` | `input_token_ids` |
 | 範本參數 | `T_PascalCase` | `T_Value` |
@@ -232,8 +232,8 @@ clang-tidy 18 執行。`third_party/` 保留其上游風格。
 縮寫字比照一般單字書寫：`MlaBuffer`、`KvCache`、`RopeConfig`、`VlmConfig`。
 
 函式名稱通常以動詞開頭；回傳布林值時，則讀起來像一個問句。下表說明哪些名稱容易閱讀，
-僅供參考，並非規則：更清楚的名稱優先（`EndsWithChineseChar`、
-`SupportsImage`）。
+僅供參考，並非規則：更清楚的名稱優先（`ends_with_chinese_char`、
+`supports_image`）。
 
 | 前綴 | 意義 |
 | --- | --- |

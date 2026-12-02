@@ -6,47 +6,47 @@
 namespace simaai::llima
 {
 
-    LayerExecutor::EmbeddingInput LayerExecutor::StageTokens(LanguageModel&            model,
-                                                             LanguageModel&            source,
-                                                             std::span<const uint32_t> ids,
-                                                             uint16_t                  width,
-                                                             MlaBuffer*                floating_input)
+    LayerExecutor::EmbeddingInput LayerExecutor::stage_tokens(LanguageModel&            model,
+                                                              LanguageModel&            source,
+                                                              std::span<const uint32_t> ids,
+                                                              uint16_t                  width,
+                                                              MlaBuffer*                floating_input)
     {
-        const bool quantized = model.m_Cfg.pipeline_cfg.quantize_embeddings;
-        auto*      values    = quantized ? &model.GetBuffer(fmt::format("speculative_input_embeds_n{}", width)) : (floating_input ? floating_input : &model.GetBuffer(fmt::format("n{}_buffer1", width)));
-        auto*      scales    = quantized ? &model.GetBuffer(fmt::format("speculative_input_embedding_scales_n{}", width)) : nullptr;
-        model.StageEmbeddingRows(source, ids, *values, scales);
+        const bool quantized = model.cfg_.pipeline_cfg.quantize_embeddings;
+        auto*      values    = quantized ? &model.get_buffer(fmt::format("speculative_input_embeds_n{}", width)) : (floating_input ? floating_input : &model.get_buffer(fmt::format("n{}_buffer1", width)));
+        auto*      scales    = quantized ? &model.get_buffer(fmt::format("speculative_input_embedding_scales_n{}", width)) : nullptr;
+        model.stage_embedding_rows(source, ids, *values, scales);
         return { values, scales };
     }
 
-    LayerExecutor::Overrides LayerExecutor::MakePerLayerInputs(LanguageModel&          model,
-                                                               MlaBuffer*              values,
-                                                               MlaBuffer*              scales,
-                                                               uint32_t                row,
-                                                               uint16_t                rows,
-                                                               std::optional<uint32_t> token)
+    LayerExecutor::Overrides LayerExecutor::make_per_layer_inputs(LanguageModel&          model,
+                                                                  MlaBuffer*              values,
+                                                                  MlaBuffer*              scales,
+                                                                  uint32_t                row,
+                                                                  uint16_t                rows,
+                                                                  std::optional<uint32_t> token)
     {
-        const bool quantized = model.m_Cfg.pipeline_cfg.quantize_embeddings;
+        const bool quantized = model.cfg_.pipeline_cfg.quantize_embeddings;
         Overrides  inputs;
         if (token)
         {
-            const uint32_t canonical = model.m_ImageTokenId && *token == *model.m_ImageTokenId ? model.m_PadTokenId.value() : *token;
-            const bool     offloaded = model.m_Assets->OffloadedEmbeddings != nullptr;
+            const uint32_t canonical = model.image_token_id_ && *token == *model.image_token_id_ ? model.pad_token_id_.value() : *token;
+            const bool     offloaded = model.assets_->offloaded_embeddings != nullptr;
             if (offloaded)
             {
-                model.UploadPerLayerEmbeddingRows({ &canonical, 1 }, 1);
+                model.upload_per_layer_embedding_rows({ &canonical, 1 }, 1);
             }
-            auto*      shard = offloaded ? &model.GetBuffer("per_layer_emb_staging_n1") : model.m_Assets->PerLayerEmbeddingShards.at(canonical / model.m_Assets->PerLayerEmbeddingRowsPerShard);
+            auto*      shard = offloaded ? &model.get_buffer("per_layer_emb_staging_n1") : model.assets_->per_layer_embedding_shards.at(canonical / model.assets_->per_layer_embedding_rows_per_shard);
             const auto shard_row =
-                offloaded ? 0 : canonical % model.m_Assets->PerLayerEmbeddingRowsPerShard;
-            inputs.emplace(0, MlaBufferSlice { shard, { static_cast<uint32_t>(shard_row), 0 }, { 1, static_cast<uint32_t>(shard->GetShape().back()) } });
+                offloaded ? 0 : canonical % model.assets_->per_layer_embedding_rows_per_shard;
+            inputs.emplace(0, MlaBufferSlice { shard, { static_cast<uint32_t>(shard_row), 0 }, { 1, static_cast<uint32_t>(shard->get_shape().back()) } });
             if (quantized)
             {
-                inputs.emplace(1, MlaBufferSlice { &model.GetBuffer("per_layer_embedding_scales"), { canonical, 0 }, { 1, 1 } });
+                inputs.emplace(1, MlaBufferSlice { &model.get_buffer("per_layer_embedding_scales"), { canonical, 0 }, { 1, 1 } });
             }
         }
         inputs.emplace(quantized ? 2 : 1,
-                       MlaBufferSlice { values, { row, 0 }, { rows, model.m_Cfg.lm_cfg.hidden_size } });
+                       MlaBufferSlice { values, { row, 0 }, { rows, model.cfg_.lm_cfg.hidden_size } });
         if (quantized)
         {
             inputs.emplace(3, MlaBufferSlice { scales, { row, 0 }, { rows, 1 } });
@@ -54,70 +54,70 @@ namespace simaai::llima
         return inputs;
     }
 
-    void LayerExecutor::BindAttentionInputs(LanguageModel& model, MlaModelWithBuffer& pre, MlaModelWithBuffer& post, uint8_t layer, MlaBuffer* scales, uint32_t scale_row, uint16_t rope_row)
+    void LayerExecutor::bind_attention_inputs(LanguageModel& model, MlaModelWithBuffer& pre, MlaModelWithBuffer& post, uint8_t layer, MlaBuffer* scales, uint32_t scale_row, uint16_t rope_row)
     {
-        const bool pre_scale   = model.UsesPreEmbeddingScale(layer);
-        const bool eagle_draft = model.m_Cfg.lm_cfg.IsEagle3Draft();
+        const bool pre_scale   = model.uses_pre_embedding_scale(layer);
+        const bool eagle_draft = model.cfg_.lm_cfg.is_eagle3_draft();
         if (pre_scale)
         {
             if (!scales)
             {
                 throw std::runtime_error("Quantized embedding input is missing its scale buffer");
             }
-            pre.BindIfm(1, scales, { scale_row, 0 });
+            pre.bind_ifm(1, scales, { scale_row, 0 });
             if (!eagle_draft)
             {
-                post.BindIfm(1, scales, { scale_row, 0 });
+                post.bind_ifm(1, scales, { scale_row, 0 });
             }
         }
         const uint8_t port       = 1 + static_cast<uint8_t>(pre_scale) + static_cast<uint8_t>(eagle_draft);
-        const auto&   layer_type = model.m_Cfg.lm_cfg.layer_types[layer];
-        pre.BindIfm(port, &model.m_Workspace->Rope.GetReal(layer_type), { rope_row, 0 });
-        pre.BindIfm(port + 1, &model.m_Workspace->Rope.GetImag(layer_type), { rope_row, 0 });
+        const auto&   layer_type = model.cfg_.lm_cfg.layer_types[layer];
+        pre.bind_ifm(port, &model.workspace_->rope.get_real(layer_type), { rope_row, 0 });
+        pre.bind_ifm(port + 1, &model.workspace_->rope.get_imag(layer_type), { rope_row, 0 });
     }
 
-    void LayerExecutor::BindKvOutputs(LanguageModel& model, MlaModelWithBuffer& pre, uint8_t layer, uint16_t position)
+    void LayerExecutor::bind_kv_outputs(LanguageModel& model, MlaModelWithBuffer& pre, uint8_t layer, uint16_t position)
     {
-        if (model.m_Cfg.lm_cfg.IsKvSharedLayer(layer))
+        if (model.cfg_.lm_cfg.is_kv_shared_layer(layer))
         {
             return;
         }
-        const auto& buffers = model.m_Workspace->AttentionBindingBuffers.at(layer);
+        const auto& buffers = model.workspace_->attention_binding_buffers.at(layer);
         uint8_t     port    = 1;
-        if (model.m_Cfg.pipeline_cfg.use_strided_kv_cache)
+        if (model.cfg_.pipeline_cfg.use_strided_kv_cache)
         {
-            pre.BindOfm(port++, buffers.Key, { 0, position, 0 });
-            if (model.m_Cfg.pipeline_cfg.quantize_kv_cache)
+            pre.bind_ofm(port++, buffers.key, { 0, position, 0 });
+            if (model.cfg_.pipeline_cfg.quantize_kv_cache)
             {
-                pre.BindOfm(port++, buffers.KeyScale, { 0, position, 0 });
+                pre.bind_ofm(port++, buffers.key_scale, { 0, position, 0 });
             }
-            pre.BindOfm(port++, buffers.Value, { 0, position, 0 });
+            pre.bind_ofm(port++, buffers.value, { 0, position, 0 });
         }
         else
         {
-            pre.BindOfm(port++, buffers.Key, { position, 0 });
-            if (model.m_Cfg.pipeline_cfg.quantize_kv_cache)
+            pre.bind_ofm(port++, buffers.key, { position, 0 });
+            if (model.cfg_.pipeline_cfg.quantize_kv_cache)
             {
-                pre.BindOfm(port++, buffers.KeyScale, { 0, position, 0 });
+                pre.bind_ofm(port++, buffers.key_scale, { 0, position, 0 });
             }
-            pre.BindOfm(port++, buffers.Value, { position, 0 });
+            pre.bind_ofm(port++, buffers.value, { position, 0 });
         }
-        if (model.m_Cfg.pipeline_cfg.quantize_kv_cache)
+        if (model.cfg_.pipeline_cfg.quantize_kv_cache)
         {
-            pre.BindOfm(port, buffers.ValueScale, { 0, position, 0 });
+            pre.bind_ofm(port, buffers.value_scale, { 0, position, 0 });
         }
     }
 
-    LayerExecutor::Overrides LayerExecutor::MakePostRows(LanguageModel& model, uint16_t width, uint8_t layer, uint16_t position, uint32_t first, uint16_t rows, MlaBuffer* hidden)
+    LayerExecutor::Overrides LayerExecutor::make_post_rows(LanguageModel& model, uint16_t width, uint8_t layer, uint16_t position, uint32_t first, uint16_t rows, MlaBuffer* hidden)
     {
-        const auto& cfg    = model.m_Cfg;
-        const auto  q_size = cfg.lm_cfg.attn_cfg.GetQSize(cfg.lm_cfg.layer_types[layer]);
+        const auto& cfg    = model.cfg_;
+        const auto  q_size = cfg.lm_cfg.attn_cfg.get_q_size(cfg.lm_cfg.layer_types[layer]);
         Overrides   inputs {
               { 0, MlaBufferSlice { hidden, { first, 0 }, { rows, cfg.lm_cfg.hidden_size } } },
               { 1, MlaBufferSlice { nullptr, { first, 0 }, { rows, q_size } } },
         };
         uint8_t port = 2;
-        if (model.UsesPerLayerInputs())
+        if (model.uses_per_layer_inputs())
         {
             inputs.emplace(port++, MlaBufferSlice { nullptr, { static_cast<uint32_t>(layer) * width + first, 0 }, { rows, cfg.lm_cfg.hidden_size_per_layer_input } });
         }
@@ -127,41 +127,41 @@ namespace simaai::llima
         }
         if (cfg.vm_cfg && layer < cfg.vm_cfg->deepstack_visual_indexes.size())
         {
-            auto& deepstack = model.GetBuffer(fmt::format("deepstack_feature_l{}_active_cache", layer));
+            auto& deepstack = model.get_buffer(fmt::format("deepstack_feature_l{}_active_cache", layer));
             inputs.emplace(port,
                            MlaBufferSlice { nullptr,
                                             { position + first, 0 },
-                                            { rows, static_cast<uint32_t>(deepstack.GetShape().back()) } });
+                                            { rows, static_cast<uint32_t>(deepstack.get_shape().back()) } });
         }
         return inputs;
     }
 
-    LayerExecutor::LogitsWindow LayerExecutor::MakeLogitsWindow(const LanguageModelConfig& cfg,
-                                                                uint16_t                   width,
-                                                                uint16_t                   row)
+    LayerExecutor::LogitsWindow LayerExecutor::make_logits_window(const LanguageModelConfig& cfg,
+                                                                  uint16_t                   width,
+                                                                  uint16_t                   row)
     {
-        const uint16_t post_width = cfg.IsSpeculativeDraft() || width == 1 ? width : cfg.GetSingleNumTokens();
+        const uint16_t post_width = cfg.is_speculative_draft() || width == 1 ? width : cfg.get_single_num_tokens();
         const uint16_t first      = row >= post_width ? row + 1 - post_width : 0;
         return { first, post_width };
     }
 
-    void LayerExecutor::QueueAttention(AttentionPrograms models, LayerBindings bindings)
+    void LayerExecutor::queue_attention(AttentionPrograms models, LayerBindings bindings)
     {
-        models.Pre.AddToQueue(bindings.Input);
-        models.Cache.AddToQueue(bindings.Cache);
-        models.Post.AddToQueue(bindings.PostInput, bindings.Output);
+        models.pre.add_to_queue(bindings.input);
+        models.cache.add_to_queue(bindings.cache);
+        models.post.add_to_queue(bindings.post_input, bindings.output);
     }
 
-    void LayerExecutor::QueueLayer(LanguageModel& model, uint16_t width, uint16_t position, uint8_t layer, MlaBuffer* scales, uint32_t scale_row, LayerBindings bindings, LayerOutput output, uint16_t logit_row)
+    void LayerExecutor::queue_layer(LanguageModel& model, uint16_t width, uint16_t position, uint8_t layer, MlaBuffer* scales, uint32_t scale_row, LayerBindings bindings, LayerOutput output, uint16_t logit_row)
     {
-        const auto& cfg  = model.m_Cfg.lm_cfg;
+        const auto& cfg  = model.cfg_.lm_cfg;
         const auto& type = cfg.layer_types[layer];
-        if (IsAttentionLayer(type))
+        if (is_attention_layer(type))
         {
-            auto programs = BindAttention(model, width, position, layer, scales, scale_row);
+            auto programs = bind_attention(model, width, position, layer, scales, scale_row);
             if (output == LayerOutput::CacheOnly)
             {
-                programs.Pre.AddToQueue(bindings.Input);
+                programs.pre.add_to_queue(bindings.input);
                 return;
             }
 
@@ -170,42 +170,42 @@ namespace simaai::llima
             Overrides sliced_inputs;
             if (output == LayerOutput::LogitsRow)
             {
-                const auto window = MakeLogitsWindow(cfg, width, logit_row);
-                if (window.Width != width)
+                const auto window = make_logits_window(cfg, width, logit_row);
+                if (window.width != width)
                 {
                     MlaBuffer* hidden = nullptr;
-                    if (bindings.PostInput && bindings.PostInput->contains(0))
+                    if (bindings.post_input && bindings.post_input->contains(0))
                     {
-                        hidden = bindings.PostInput->at(0).GetBufPtr();
+                        hidden = bindings.post_input->at(0).get_buf_ptr();
                     }
-                    sliced_inputs      = MakePostRows(model, width, layer, position, window.First, window.Width, hidden);
-                    bindings.PostInput = &sliced_inputs;
+                    sliced_inputs       = make_post_rows(model, width, layer, position, window.first, window.width, hidden);
+                    bindings.post_input = &sliced_inputs;
                 }
             }
-            if (cfg.IsMoe())
+            if (cfg.is_moe())
             {
-                programs.Pre.AddToQueue(bindings.Input);
-                programs.Cache.AddToQueue(bindings.Cache);
-                model.RunMoePost(bindings.PostInput, width, layer);
+                programs.pre.add_to_queue(bindings.input);
+                programs.cache.add_to_queue(bindings.cache);
+                model.run_moe_post(bindings.post_input, width, layer);
             }
             else
             {
-                QueueAttention(programs, bindings);
+                queue_attention(programs, bindings);
             }
             return;
         }
 
         if (type != LayerType::LinearAttention && type != LayerType::Conv)
         {
-            throw std::runtime_error(fmt::format("Unsupported layer type: {}", GetLayerTypeName(type)));
+            throw std::runtime_error(fmt::format("Unsupported layer type: {}", get_layer_type_name(type)));
         }
         const LayerProgramKey key { width, layer };
-        auto&                 program = type == LayerType::LinearAttention ? model.m_Workspace->Stages.Linear.at(key) : model.m_Workspace->Stages.Conv.at(key);
-        if (model.m_Cfg.pipeline_cfg.quantize_embeddings && layer == 0)
+        auto&                 program = type == LayerType::LinearAttention ? model.workspace_->stages.linear.at(key) : model.workspace_->stages.conv.at(key);
+        if (model.cfg_.pipeline_cfg.quantize_embeddings && layer == 0)
         {
-            program.BindIfm(1, scales, { scale_row, 0 });
+            program.bind_ifm(1, scales, { scale_row, 0 });
         }
-        program.AddToQueue(bindings.Input, bindings.Output);
+        program.add_to_queue(bindings.input, bindings.output);
         if (type == LayerType::Conv && output == LayerOutput::LogitsRow)
         {
             Overrides row;
@@ -213,11 +213,11 @@ namespace simaai::llima
             {
                 row.emplace(0, MlaBufferSlice { nullptr, { logit_row, 0 }, { 1, cfg.hidden_size } });
             }
-            model.m_Workspace->Stages.ConvFinal.at(key).AddToQueue(&row);
+            model.workspace_->stages.conv_final.at(key).add_to_queue(&row);
         }
     }
 
-    LayerExecutor::AttentionPrograms LayerExecutor::BindAttention(
+    LayerExecutor::AttentionPrograms LayerExecutor::bind_attention(
         LanguageModel& model,
         uint16_t       num_tokens,
         uint16_t       token_idx,
@@ -225,62 +225,62 @@ namespace simaai::llima
         MlaBuffer*     embedding_scale_buf,
         uint32_t       embedding_scale_row)
     {
-        const auto&           cfg = model.m_Cfg;
+        const auto&           cfg = model.cfg_;
         const LayerProgramKey pre_post_key { num_tokens, layer_idx };
-        const auto            cache_key   = model.GetCacheModelKey(num_tokens, token_idx, layer_idx);
-        auto&                 pre_model   = model.m_Workspace->Stages.Pre.at(pre_post_key);
-        auto&                 cache_model = model.m_Workspace->Stages.Cache.at(cache_key);
+        const auto            cache_key   = model.get_cache_model_key(num_tokens, token_idx, layer_idx);
+        auto&                 pre_model   = model.workspace_->stages.pre.at(pre_post_key);
+        auto&                 cache_model = model.workspace_->stages.cache.at(cache_key);
         // MoE has no post model; bind these inputs to the router (it consumes the raw hidden).
-        auto& post_model = cfg.lm_cfg.IsMoe() ? model.m_Workspace->Stages.Router.at(pre_post_key) : model.m_Workspace->Stages.Post.at(pre_post_key);
+        auto& post_model = cfg.lm_cfg.is_moe() ? model.workspace_->stages.router.at(pre_post_key) : model.workspace_->stages.post.at(pre_post_key);
 
         const auto& layer_type      = cfg.lm_cfg.layer_types[layer_idx];
-        const auto& binding_buffers = model.m_Workspace->AttentionBindingBuffers.at(layer_idx);
+        const auto& binding_buffers = model.workspace_->attention_binding_buffers.at(layer_idx);
 
         const uint16_t cache_token_idx_begin =
-            model.GetCacheTokenIdxBegin(num_tokens, token_idx, layer_type);
+            model.get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
 
-        const bool is_eagle3_draft     = cfg.lm_cfg.IsEagle3Draft();
-        const bool is_gemma4_mtp_draft = cfg.lm_cfg.IsGemma4MtpDraft();
-        BindAttentionInputs(model, pre_model, post_model, layer_idx, embedding_scale_buf, embedding_scale_row, token_idx);
+        const bool is_eagle3_draft     = cfg.lm_cfg.is_eagle3_draft();
+        const bool is_gemma4_mtp_draft = cfg.lm_cfg.is_gemma4_mtp_draft();
+        bind_attention_inputs(model, pre_model, post_model, layer_idx, embedding_scale_buf, embedding_scale_row, token_idx);
 
-        if (is_gemma4_mtp_draft && cfg.lm_cfg.IsKvSharedLayer(layer_idx))
+        if (is_gemma4_mtp_draft && cfg.lm_cfg.is_kv_shared_layer(layer_idx))
         {
             throw std::runtime_error("Gemma4 MTP shared-KV binding requires the MTP draft execution path");
         }
 
-        BindKvOutputs(model, pre_model, layer_idx, token_idx);
+        bind_kv_outputs(model, pre_model, layer_idx, token_idx);
 
-        const auto&       ports = model.m_Workspace->Stages.CachePortsByKey.at(cache_key);
+        const auto&       ports = model.workspace_->stages.cache_ports_by_key.at(cache_key);
         const CacheWindow window {
             cache_token_idx_begin,
-            ports.GetContextWidth(cache_key.AlignedPosition, num_tokens),
+            ports.get_context_width(cache_key.aligned_position, num_tokens),
             static_cast<uint32_t>(token_idx) + num_tokens - cache_token_idx_begin,
             num_tokens
         };
         auto rebind = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin, CachePorts::Dimensions) {
-            cache_model.BindIfm(port, buffer, begin);
+            cache_model.bind_ifm(port, buffer, begin);
         };
         // Query, group mask, and shapes are fixed by the cache executable.
-        ports.BindLayer(binding_buffers, cfg, layer_type, window, rebind);
-        if (ports.Mask && ports.MaskKind != CacheMaskLayout::Group)
+        ports.bind_layer(binding_buffers, cfg, layer_type, window, rebind);
+        if (ports.mask && ports.mask_kind != CacheMaskLayout::Group)
         {
-            ports.BindMask(&model.GetBuffer("future_token_mask"), window, cfg.pipeline_cfg.max_num_tokens, cfg.lm_cfg.IsDflash(), rebind);
+            ports.bind_mask(&model.get_buffer("future_token_mask"), window, cfg.pipeline_cfg.max_num_tokens, cfg.lm_cfg.is_dflash(), rebind);
         }
 
         // Per-layer post input is invariant because post wrappers remain per layer.
         const uint8_t post_ifm_idx =
-            (2 + static_cast<uint8_t>(model.UsesPreEmbeddingScale(layer_idx) && !is_eagle3_draft) + static_cast<uint8_t>(model.UsesPerLayerInputs()) + static_cast<uint8_t>(cfg.lm_cfg.attn_cfg.attn_output_gate));
+            (2 + static_cast<uint8_t>(model.uses_pre_embedding_scale(layer_idx) && !is_eagle3_draft) + static_cast<uint8_t>(model.uses_per_layer_inputs()) + static_cast<uint8_t>(cfg.lm_cfg.attn_cfg.attn_output_gate));
         if (cfg.vm_cfg.has_value() && layer_idx < cfg.vm_cfg.value().deepstack_visual_indexes.size() && num_tokens > 1)
         {
-            auto& deepstack = model.GetBuffer(fmt::format("deepstack_feature_l{}_active_cache", layer_idx));
-            post_model.BindIfm(post_ifm_idx, &deepstack, { token_idx, 0 });
+            auto& deepstack = model.get_buffer(fmt::format("deepstack_feature_l{}_active_cache", layer_idx));
+            post_model.bind_ifm(post_ifm_idx, &deepstack, { token_idx, 0 });
         }
         return { pre_model, cache_model, post_model };
     }
 
-    std::unique_lock<std::recursive_mutex> LayerExecutor::LockExecution()
+    std::unique_lock<std::recursive_mutex> LayerExecutor::lock_execution()
     {
-        return std::unique_lock(RuntimeContext::GetInstance().ExecutionMutex);
+        return std::unique_lock(RuntimeContext::get_instance().execution_mutex);
     }
 
 

@@ -18,14 +18,19 @@ COPIED = (".clang-format", ".clang-format-ignore", ".clang-tidy", "tools/ci/run_
 CLEAN = """\
 namespace fixture
 {
-    int CountTokens(int token_count)
+    struct TokenCounts
     {
-        return token_count + 1;
+        int prompt_tokens;
+    };
+
+    int count_tokens(TokenCounts counts)
+    {
+        return counts.prompt_tokens + 1;
     }
 } // namespace fixture
 """
-UNFORMATTED = CLEAN.replace("token_count + 1", "token_count+1")
-MISNAMED = CLEAN.replace("CountTokens", "count_tokens")
+UNFORMATTED = CLEAN.replace("prompt_tokens + 1", "prompt_tokens+1")
+MISNAMED = CLEAN.replace("count_tokens", "CountTokens").replace("prompt_tokens", "PromptTokens")
 
 
 @unittest.skipUnless(all(shutil.which(tool) for tool in TOOLS),
@@ -65,7 +70,8 @@ class CodeHygieneScriptTest(unittest.TestCase):
     def test_naming_violation_fails(self):
         result = self.run_hygiene(MISNAMED)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("readability-identifier-naming", result.stdout)
+        self.assertIn("invalid case style for function 'CountTokens'", result.stdout)
+        self.assertIn("invalid case style for public member 'PromptTokens'", result.stdout)
         self.assertIn("FAILED: clang-tidy\n", result.stderr)
 
 

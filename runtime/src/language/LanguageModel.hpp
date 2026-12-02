@@ -46,26 +46,26 @@ namespace simaai::llima
     // Identifies a compiled program for a layer and query width.
     struct LayerProgramKey
     {
-        uint16_t Width;
-        uint8_t  Layer;
+        uint16_t width;
+        uint8_t  layer;
         auto     operator<=>(const LayerProgramKey&) const = default;
     };
 
     // Identifies a cache program shared by layers with the same attention layout.
     struct CacheProgramKey
     {
-        uint16_t Width;
-        bool     Sliding;
-        uint16_t AlignedPosition;
+        uint16_t width;
+        bool     sliding;
+        uint16_t aligned_position;
         auto     operator<=>(const CacheProgramKey&) const = default;
     };
 
     // Identifies one compiled MoE expert within a layer and query width.
     struct ExpertProgramKey
     {
-        uint16_t Width;
-        uint8_t  Layer;
-        uint16_t Expert;
+        uint16_t width;
+        uint8_t  layer;
+        uint16_t expert;
         auto     operator<=>(const ExpertProgramKey&) const = default;
     };
 
@@ -74,9 +74,9 @@ namespace simaai::llima
     // Options for raw-token execution. The token limit includes the input prompt.
     struct TokenRunOptions
     {
-        std::optional<uint16_t>      MaxTotalTokens;
-        std::stop_token              Stop;
-        GenerationPerformanceResult* Performance = nullptr;
+        std::optional<uint16_t>      max_total_tokens;
+        std::stop_token              stop;
+        GenerationPerformanceResult* performance = nullptr;
     };
 
     // Runs token prefill, decoding and scoring with shared model data.
@@ -97,26 +97,26 @@ namespace simaai::llima
         ~LanguageModel();
 
         // Stages raw input tokens for ordinary or speculative decoding. Callers serialize access.
-        std::optional<std::vector<uint32_t>> RunModel(
+        std::optional<std::vector<uint32_t>> run_model(
             std::span<const uint32_t> input_token_ids,
             const TokenRunOptions&    options = {},
             LanguageModel*            draft   = nullptr);
-        LogLikelihoodResult RunModelForLoglikelihood(
+        LogLikelihoodResult run_model_for_loglikelihood(
             std::span<const uint32_t> input_token_ids,
             size_t                    continuation_start,
             std::span<const uint32_t> continuation_token_ids,
             bool                      use_group_prefill = true);
-        void                 AttachDraft(LanguageModel& draft);
-        [[nodiscard]] size_t GetSharedResourceBytes() const;
-        [[nodiscard]] size_t GetWorkspaceMemoryBytes() const;
-        [[nodiscard]] size_t GetCacheCount() const;
-        [[nodiscard]] size_t GetCacheBytesPerSlot() const;
-        void                 ClearCaches(LanguageModel* draft = nullptr);
+        void                 attach_draft(LanguageModel& draft);
+        [[nodiscard]] size_t get_shared_resource_bytes() const;
+        [[nodiscard]] size_t get_workspace_memory_bytes() const;
+        [[nodiscard]] size_t get_cache_count() const;
+        [[nodiscard]] size_t get_cache_bytes_per_slot() const;
+        void                 clear_caches(LanguageModel* draft = nullptr);
 
-        void StopModel();
+        void stop_model();
 
-        void SetReloc(const std::string& reloc_name);
-        void UnsetReloc();
+        void set_reloc(const std::string& reloc_name);
+        void unset_reloc();
 
     private:
 
@@ -127,9 +127,9 @@ namespace simaai::llima
         friend class LayerExecutor;
         friend struct LanguageModelTestAccess;
 
-        std::vector<std::map<uint8_t, MlaBufferSlice>> CreateInputBuffers(
+        std::vector<std::map<uint8_t, MlaBufferSlice>> create_input_buffers(
             std::span<const uint32_t> input_token_ids);
-        uint32_t RunModelOnce(
+        uint32_t run_model_once(
             uint16_t                      num_tokens,
             uint16_t                      token_idx,
             uint16_t                      num_input_tokens,
@@ -138,30 +138,30 @@ namespace simaai::llima
         // Layer-zero embedding and scale rows for one prefill or decode step.
         struct StepInput
         {
-            MlaBuffer* Values;
-            MlaBuffer* Scales;
-            uint32_t   Row;
-            uint32_t   Rows;
+            MlaBuffer* values;
+            MlaBuffer* scales;
+            uint32_t   row;
+            uint32_t   rows;
         };
-        StepInput                               DecodeEmbedding(uint32_t token_id);
-        StepInput                               SelectStepInput(uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id);
-        void                                    QueueStepLayers(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx, uint16_t num_input_tokens, uint32_t token_id, const StepInput& input);
-        void                                    FinishStep(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx, bool use_input_tokens);
-        uint32_t                                ReadStepToken(uint16_t num_tokens, uint16_t last_row);
-        uint32_t                                ReadTokenRow(uint16_t width, uint16_t row);
-        void                                    AppendStepLogits(std::vector<Eigen::bfloat16>& logits);
-        [[nodiscard]] bool                      CapturesDflashPrefill(uint16_t num_tokens) const;
-        void                                    CaptureEagle3Layer(uint16_t num_tokens, uint8_t layer_idx);
-        void                                    CaptureMtpPrefillHiddenRow(uint16_t width, uint16_t row);
-        [[nodiscard]] const std::set<uint32_t>& GetStopTokenIds() const;
-        void                                    SetKvCacheLen(uint16_t len);
+        StepInput                               decode_embedding(uint32_t token_id);
+        StepInput                               select_step_input(uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id);
+        void                                    queue_step_layers(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx, uint16_t num_input_tokens, uint32_t token_id, const StepInput& input);
+        void                                    finish_step(uint16_t num_tokens, uint16_t token_idx, uint16_t next_token_idx, bool use_input_tokens);
+        uint32_t                                read_step_token(uint16_t num_tokens, uint16_t last_row);
+        uint32_t                                read_token_row(uint16_t width, uint16_t row);
+        void                                    append_step_logits(std::vector<Eigen::bfloat16>& logits);
+        [[nodiscard]] bool                      captures_dflash_prefill(uint16_t num_tokens) const;
+        void                                    capture_eagle3_layer(uint16_t num_tokens, uint8_t layer_idx);
+        void                                    capture_mtp_prefill_hidden_row(uint16_t width, uint16_t row);
+        [[nodiscard]] const std::set<uint32_t>& get_stop_token_ids() const;
+        void                                    set_kv_cache_len(uint16_t len);
 
         // Result of InitializeTree.
         struct InitTreeResult;
 
         // Draft-side tree expansion. `hidden_states` is (seq_length × 3*hidden_size)
         // target captures for prefill, or (K × hidden_size) per-iter for decode.
-        EagleProposalTree GenerateTopK(
+        EagleProposalTree generate_top_k(
             LanguageModel&               target_lm,
             std::vector<uint32_t>        input_ids,
             std::vector<Eigen::bfloat16> hidden_states,
@@ -177,7 +177,7 @@ namespace simaai::llima
 
         // Draft model forward with lm_head fused. is_prefill picks n128 (with FC
         // fusion on 3*hidden_size captures) vs n5 (single-layer hidden_size input).
-        DraftForwardResult RunEagle3DraftModel(
+        DraftForwardResult run_eagle3_draft_model(
             LanguageModel&                      target_lm,
             std::vector<Eigen::bfloat16>        hidden_states,
             std::vector<uint32_t>               input_ids,
@@ -191,7 +191,7 @@ namespace simaai::llima
 
         // Target verify (n16). position_ids are absolute. Captures hidden states
         // at layers 2, N/2, N-3. KV write offset is baked via model_key.
-        TargetVerifyResult RunEagle3TargetVerify(
+        TargetVerifyResult run_eagle3_target_verify(
             std::vector<uint32_t> input_ids,
             std::vector<int32_t>  position_ids,
             uint16_t              start_position);
@@ -201,13 +201,13 @@ namespace simaai::llima
 
         // Tree decoding: target verify + retrieve_indices logit gather +
         // concat of the 3 layer captures.
-        TreeDecodingResult DecodeTree(
+        TreeDecodingResult decode_tree(
             const EagleProposalTree&  tree,
             std::span<const uint32_t> input_ids);
 
         // Target prefill + initial GenerateTopK. input_ids is by-value so the
         // body can append the root token before passing to GenerateTopK.
-        InitTreeResult InitializeTree(
+        InitTreeResult initialize_tree(
             LanguageModel&               draft_lm,
             std::vector<uint32_t>        input_ids,
             ChronoTimer                  timer_ttft,
@@ -215,14 +215,14 @@ namespace simaai::llima
 
         // Gather the accepted path's scattered KVs (at select_indices) and move
         // them to contiguous positions starting at prev_input_len. Updates
-        // m_ActiveCache->GetKvCacheLen. Operates on all layers' cache_{key,val}_l{i} buffers.
-        void CompactKvAfterAccept(
+        // active_cache_->kv_cache_len. Operates on all layers' cache_{key,val}_l{i} buffers.
+        void compact_kv_after_accept(
             std::span<const uint16_t> select_indices,
             uint16_t                  prev_input_len);
 
         // Per-iter update after target verify + accept/reject: compacts KV to the
         // accepted path and builds the next tree from the target bonus token.
-        EagleProposalTree UpdateInferenceInputs(
+        EagleProposalTree update_inference_inputs(
             LanguageModel&                           draft_lm,
             std::vector<uint32_t>&                   input_ids,
             const std::vector<std::vector<int32_t>>& candidates,
@@ -232,278 +232,278 @@ namespace simaai::llima
             const std::vector<Eigen::bfloat16>&      hidden_state_new,
             uint32_t                                 bonus_token);
 
-        std::optional<std::vector<uint32_t>> GenerateTokens(
+        std::optional<std::vector<uint32_t>> generate_tokens(
             RequestScope&                request,
             std::span<const uint32_t>    ids,
             std::optional<uint16_t>      limit,
             std::optional<ChronoTimer>   timer,
             GenerationPerformanceResult* performance,
             uint16_t                     stable_prefix);
-        std::optional<std::vector<uint32_t>> RunModelOrdinary(
+        std::optional<std::vector<uint32_t>> run_model_ordinary(
             std::span<const uint32_t>    ids,
             std::optional<ChronoTimer>   timer,
             uint16_t                     stable_prefix,
             GenerationPerformanceResult* performance);
-        std::optional<uint32_t> PrefillGemma4Mtp(
+        std::optional<uint32_t> prefill_gemma4_mtp(
             std::span<const uint32_t>    ids,
             ChronoTimer                  timer_ttft,
             GenerationPerformanceResult* performance);
-        std::optional<std::vector<uint32_t>> RunModelGemma4Mtp(
+        std::optional<std::vector<uint32_t>> run_model_gemma4_mtp(
             LanguageModel&               draft,
             std::span<const uint32_t>    ids,
             uint16_t                     limit,
             ChronoTimer                  timer,
             GenerationPerformanceResult* performance);
-        LogLikelihoodResult                Score(std::span<const uint32_t> ids, size_t continuation_start, std::span<const uint32_t> continuation_ids, bool use_group_prefill);
-        void                               InvalidatePromptReuse();
-        void                               InvalidateAllPromptReuse();
-        CacheSlots::Selection              SelectCache(const std::optional<std::string>& id, LanguageModel* draft);
-        void                               PrepareCacheSlot(size_t index);
-        void                               BindCache(size_t index);
-        bool                               RemoveCache(const std::optional<std::string>& id, LanguageModel* draft);
-        void                               ResetCacheSlot(size_t index);
-        [[nodiscard]] bool                 IsPairedWith(const LanguageModel& draft) const;
-        [[nodiscard]] std::vector<uint8_t> ValidatePair(const LanguageModel& draft) const;
-        void                               CommitPair(LanguageModel& draft, std::vector<uint8_t> mtp_layers);
-        void                               InvalidateCacheSlots(bool reset_slots);
-        void                               ValidateEagle3Target() const;
-        void                               ValidateDflashPair(const LanguageModel& draft) const;
-        [[nodiscard]] std::vector<uint8_t> ValidateMtpPair(const LanguageModel& draft) const;
-        void                               BindAdapter(const std::shared_ptr<LoraAdapter>& adapter);
-        void                               SetImageIdentity(std::string identity);
+        LogLikelihoodResult                score(std::span<const uint32_t> ids, size_t continuation_start, std::span<const uint32_t> continuation_ids, bool use_group_prefill);
+        void                               invalidate_prompt_reuse();
+        void                               invalidate_all_prompt_reuse();
+        CacheSlots::Selection              select_cache(const std::optional<std::string>& id, LanguageModel* draft);
+        void                               prepare_cache_slot(size_t index);
+        void                               bind_cache(size_t index);
+        bool                               remove_cache(const std::optional<std::string>& id, LanguageModel* draft);
+        void                               reset_cache_slot(size_t index);
+        [[nodiscard]] bool                 is_paired_with(const LanguageModel& draft) const;
+        [[nodiscard]] std::vector<uint8_t> validate_pair(const LanguageModel& draft) const;
+        void                               commit_pair(LanguageModel& draft, std::vector<uint8_t> mtp_layers);
+        void                               invalidate_cache_slots(bool reset_slots);
+        void                               validate_eagle3_target() const;
+        void                               validate_dflash_pair(const LanguageModel& draft) const;
+        [[nodiscard]] std::vector<uint8_t> validate_mtp_pair(const LanguageModel& draft) const;
+        void                               bind_adapter(const std::shared_ptr<LoraAdapter>& adapter);
+        void                               set_image_identity(std::string identity);
 
-        std::shared_ptr<LanguageAssets>      m_Assets;
-        const VlmConfig&                     m_Cfg;
-        const std::filesystem::path&         m_ElfDir;
-        const std::filesystem::path&         m_DevkitDir;
-        const std::shared_ptr<FileProvider>& m_Files;
-        std::shared_ptr<spdlog::logger>      m_Logger;
-        std::unique_ptr<CacheLayout>         m_CacheLayout;
-        // Slots own their buffers. m_ActiveCache selects which slot the workspace uses.
-        std::vector<std::unique_ptr<SequenceCache>> m_CacheSlots;
-        SequenceCache*                              m_ActiveCache { nullptr };
-        std::optional<CacheSlots>                   m_CacheIds;
-        std::unique_ptr<LanguageWorkspace>          m_Workspace;
-        std::unique_ptr<RequestControl>             m_RequestControl;
+        std::shared_ptr<LanguageAssets>      assets_;
+        const VlmConfig&                     cfg_;
+        const std::filesystem::path&         elf_dir_;
+        const std::filesystem::path&         devkit_dir_;
+        const std::shared_ptr<FileProvider>& files_;
+        std::shared_ptr<spdlog::logger>      logger_;
+        std::unique_ptr<CacheLayout>         cache_layout_;
+        // Slots own their buffers. active_cache_ selects which slot the workspace uses.
+        std::vector<std::unique_ptr<SequenceCache>> cache_slots_;
+        SequenceCache*                              active_cache_ { nullptr };
+        std::optional<CacheSlots>                   cache_ids_;
+        std::unique_ptr<LanguageWorkspace>          workspace_;
+        std::unique_ptr<RequestControl>             request_control_;
 
-        void               DefineBuffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16", bool align_last_dim = true);
-        void               DefineResourceBuffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16", bool align_last_dim = true);
-        void               DefineCacheBuffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16");
-        MlaBuffer&         GetBuffer(const std::string& name);
-        [[nodiscard]] bool HasBuffer(const std::string& name) const;
-        void               InitAttentionBindings();
-        void               GatherEmbeddingRows(
+        void               define_buffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16", bool align_last_dim = true);
+        void               define_resource_buffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16", bool align_last_dim = true);
+        void               define_cache_buffer(const std::string& name, const std::vector<size_t>& shape, const std::string& dtype = "bfloat16");
+        MlaBuffer&         get_buffer(const std::string& name);
+        [[nodiscard]] bool has_buffer(const std::string& name) const;
+        void               init_attention_bindings();
+        void               gather_embedding_rows(
                           std::span<const uint32_t> ids,
                           MlaBuffer&                destination,
                           MlaBuffer*                scales,
                           size_t                    row_begin = 0);
-        void PrepareOffloadedPrompt(uint16_t num_tokens, uint16_t token_idx);
-        void DefineDraftFcModels();
-        void DefineDflashModels();
-        void AppendDflashContext(
+        void prepare_offloaded_prompt(uint16_t num_tokens, uint16_t token_idx);
+        void define_draft_fc_models();
+        void define_dflash_models();
+        void append_dflash_context(
             LanguageModel& target_lm,
             uint16_t       num_tokens,
             uint16_t       token_idx,
             uint16_t       valid_tokens);
         struct DflashScratch;
-        MlaBuffer* GetDflashHiddenBuffer(uint16_t num_tokens, uint8_t layer_idx);
-        void       ResolveDflashLinearState(uint16_t prefix_tokens);
-        void       CommitDflashLinearState(uint16_t prefix_tokens);
-        void       SaveDflashStateCheckpoint(
+        MlaBuffer* get_dflash_hidden_buffer(uint16_t num_tokens, uint8_t layer_idx);
+        void       resolve_dflash_linear_state(uint16_t prefix_tokens);
+        void       commit_dflash_linear_state(uint16_t prefix_tokens);
+        void       save_dflash_state_checkpoint(
                   uint16_t token_count,
                   uint16_t prefix_tokens);
-        void UploadDflashAttentionMask(
+        void upload_dflash_attention_mask(
             uint16_t                      num_tokens,
             uint16_t                      token_idx,
             uint8_t                       layer_idx,
             bool                          bidirectional,
             std::vector<Eigen::bfloat16>& mask);
-        std::pair<uint16_t, uint32_t> RunDflashTargetVerify(
+        std::pair<uint16_t, uint32_t> run_dflash_target_verify(
             std::span<const uint32_t> input_ids,
             uint16_t                  token_idx,
             uint16_t                  conv_prefix_tokens,
             DflashScratch&            scratch);
-        const std::vector<uint32_t>& RunDflashDraft(
+        const std::vector<uint32_t>& run_dflash_draft(
             LanguageModel& target_lm,
             uint32_t       anchor_token,
             uint16_t       token_idx,
             DflashScratch& scratch);
-        std::optional<std::vector<uint32_t>> RunModelDflashSpeculativeDecoding(
+        std::optional<std::vector<uint32_t>> run_model_dflash_speculative_decoding(
             LanguageModel&               draft_lm,
             std::span<const uint32_t>    input_token_ids,
             uint16_t                     max_length,
             ChronoTimer                  timer_ttft,
             GenerationPerformanceResult* performance_result,
             uint16_t                     stable_prefix_token_count);
-        void                                 StopEagle3AtCacheLimit(LanguageModel& draft);
-        std::optional<std::vector<uint32_t>> RunModelEagle3SpeculativeDecoding(
+        void                                 stop_eagle3_at_cache_limit(LanguageModel& draft);
+        std::optional<std::vector<uint32_t>> run_model_eagle3_speculative_decoding(
             LanguageModel&               draft_lm,
             std::span<const uint32_t>    input_token_ids,
             uint16_t                     max_length,
             ChronoTimer                  timer_ttft,
             GenerationPerformanceResult* performance_result);
-        void                                       Initialize();
-        void                                       Finalize();
-        void                                       DefineBufferFreqTable(const std::string& name, uint32_t rope_dimension_count);
-        [[nodiscard]] bool                         HasLinearAttentionLayers() const;
-        [[nodiscard]] const LinearAttentionConfig& GetLinearAttnCfg() const;
-        void                                       DefineBuffers();
-        void                                       DefineEmbeddingAndPositionBuffers();
-        void                                       DefineSequenceBuffers();
-        void                                       DefineWorkspaceBuffers();
-        void                                       DefineOutputBuffers(std::span<const uint16_t> widths);
+        void                                       initialize();
+        void                                       finalize();
+        void                                       define_buffer_freq_table(const std::string& name, uint32_t rope_dimension_count);
+        [[nodiscard]] bool                         has_linear_attention_layers() const;
+        [[nodiscard]] const LinearAttentionConfig& get_linear_attn_cfg() const;
+        void                                       define_buffers();
+        void                                       define_embedding_and_position_buffers();
+        void                                       define_sequence_buffers();
+        void                                       define_workspace_buffers();
+        void                                       define_output_buffers(std::span<const uint16_t> widths);
         template <class T_Key>
-        void DefineModel(
+        void define_model(
             std::map<T_Key, MlaModelWithBuffer>& models,
             const T_Key&                         key,
             const std::filesystem::path&         model_path,
             const std::vector<MlaBufferSlice>&   ifms,
             const std::vector<MlaBufferSlice>&   ofms);
-        void DefineAttnModelsIter(uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx);
+        void define_attn_models_iter(uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx);
         // Pre outputs consumed by the attention-cache and post stages.
         struct AttentionPreOutput
         {
-            MlaBufferSlice Query;
-            MlaBufferSlice Residual;
-            bool           UsesScales;
+            MlaBufferSlice query;
+            MlaBufferSlice residual;
+            bool           uses_scales;
         };
-        AttentionPreOutput DefineAttentionPre(LayerProgramKey key, uint16_t token_idx, bool define_pre);
-        void               DefineAttentionCache(CacheProgramKey key, uint8_t layer_idx, uint16_t token_idx, const MlaBufferSlice& query, const MlaBufferSlice& output);
-        void               DefineAttentionPost(LayerProgramKey key, uint16_t token_idx, const MlaBufferSlice& residual, const MlaBufferSlice& cache_output, bool post_uses_embedding_scale);
+        AttentionPreOutput define_attention_pre(LayerProgramKey key, uint16_t token_idx, bool define_pre);
+        void               define_attention_cache(CacheProgramKey key, uint8_t layer_idx, uint16_t token_idx, const MlaBufferSlice& query, const MlaBufferSlice& output);
+        void               define_attention_post(LayerProgramKey key, uint16_t token_idx, const MlaBufferSlice& residual, const MlaBufferSlice& cache_output, bool post_uses_embedding_scale);
         // Mixture-of-Experts post block: router + experts + weighted-sum (replaces post).
-        void DefineMoePostModels(
+        void define_moe_post_models(
             uint16_t                           num_tokens,
             uint8_t                            layer_idx,
             const std::vector<MlaBufferSlice>& post_ifms,
             const std::vector<MlaBufferSlice>& post_ofms);
         // Runtime for one MoE post block: router -> host weight scatter -> experts ->
-        // weighted-sum. Gated on _cfg.lm_cfg.IsMoe().
-        void RunMoePost(
+        // weighted-sum. Gated on cfg_.lm_cfg.is_moe().
+        void run_moe_post(
             std::map<uint8_t, MlaBufferSlice>* ifm_map,
             uint16_t                           num_tokens,
             uint8_t                            layer_idx);
-        [[nodiscard]] CacheProgramKey GetCacheModelKey(
+        [[nodiscard]] CacheProgramKey get_cache_model_key(
             uint16_t num_tokens,
             uint16_t token_idx,
             uint8_t  layer_idx) const;
-        [[nodiscard]] uint16_t GetCacheTokenIdxBegin(
+        [[nodiscard]] uint16_t get_cache_token_idx_begin(
             uint16_t  num_tokens,
             uint16_t  token_idx,
             LayerType layer_type) const;
-        void DefineStateModelsIter(uint16_t num_tokens, uint8_t layer_idx);
-        void DefineConvModelsIter(uint16_t num_tokens, uint8_t layer_idx);
-        void DefineLinearModelsIter(uint16_t num_tokens, uint8_t layer_idx);
-        void DefineModels();
-        void DefinePerLayerModels();
+        void define_state_models_iter(uint16_t num_tokens, uint8_t layer_idx);
+        void define_conv_models_iter(uint16_t num_tokens, uint8_t layer_idx);
+        void define_linear_models_iter(uint16_t num_tokens, uint8_t layer_idx);
+        void define_models();
+        void define_per_layer_models();
 
         // Stage programs are elf_files/<language_model_name>_<stage>_stage1_mla.elf.
-        [[nodiscard]] std::string GetElfName(std::string_view stage) const;
-        [[nodiscard]] bool        HasElf(std::string_view stage) const;
-        std::filesystem::path     ReserveElf(std::string_view stage);
-        std::filesystem::path     ReserveCacheElf(uint16_t num_tokens, uint16_t token_idx, bool use_sliding_cache);
+        [[nodiscard]] std::string get_elf_name(std::string_view stage) const;
+        [[nodiscard]] bool        has_elf(std::string_view stage) const;
+        std::filesystem::path     reserve_elf(std::string_view stage);
+        std::filesystem::path     reserve_cache_elf(uint16_t num_tokens, uint16_t token_idx, bool use_sliding_cache);
         // Widths with compiled stage programs: the single-step width, plus the group width when
         // group models are in use and it differs.
-        [[nodiscard]] std::vector<uint16_t> GetCompiledWidths() const;
+        [[nodiscard]] std::vector<uint16_t> get_compiled_widths() const;
         // Per-layer-input projection widths: the speculative width for MTP targets and DFlash,
         // 1 otherwise, plus the group width when group models are in use.
-        [[nodiscard]] std::vector<uint16_t> GetPerLayerWidths() const;
+        [[nodiscard]] std::vector<uint16_t> get_per_layer_widths() const;
 
         static constexpr uint16_t LongContextMinTokens  = 2048;
         static constexpr uint16_t MaxNumTokensAlignment = 1024;
-        [[nodiscard]] uint16_t    GetCacheMaskSize(
+        [[nodiscard]] uint16_t    get_cache_mask_size(
                LayerType layer_type,
                uint16_t  context_length,
                bool      is_group) const
         {
             if (layer_type != LayerType::SlidingAttention
-                && m_Cfg.pipeline_cfg.long_context_future_token_mask_size.has_value()
+                && cfg_.pipeline_cfg.long_context_future_token_mask_size.has_value()
                 && context_length > LongContextMinTokens)
             {
-                return m_Cfg.pipeline_cfg.long_context_future_token_mask_size.value();
+                return cfg_.pipeline_cfg.long_context_future_token_mask_size.value();
             }
-            return is_group ? m_Cfg.pipeline_cfg.input_token_group_size : m_Cfg.pipeline_cfg.future_token_mask_size;
+            return is_group ? cfg_.pipeline_cfg.input_token_group_size : cfg_.pipeline_cfg.future_token_mask_size;
         }
-        [[nodiscard]] uint16_t GetMaxFutureTokenMaskSize() const
+        [[nodiscard]] uint16_t get_max_future_token_mask_size() const
         {
             return std::max(
-                m_Cfg.pipeline_cfg.future_token_mask_size,
-                m_Cfg.pipeline_cfg.long_context_future_token_mask_size.value_or(0));
+                cfg_.pipeline_cfg.future_token_mask_size,
+                cfg_.pipeline_cfg.long_context_future_token_mask_size.value_or(0));
         }
-        [[nodiscard]] bool UsesPerLayerInputs() const
+        [[nodiscard]] bool uses_per_layer_inputs() const
         {
-            return m_Cfg.model_type == "vlm-gemma4" && m_Cfg.lm_cfg.hidden_size_per_layer_input > 0;
+            return cfg_.model_type == "vlm-gemma4" && cfg_.lm_cfg.hidden_size_per_layer_input > 0;
         }
         // Layer 0's pre stage takes the quantized-embedding scales, except on Gemma4 MTP drafts.
-        [[nodiscard]] bool UsesPreEmbeddingScale(uint8_t layer_idx) const
+        [[nodiscard]] bool uses_pre_embedding_scale(uint8_t layer_idx) const
         {
-            return m_Cfg.pipeline_cfg.quantize_embeddings && layer_idx == 0 && !m_Cfg.lm_cfg.IsGemma4MtpDraft();
+            return cfg_.pipeline_cfg.quantize_embeddings && layer_idx == 0 && !cfg_.lm_cfg.is_gemma4_mtp_draft();
         }
-        void InitStateCheckpointCapture(
+        void init_state_checkpoint_capture(
             size_t   input_token_count,
             uint16_t stable_prefix_token_count);
-        uint16_t PrepareStateCheckpointsForPrefill(uint16_t num_cached_tokens);
-        void     UploadGroupFutureTokenMasks(uint16_t num_tokens, uint16_t token_idx);
-        void     SaveStateCheckpoint(
+        uint16_t prepare_state_checkpoints_for_prefill(uint16_t num_cached_tokens);
+        void     upload_group_future_token_masks(uint16_t num_tokens, uint16_t token_idx);
+        void     save_state_checkpoint(
                 uint16_t token_count,
                 uint16_t num_tokens,
                 uint16_t valid_tokens,
                 bool     is_prefill);
-        std::optional<size_t> SelectStateCheckpointSlot(
+        std::optional<size_t> select_state_checkpoint_slot(
             uint16_t token_count,
             bool     is_prefill);
-        void MoveStateTailForDecode(uint16_t valid_tokens);
+        void move_state_tail_for_decode(uint16_t valid_tokens);
 
-        uint16_t SetInputTextEmbeds(std::span<const uint32_t> input_token_ids);
-        void     StageEmbeddingRows(
+        uint16_t set_input_text_embeds(std::span<const uint32_t> input_token_ids);
+        void     stage_embedding_rows(
                 LanguageModel&            source_model,
                 std::span<const uint32_t> token_ids,
                 MlaBuffer&                destination,
                 MlaBuffer*                destination_scales = nullptr);
-        void RunModelOnceForLoglikelihoodLogits(
+        void run_model_once_for_loglikelihood_logits(
             uint16_t token_idx,
             uint32_t input_token_id);
-        LogLikelihoodResult RunModelOnceForLoglikelihood(
+        LogLikelihoodResult run_model_once_for_loglikelihood(
             uint16_t token_idx,
             uint32_t input_token_id,
             uint32_t target_token_id);
-        [[nodiscard]] std::vector<uint32_t> GetPerLayerTokenIds(
+        [[nodiscard]] std::vector<uint32_t> get_per_layer_token_ids(
             std::span<const uint32_t> input_token_ids) const;
-        void UploadPerLayerEmbeddingRows(
+        void upload_per_layer_embedding_rows(
             std::span<const uint32_t> token_ids,
             uint16_t                  num_tokens,
             uint16_t                  valid_tokens = 0);
-        void InitCacheLayout();
-        void ComputeAndUploadPerLayerInputsPrefill(
+        void init_cache_layout();
+        void compute_and_upload_per_layer_inputs_prefill(
             uint16_t num_tokens,
             uint16_t token_idx,
             uint16_t num_input_tokens);
-        uint32_t CalcNextTokenId(MlaBuffer* buf_ptr);
+        uint32_t calc_next_token_id(MlaBuffer* buf_ptr);
         struct LmHeadLogitView;
-        void PrepareLmHeadLogitViews(
+        void prepare_lm_head_logit_views(
             uint16_t                      num_tokens,
             uint16_t                      output_rows,
             std::vector<LmHeadLogitView>& views);
-        static uint32_t ArgmaxLmHeadRow(
+        static uint32_t argmax_lm_head_row(
             std::span<const LmHeadLogitView> views,
             uint16_t                         row);
-        static uint32_t       ReadLmHeadLogitRow(std::span<const LmHeadLogitView> views, uint16_t row);
-        uint32_t              ArgmaxGemma4MtpMaskedRow(uint16_t num_tokens, uint16_t row);
-        std::vector<uint32_t> ArgmaxLmHeadRows(
+        static uint32_t       read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row);
+        uint32_t              argmax_gemma4_mtp_masked_row(uint16_t num_tokens, uint16_t row);
+        std::vector<uint32_t> argmax_lm_head_rows(
             uint16_t                  num_tokens,
             uint16_t                  valid_tokens,
             std::span<const uint32_t> expected_draft_tokens);
-        std::vector<Eigen::bfloat16> ReadEmbeddingRowBf16(uint32_t token_id);
-        std::vector<Eigen::bfloat16> ReadGemma4MtpTargetHiddenRows(
+        std::vector<Eigen::bfloat16> read_embedding_row_bf16(uint32_t token_id);
+        std::vector<Eigen::bfloat16> read_gemma4_mtp_target_hidden_rows(
             uint16_t num_tokens,
             uint16_t valid_tokens);
         // Uploads whole tables to the workspace's global (and, when given, local) RoPE buffers.
-        void        UploadRopeTables(const RopeTable& global, const RopeTable* local = nullptr);
-        static void UploadRopeRows(const RopeTable& host, std::span<const int32_t> positions, uint16_t width, MlaBuffer& real, MlaBuffer& imag);
-        void        UploadGemma4MtpFreqRows(
+        void        upload_rope_tables(const RopeTable& global, const RopeTable* local = nullptr);
+        static void upload_rope_rows(const RopeTable& host, std::span<const int32_t> positions, uint16_t width, MlaBuffer& real, MlaBuffer& imag);
+        void        upload_gemma4_mtp_freq_rows(
                    uint16_t num_tokens,
                    uint16_t position_id,
                    uint16_t valid_tokens);
-        void UploadGemma4MtpCausalMask(
+        void upload_gemma4_mtp_causal_mask(
             MlaBuffer& buffer,
             uint16_t   num_tokens,
             uint16_t   first_visible_token_count,
@@ -511,37 +511,37 @@ namespace simaai::llima
             uint16_t   cache_token_idx_begin,
             uint16_t   context_length,
             uint16_t   sliding_window = 0);
-        Gemma4MtpTargetBatchResult RunGemma4MtpTargetBatch(
+        Gemma4MtpTargetBatchResult run_gemma4_mtp_target_batch(
             uint16_t                  token_idx,
             std::span<const uint32_t> token_ids);
-        Gemma4MtpDraftStepResult RunGemma4MtpDraftStep(
+        Gemma4MtpDraftStepResult run_gemma4_mtp_draft_step(
             LanguageModel&                      target_lm,
             uint32_t                            token_id,
             const std::vector<Eigen::bfloat16>& hidden_state,
             uint16_t                            query_position_id,
             uint16_t                            shared_kv_len);
 
-        uint32_t Prefill(std::span<const uint32_t> input_token_ids, uint16_t num_cached_tokens, std::optional<ChronoTimer> timer_ttft, std::vector<double>* durations, uint32_t* cached_prompt_tokens = nullptr);
-        void     Decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations);
-        void     NotifyFirstToken(uint32_t token_id, double duration);
-        void     NotifyNewToken(
+        uint32_t prefill(std::span<const uint32_t> input_token_ids, uint16_t num_cached_tokens, std::optional<ChronoTimer> timer_ttft, std::vector<double>* durations, uint32_t* cached_prompt_tokens = nullptr);
+        void     decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations);
+        void     notify_first_token(uint32_t token_id, double duration);
+        void     notify_new_token(
                 uint32_t token_id,
                 double   duration,
                 bool     from_draft = false);
-        void NotifyCacheFull() const;
-        void NotifyStop() const;
-        void NotifyInterrupt() const;
+        void notify_cache_full() const;
+        void notify_stop() const;
+        void notify_interrupt() const;
 
-        std::optional<uint32_t> m_ImageTokenId;
-        std::optional<uint32_t> m_PadTokenId;
-        bool                    m_UseGroupTokenModels;
-        bool                    m_LmHeadReturnsLogits;
+        std::optional<uint32_t> image_token_id_;
+        std::optional<uint32_t> pad_token_id_;
+        bool                    use_group_token_models_;
+        bool                    lm_head_returns_logits_;
 
         // Preresolved handles + staging for the MoE host round-trip, one per MoE variant.
         struct MoeHostCache;
-        std::vector<MoeHostCache> m_MoeHost;
-        void                      InitMoeHostCache();
-        MoeHostCache&             GetMoeHost(uint16_t moe_nt);
+        std::vector<MoeHostCache> moe_host_;
+        void                      init_moe_host_cache();
+        MoeHostCache&             get_moe_host(uint16_t moe_nt);
     };
 
 } // namespace simaai::llima
