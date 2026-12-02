@@ -4,9 +4,9 @@
 #include <array>
 #include <optional>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
-#include <string>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -15,426 +15,561 @@
 #include "Utils.hpp"
 
 
-namespace simaai::llima {
+namespace simaai::llima
+{
 
 
-// Redefines the *Config python classes in sima_lmm/config/vlm_config.py here. Only the fields that
-// are used in the evaluation time is defined.
+    // Redefines the *Config python classes in sima_lmm/config/vlm_config.py here. Only the fields that
+    // are used in the evaluation time is defined.
 
-enum class LayerType { FullAttention, SlidingAttention, LinearAttention, Conv };
-
-inline constexpr std::array<std::string_view, 4> LayerTypeNames{
-    "full_attention", "sliding_attention", "linear_attention", "conv"
-};
-
-inline std::string_view GetLayerTypeName(LayerType type) {
-    return LayerTypeNames.at(static_cast<size_t>(type));
-}
-
-// Layer kinds read from the compiled package's JSON string list.
-struct LayerTypes : std::vector<LayerType> { using std::vector<LayerType>::vector; };
-
-inline void to_json(nlohmann::json& j, const LayerTypes& layers) {
-    j = nlohmann::json::array();
-    for (auto type : layers) {
-        j.push_back(GetLayerTypeName(type));
-}
-}
-
-inline void from_json(const nlohmann::json& j, LayerTypes& layers) {
-    LayerTypes parsed;
-    if (!j.is_null()) {
-        for (const auto& entry : j.get_ref<const nlohmann::json::array_t&>()) {
-            if (!entry.is_string()) {
-                throw std::invalid_argument(fmt::format("Expected a string at layer_types[{}], got {}", parsed.size(), entry.dump()));
-}
-            const auto& name = entry.get_ref<const std::string&>();
-            const auto found = std::find(LayerTypeNames.begin(), LayerTypeNames.end(), name);
-            if (found == LayerTypeNames.end()) {
-                throw std::invalid_argument(fmt::format("Unknown layer_types[{}]: {}", parsed.size(), entry.dump()));
-}
-            parsed.push_back(static_cast<LayerType>(found - LayerTypeNames.begin()));
-        }
-    }
-    layers = std::move(parsed);
-}
-
-// Compiled image sizes, patch layout and vision-encoder feature dimensions.
-struct VisionModelConfig {
-    std::vector<uint16_t> image_sizes; // NOLINT(readability-identifier-naming): JSON key
-    bool cls_embed; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t temporal_patch_size; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t spatial_patch_size; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t spatial_merge_size; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t hidden_size; // NOLINT(readability-identifier-naming): JSON key
-    std::vector<uint8_t> deepstack_visual_indexes; // NOLINT(readability-identifier-naming): JSON key
-
-    std::vector<uint16_t> num_spatial_patches; // NOLINT(readability-identifier-naming): JSON key
-};
-
-
-inline void to_json(nlohmann::json& j, const VisionModelConfig& v) {
-    if (v.image_sizes[0] == v.image_sizes[1]) {
-        j["image_size"] = v.image_sizes[0];
-    } else {
-        j["image_size"] = v.image_sizes;
-    }
-    j["patch_size"] = v.spatial_patch_size;
-    j["temporal_patch_size"] = v.temporal_patch_size;
-    j["hidden_size"] = v.hidden_size;
-    j["deepstack_visual_indexes"] = v.deepstack_visual_indexes;
-}
-
-
-inline void from_json(const nlohmann::json& j, VisionModelConfig& v) {
-    if (j.contains("image_size")) {
-        auto image_size_json = j["image_size"];
-        if (image_size_json.is_number_integer()) {
-            uint16_t image_size = image_size_json.get<uint16_t>();
-            v.image_sizes = std::vector<uint16_t>{image_size, image_size};
-        } else if (image_size_json.is_array()) {
-            v.image_sizes = image_size_json.get<std::vector<uint16_t>>();
-        } else {
-            throw std::runtime_error("Failed to parse image size: " + image_size_json.dump());
-        }
-    } else {
-        throw std::runtime_error("Cannot find image_size in json");
-    }
-    if (j.contains("patch_size")) {
-        v.spatial_patch_size = j["patch_size"].get<uint16_t>();
-    } else {
-        throw std::runtime_error("Cannot find patch_size in json");
-    }
-    v.temporal_patch_size = j.value("temporal_patch_size", 1);
-    v.cls_embed = j.value("cls_embed", false);
-    v.spatial_merge_size = j.value("spatial_merge_size", 1);
-    v.hidden_size = j.value("hidden_size", 0);
-
-    if (j.contains("deepstack_visual_indexes")) {
-        v.deepstack_visual_indexes = j["deepstack_visual_indexes"].get<std::vector<uint8_t>>();
-}
-
-    v.num_spatial_patches = {
-        static_cast<uint16_t>(v.image_sizes[0] / v.spatial_patch_size),
-        static_cast<uint16_t>(v.image_sizes[1] / v.spatial_patch_size)
+    enum class LayerType
+    {
+        FullAttention,
+        SlidingAttention,
+        LinearAttention,
+        Conv
     };
-}
 
+    inline constexpr std::array<std::string_view, 4> LayerTypeNames {
+        "full_attention",
+        "sliding_attention",
+        "linear_attention",
+        "conv"
+    };
 
-// Number of language-model token positions occupied by each encoded image.
-struct MmConnectionConfig {
-    uint16_t mm_tokens_per_image; // NOLINT(readability-identifier-naming): JSON key
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MmConnectionConfig, mm_tokens_per_image)
+    inline std::string_view GetLayerTypeName(LayerType type)
+    {
+        return LayerTypeNames.at(static_cast<size_t>(type));
+    }
 
+    // Layer kinds read from the compiled package's JSON string list.
+    struct LayerTypes : std::vector<LayerType>
+    {
+        using std::vector<LayerType>::vector;
+    };
 
-// Vocabulary size used to locate token embedding rows.
-struct TokenEmbedConfig {
-    uint32_t vocab_size; // NOLINT(readability-identifier-naming): JSON key
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(TokenEmbedConfig, vocab_size)
-
-
-// Model-specific scaling parameters used to build rotary position tables.
-struct RopeScalingConfig {
-    double factor; // NOLINT(readability-identifier-naming): JSON key
-    double low_freq_factor; // NOLINT(readability-identifier-naming): JSON key
-    double high_freq_factor; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t original_max_position_embeddings; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<double> attention_factor; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<std::vector<double>> long_factor; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<std::vector<double>> short_factor; // NOLINT(readability-identifier-naming): JSON key
-    std::string rope_type; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<std::vector<size_t>> mrope_section; // NOLINT(readability-identifier-naming): JSON key
-    bool mrope_interleaved = false; // NOLINT(readability-identifier-naming): JSON key
-    // YaRN parameters (rope_type == "yarn"). Defaults match the HF fallbacks.
-    double beta_fast = 32.0; // NOLINT(readability-identifier-naming): JSON key
-    double beta_slow = 1.0; // NOLINT(readability-identifier-naming): JSON key
-    bool truncate = true; // NOLINT(readability-identifier-naming): JSON key
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    RopeScalingConfig, factor, low_freq_factor, high_freq_factor, original_max_position_embeddings,
-    attention_factor, long_factor, short_factor, rope_type, mrope_section, mrope_interleaved,
-    beta_fast, beta_slow, truncate
-)
-
-
-// Rotary frequencies and dimensions for full and sliding attention layers.
-struct RopeConfig {
-    double rope_theta; // NOLINT(readability-identifier-naming): JSON key
-    double rope_local_base_freq; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t rope_dimension_count = 0; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<uint32_t> sliding_rope_dimension_count; // NOLINT(readability-identifier-naming): JSON key
-    RopeScalingConfig rope_scaling; // NOLINT(readability-identifier-naming): JSON key
-
-    [[nodiscard]] uint32_t GetRopeDimensionCount(LayerType layer_type) const {
-        if (layer_type == LayerType::SlidingAttention && sliding_rope_dimension_count.has_value()) {
-            return sliding_rope_dimension_count.value();
+    inline void to_json(nlohmann::json& j, const LayerTypes& layers)
+    {
+        j = nlohmann::json::array();
+        for (auto type : layers)
+        {
+            j.push_back(GetLayerTypeName(type));
         }
-        return rope_dimension_count;
-    }
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    RopeConfig, rope_theta, rope_local_base_freq, rope_dimension_count,
-    sliding_rope_dimension_count, rope_scaling
-)
-
-
-// Attention head dimensions, KV layout and sliding-window settings.
-struct AttentionBlockConfig {
-    uint8_t num_attention_heads; // NOLINT(readability-identifier-naming): JSON key
-    uint8_t num_key_value_heads; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t head_dim; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<uint32_t> sliding_head_dim; // NOLINT(readability-identifier-naming): JSON key
-    bool swa_enable; // NOLINT(readability-identifier-naming): JSON key
-    uint8_t swa_ratio = 0;  // Deprecated in 2.1. NOLINT(readability-identifier-naming): JSON key
-    std::optional<uint32_t> sliding_window; // NOLINT(readability-identifier-naming): JSON key
-    bool attn_output_gate = false;  // Qwen3.5: per-head sigmoid gate on attention output. NOLINT(readability-identifier-naming): JSON key
-
-
-    [[nodiscard]] uint32_t GetHeadDim(LayerType layer_type) const {
-        if (layer_type == LayerType::SlidingAttention && sliding_head_dim.has_value()) {
-            return sliding_head_dim.value();
-        }
-        return head_dim;
-    }
-    [[nodiscard]] uint32_t GetQSize(LayerType layer_type) const {
-        return num_attention_heads * GetHeadDim(layer_type);
-    }
-    [[nodiscard]] uint32_t GetKvSize(LayerType layer_type) const {
-        return num_key_value_heads * GetHeadDim(layer_type);
-    }
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    AttentionBlockConfig, num_attention_heads, num_key_value_heads, head_dim, sliding_head_dim,
-    swa_enable, swa_ratio, sliding_window, attn_output_gate
-)
-
-// Dimensions of linear-attention heads, convolution history and recurrent state.
-struct LinearAttentionConfig {
-    uint32_t conv_kernel_dim = 0; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t key_head_dim = 0; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t value_head_dim = 0; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t num_key_heads = 0; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t num_value_heads = 0; // NOLINT(readability-identifier-naming): JSON key
-
-    [[nodiscard]] uint32_t GetKeyDim() const { return num_key_heads * key_head_dim; }
-    [[nodiscard]] uint32_t GetValueDim() const { return num_value_heads * value_head_dim; }
-    [[nodiscard]] uint32_t GetConvDim() const { return 2 * GetKeyDim() + GetValueDim(); }
-    [[nodiscard]] uint32_t GetRecurrentStateSize() const {
-        return num_value_heads * key_head_dim * value_head_dim;
-    }
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    LinearAttentionConfig, conv_kernel_dim, key_head_dim, value_head_dim, num_key_heads,
-    num_value_heads
-)
-
-// Compiled speculative method, target/draft role and method-specific dimensions.
-struct SpeculativeDecodingConfig {
-    std::string method = "eagle3"; // NOLINT(readability-identifier-naming): JSON key
-    bool is_draft = false; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t speculative_budget = 16; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t backbone_hidden_size = 0; // NOLINT(readability-identifier-naming): JSON key
-    bool use_ordered_embeddings = false; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t num_centroids = 0; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t centroid_intermediate_top_k = 0; // NOLINT(readability-identifier-naming): JSON key
-
-    std::vector<uint8_t> target_layer_ids; // NOLINT(readability-identifier-naming): JSON key
-    int32_t mask_token_id = -1; // NOLINT(readability-identifier-naming): JSON key
-
-    [[nodiscard]] bool IsDflash() const { return method == "dflash"; }
-    [[nodiscard]] bool IsEagle3() const { return method == "eagle3"; }
-    [[nodiscard]] bool IsGemma4Mtp() const { return method == "gemma4_mtp"; }
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    SpeculativeDecodingConfig, method, is_draft, speculative_budget,
-    backbone_hidden_size, use_ordered_embeddings, num_centroids,
-    centroid_intermediate_top_k, target_layer_ids, mask_token_id
-)
-
-// Total expert count and the number selected for each token.
-struct MixtureOfExpertsConfig {
-    uint16_t num_experts; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t num_experts_per_tok; // NOLINT(readability-identifier-naming): JSON key
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    MixtureOfExpertsConfig, num_experts, num_experts_per_tok
-)
-
-
-
-// Compiled language architecture and layer layout used to choose programs and buffers.
-struct LanguageModelConfig {
-    TokenEmbedConfig token_cfg; // NOLINT(readability-identifier-naming): JSON key
-    RopeConfig rope_cfg; // NOLINT(readability-identifier-naming): JSON key
-    AttentionBlockConfig attn_cfg; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<LinearAttentionConfig> linear_attn_cfg; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t hidden_size; // NOLINT(readability-identifier-naming): JSON key
-    uint8_t num_hidden_layers; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t lm_head_num_splits; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t lm_head_split_dim; // NOLINT(readability-identifier-naming): JSON key
-    LayerTypes layer_types = {}; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t conv_L_cache = 3; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t hidden_size_per_layer_input = 0; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t num_kv_shared_layers = 0; // NOLINT(readability-identifier-naming): JSON key
-    double rms_norm_eps = 1e-05; // NOLINT(readability-identifier-naming): JSON key
-    bool rms_norm_unit_offset = false; // NOLINT(readability-identifier-naming): JSON key
-    uint32_t draft_vocab_size = 0; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<SpeculativeDecodingConfig> speculative_decoding_cfg = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
-    std::string arch; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<MixtureOfExpertsConfig> moe_cfg = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
-
-    // Mixture-of-Experts: the post block is replaced by router + experts + weighted-sum.
-    [[nodiscard]] bool IsMoe() const { return moe_cfg.has_value(); }
-    // gpt_oss feeds a per-head "sink" logit into the attention softmax as an extra
-    // per-layer input to the (shared) cache model.
-    [[nodiscard]] bool UsesAttentionSinks() const { return arch == "gpt_oss"; }
-
-    [[nodiscard]] bool IsKvSharedLayer(uint8_t layer_idx) const {
-        uint8_t first_shared_layer = num_hidden_layers - num_kv_shared_layers;
-        return num_kv_shared_layers > 0 && layer_idx >= first_shared_layer;
     }
 
-    [[nodiscard]] uint8_t GetKvSourceLayer(uint8_t layer_idx) const {
-        if (!IsKvSharedLayer(layer_idx)) {
-            return layer_idx;
-        }
-        for (int idx = num_hidden_layers - num_kv_shared_layers - 1; idx >= 0; --idx) {
-            if (layer_types[idx] == layer_types[layer_idx]) {
-                return static_cast<uint8_t>(idx);
+    inline void from_json(const nlohmann::json& j, LayerTypes& layers)
+    {
+        LayerTypes parsed;
+        if (!j.is_null())
+        {
+            for (const auto& entry : j.get_ref<const nlohmann::json::array_t&>())
+            {
+                if (!entry.is_string())
+                {
+                    throw std::invalid_argument(fmt::format("Expected a string at layer_types[{}], got {}", parsed.size(), entry.dump()));
+                }
+                const auto& name  = entry.get_ref<const std::string&>();
+                const auto  found = std::find(LayerTypeNames.begin(), LayerTypeNames.end(), name);
+                if (found == LayerTypeNames.end())
+                {
+                    throw std::invalid_argument(fmt::format("Unknown layer_types[{}]: {}", parsed.size(), entry.dump()));
+                }
+                parsed.push_back(static_cast<LayerType>(found - LayerTypeNames.begin()));
             }
         }
-        return layer_idx;
+        layers = std::move(parsed);
     }
 
-    [[nodiscard]] uint16_t GetSingleNumTokens() const {
-        const auto& spec = speculative_decoding_cfg;
-        if (spec && !(spec->IsGemma4Mtp() && spec->is_draft)) {
-            return spec->speculative_budget;
+    // Compiled image sizes, patch layout and vision-encoder feature dimensions.
+    struct VisionModelConfig
+    {
+        std::vector<uint16_t> image_sizes;              // NOLINT(readability-identifier-naming): JSON key
+        bool                  cls_embed;                // NOLINT(readability-identifier-naming): JSON key
+        uint16_t              temporal_patch_size;      // NOLINT(readability-identifier-naming): JSON key
+        uint16_t              spatial_patch_size;       // NOLINT(readability-identifier-naming): JSON key
+        uint16_t              spatial_merge_size;       // NOLINT(readability-identifier-naming): JSON key
+        uint32_t              hidden_size;              // NOLINT(readability-identifier-naming): JSON key
+        std::vector<uint8_t>  deepstack_visual_indexes; // NOLINT(readability-identifier-naming): JSON key
+
+        std::vector<uint16_t> num_spatial_patches; // NOLINT(readability-identifier-naming): JSON key
+    };
+
+
+    inline void to_json(nlohmann::json& j, const VisionModelConfig& v)
+    {
+        if (v.image_sizes[0] == v.image_sizes[1])
+        {
+            j["image_size"] = v.image_sizes[0];
         }
-        return 1;
-    }
-
-    [[nodiscard]] bool IsSpecDecode() const {
-        return speculative_decoding_cfg.has_value();
-    }
-
-    [[nodiscard]] bool IsDflash() const {
-        return IsSpecDecode() && speculative_decoding_cfg->IsDflash();
-    }
-
-    [[nodiscard]] bool IsSpeculativeDraft() const {
-        return IsSpecDecode() && speculative_decoding_cfg.value().is_draft;
-    }
-
-    [[nodiscard]] bool IsEagle3Draft() const {
-        return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsEagle3();
-    }
-
-    [[nodiscard]] bool IsGemma4MtpDraft() const {
-        return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsGemma4Mtp();
-    }
-
-    [[nodiscard]] bool IsGemma4MtpTarget() const {
-        return IsSpecDecode() && speculative_decoding_cfg->IsGemma4Mtp()
-            && !speculative_decoding_cfg->is_draft;
-    }
-
-    [[nodiscard]] uint32_t GetLmHeadOutputSize() const {
-        if (IsSpeculativeDraft() && !IsDflash() && draft_vocab_size > 0) {
-            return draft_vocab_size;
+        else
+        {
+            j["image_size"] = v.image_sizes;
         }
-        return token_cfg.vocab_size;
+        j["patch_size"]               = v.spatial_patch_size;
+        j["temporal_patch_size"]      = v.temporal_patch_size;
+        j["hidden_size"]              = v.hidden_size;
+        j["deepstack_visual_indexes"] = v.deepstack_visual_indexes;
     }
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    LanguageModelConfig, token_cfg, rope_cfg, attn_cfg, num_hidden_layers, hidden_size,
-    lm_head_num_splits, lm_head_split_dim, layer_types, conv_L_cache,
-    hidden_size_per_layer_input, num_kv_shared_layers,
-    rms_norm_eps, rms_norm_unit_offset,
-    linear_attn_cfg,
-    draft_vocab_size, speculative_decoding_cfg, arch, moe_cfg
-)
 
 
-// Compiled context capacity, prefill block sizes, output mode and tensor layouts.
-struct PipelineConfig {
-    std::optional<std::string> system_prompt; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<std::string> chat_template; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t max_num_tokens; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t input_token_group_size; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<std::vector<uint16_t>> input_token_group_offsets; // NOLINT(readability-identifier-naming): JSON key
-    uint16_t future_token_mask_size; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<uint16_t> long_context_future_token_mask_size = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
-    bool return_logits; // NOLINT(readability-identifier-naming): JSON key
-    bool use_strided_kv_cache = true; // NOLINT(readability-identifier-naming): JSON key
-    bool quantize_embeddings = false; // NOLINT(readability-identifier-naming): JSON key
-    bool quantize_kv_cache = false; // NOLINT(readability-identifier-naming): JSON key
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    PipelineConfig, system_prompt, chat_template, max_num_tokens, input_token_group_size,
-    input_token_group_offsets, future_token_mask_size, long_context_future_token_mask_size,
-    return_logits, use_strided_kv_cache, quantize_embeddings,
-    quantize_kv_cache
-)
+    inline void from_json(const nlohmann::json& j, VisionModelConfig& v)
+    {
+        if (j.contains("image_size"))
+        {
+            auto image_size_json = j["image_size"];
+            if (image_size_json.is_number_integer())
+            {
+                uint16_t image_size = image_size_json.get<uint16_t>();
+                v.image_sizes       = std::vector<uint16_t> { image_size, image_size };
+            }
+            else if (image_size_json.is_array())
+            {
+                v.image_sizes = image_size_json.get<std::vector<uint16_t>>();
+            }
+            else
+            {
+                throw std::runtime_error("Failed to parse image size: " + image_size_json.dump());
+            }
+        }
+        else
+        {
+            throw std::runtime_error("Cannot find image_size in json");
+        }
+        if (j.contains("patch_size"))
+        {
+            v.spatial_patch_size = j["patch_size"].get<uint16_t>();
+        }
+        else
+        {
+            throw std::runtime_error("Cannot find patch_size in json");
+        }
+        v.temporal_patch_size = j.value("temporal_patch_size", 1);
+        v.cls_embed           = j.value("cls_embed", false);
+        v.spatial_merge_size  = j.value("spatial_merge_size", 1);
+        v.hidden_size         = j.value("hidden_size", 0);
 
+        if (j.contains("deepstack_visual_indexes"))
+        {
+            v.deepstack_visual_indexes = j["deepstack_visual_indexes"].get<std::vector<uint8_t>>();
+        }
 
-// Vision program names. Accepts one name or an array in the package JSON.
-struct VisionModelNames : std::vector<std::string> {
-    using std::vector<std::string>::vector;
-};
-
-
-inline void to_json(nlohmann::json& j, const VisionModelNames& names) {
-    if (names.size() == 1) {
-        j = names.front();
-    } else {
-        j = static_cast<const std::vector<std::string>&>(names);
+        v.num_spatial_patches = {
+            static_cast<uint16_t>(v.image_sizes[0] / v.spatial_patch_size),
+            static_cast<uint16_t>(v.image_sizes[1] / v.spatial_patch_size)
+        };
     }
-}
 
 
-inline void from_json(const nlohmann::json& j, VisionModelNames& names) {
-    if (j.is_string()) {
-        names = VisionModelNames{j.get<std::string>()};
-    } else if (j.is_array()) {
-        j.get_to(static_cast<std::vector<std::string>&>(names));
-    } else {
-        throw std::runtime_error(
-            "vision_model_name must be a string or an array of strings"
-        );
+    // Number of language-model token positions occupied by each encoded image.
+    struct MmConnectionConfig
+    {
+        uint16_t mm_tokens_per_image; // NOLINT(readability-identifier-naming): JSON key
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(MmConnectionConfig, mm_tokens_per_image)
+
+
+    // Vocabulary size used to locate token embedding rows.
+    struct TokenEmbedConfig
+    {
+        uint32_t vocab_size; // NOLINT(readability-identifier-naming): JSON key
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(TokenEmbedConfig, vocab_size)
+
+
+    // Model-specific scaling parameters used to build rotary position tables.
+    struct RopeScalingConfig
+    {
+        double                             factor;                           // NOLINT(readability-identifier-naming): JSON key
+        double                             low_freq_factor;                  // NOLINT(readability-identifier-naming): JSON key
+        double                             high_freq_factor;                 // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                           original_max_position_embeddings; // NOLINT(readability-identifier-naming): JSON key
+        std::optional<double>              attention_factor;                 // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<double>> long_factor;                      // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<double>> short_factor;                     // NOLINT(readability-identifier-naming): JSON key
+        std::string                        rope_type;                        // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<size_t>> mrope_section;                    // NOLINT(readability-identifier-naming): JSON key
+        bool                               mrope_interleaved = false;        // NOLINT(readability-identifier-naming): JSON key
+        // YaRN parameters (rope_type == "yarn"). Defaults match the HF fallbacks.
+        double beta_fast = 32.0; // NOLINT(readability-identifier-naming): JSON key
+        double beta_slow = 1.0;  // NOLINT(readability-identifier-naming): JSON key
+        bool   truncate  = true; // NOLINT(readability-identifier-naming): JSON key
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        RopeScalingConfig,
+        factor,
+        low_freq_factor,
+        high_freq_factor,
+        original_max_position_embeddings,
+        attention_factor,
+        long_factor,
+        short_factor,
+        rope_type,
+        mrope_section,
+        mrope_interleaved,
+        beta_fast,
+        beta_slow,
+        truncate)
+
+
+    // Rotary frequencies and dimensions for full and sliding attention layers.
+    struct RopeConfig
+    {
+        double                  rope_theta;                   // NOLINT(readability-identifier-naming): JSON key
+        double                  rope_local_base_freq;         // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                rope_dimension_count = 0;     // NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint32_t> sliding_rope_dimension_count; // NOLINT(readability-identifier-naming): JSON key
+        RopeScalingConfig       rope_scaling;                 // NOLINT(readability-identifier-naming): JSON key
+
+        [[nodiscard]] uint32_t GetRopeDimensionCount(LayerType layer_type) const
+        {
+            if (layer_type == LayerType::SlidingAttention && sliding_rope_dimension_count.has_value())
+            {
+                return sliding_rope_dimension_count.value();
+            }
+            return rope_dimension_count;
+        }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        RopeConfig,
+        rope_theta,
+        rope_local_base_freq,
+        rope_dimension_count,
+        sliding_rope_dimension_count,
+        rope_scaling)
+
+
+    // Attention head dimensions, KV layout and sliding-window settings.
+    struct AttentionBlockConfig
+    {
+        uint8_t                 num_attention_heads;      // NOLINT(readability-identifier-naming): JSON key
+        uint8_t                 num_key_value_heads;      // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                head_dim;                 // NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint32_t> sliding_head_dim;         // NOLINT(readability-identifier-naming): JSON key
+        bool                    swa_enable;               // NOLINT(readability-identifier-naming): JSON key
+        uint8_t                 swa_ratio = 0;            // Deprecated in 2.1. NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint32_t> sliding_window;           // NOLINT(readability-identifier-naming): JSON key
+        bool                    attn_output_gate = false; // Qwen3.5: per-head sigmoid gate on attention output. NOLINT(readability-identifier-naming): JSON key
+
+
+        [[nodiscard]] uint32_t GetHeadDim(LayerType layer_type) const
+        {
+            if (layer_type == LayerType::SlidingAttention && sliding_head_dim.has_value())
+            {
+                return sliding_head_dim.value();
+            }
+            return head_dim;
+        }
+        [[nodiscard]] uint32_t GetQSize(LayerType layer_type) const
+        {
+            return num_attention_heads * GetHeadDim(layer_type);
+        }
+        [[nodiscard]] uint32_t GetKvSize(LayerType layer_type) const
+        {
+            return num_key_value_heads * GetHeadDim(layer_type);
+        }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        AttentionBlockConfig,
+        num_attention_heads,
+        num_key_value_heads,
+        head_dim,
+        sliding_head_dim,
+        swa_enable,
+        swa_ratio,
+        sliding_window,
+        attn_output_gate)
+
+    // Dimensions of linear-attention heads, convolution history and recurrent state.
+    struct LinearAttentionConfig
+    {
+        uint32_t conv_kernel_dim = 0; // NOLINT(readability-identifier-naming): JSON key
+        uint32_t key_head_dim    = 0; // NOLINT(readability-identifier-naming): JSON key
+        uint32_t value_head_dim  = 0; // NOLINT(readability-identifier-naming): JSON key
+        uint32_t num_key_heads   = 0; // NOLINT(readability-identifier-naming): JSON key
+        uint32_t num_value_heads = 0; // NOLINT(readability-identifier-naming): JSON key
+
+        [[nodiscard]] uint32_t GetKeyDim() const { return num_key_heads * key_head_dim; }
+        [[nodiscard]] uint32_t GetValueDim() const { return num_value_heads * value_head_dim; }
+        [[nodiscard]] uint32_t GetConvDim() const { return 2 * GetKeyDim() + GetValueDim(); }
+        [[nodiscard]] uint32_t GetRecurrentStateSize() const
+        {
+            return num_value_heads * key_head_dim * value_head_dim;
+        }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        LinearAttentionConfig,
+        conv_kernel_dim,
+        key_head_dim,
+        value_head_dim,
+        num_key_heads,
+        num_value_heads)
+
+    // Compiled speculative method, target/draft role and method-specific dimensions.
+    struct SpeculativeDecodingConfig
+    {
+        std::string method                      = "eagle3"; // NOLINT(readability-identifier-naming): JSON key
+        bool        is_draft                    = false;    // NOLINT(readability-identifier-naming): JSON key
+        uint16_t    speculative_budget          = 16;       // NOLINT(readability-identifier-naming): JSON key
+        uint32_t    backbone_hidden_size        = 0;        // NOLINT(readability-identifier-naming): JSON key
+        bool        use_ordered_embeddings      = false;    // NOLINT(readability-identifier-naming): JSON key
+        uint32_t    num_centroids               = 0;        // NOLINT(readability-identifier-naming): JSON key
+        uint32_t    centroid_intermediate_top_k = 0;        // NOLINT(readability-identifier-naming): JSON key
+
+        std::vector<uint8_t> target_layer_ids;   // NOLINT(readability-identifier-naming): JSON key
+        int32_t              mask_token_id = -1; // NOLINT(readability-identifier-naming): JSON key
+
+        [[nodiscard]] bool IsDflash() const { return method == "dflash"; }
+        [[nodiscard]] bool IsEagle3() const { return method == "eagle3"; }
+        [[nodiscard]] bool IsGemma4Mtp() const { return method == "gemma4_mtp"; }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        SpeculativeDecodingConfig,
+        method,
+        is_draft,
+        speculative_budget,
+        backbone_hidden_size,
+        use_ordered_embeddings,
+        num_centroids,
+        centroid_intermediate_top_k,
+        target_layer_ids,
+        mask_token_id)
+
+    // Total expert count and the number selected for each token.
+    struct MixtureOfExpertsConfig
+    {
+        uint16_t num_experts;         // NOLINT(readability-identifier-naming): JSON key
+        uint16_t num_experts_per_tok; // NOLINT(readability-identifier-naming): JSON key
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        MixtureOfExpertsConfig,
+        num_experts,
+        num_experts_per_tok)
+
+
+    // Compiled language architecture and layer layout used to choose programs and buffers.
+    struct LanguageModelConfig
+    {
+        TokenEmbedConfig                         token_cfg;                                  // NOLINT(readability-identifier-naming): JSON key
+        RopeConfig                               rope_cfg;                                   // NOLINT(readability-identifier-naming): JSON key
+        AttentionBlockConfig                     attn_cfg;                                   // NOLINT(readability-identifier-naming): JSON key
+        std::optional<LinearAttentionConfig>     linear_attn_cfg;                            // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                                 hidden_size;                                // NOLINT(readability-identifier-naming): JSON key
+        uint8_t                                  num_hidden_layers;                          // NOLINT(readability-identifier-naming): JSON key
+        uint16_t                                 lm_head_num_splits;                         // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                                 lm_head_split_dim;                          // NOLINT(readability-identifier-naming): JSON key
+        LayerTypes                               layer_types                 = {};           // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                                 conv_L_cache                = 3;            // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                                 hidden_size_per_layer_input = 0;            // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                                 num_kv_shared_layers        = 0;            // NOLINT(readability-identifier-naming): JSON key
+        double                                   rms_norm_eps                = 1e-05;        // NOLINT(readability-identifier-naming): JSON key
+        bool                                     rms_norm_unit_offset        = false;        // NOLINT(readability-identifier-naming): JSON key
+        uint32_t                                 draft_vocab_size            = 0;            // NOLINT(readability-identifier-naming): JSON key
+        std::optional<SpeculativeDecodingConfig> speculative_decoding_cfg    = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
+        std::string                              arch;                                       // NOLINT(readability-identifier-naming): JSON key
+        std::optional<MixtureOfExpertsConfig>    moe_cfg = std::nullopt;                     // NOLINT(readability-identifier-naming): JSON key
+
+        // Mixture-of-Experts: the post block is replaced by router + experts + weighted-sum.
+        [[nodiscard]] bool IsMoe() const { return moe_cfg.has_value(); }
+        // gpt_oss feeds a per-head "sink" logit into the attention softmax as an extra
+        // per-layer input to the (shared) cache model.
+        [[nodiscard]] bool UsesAttentionSinks() const { return arch == "gpt_oss"; }
+
+        [[nodiscard]] bool IsKvSharedLayer(uint8_t layer_idx) const
+        {
+            uint8_t first_shared_layer = num_hidden_layers - num_kv_shared_layers;
+            return num_kv_shared_layers > 0 && layer_idx >= first_shared_layer;
+        }
+
+        [[nodiscard]] uint8_t GetKvSourceLayer(uint8_t layer_idx) const
+        {
+            if (!IsKvSharedLayer(layer_idx))
+            {
+                return layer_idx;
+            }
+            for (int idx = num_hidden_layers - num_kv_shared_layers - 1; idx >= 0; --idx)
+            {
+                if (layer_types[idx] == layer_types[layer_idx])
+                {
+                    return static_cast<uint8_t>(idx);
+                }
+            }
+            return layer_idx;
+        }
+
+        [[nodiscard]] uint16_t GetSingleNumTokens() const
+        {
+            const auto& spec = speculative_decoding_cfg;
+            if (spec && !(spec->IsGemma4Mtp() && spec->is_draft))
+            {
+                return spec->speculative_budget;
+            }
+            return 1;
+        }
+
+        [[nodiscard]] bool IsSpecDecode() const
+        {
+            return speculative_decoding_cfg.has_value();
+        }
+
+        [[nodiscard]] bool IsDflash() const
+        {
+            return IsSpecDecode() && speculative_decoding_cfg->IsDflash();
+        }
+
+        [[nodiscard]] bool IsSpeculativeDraft() const
+        {
+            return IsSpecDecode() && speculative_decoding_cfg.value().is_draft;
+        }
+
+        [[nodiscard]] bool IsEagle3Draft() const
+        {
+            return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsEagle3();
+        }
+
+        [[nodiscard]] bool IsGemma4MtpDraft() const
+        {
+            return IsSpeculativeDraft() && speculative_decoding_cfg.value().IsGemma4Mtp();
+        }
+
+        [[nodiscard]] bool IsGemma4MtpTarget() const
+        {
+            return IsSpecDecode() && speculative_decoding_cfg->IsGemma4Mtp()
+                   && !speculative_decoding_cfg->is_draft;
+        }
+
+        [[nodiscard]] uint32_t GetLmHeadOutputSize() const
+        {
+            if (IsSpeculativeDraft() && !IsDflash() && draft_vocab_size > 0)
+            {
+                return draft_vocab_size;
+            }
+            return token_cfg.vocab_size;
+        }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        LanguageModelConfig,
+        token_cfg,
+        rope_cfg,
+        attn_cfg,
+        num_hidden_layers,
+        hidden_size,
+        lm_head_num_splits,
+        lm_head_split_dim,
+        layer_types,
+        conv_L_cache,
+        hidden_size_per_layer_input,
+        num_kv_shared_layers,
+        rms_norm_eps,
+        rms_norm_unit_offset,
+        linear_attn_cfg,
+        draft_vocab_size,
+        speculative_decoding_cfg,
+        arch,
+        moe_cfg)
+
+
+    // Compiled context capacity, prefill block sizes, output mode and tensor layouts.
+    struct PipelineConfig
+    {
+        std::optional<std::string>           system_prompt;                                      // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::string>           chat_template;                                      // NOLINT(readability-identifier-naming): JSON key
+        uint16_t                             max_num_tokens;                                     // NOLINT(readability-identifier-naming): JSON key
+        uint16_t                             input_token_group_size;                             // NOLINT(readability-identifier-naming): JSON key
+        std::optional<std::vector<uint16_t>> input_token_group_offsets;                          // NOLINT(readability-identifier-naming): JSON key
+        uint16_t                             future_token_mask_size;                             // NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint16_t>              long_context_future_token_mask_size = std::nullopt; // NOLINT(readability-identifier-naming): JSON key
+        bool                                 return_logits;                                      // NOLINT(readability-identifier-naming): JSON key
+        bool                                 use_strided_kv_cache = true;                        // NOLINT(readability-identifier-naming): JSON key
+        bool                                 quantize_embeddings  = false;                       // NOLINT(readability-identifier-naming): JSON key
+        bool                                 quantize_kv_cache    = false;                       // NOLINT(readability-identifier-naming): JSON key
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        PipelineConfig,
+        system_prompt,
+        chat_template,
+        max_num_tokens,
+        input_token_group_size,
+        input_token_group_offsets,
+        future_token_mask_size,
+        long_context_future_token_mask_size,
+        return_logits,
+        use_strided_kv_cache,
+        quantize_embeddings,
+        quantize_kv_cache)
+
+
+    // Vision program names. Accepts one name or an array in the package JSON.
+    struct VisionModelNames : std::vector<std::string>
+    {
+        using std::vector<std::string>::vector;
+    };
+
+
+    inline void to_json(nlohmann::json& j, const VisionModelNames& names)
+    {
+        if (names.size() == 1)
+        {
+            j = names.front();
+        }
+        else
+        {
+            j = static_cast<const std::vector<std::string>&>(names);
+        }
     }
-}
 
 
-// Runtime configuration for a compiled text or vision/language package, including
-// its model components, program names and pipeline settings.
-struct VlmConfig {
-    std::string model_name; // NOLINT(readability-identifier-naming): JSON key
-    std::string model_type; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<VisionModelConfig> vm_cfg; // NOLINT(readability-identifier-naming): JSON key
-    std::optional<MmConnectionConfig> mm_cfg; // NOLINT(readability-identifier-naming): JSON key
-    LanguageModelConfig lm_cfg; // NOLINT(readability-identifier-naming): JSON key
-    PipelineConfig pipeline_cfg; // NOLINT(readability-identifier-naming): JSON key
-    VisionModelNames vision_model_name = {}; // NOLINT(readability-identifier-naming): JSON key
-    std::string language_model_name; // NOLINT(readability-identifier-naming): JSON key
-    std::string gguf_file_name; // NOLINT(readability-identifier-naming): JSON key
-
-    [[nodiscard]] bool IsMultimodal() const { return vm_cfg.has_value(); }
-    [[nodiscard]] bool SupportsImage() const {
-        static bool s_DisableVision = GetEnvFlag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
-        return (
-            IsMultimodal()
-            && !(model_type == "vlm-gemma3" && vm_cfg.value().image_sizes[0] > 448)
-            && !s_DisableVision
-        );
+    inline void from_json(const nlohmann::json& j, VisionModelNames& names)
+    {
+        if (j.is_string())
+        {
+            names = VisionModelNames { j.get<std::string>() };
+        }
+        else if (j.is_array())
+        {
+            j.get_to(static_cast<std::vector<std::string>&>(names));
+        }
+        else
+        {
+            throw std::runtime_error(
+                "vision_model_name must be a string or an array of strings");
+        }
     }
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
-    VlmConfig, model_name, model_type, vm_cfg, mm_cfg, lm_cfg, pipeline_cfg, vision_model_name,
-    language_model_name, gguf_file_name
-)
 
-}
 
+    // Runtime configuration for a compiled text or vision/language package, including
+    // its model components, program names and pipeline settings.
+    struct VlmConfig
+    {
+        std::string                       model_name;             // NOLINT(readability-identifier-naming): JSON key
+        std::string                       model_type;             // NOLINT(readability-identifier-naming): JSON key
+        std::optional<VisionModelConfig>  vm_cfg;                 // NOLINT(readability-identifier-naming): JSON key
+        std::optional<MmConnectionConfig> mm_cfg;                 // NOLINT(readability-identifier-naming): JSON key
+        LanguageModelConfig               lm_cfg;                 // NOLINT(readability-identifier-naming): JSON key
+        PipelineConfig                    pipeline_cfg;           // NOLINT(readability-identifier-naming): JSON key
+        VisionModelNames                  vision_model_name = {}; // NOLINT(readability-identifier-naming): JSON key
+        std::string                       language_model_name;    // NOLINT(readability-identifier-naming): JSON key
+        std::string                       gguf_file_name;         // NOLINT(readability-identifier-naming): JSON key
+
+        [[nodiscard]] bool IsMultimodal() const { return vm_cfg.has_value(); }
+        [[nodiscard]] bool SupportsImage() const
+        {
+            static bool s_DisableVision = GetEnvFlag("SIMA_LLIMA_RUN_DISABLE_VISION", false);
+            return (
+                IsMultimodal()
+                && !(model_type == "vlm-gemma3" && vm_cfg.value().image_sizes[0] > 448)
+                && !s_DisableVision);
+        }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(
+        VlmConfig,
+        model_name,
+        model_type,
+        vm_cfg,
+        mm_cfg,
+        lm_cfg,
+        pipeline_cfg,
+        vision_model_name,
+        language_model_name,
+        gguf_file_name)
+
+} // namespace simaai::llima

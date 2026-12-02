@@ -12,687 +12,740 @@
 
 #include <fmt/format.h>
 
-#include "language/speculative/Gemma4MtpHelpers.hpp"
 #include "language/LanguageModel.hpp"
-#include "language/LayerExecutor.hpp"
 #include "language/LanguageModelState.hpp"
+#include "language/LayerExecutor.hpp"
+#include "language/speculative/Gemma4MtpHelpers.hpp"
 
 
-namespace simaai::llima {
+namespace simaai::llima
+{
 
-// Target predictions and hidden states for a batch of Gemma 4 MTP candidate tokens.
-struct LanguageModel::Gemma4MtpTargetBatchResult {
-    std::vector<uint32_t> NextTokenIds;
-    std::vector<Eigen::bfloat16> HiddenStates;
-};
-
-// One MTP draft token and its projected hidden state for the next draft step.
-struct LanguageModel::Gemma4MtpDraftStepResult {
-    uint32_t TokenId;
-    std::vector<Eigen::bfloat16> ProjectedHiddenState;  // (backbone_hidden_size)
-};
-
-namespace {
-
-uint16_t CheckedU16(size_t value, std::string_view name) {
-    if (value > std::numeric_limits<uint16_t>::max()) {
-        throw std::runtime_error(fmt::format("{} exceeds uint16_t range", name));
-    }
-    return static_cast<uint16_t>(value);
-}
-
-std::map<uint8_t, MlaBufferSlice> MakeMtpCacheInputs(
-    const CachePorts& ports, const CacheLayerBuffers& buffers, const VlmConfig& cfg,
-    LayerType type, CacheWindow window, MlaBuffer* mask
-) {
-    std::map<uint8_t, MlaBufferSlice> inputs;
-    auto bind = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin,
-                    CachePorts::Dimensions shape) {
-        inputs.try_emplace(port, buffer, begin, shape);
+    // Target predictions and hidden states for a batch of Gemma 4 MTP candidate tokens.
+    struct LanguageModel::Gemma4MtpTargetBatchResult
+    {
+        std::vector<uint32_t>        NextTokenIds;
+        std::vector<Eigen::bfloat16> HiddenStates;
     };
-    ports.BindLayer(buffers, cfg, type, window, bind);
-    ports.BindMask(mask, window, cfg.pipeline_cfg.max_num_tokens, true, bind);
-    return inputs;
-}
 
-} // namespace
-
-std::vector<uint8_t> LanguageModel::ValidateMtpPair(const LanguageModel& draft_lm) const {
-    const auto& draft = *draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg;
-    if (!m_Cfg.lm_cfg.IsGemma4MtpTarget() || !draft_lm.m_Cfg.lm_cfg.IsGemma4MtpDraft()) {
-        throw std::invalid_argument("Gemma4 MTP requires a target and an assistant");
-}
-    if (m_Cfg.lm_cfg.hidden_size != draft.backbone_hidden_size) {
-        throw std::invalid_argument("Gemma4 MTP target hidden size must match assistant backbone size");
-}
-    const auto width = m_Cfg.lm_cfg.GetSingleNumTokens();
-    if (!draft.speculative_budget || width != draft.speculative_budget + 1
-        || draft_lm.m_Cfg.lm_cfg.GetSingleNumTokens() != 1) {
-        throw std::invalid_argument("Gemma4 MTP requires an N1 assistant and budget-plus-one target width");
-}
-    return gemma4_mtp_helpers::ResolveTargetKvLayers(m_Cfg, draft_lm.m_Cfg);
-}
-
-uint32_t LanguageModel::ArgmaxGemma4MtpMaskedRow(
-    uint16_t num_tokens, uint16_t row
-) {
-    const uint32_t output_size = m_Cfg.lm_cfg.GetLmHeadOutputSize();
-    if (m_Assets->Gemma4TokenOrdering.size() != output_size) {
-        throw std::runtime_error("Gemma4 token_ordering is not loaded");
-    }
-
-    const uint32_t num_centroids = m_Cfg.lm_cfg.speculative_decoding_cfg->num_centroids;
-    auto& centroid_buf = GetBuffer(
-        fmt::format("n{}_gemma4_mtp_centroid_logits", num_tokens)
-    );
-    const size_t centroid_row_bytes = centroid_buf.GetBufLen(
-        std::vector<uint32_t>{1, num_centroids}
-    );
-    const size_t centroid_offset = static_cast<size_t>(row) * centroid_row_bytes;
-    centroid_buf.InvalidateCache(centroid_offset, centroid_row_bytes);
-    const auto* centroid_logits = reinterpret_cast<const Eigen::bfloat16*>(
-        static_cast<const uint8_t*>(centroid_buf.GetVirtualAddr()) + centroid_offset
-    );
-    const auto candidate_tokens = gemma4_mtp_helpers::SelectCandidateTokens(
-        std::span<const Eigen::bfloat16>(centroid_logits, num_centroids),
-        m_Assets->Gemma4TokenOrdering,
-        m_Cfg.lm_cfg.speculative_decoding_cfg->centroid_intermediate_top_k
-    );
-
-    uint32_t best_token = std::numeric_limits<uint32_t>::max();
-    float best_value = -std::numeric_limits<float>::infinity();
-    std::vector<LmHeadLogitView> views;
-    PrepareLmHeadLogitViews(num_tokens, num_tokens, views);
-    for (const auto& view : views) {
-        const size_t row_offset = static_cast<size_t>(row) * view.RowBytes;
-        view.Buffer->InvalidateCache(row_offset, view.RowBytes);
-        const auto* row_ptr = reinterpret_cast<const Eigen::bfloat16*>(view.Data + row_offset);
-        const auto split_begin = view.VocabBegin;
-        const auto split_end = split_begin + view.Width;
-        for (const uint32_t token : candidate_tokens) {
-            if (token < split_begin || token >= split_end) {
-                continue;
-            }
-            const float value = static_cast<float>(row_ptr[token - split_begin]);
-            if (
-                value > best_value
-                || (value == best_value && token < best_token)
-            ) {
-                best_value = value;
-                best_token = token;
-            }
-        }
-    }
-    if (best_token == std::numeric_limits<uint32_t>::max()) {
-        throw std::runtime_error("Gemma4 masked lm_head selected no token");
-    }
-    return best_token;
-}
-
-std::vector<Eigen::bfloat16> LanguageModel::ReadGemma4MtpTargetHiddenRows(
-    uint16_t num_tokens, uint16_t valid_tokens
-) {
-    if (valid_tokens == 0 || valid_tokens > num_tokens) {
-        throw std::runtime_error(fmt::format(
-            "Requested {} Gemma4 MTP hidden rows from n{} output",
-            valid_tokens, num_tokens
-        ));
-    }
-    auto& buf = GetBuffer(fmt::format("n{}_target_hidden_states", num_tokens));
-    const uint32_t hidden_size = m_Cfg.lm_cfg.hidden_size;
-    const size_t row_bytes = buf.GetBufLen(
-        std::vector<uint32_t>{1, hidden_size}
-    );
-    buf.InvalidateCache(0, static_cast<size_t>(valid_tokens) * row_bytes);
-    std::vector<Eigen::bfloat16> hidden_states(
-        static_cast<size_t>(valid_tokens) * hidden_size
-    );
-    const auto* source = static_cast<const uint8_t*>(buf.GetVirtualAddr());
-    for (uint16_t row = 0; row < valid_tokens; ++row) {
-        std::memcpy(
-            hidden_states.data() + static_cast<size_t>(row) * hidden_size,
-            source + static_cast<size_t>(row) * row_bytes,
-            static_cast<size_t>(hidden_size) * sizeof(Eigen::bfloat16)
-        );
-    }
-    return hidden_states;
-}
-
-void LanguageModel::CaptureMtpPrefillHiddenRow(uint16_t width, uint16_t row) {
-    auto hidden_rows = ReadGemma4MtpTargetHiddenRows(width, row + 1);
-    const auto hidden_size = m_Cfg.lm_cfg.hidden_size;
-    const auto begin = hidden_rows.begin() + static_cast<size_t>(row) * hidden_size;
-    m_Workspace->Gemma4Mtp.PrefillHiddenState.emplace(begin, begin + hidden_size);
-}
-
-void LanguageModel::UploadGemma4MtpFreqRows(
-    uint16_t num_tokens, uint16_t position_id, uint16_t valid_tokens
-) {
-    if (valid_tokens == 0 || valid_tokens > num_tokens) {
-        throw std::runtime_error("Invalid Gemma4 MTP RoPE row count");
-    }
-    std::vector<int32_t> positions(valid_tokens);
-    std::iota(positions.begin(), positions.end(), static_cast<int32_t>(position_id));
-    UploadRopeRows(m_Assets->GlobalFreqHost, positions, num_tokens,
-                      GetBuffer("global_freq_real"), GetBuffer("global_freq_imag"));
-    if (HasBuffer("local_freq_real") && HasBuffer("local_freq_imag")) {
-        UploadRopeRows(m_Assets->LocalFreqHost, positions, num_tokens,
-                          GetBuffer("local_freq_real"), GetBuffer("local_freq_imag"));
-}
-}
-
-void LanguageModel::UploadGemma4MtpCausalMask(
-    MlaBuffer& buffer,
-    uint16_t num_tokens, uint16_t first_visible_token_count, uint16_t valid_tokens,
-    uint16_t cache_token_idx_begin, uint16_t context_length, uint16_t sliding_window
-) {
-    const auto mask = gemma4_mtp_helpers::BuildCausalMask(
-        num_tokens, first_visible_token_count, valid_tokens,
-        cache_token_idx_begin, context_length, sliding_window
-    );
-    // MLA reads packed rows at the cache ELF's compiled context width.
-    // upload() would insert padding for the allocation's full-context shape.
-    buffer.UploadRaw(mask.data(), 0, mask.size() * sizeof(Eigen::bfloat16));
-}
-
-LanguageModel::Gemma4MtpTargetBatchResult LanguageModel::RunGemma4MtpTargetBatch(
-    uint16_t token_idx, std::span<const uint32_t> token_ids
-) {
-    auto execution = LayerExecutor::LockExecution();
-    const uint16_t verification_width = m_Cfg.lm_cfg.GetSingleNumTokens();
-    const uint16_t valid_tokens = CheckedU16(token_ids.size(), "Gemma4 MTP target batch");
-    const uint16_t num_tokens = verification_width;
-    const uint32_t hidden_size = m_Cfg.lm_cfg.hidden_size;
-    if (valid_tokens == 0 || valid_tokens > verification_width) {
-        throw std::runtime_error(fmt::format(
-            "Gemma4 MTP target expects at most n{} input, got n{}",
-            verification_width, valid_tokens
-        ));
-    }
-    if (
-        static_cast<size_t>(token_idx) + num_tokens
-        > m_Cfg.pipeline_cfg.max_num_tokens
-    ) {
-        throw std::runtime_error("Gemma4 MTP target batch exceeds cache capacity");
-    }
-
-    UploadGemma4MtpFreqRows(num_tokens, token_idx, num_tokens);
-    std::array<bool, 2> mask_uploaded{};
-
-    const auto embedding = LayerExecutor::StageTokens(*this, *this, token_ids, num_tokens);
-    auto& input_embeds_buf = *embedding.Values;
-    auto* input_embedding_scales_buf = embedding.Scales;
-
-    if (UsesPerLayerInputs()) {
-        UploadPerLayerEmbeddingRows(token_ids, num_tokens, valid_tokens);
-
-        auto inputs = LayerExecutor::MakePerLayerInputs(*this, &input_embeds_buf,
-            input_embedding_scales_buf, 0, num_tokens);
-        m_Workspace->Stages.PerLayer.at({num_tokens, 0}).Run(&inputs);
-    }
-
-    for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx) {
-        const auto& layer_type = m_Cfg.lm_cfg.layer_types[layer_idx];
-        if (layer_type != LayerType::FullAttention && layer_type != LayerType::SlidingAttention) {
-            throw std::runtime_error(
-                "Gemma4 MTP target supports attention-only language layers"
-            );
-        }
-
-        const LayerProgramKey model_key{num_tokens, layer_idx};
-        const auto cache_key = GetCacheModelKey(
-            num_tokens, token_idx, layer_idx
-        );
-        auto& pre_model = m_Workspace->Stages.Pre.at(model_key);
-        auto& cache_model = m_Workspace->Stages.Cache.at(cache_key);
-        auto& post_model = m_Workspace->Stages.Post.at(model_key);
-
-        const bool is_sliding = layer_type == LayerType::SlidingAttention;
-        LayerExecutor::BindAttentionInputs(*this, pre_model, post_model, layer_idx,
-            input_embedding_scales_buf, 0, 0);
-        LayerExecutor::BindKvOutputs(*this, pre_model, layer_idx, token_idx);
-
-        const uint16_t cache_token_idx_begin = GetCacheTokenIdxBegin(
-            num_tokens, token_idx, layer_type
-        );
-        const auto& ports = m_Workspace->Stages.CachePortsByKey.at(cache_key);
-        const uint16_t aligned_eff_num_cached_tokens = cache_key.AlignedPosition + 1;
-        MlaBuffer* mask_buffer = nullptr;
-        if (ports.Mask) {
-            mask_buffer = &GetBuffer(is_sliding
-                ? "gemma4_mtp_sliding_future_token_mask" : "future_token_mask");
-            if (!mask_uploaded[is_sliding]) {
-                UploadGemma4MtpCausalMask(
-                    *mask_buffer, num_tokens, static_cast<uint16_t>(token_idx + 1),
-                    valid_tokens, cache_token_idx_begin, aligned_eff_num_cached_tokens,
-                    is_sliding ? m_Cfg.lm_cfg.attn_cfg.sliding_window.value() : 0
-                );
-                mask_uploaded[is_sliding] = true;
-            }
-        }
-        auto cache_ifm_map = MakeMtpCacheInputs(
-            ports, m_Workspace->AttentionBindingBuffers.at(layer_idx), m_Cfg, layer_type,
-            {cache_token_idx_begin, aligned_eff_num_cached_tokens,
-             static_cast<uint32_t>(token_idx) + num_tokens - cache_token_idx_begin, num_tokens},
-            mask_buffer
-        );
-
-        std::map<uint8_t, MlaBufferSlice> ifm_map;
-        if (layer_idx == 0) {
-            ifm_map.emplace(
-                std::piecewise_construct,
-                std::forward_as_tuple(0),
-                std::forward_as_tuple(
-                    &input_embeds_buf,
-                    std::vector<uint32_t>{0, 0},
-                    std::vector<uint32_t>{num_tokens, hidden_size}
-                )
-            );
-        }
-
-        LayerExecutor::QueueAttention({pre_model, cache_model, post_model},
-            {.Input = &ifm_map, .Cache = &cache_ifm_map, .PostInput = &ifm_map});
-    }
-
-    MlaModelWithBuffer::RunQueue();
-    m_ActiveCache->KvCacheLen = static_cast<uint16_t>(token_idx + valid_tokens);
-    auto next_token_ids = ArgmaxLmHeadRows(
-        num_tokens, valid_tokens, token_ids.subspan(1)
-    );
-    auto hidden_states = ReadGemma4MtpTargetHiddenRows(
-        num_tokens, CheckedU16(next_token_ids.size(), "Gemma4 MTP verified rows")
-    );
-    return Gemma4MtpTargetBatchResult{
-        std::move(next_token_ids), std::move(hidden_states)
+    // One MTP draft token and its projected hidden state for the next draft step.
+    struct LanguageModel::Gemma4MtpDraftStepResult
+    {
+        uint32_t                     TokenId;
+        std::vector<Eigen::bfloat16> ProjectedHiddenState; // (backbone_hidden_size)
     };
-}
 
-LanguageModel::Gemma4MtpDraftStepResult LanguageModel::RunGemma4MtpDraftStep(
-    LanguageModel& target_lm,
-    uint32_t token_id,
-    const std::vector<Eigen::bfloat16>& hidden_state,
-    uint16_t query_position_id,
-    uint16_t shared_kv_len
-) {
-    auto execution = LayerExecutor::LockExecution();
-    const uint32_t backbone_hidden_size = m_Cfg.lm_cfg.speculative_decoding_cfg->backbone_hidden_size;
-    if (hidden_state.size() != backbone_hidden_size) {
-        throw std::runtime_error(fmt::format(
-            "Gemma4 MTP hidden state size {} does not match backbone hidden size {}",
-            hidden_state.size(), backbone_hidden_size
-        ));
-    }
+    namespace
+    {
 
-    const uint16_t num_tokens = m_Cfg.lm_cfg.GetSingleNumTokens();
-    const uint16_t cache_model_token_idx = shared_kv_len > num_tokens
-        ? static_cast<uint16_t>(shared_kv_len - num_tokens)
-        : 0;
-
-    const auto embedding_row = target_lm.ReadEmbeddingRowBf16(token_id);
-    if (embedding_row.size() != backbone_hidden_size) {
-        throw std::runtime_error("Gemma4 MTP target embedding width does not match assistant backbone width");
-    }
-
-    auto& mtp_input_buf = GetBuffer(fmt::format("gemma4_mtp_input_n{}", num_tokens));
-    std::vector<Eigen::bfloat16> mtp_input(
-        static_cast<size_t>(num_tokens) * 2 * backbone_hidden_size,
-        Eigen::bfloat16{0.0f}
-    );
-    std::memcpy(
-        mtp_input.data(), embedding_row.data(),
-        backbone_hidden_size * sizeof(Eigen::bfloat16)
-    );
-    std::memcpy(
-        mtp_input.data() + backbone_hidden_size,
-        hidden_state.data(),
-        backbone_hidden_size * sizeof(Eigen::bfloat16)
-    );
-    mtp_input_buf.Upload(mtp_input.data());
-
-    UploadGemma4MtpFreqRows(num_tokens, query_position_id, 1);
-    std::array<bool, 2> mask_uploaded{};
-
-    for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx) {
-        const auto& layer_type = m_Cfg.lm_cfg.layer_types[layer_idx];
-
-        const LayerProgramKey model_key{num_tokens, layer_idx};
-        const auto cache_key = GetCacheModelKey(
-            num_tokens, cache_model_token_idx, layer_idx
-        );
-        auto& pre_model = m_Workspace->Stages.Pre.at(model_key);
-        auto& cache_model = m_Workspace->Stages.Cache.at(cache_key);
-        auto& post_model = m_Workspace->Stages.Post.at(model_key);
-
-        const bool is_sliding = layer_type == LayerType::SlidingAttention;
-        LayerExecutor::BindAttentionInputs(*this, pre_model, post_model, layer_idx,
-            nullptr, 0, 0);
-
-        const uint16_t cache_token_idx_begin = GetCacheTokenIdxBegin(
-            num_tokens, cache_model_token_idx, layer_type
-        );
-        const auto& ports = m_Workspace->Stages.CachePortsByKey.at(cache_key);
-        const uint16_t aligned_eff_num_cached_tokens = cache_key.AlignedPosition + 1;
-        MlaBuffer* mask_buffer = nullptr;
-        if (ports.Mask) {
-            mask_buffer = &GetBuffer(is_sliding
-                ? "gemma4_mtp_sliding_future_token_mask" : "future_token_mask");
-            if (!mask_uploaded[is_sliding]) {
-                UploadGemma4MtpCausalMask(
-                    *mask_buffer, num_tokens, shared_kv_len, 1,
-                    cache_token_idx_begin, aligned_eff_num_cached_tokens,
-                    is_sliding ? m_Cfg.lm_cfg.attn_cfg.sliding_window.value() : 0
-                );
-                mask_uploaded[is_sliding] = true;
+        uint16_t CheckedU16(size_t value, std::string_view name)
+        {
+            if (value > std::numeric_limits<uint16_t>::max())
+            {
+                throw std::runtime_error(fmt::format("{} exceeds uint16_t range", name));
             }
-        }
-        const auto& target_workspace = *target_lm.m_Workspace;
-        const auto source_layer = target_workspace.Gemma4Mtp.TargetKvLayers.at(layer_idx);
-        auto cache_ifm_map = MakeMtpCacheInputs(
-            ports, target_workspace.AttentionBindingBuffers.at(source_layer), m_Cfg, layer_type,
-            {cache_token_idx_begin, aligned_eff_num_cached_tokens,
-             static_cast<uint32_t>(cache_model_token_idx) + num_tokens - cache_token_idx_begin, num_tokens},
-            mask_buffer
-        );
-
-        std::map<uint8_t, MlaBufferSlice> layer0_ifm_map;
-        std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr;
-        if (layer_idx == 0) {
-            layer0_ifm_map.emplace(
-                std::piecewise_construct,
-                std::forward_as_tuple(0),
-                std::forward_as_tuple(
-                    &mtp_input_buf,
-                    std::vector<uint32_t>{0, 0},
-                    std::vector<uint32_t>{num_tokens, 2 * backbone_hidden_size}
-                )
-            );
-            ifm_map_ptr = &layer0_ifm_map;
+            return static_cast<uint16_t>(value);
         }
 
-        LayerExecutor::QueueAttention({pre_model, cache_model, post_model},
-            {.Input = ifm_map_ptr, .Cache = &cache_ifm_map, .PostInput = ifm_map_ptr});
+        std::map<uint8_t, MlaBufferSlice> MakeMtpCacheInputs(
+            const CachePorts&        ports,
+            const CacheLayerBuffers& buffers,
+            const VlmConfig&         cfg,
+            LayerType                type,
+            CacheWindow              window,
+            MlaBuffer*               mask)
+        {
+            std::map<uint8_t, MlaBufferSlice> inputs;
+            auto                              bind = [&](uint8_t port, MlaBuffer* buffer, CachePorts::Dimensions begin, CachePorts::Dimensions shape) {
+                inputs.try_emplace(port, buffer, begin, shape);
+            };
+            ports.BindLayer(buffers, cfg, type, window, bind);
+            ports.BindMask(mask, window, cfg.pipeline_cfg.max_num_tokens, true, bind);
+            return inputs;
+        }
+
+    } // namespace
+
+    std::vector<uint8_t> LanguageModel::ValidateMtpPair(const LanguageModel& draft_lm) const
+    {
+        const auto& draft = *draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg;
+        if (!m_Cfg.lm_cfg.IsGemma4MtpTarget() || !draft_lm.m_Cfg.lm_cfg.IsGemma4MtpDraft())
+        {
+            throw std::invalid_argument("Gemma4 MTP requires a target and an assistant");
+        }
+        if (m_Cfg.lm_cfg.hidden_size != draft.backbone_hidden_size)
+        {
+            throw std::invalid_argument("Gemma4 MTP target hidden size must match assistant backbone size");
+        }
+        const auto width = m_Cfg.lm_cfg.GetSingleNumTokens();
+        if (!draft.speculative_budget || width != draft.speculative_budget + 1
+            || draft_lm.m_Cfg.lm_cfg.GetSingleNumTokens() != 1)
+        {
+            throw std::invalid_argument("Gemma4 MTP requires an N1 assistant and budget-plus-one target width");
+        }
+        return gemma4_mtp_helpers::ResolveTargetKvLayers(m_Cfg, draft_lm.m_Cfg);
     }
 
-    MlaModelWithBuffer::RunQueue();
+    uint32_t LanguageModel::ArgmaxGemma4MtpMaskedRow(
+        uint16_t num_tokens,
+        uint16_t row)
+    {
+        const uint32_t output_size = m_Cfg.lm_cfg.GetLmHeadOutputSize();
+        if (m_Assets->Gemma4TokenOrdering.size() != output_size)
+        {
+            throw std::runtime_error("Gemma4 token_ordering is not loaded");
+        }
 
-    auto& hidden_buf = GetBuffer(fmt::format("n{}_buffer5", num_tokens));
-    std::vector<Eigen::bfloat16> projected(
-        static_cast<size_t>(num_tokens) * backbone_hidden_size
-    );
-    hidden_buf.Download(projected.data());
-    projected.resize(backbone_hidden_size);
+        const uint32_t num_centroids = m_Cfg.lm_cfg.speculative_decoding_cfg->num_centroids;
+        auto&          centroid_buf  = GetBuffer(
+            fmt::format("n{}_gemma4_mtp_centroid_logits", num_tokens));
+        const size_t centroid_row_bytes = centroid_buf.GetBufLen(
+            std::vector<uint32_t> { 1, num_centroids });
+        const size_t centroid_offset = static_cast<size_t>(row) * centroid_row_bytes;
+        centroid_buf.InvalidateCache(centroid_offset, centroid_row_bytes);
+        const auto* centroid_logits = reinterpret_cast<const Eigen::bfloat16*>(
+            static_cast<const uint8_t*>(centroid_buf.GetVirtualAddr()) + centroid_offset);
+        const auto candidate_tokens = gemma4_mtp_helpers::SelectCandidateTokens(
+            std::span<const Eigen::bfloat16>(centroid_logits, num_centroids),
+            m_Assets->Gemma4TokenOrdering,
+            m_Cfg.lm_cfg.speculative_decoding_cfg->centroid_intermediate_top_k);
 
-    const uint32_t next_token = m_Cfg.lm_cfg.speculative_decoding_cfg->use_ordered_embeddings
-        ? ArgmaxGemma4MtpMaskedRow(num_tokens, 0)
-        : ArgmaxLmHeadRows(num_tokens, 1, {}).front();
-    return Gemma4MtpDraftStepResult{next_token, std::move(projected)};
-}
-
-std::optional<uint32_t> LanguageModel::PrefillGemma4Mtp(
-    std::span<const uint32_t> ids, ChronoTimer timer_ttft, GenerationPerformanceResult* performance
-) {
-    // MTP verification overwrites the first RoPE rows with its own positions.
-    const auto width = m_Cfg.lm_cfg.GetSingleNumTokens();
-    UploadGemma4MtpFreqRows(width, 0, width);
-    const auto cached = SetInputTextEmbeds(ids);
-
-    // Recompute the final prefill row even on a complete prefix match. The
-    // assistant needs that row's hidden state, and the saved token may come
-    // from an earlier, shorter prompt.
-    const auto prefill_cached = std::min<uint16_t>(cached, static_cast<uint16_t>(ids.size() - 1));
-    m_Workspace->Gemma4Mtp.PrefillHiddenState.reset();
-    const auto begin = std::chrono::steady_clock::now();
-    const auto token = Prefill(ids, prefill_cached, timer_ttft, nullptr,
-                               performance ? &performance->CachedPromptTokens : nullptr);
-    const double duration = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
-    if (m_RequestControl->IsCancelled()) { return std::nullopt;
-}
-
-    m_ActiveCache->KvCacheLen = CheckedU16(ids.size(), "Gemma4 MTP prompt length");
-    if (performance) {
-        performance->TokenDurations.emplace_back(duration);
-        performance->GeneratedTokens = 1;
-    }
-    return token;
-}
-
-std::optional<std::vector<uint32_t>> LanguageModel::RunModelGemma4Mtp(
-    LanguageModel& draft_lm,
-    std::span<const uint32_t> input_token_ids,
-    uint16_t max_length,
-    ChronoTimer timer_ttft,
-    GenerationPerformanceResult* performance_result
-) {
-    if (input_token_ids.empty()) {
-        throw std::runtime_error("Gemma4 MTP generation requires at least one input token");
-    }
-    const auto draft_budget = draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg->speculative_budget;
-    const auto verification_width = m_Cfg.lm_cfg.GetSingleNumTokens();
-
-    std::vector<uint32_t> input_ids(input_token_ids.begin(), input_token_ids.end());
-    std::vector<uint32_t> output_token_ids;
-    std::optional<std::vector<Eigen::bfloat16>> predecessor_hidden_state;
-    bool cache_full = false;
-    bool stopped = false;
-
-    // Only committed target rows can be matched on the next request. The
-    // physical buffers can also contain rejected drafts or prefill padding.
-    if (m_ActiveCache->CachedTokenIds.size() > m_ActiveCache->KvCacheLen) {
-        m_ActiveCache->CachedTokenIds.resize(m_ActiveCache->KvCacheLen);
-    }
-    // The assistant consumes the selected target's KV; it has no reusable
-    // private KV or hidden state to restore between requests.
-    draft_lm.m_ActiveCache->KvCacheLen = 0;
-
-    if (input_ids.size() >= max_length) {
-        cache_full = true;
-    } else {
-        if (const auto token = PrefillGemma4Mtp(input_token_ids, timer_ttft, performance_result)) {
-            const auto first_token = *token;
-            output_token_ids.push_back(first_token);
-            input_ids.push_back(first_token);
-            if (m_RequestControl->GetLimits().StopTokenIds.contains(first_token)) {
-                stopped = true;
-            }
-
-            if (!stopped && input_ids.size() < max_length) {
-                if (!m_Workspace->Gemma4Mtp.PrefillHiddenState.has_value()) {
-                    throw std::runtime_error(
-                        "Gemma4 MTP prefill did not capture the final target hidden state"
-                    );
+        uint32_t                     best_token = std::numeric_limits<uint32_t>::max();
+        float                        best_value = -std::numeric_limits<float>::infinity();
+        std::vector<LmHeadLogitView> views;
+        PrepareLmHeadLogitViews(num_tokens, num_tokens, views);
+        for (const auto& view : views)
+        {
+            const size_t row_offset = static_cast<size_t>(row) * view.RowBytes;
+            view.Buffer->InvalidateCache(row_offset, view.RowBytes);
+            const auto* row_ptr     = reinterpret_cast<const Eigen::bfloat16*>(view.Data + row_offset);
+            const auto  split_begin = view.VocabBegin;
+            const auto  split_end   = split_begin + view.Width;
+            for (const uint32_t token : candidate_tokens)
+            {
+                if (token < split_begin || token >= split_end)
+                {
+                    continue;
                 }
-                predecessor_hidden_state = std::move(
-                    m_Workspace->Gemma4Mtp.PrefillHiddenState.value()
-                );
-                m_Workspace->Gemma4Mtp.PrefillHiddenState.reset();
+                const float value = static_cast<float>(row_ptr[token - split_begin]);
+                if (value > best_value
+                    || (value == best_value && token < best_token))
+                {
+                    best_value = value;
+                    best_token = token;
+                }
             }
+        }
+        if (best_token == std::numeric_limits<uint32_t>::max())
+        {
+            throw std::runtime_error("Gemma4 masked lm_head selected no token");
+        }
+        return best_token;
+    }
+
+    std::vector<Eigen::bfloat16> LanguageModel::ReadGemma4MtpTargetHiddenRows(
+        uint16_t num_tokens,
+        uint16_t valid_tokens)
+    {
+        if (valid_tokens == 0 || valid_tokens > num_tokens)
+        {
+            throw std::runtime_error(fmt::format(
+                "Requested {} Gemma4 MTP hidden rows from n{} output",
+                valid_tokens,
+                num_tokens));
+        }
+        auto&          buf         = GetBuffer(fmt::format("n{}_target_hidden_states", num_tokens));
+        const uint32_t hidden_size = m_Cfg.lm_cfg.hidden_size;
+        const size_t   row_bytes   = buf.GetBufLen(
+            std::vector<uint32_t> { 1, hidden_size });
+        buf.InvalidateCache(0, static_cast<size_t>(valid_tokens) * row_bytes);
+        std::vector<Eigen::bfloat16> hidden_states(
+            static_cast<size_t>(valid_tokens) * hidden_size);
+        const auto* source = static_cast<const uint8_t*>(buf.GetVirtualAddr());
+        for (uint16_t row = 0; row < valid_tokens; ++row)
+        {
+            std::memcpy(
+                hidden_states.data() + static_cast<size_t>(row) * hidden_size,
+                source + static_cast<size_t>(row) * row_bytes,
+                static_cast<size_t>(hidden_size) * sizeof(Eigen::bfloat16));
+        }
+        return hidden_states;
+    }
+
+    void LanguageModel::CaptureMtpPrefillHiddenRow(uint16_t width, uint16_t row)
+    {
+        auto       hidden_rows = ReadGemma4MtpTargetHiddenRows(width, row + 1);
+        const auto hidden_size = m_Cfg.lm_cfg.hidden_size;
+        const auto begin       = hidden_rows.begin() + static_cast<size_t>(row) * hidden_size;
+        m_Workspace->Gemma4Mtp.PrefillHiddenState.emplace(begin, begin + hidden_size);
+    }
+
+    void LanguageModel::UploadGemma4MtpFreqRows(
+        uint16_t num_tokens,
+        uint16_t position_id,
+        uint16_t valid_tokens)
+    {
+        if (valid_tokens == 0 || valid_tokens > num_tokens)
+        {
+            throw std::runtime_error("Invalid Gemma4 MTP RoPE row count");
+        }
+        std::vector<int32_t> positions(valid_tokens);
+        std::iota(positions.begin(), positions.end(), static_cast<int32_t>(position_id));
+        UploadRopeRows(m_Assets->GlobalFreqHost, positions, num_tokens, GetBuffer("global_freq_real"), GetBuffer("global_freq_imag"));
+        if (HasBuffer("local_freq_real") && HasBuffer("local_freq_imag"))
+        {
+            UploadRopeRows(m_Assets->LocalFreqHost, positions, num_tokens, GetBuffer("local_freq_real"), GetBuffer("local_freq_imag"));
         }
     }
 
-    auto commit_processed_prefix = [&](size_t processed_tokens) {
-        const auto processed_end = input_ids.begin()
-            + static_cast<std::ptrdiff_t>(processed_tokens);
-        m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), processed_end);
-        m_ActiveCache->KvCacheLen = CheckedU16(
-            processed_tokens, "Gemma4 MTP committed KV length"
-        );
-        draft_lm.m_ActiveCache->KvCacheLen = 0;
-    };
+    void LanguageModel::UploadGemma4MtpCausalMask(
+        MlaBuffer& buffer,
+        uint16_t   num_tokens,
+        uint16_t   first_visible_token_count,
+        uint16_t   valid_tokens,
+        uint16_t   cache_token_idx_begin,
+        uint16_t   context_length,
+        uint16_t   sliding_window)
+    {
+        const auto mask = gemma4_mtp_helpers::BuildCausalMask(
+            num_tokens,
+            first_visible_token_count,
+            valid_tokens,
+            cache_token_idx_begin,
+            context_length,
+            sliding_window);
+        // MLA reads packed rows at the cache ELF's compiled context width.
+        // upload() would insert padding for the allocation's full-context shape.
+        buffer.UploadRaw(mask.data(), 0, mask.size() * sizeof(Eigen::bfloat16));
+    }
 
-    uint16_t target_shared_kv_available_len = m_ActiveCache->KvCacheLen;
-
-    while (
-        !cache_full && !stopped
-        && !m_RequestControl->IsCancelled()
-        && input_ids.size() < max_length
-    ) {
-        const auto round_begin = std::chrono::steady_clock::now();
-        const uint16_t current_pos = CheckedU16(
-            input_ids.size() - 1, "Gemma4 MTP current position"
-        );
-        const uint32_t current_token = input_ids.back();
-        const size_t remaining_output_tokens = max_length - input_ids.size();
-        // Reserve one output slot for the target mismatch or bonus token.
-        // With one slot remaining, verify the anchor without drafting.
-        const uint16_t round_draft_tokens = static_cast<uint16_t>(std::min<size_t>(
-            draft_budget, remaining_output_tokens - 1
-        ));
-
-        const bool verification_fits = (
-            static_cast<size_t>(current_pos) + verification_width
-            <= m_Cfg.pipeline_cfg.max_num_tokens
-        );
-        if (!verification_fits) {
-            cache_full = true;
-            break;
+    LanguageModel::Gemma4MtpTargetBatchResult LanguageModel::RunGemma4MtpTargetBatch(
+        uint16_t                  token_idx,
+        std::span<const uint32_t> token_ids)
+    {
+        auto           execution          = LayerExecutor::LockExecution();
+        const uint16_t verification_width = m_Cfg.lm_cfg.GetSingleNumTokens();
+        const uint16_t valid_tokens       = CheckedU16(token_ids.size(), "Gemma4 MTP target batch");
+        const uint16_t num_tokens         = verification_width;
+        const uint32_t hidden_size        = m_Cfg.lm_cfg.hidden_size;
+        if (valid_tokens == 0 || valid_tokens > verification_width)
+        {
+            throw std::runtime_error(fmt::format(
+                "Gemma4 MTP target expects at most n{} input, got n{}",
+                verification_width,
+                valid_tokens));
+        }
+        if (static_cast<size_t>(token_idx) + num_tokens
+            > m_Cfg.pipeline_cfg.max_num_tokens)
+        {
+            throw std::runtime_error("Gemma4 MTP target batch exceeds cache capacity");
         }
 
-        // Propose tokens using the preceding hidden state and the target's shared KV.
-        std::vector<uint32_t> draft_token_ids;
-        draft_token_ids.reserve(round_draft_tokens);
-        if (round_draft_tokens > 0) {
-            if (!predecessor_hidden_state.has_value()) {
+        UploadGemma4MtpFreqRows(num_tokens, token_idx, num_tokens);
+        std::array<bool, 2> mask_uploaded {};
+
+        const auto embedding                  = LayerExecutor::StageTokens(*this, *this, token_ids, num_tokens);
+        auto&      input_embeds_buf           = *embedding.Values;
+        auto*      input_embedding_scales_buf = embedding.Scales;
+
+        if (UsesPerLayerInputs())
+        {
+            UploadPerLayerEmbeddingRows(token_ids, num_tokens, valid_tokens);
+
+            auto inputs = LayerExecutor::MakePerLayerInputs(*this, &input_embeds_buf, input_embedding_scales_buf, 0, num_tokens);
+            m_Workspace->Stages.PerLayer.at({ num_tokens, 0 }).Run(&inputs);
+        }
+
+        for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx)
+        {
+            const auto& layer_type = m_Cfg.lm_cfg.layer_types[layer_idx];
+            if (layer_type != LayerType::FullAttention && layer_type != LayerType::SlidingAttention)
+            {
                 throw std::runtime_error(
-                    "Gemma4 MTP is missing the preceding target hidden state"
-                );
+                    "Gemma4 MTP target supports attention-only language layers");
             }
-            uint32_t draft_input_token = current_token;
-            std::vector<Eigen::bfloat16> draft_hidden = std::move(
-                predecessor_hidden_state.value()
-            );
-            predecessor_hidden_state.reset();
-            const uint16_t query_position_id =
-                gemma4_mtp_helpers::GetDraftQueryPosition(
-                    input_ids.size(), m_Cfg.pipeline_cfg.max_num_tokens
-                );
-            const uint16_t shared_kv_len =
-                gemma4_mtp_helpers::GetDraftVisibleSharedKvLen(
-                    input_ids.size(),
-                    target_shared_kv_available_len,
-                    m_Cfg.pipeline_cfg.max_num_tokens
-                );
-            while (draft_token_ids.size() < round_draft_tokens
-                   && !m_RequestControl->IsCancelled()) {
-                auto draft_step = draft_lm.RunGemma4MtpDraftStep(
-                    *this,
-                    draft_input_token,
-                    draft_hidden,
-                    query_position_id,
-                    shared_kv_len
-                );
-                draft_input_token = draft_step.TokenId;
-                draft_hidden = std::move(draft_step.ProjectedHiddenState);
-                draft_token_ids.emplace_back(draft_step.TokenId);
+
+            const LayerProgramKey model_key { num_tokens, layer_idx };
+            const auto            cache_key = GetCacheModelKey(
+                num_tokens,
+                token_idx,
+                layer_idx);
+            auto& pre_model   = m_Workspace->Stages.Pre.at(model_key);
+            auto& cache_model = m_Workspace->Stages.Cache.at(cache_key);
+            auto& post_model  = m_Workspace->Stages.Post.at(model_key);
+
+            const bool is_sliding = layer_type == LayerType::SlidingAttention;
+            LayerExecutor::BindAttentionInputs(*this, pre_model, post_model, layer_idx, input_embedding_scales_buf, 0, 0);
+            LayerExecutor::BindKvOutputs(*this, pre_model, layer_idx, token_idx);
+
+            const uint16_t cache_token_idx_begin = GetCacheTokenIdxBegin(
+                num_tokens,
+                token_idx,
+                layer_type);
+            const auto&    ports                         = m_Workspace->Stages.CachePortsByKey.at(cache_key);
+            const uint16_t aligned_eff_num_cached_tokens = cache_key.AlignedPosition + 1;
+            MlaBuffer*     mask_buffer                   = nullptr;
+            if (ports.Mask)
+            {
+                mask_buffer = &GetBuffer(is_sliding ? "gemma4_mtp_sliding_future_token_mask" : "future_token_mask");
+                if (!mask_uploaded[is_sliding])
+                {
+                    UploadGemma4MtpCausalMask(
+                        *mask_buffer,
+                        num_tokens,
+                        static_cast<uint16_t>(token_idx + 1),
+                        valid_tokens,
+                        cache_token_idx_begin,
+                        aligned_eff_num_cached_tokens,
+                        is_sliding ? m_Cfg.lm_cfg.attn_cfg.sliding_window.value() : 0);
+                    mask_uploaded[is_sliding] = true;
+                }
             }
+            auto cache_ifm_map = MakeMtpCacheInputs(
+                ports,
+                m_Workspace->AttentionBindingBuffers.at(layer_idx),
+                m_Cfg,
+                layer_type,
+                { cache_token_idx_begin, aligned_eff_num_cached_tokens, static_cast<uint32_t>(token_idx) + num_tokens - cache_token_idx_begin, num_tokens },
+                mask_buffer);
+
+            std::map<uint8_t, MlaBufferSlice> ifm_map;
+            if (layer_idx == 0)
+            {
+                ifm_map.emplace(
+                    std::piecewise_construct,
+                    std::forward_as_tuple(0),
+                    std::forward_as_tuple(
+                        &input_embeds_buf,
+                        std::vector<uint32_t> { 0, 0 },
+                        std::vector<uint32_t> { num_tokens, hidden_size }));
+            }
+
+            LayerExecutor::QueueAttention({ pre_model, cache_model, post_model },
+                                          { .Input = &ifm_map, .Cache = &cache_ifm_map, .PostInput = &ifm_map });
         }
 
-        if (m_RequestControl->IsCancelled()) {
-            break;
-}
+        MlaModelWithBuffer::RunQueue();
+        m_ActiveCache->KvCacheLen = static_cast<uint16_t>(token_idx + valid_tokens);
+        auto next_token_ids       = ArgmaxLmHeadRows(
+            num_tokens,
+            valid_tokens,
+            token_ids.subspan(1));
+        auto hidden_states = ReadGemma4MtpTargetHiddenRows(
+            num_tokens,
+            CheckedU16(next_token_ids.size(), "Gemma4 MTP verified rows"));
+        return Gemma4MtpTargetBatchResult {
+            std::move(next_token_ids),
+            std::move(hidden_states)
+        };
+    }
 
-        // Verify the current token and its proposals in one target batch.
-        std::vector<uint32_t> verification_tokens;
-        verification_tokens.reserve(verification_width);
-        verification_tokens.emplace_back(current_token);
-        verification_tokens.insert(
-            verification_tokens.end(),
-            draft_token_ids.begin(), draft_token_ids.end()
-        );
-        auto verification = RunGemma4MtpTargetBatch(
-            current_pos, verification_tokens
-        );
-        if (m_RequestControl->IsCancelled()) {
-            break;
-}
-        target_shared_kv_available_len = m_ActiveCache->KvCacheLen;
-        const size_t meaningful_verification_rows = draft_token_ids.size() + 1;
-        if (
-            verification.NextTokenIds.empty()
-            || verification.NextTokenIds.size() > meaningful_verification_rows
-            || verification.HiddenStates.size()
-                != verification.NextTokenIds.size() * m_Cfg.lm_cfg.hidden_size
-        ) {
-            throw std::runtime_error(
-                "Invalid Gemma4 MTP target verification output"
-            );
+    LanguageModel::Gemma4MtpDraftStepResult LanguageModel::RunGemma4MtpDraftStep(
+        LanguageModel&                      target_lm,
+        uint32_t                            token_id,
+        const std::vector<Eigen::bfloat16>& hidden_state,
+        uint16_t                            query_position_id,
+        uint16_t                            shared_kv_len)
+    {
+        auto           execution            = LayerExecutor::LockExecution();
+        const uint32_t backbone_hidden_size = m_Cfg.lm_cfg.speculative_decoding_cfg->backbone_hidden_size;
+        if (hidden_state.size() != backbone_hidden_size)
+        {
+            throw std::runtime_error(fmt::format(
+                "Gemma4 MTP hidden state size {} does not match backbone hidden size {}",
+                hidden_state.size(),
+                backbone_hidden_size));
         }
 
-        // Apply the stop token and output limit before committing the reusable prefix.
-        auto emitted_tokens = gemma4_mtp_helpers::ResolveDraftTokens(
-            draft_token_ids, verification.NextTokenIds
-        );
+        const uint16_t num_tokens            = m_Cfg.lm_cfg.GetSingleNumTokens();
+        const uint16_t cache_model_token_idx = shared_kv_len > num_tokens ? static_cast<uint16_t>(shared_kv_len - num_tokens) : 0;
 
-        uint16_t accepted_this_round = 0;
-        size_t emitted_count = 0;
-        for (const auto& [emitted, accepted] : emitted_tokens) {
-            if (input_ids.size() >= max_length) {
-                cache_full = true;
-                break;
-            }
-            output_token_ids.emplace_back(emitted);
-            input_ids.emplace_back(emitted);
-            ++emitted_count;
-            if (accepted) {
-                ++accepted_this_round;
-            }
-
-            if (m_RequestControl->GetLimits().StopTokenIds.contains(emitted)) {
-                stopped = true;
-                break;
-            }
-            if (input_ids.size() >= max_length) {
-                cache_full = true;
-                break;
-            }
+        const auto embedding_row = target_lm.ReadEmbeddingRowBf16(token_id);
+        if (embedding_row.size() != backbone_hidden_size)
+        {
+            throw std::runtime_error("Gemma4 MTP target embedding width does not match assistant backbone width");
         }
-        emitted_tokens.resize(emitted_count);
 
-        // Save the accepted prefix and its final hidden row for the next round.
-        const size_t processed_tokens = static_cast<size_t>(current_pos) + 1
-            + accepted_this_round;
-        commit_processed_prefix(processed_tokens);
-        const size_t predecessor_hidden_begin = static_cast<size_t>(
-            accepted_this_round
-        ) * m_Cfg.lm_cfg.hidden_size;
-        predecessor_hidden_state = std::vector<Eigen::bfloat16>(
-            verification.HiddenStates.begin() + predecessor_hidden_begin,
-            verification.HiddenStates.begin()
-                + predecessor_hidden_begin + m_Cfg.lm_cfg.hidden_size
-        );
+        auto&                        mtp_input_buf = GetBuffer(fmt::format("gemma4_mtp_input_n{}", num_tokens));
+        std::vector<Eigen::bfloat16> mtp_input(
+            static_cast<size_t>(num_tokens) * 2 * backbone_hidden_size,
+            Eigen::bfloat16 { 0.0f });
+        std::memcpy(
+            mtp_input.data(),
+            embedding_row.data(),
+            backbone_hidden_size * sizeof(Eigen::bfloat16));
+        std::memcpy(
+            mtp_input.data() + backbone_hidden_size,
+            hidden_state.data(),
+            backbone_hidden_size * sizeof(Eigen::bfloat16));
+        mtp_input_buf.Upload(mtp_input.data());
 
-        // Emit the selected tokens after the KV updates succeed.
-        const double round_duration = std::chrono::duration<double>(
-            std::chrono::steady_clock::now() - round_begin
-        ).count();
-        const double per_token = round_duration
-            / static_cast<double>(emitted_tokens.size());
-        for (const auto& [token, from_draft] : emitted_tokens) {
-            if (m_RequestControl->IsCancelled()) {
-                break;
-}
-            NotifyNewToken(token, per_token, from_draft);
-            if (performance_result != nullptr) {
-                performance_result->TokenDurations.emplace_back(per_token);
-                ++performance_result->GeneratedTokens;
-                if (from_draft) {
-                    ++performance_result->AcceptedDraftTokens.value();
+        UploadGemma4MtpFreqRows(num_tokens, query_position_id, 1);
+        std::array<bool, 2> mask_uploaded {};
+
+        for (uint8_t layer_idx = 0; layer_idx < m_Cfg.lm_cfg.num_hidden_layers; ++layer_idx)
+        {
+            const auto& layer_type = m_Cfg.lm_cfg.layer_types[layer_idx];
+
+            const LayerProgramKey model_key { num_tokens, layer_idx };
+            const auto            cache_key = GetCacheModelKey(
+                num_tokens,
+                cache_model_token_idx,
+                layer_idx);
+            auto& pre_model   = m_Workspace->Stages.Pre.at(model_key);
+            auto& cache_model = m_Workspace->Stages.Cache.at(cache_key);
+            auto& post_model  = m_Workspace->Stages.Post.at(model_key);
+
+            const bool is_sliding = layer_type == LayerType::SlidingAttention;
+            LayerExecutor::BindAttentionInputs(*this, pre_model, post_model, layer_idx, nullptr, 0, 0);
+
+            const uint16_t cache_token_idx_begin = GetCacheTokenIdxBegin(
+                num_tokens,
+                cache_model_token_idx,
+                layer_type);
+            const auto&    ports                         = m_Workspace->Stages.CachePortsByKey.at(cache_key);
+            const uint16_t aligned_eff_num_cached_tokens = cache_key.AlignedPosition + 1;
+            MlaBuffer*     mask_buffer                   = nullptr;
+            if (ports.Mask)
+            {
+                mask_buffer = &GetBuffer(is_sliding ? "gemma4_mtp_sliding_future_token_mask" : "future_token_mask");
+                if (!mask_uploaded[is_sliding])
+                {
+                    UploadGemma4MtpCausalMask(
+                        *mask_buffer,
+                        num_tokens,
+                        shared_kv_len,
+                        1,
+                        cache_token_idx_begin,
+                        aligned_eff_num_cached_tokens,
+                        is_sliding ? m_Cfg.lm_cfg.attn_cfg.sliding_window.value() : 0);
+                    mask_uploaded[is_sliding] = true;
+                }
+            }
+            const auto& target_workspace = *target_lm.m_Workspace;
+            const auto  source_layer     = target_workspace.Gemma4Mtp.TargetKvLayers.at(layer_idx);
+            auto        cache_ifm_map    = MakeMtpCacheInputs(
+                ports,
+                target_workspace.AttentionBindingBuffers.at(source_layer),
+                m_Cfg,
+                layer_type,
+                { cache_token_idx_begin, aligned_eff_num_cached_tokens, static_cast<uint32_t>(cache_model_token_idx) + num_tokens - cache_token_idx_begin, num_tokens },
+                mask_buffer);
+
+            std::map<uint8_t, MlaBufferSlice>  layer0_ifm_map;
+            std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr;
+            if (layer_idx == 0)
+            {
+                layer0_ifm_map.emplace(
+                    std::piecewise_construct,
+                    std::forward_as_tuple(0),
+                    std::forward_as_tuple(
+                        &mtp_input_buf,
+                        std::vector<uint32_t> { 0, 0 },
+                        std::vector<uint32_t> { num_tokens, 2 * backbone_hidden_size }));
+                ifm_map_ptr = &layer0_ifm_map;
+            }
+
+            LayerExecutor::QueueAttention({ pre_model, cache_model, post_model },
+                                          { .Input = ifm_map_ptr, .Cache = &cache_ifm_map, .PostInput = ifm_map_ptr });
+        }
+
+        MlaModelWithBuffer::RunQueue();
+
+        auto&                        hidden_buf = GetBuffer(fmt::format("n{}_buffer5", num_tokens));
+        std::vector<Eigen::bfloat16> projected(
+            static_cast<size_t>(num_tokens) * backbone_hidden_size);
+        hidden_buf.Download(projected.data());
+        projected.resize(backbone_hidden_size);
+
+        const uint32_t next_token = m_Cfg.lm_cfg.speculative_decoding_cfg->use_ordered_embeddings ? ArgmaxGemma4MtpMaskedRow(num_tokens, 0) : ArgmaxLmHeadRows(num_tokens, 1, {}).front();
+        return Gemma4MtpDraftStepResult { next_token, std::move(projected) };
+    }
+
+    std::optional<uint32_t> LanguageModel::PrefillGemma4Mtp(
+        std::span<const uint32_t>    ids,
+        ChronoTimer                  timer_ttft,
+        GenerationPerformanceResult* performance)
+    {
+        // MTP verification overwrites the first RoPE rows with its own positions.
+        const auto width = m_Cfg.lm_cfg.GetSingleNumTokens();
+        UploadGemma4MtpFreqRows(width, 0, width);
+        const auto cached = SetInputTextEmbeds(ids);
+
+        // Recompute the final prefill row even on a complete prefix match. The
+        // assistant needs that row's hidden state, and the saved token may come
+        // from an earlier, shorter prompt.
+        const auto prefill_cached = std::min<uint16_t>(cached, static_cast<uint16_t>(ids.size() - 1));
+        m_Workspace->Gemma4Mtp.PrefillHiddenState.reset();
+        const auto   begin    = std::chrono::steady_clock::now();
+        const auto   token    = Prefill(ids, prefill_cached, timer_ttft, nullptr, performance ? &performance->CachedPromptTokens : nullptr);
+        const double duration = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
+        if (m_RequestControl->IsCancelled())
+        {
+            return std::nullopt;
+        }
+
+        m_ActiveCache->KvCacheLen = CheckedU16(ids.size(), "Gemma4 MTP prompt length");
+        if (performance)
+        {
+            performance->TokenDurations.emplace_back(duration);
+            performance->GeneratedTokens = 1;
+        }
+        return token;
+    }
+
+    std::optional<std::vector<uint32_t>> LanguageModel::RunModelGemma4Mtp(
+        LanguageModel&               draft_lm,
+        std::span<const uint32_t>    input_token_ids,
+        uint16_t                     max_length,
+        ChronoTimer                  timer_ttft,
+        GenerationPerformanceResult* performance_result)
+    {
+        if (input_token_ids.empty())
+        {
+            throw std::runtime_error("Gemma4 MTP generation requires at least one input token");
+        }
+        const auto draft_budget       = draft_lm.m_Cfg.lm_cfg.speculative_decoding_cfg->speculative_budget;
+        const auto verification_width = m_Cfg.lm_cfg.GetSingleNumTokens();
+
+        std::vector<uint32_t>                       input_ids(input_token_ids.begin(), input_token_ids.end());
+        std::vector<uint32_t>                       output_token_ids;
+        std::optional<std::vector<Eigen::bfloat16>> predecessor_hidden_state;
+        bool                                        cache_full = false;
+        bool                                        stopped    = false;
+
+        // Only committed target rows can be matched on the next request. The
+        // physical buffers can also contain rejected drafts or prefill padding.
+        if (m_ActiveCache->CachedTokenIds.size() > m_ActiveCache->KvCacheLen)
+        {
+            m_ActiveCache->CachedTokenIds.resize(m_ActiveCache->KvCacheLen);
+        }
+        // The assistant consumes the selected target's KV; it has no reusable
+        // private KV or hidden state to restore between requests.
+        draft_lm.m_ActiveCache->KvCacheLen = 0;
+
+        if (input_ids.size() >= max_length)
+        {
+            cache_full = true;
+        }
+        else
+        {
+            if (const auto token = PrefillGemma4Mtp(input_token_ids, timer_ttft, performance_result))
+            {
+                const auto first_token = *token;
+                output_token_ids.push_back(first_token);
+                input_ids.push_back(first_token);
+                if (m_RequestControl->GetLimits().StopTokenIds.contains(first_token))
+                {
+                    stopped = true;
+                }
+
+                if (!stopped && input_ids.size() < max_length)
+                {
+                    if (!m_Workspace->Gemma4Mtp.PrefillHiddenState.has_value())
+                    {
+                        throw std::runtime_error(
+                            "Gemma4 MTP prefill did not capture the final target hidden state");
+                    }
+                    predecessor_hidden_state = std::move(
+                        m_Workspace->Gemma4Mtp.PrefillHiddenState.value());
+                    m_Workspace->Gemma4Mtp.PrefillHiddenState.reset();
                 }
             }
         }
-    }
 
-    if (m_RequestControl->IsCancelled()) {
-        NotifyInterrupt();
-        return std::nullopt;
-    }
+        auto commit_processed_prefix = [&](size_t processed_tokens) {
+            const auto processed_end = input_ids.begin()
+                                       + static_cast<std::ptrdiff_t>(processed_tokens);
+            m_ActiveCache->CachedTokenIds.assign(input_ids.begin(), processed_end);
+            m_ActiveCache->KvCacheLen = CheckedU16(
+                processed_tokens,
+                "Gemma4 MTP committed KV length");
+            draft_lm.m_ActiveCache->KvCacheLen = 0;
+        };
 
-    if (cache_full || (!stopped && input_ids.size() >= max_length)) {
-        NotifyCacheFull();
-    } else {
-        NotifyStop();
+        uint16_t target_shared_kv_available_len = m_ActiveCache->KvCacheLen;
+
+        while (!cache_full && !stopped
+               && !m_RequestControl->IsCancelled()
+               && input_ids.size() < max_length)
+        {
+            const auto     round_begin = std::chrono::steady_clock::now();
+            const uint16_t current_pos = CheckedU16(
+                input_ids.size() - 1,
+                "Gemma4 MTP current position");
+            const uint32_t current_token           = input_ids.back();
+            const size_t   remaining_output_tokens = max_length - input_ids.size();
+            // Reserve one output slot for the target mismatch or bonus token.
+            // With one slot remaining, verify the anchor without drafting.
+            const uint16_t round_draft_tokens = static_cast<uint16_t>(std::min<size_t>(
+                draft_budget,
+                remaining_output_tokens - 1));
+
+            const bool verification_fits = (static_cast<size_t>(current_pos) + verification_width
+                                            <= m_Cfg.pipeline_cfg.max_num_tokens);
+            if (!verification_fits)
+            {
+                cache_full = true;
+                break;
+            }
+
+            // Propose tokens using the preceding hidden state and the target's shared KV.
+            std::vector<uint32_t> draft_token_ids;
+            draft_token_ids.reserve(round_draft_tokens);
+            if (round_draft_tokens > 0)
+            {
+                if (!predecessor_hidden_state.has_value())
+                {
+                    throw std::runtime_error(
+                        "Gemma4 MTP is missing the preceding target hidden state");
+                }
+                uint32_t                     draft_input_token = current_token;
+                std::vector<Eigen::bfloat16> draft_hidden      = std::move(
+                    predecessor_hidden_state.value());
+                predecessor_hidden_state.reset();
+                const uint16_t query_position_id =
+                    gemma4_mtp_helpers::GetDraftQueryPosition(
+                        input_ids.size(),
+                        m_Cfg.pipeline_cfg.max_num_tokens);
+                const uint16_t shared_kv_len =
+                    gemma4_mtp_helpers::GetDraftVisibleSharedKvLen(
+                        input_ids.size(),
+                        target_shared_kv_available_len,
+                        m_Cfg.pipeline_cfg.max_num_tokens);
+                while (draft_token_ids.size() < round_draft_tokens
+                       && !m_RequestControl->IsCancelled())
+                {
+                    auto draft_step = draft_lm.RunGemma4MtpDraftStep(
+                        *this,
+                        draft_input_token,
+                        draft_hidden,
+                        query_position_id,
+                        shared_kv_len);
+                    draft_input_token = draft_step.TokenId;
+                    draft_hidden      = std::move(draft_step.ProjectedHiddenState);
+                    draft_token_ids.emplace_back(draft_step.TokenId);
+                }
+            }
+
+            if (m_RequestControl->IsCancelled())
+            {
+                break;
+            }
+
+            // Verify the current token and its proposals in one target batch.
+            std::vector<uint32_t> verification_tokens;
+            verification_tokens.reserve(verification_width);
+            verification_tokens.emplace_back(current_token);
+            verification_tokens.insert(
+                verification_tokens.end(),
+                draft_token_ids.begin(),
+                draft_token_ids.end());
+            auto verification = RunGemma4MtpTargetBatch(
+                current_pos,
+                verification_tokens);
+            if (m_RequestControl->IsCancelled())
+            {
+                break;
+            }
+            target_shared_kv_available_len            = m_ActiveCache->KvCacheLen;
+            const size_t meaningful_verification_rows = draft_token_ids.size() + 1;
+            if (verification.NextTokenIds.empty()
+                || verification.NextTokenIds.size() > meaningful_verification_rows
+                || verification.HiddenStates.size()
+                       != verification.NextTokenIds.size() * m_Cfg.lm_cfg.hidden_size)
+            {
+                throw std::runtime_error(
+                    "Invalid Gemma4 MTP target verification output");
+            }
+
+            // Apply the stop token and output limit before committing the reusable prefix.
+            auto emitted_tokens = gemma4_mtp_helpers::ResolveDraftTokens(
+                draft_token_ids,
+                verification.NextTokenIds);
+
+            uint16_t accepted_this_round = 0;
+            size_t   emitted_count       = 0;
+            for (const auto& [emitted, accepted] : emitted_tokens)
+            {
+                if (input_ids.size() >= max_length)
+                {
+                    cache_full = true;
+                    break;
+                }
+                output_token_ids.emplace_back(emitted);
+                input_ids.emplace_back(emitted);
+                ++emitted_count;
+                if (accepted)
+                {
+                    ++accepted_this_round;
+                }
+
+                if (m_RequestControl->GetLimits().StopTokenIds.contains(emitted))
+                {
+                    stopped = true;
+                    break;
+                }
+                if (input_ids.size() >= max_length)
+                {
+                    cache_full = true;
+                    break;
+                }
+            }
+            emitted_tokens.resize(emitted_count);
+
+            // Save the accepted prefix and its final hidden row for the next round.
+            const size_t processed_tokens = static_cast<size_t>(current_pos) + 1
+                                            + accepted_this_round;
+            commit_processed_prefix(processed_tokens);
+            const size_t predecessor_hidden_begin = static_cast<size_t>(
+                                                        accepted_this_round)
+                                                    * m_Cfg.lm_cfg.hidden_size;
+            predecessor_hidden_state = std::vector<Eigen::bfloat16>(
+                verification.HiddenStates.begin() + predecessor_hidden_begin,
+                verification.HiddenStates.begin()
+                    + predecessor_hidden_begin + m_Cfg.lm_cfg.hidden_size);
+
+            // Emit the selected tokens after the KV updates succeed.
+            const double round_duration = std::chrono::duration<double>(
+                                              std::chrono::steady_clock::now() - round_begin)
+                                              .count();
+            const double per_token = round_duration
+                                     / static_cast<double>(emitted_tokens.size());
+            for (const auto& [token, from_draft] : emitted_tokens)
+            {
+                if (m_RequestControl->IsCancelled())
+                {
+                    break;
+                }
+                NotifyNewToken(token, per_token, from_draft);
+                if (performance_result != nullptr)
+                {
+                    performance_result->TokenDurations.emplace_back(per_token);
+                    ++performance_result->GeneratedTokens;
+                    if (from_draft)
+                    {
+                        ++performance_result->AcceptedDraftTokens.value();
+                    }
+                }
+            }
+        }
+
+        if (m_RequestControl->IsCancelled())
+        {
+            NotifyInterrupt();
+            return std::nullopt;
+        }
+
+        if (cache_full || (!stopped && input_ids.size() >= max_length))
+        {
+            NotifyCacheFull();
+        }
+        else
+        {
+            NotifyStop();
+        }
+        return output_token_ids;
     }
-    return output_token_ids;
-}
 
 } // namespace simaai::llima
-
