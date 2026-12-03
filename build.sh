@@ -21,6 +21,7 @@ Usage: $(basename "$0") [options] [--] [extra cmake configure args...]
 Options:
   --install-deps-only
                       Install host build dependencies, then exit
+  --configure-only    Configure the CMake build directory, then exit
   --build-dir <dir>   CMake build directory (default: llima/build-deb)
   --jobs <count>      Parallel build jobs (default: nproc; env: LLIMA_DEB_BUILD_JOBS)
   --clean             Remove the build directory and stale sima-lmm*.deb outputs
@@ -39,6 +40,7 @@ EOF
 
 DO_CLEAN=0
 INSTALL_DEPS_ONLY=0
+CONFIGURE_ONLY=0
 SKIP_DIST=0
 BUILD_RUNTIME_TESTS=ON
 EXTRA_CMAKE_ARGS=()
@@ -738,6 +740,10 @@ while [ "$#" -gt 0 ]; do
       INSTALL_DEPS_ONLY=1
       shift
       ;;
+    --configure-only)
+      CONFIGURE_ONLY=1
+      shift
+      ;;
     --build-dir)
       BUILD_DIR="${2:-}"
       shift 2
@@ -893,6 +899,10 @@ cmake -S "$ROOT_DIR" -B "$BUILD_DIR" \
   "${CMAKE_SOABI_ARGS[@]}" \
   "${CMAKE_PYTHON_ARGS[@]}" \
   "${EXTRA_CMAKE_ARGS[@]}"
+
+if [ "$CONFIGURE_ONLY" -eq 1 ]; then
+  exit 0
+fi
 
 echo "[build] Building sima-lmm targets with $BUILD_JOBS parallel job(s)"
 cmake --build "$BUILD_DIR" --parallel "$BUILD_JOBS"

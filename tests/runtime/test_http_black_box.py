@@ -8,6 +8,7 @@ import socket
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -250,6 +251,7 @@ def test_stop_interrupts_active_http_inference(tmp_path):
     first_content = threading.Event()
     stream_finished = threading.Event()
     stream_errors = []
+    terminal_events = []
 
     def consume_long_stream():
         connection = http.client.HTTPConnection(HOST, PORT, timeout=180)
@@ -270,8 +272,12 @@ def test_stop_interrupts_active_http_inference(tmp_path):
                     continue
                 payload = line.removeprefix(b"data: ").strip()
                 if payload == b"[DONE]":
+                    terminal_events.append("[DONE]")
                     break
                 chunk = json.loads(payload)
+                if "error" in chunk:
+                    terminal_events.append(chunk["error"]["type"])
+                    continue
                 if chunk["choices"][0]["delta"].get("content"):
                     first_content.set()
         except BaseException as exc:
@@ -293,10 +299,40 @@ def test_stop_interrupts_active_http_inference(tmp_path):
         consumer.join(timeout=1)
         assert not consumer.is_alive()
         assert not stream_errors
+        assert terminal_events == ["request_cancelled", "[DONE]"]
 
         status, _, body = _post("/v1/chat/completions", _chat_body(stream=False))
         assert status == 200, body.decode()
         assert "capital of Germany is Berlin" in json.loads(body)["choices"][0]["message"]["content"]
+
+
+def test_stop_interrupts_nonstreaming_http_inference(tmp_path):
+    query = "Count upward from 1 to 1000, writing every number."
+    chat_body = _chat_body(stream=False, query=query)
+    generate_body = json.dumps({"model": "runtime-test", "stream": False, "prompt": query}).encode()
+    with _running_web_server(tmp_path), ThreadPoolExecutor(max_workers=1) as executor:
+        for path, body in (
+            ("/v1/chat/completions", chat_body),
+            ("/api/chat", chat_body),
+            ("/api/generate", generate_body),
+        ):
+            request = executor.submit(_post, path, body, 30)
+            deadline = time.monotonic() + 30
+            while not request.done() and time.monotonic() < deadline:
+                # The non-streaming response has no event to signal request admission.
+                assert _post("/stop", b"{}", timeout=5)[0] == 200
+                time.sleep(0.05)
+            status, _, response = request.result(timeout=1)
+            result = json.loads(response)
+            if path == "/v1/chat/completions":
+                assert status == 409, response
+                assert result["error"]["type"] == "request_cancelled"
+            else:
+                assert status == 200, response
+                assert result["done"] is True
+                assert result["finish_reason"] == "interrupted"
+                text = result["message"]["content"] if path == "/api/chat" else result["response"]
+                assert text == ""
 
 
 @pytest.mark.parametrize(

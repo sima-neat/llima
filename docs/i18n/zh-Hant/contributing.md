@@ -22,14 +22,43 @@ LLiMa 包含主機端的 GenAI 編譯器，以及適用於 Modalix 的 C++ 執�
 | 編譯 | `sima_lmm/model/`, `sima_lmm/preproc/` | 模型組件、量化、圖表和預處理。 |
 | 主機工具 | `sima_lmm/host/` | 編譯、部署、LoRA，以及進行基準測試，以評估程式的進入點。 |
 | 評估 | `sima_lmm/mole/` | MoLE 工作流程 |
-| 執行階段 CLI | `sima_lmm/devkit/` | Python CLI 流程協調與模型管理 |
-| C++ 執行階段 | `sima_lmm/devkit/cpp/` | 模型、權杖化器、MLA、CLI/HTTP/ZMQ 的實作，以及內部 CLI 繫結。 |
+| 執行階段 CLI | `runtime/devkit/` | Python CLI 流程協調與模型管理 |
+| C++ 執行階段 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | 模型、權杖化器、MLA、CLI/HTTP/ZMQ 的實作，以及內部 CLI 繫結。 |
 | 測試 | `tests/` | 編譯器和 Modalix 執行階段測試 |
 | 包裝 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | Debian、wheel 格式，以及成品組裝。 |
 | 持續整合/快取 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 建立、測試和快取模型。 |
 | 檔案/技能 | `README.md`, `docs/`, `agents/skills/`, `skills/` | 使用者、貢獻者和《Playbooks》指南 |
 
-僅編譯時所需的相依性不應納入 `sima_lmm/devkit/` 或 Modalix 執行階段套件。
+僅編譯時所需的相依性不應納入 `runtime/` 或 Modalix 執行階段套件。
+
+## 執行階段架構
+
+假設 `model` 是已載入的 `VisionLanguageModel`，而且有可用的快取槽位。這個請求最多產生 16 個新權杖，並選擇 `geography` 上下文。
+
+```cpp
+auto chat = model.create_chat();
+chat.add_query("Where is Paris?");
+auto result = model.generate(chat, {
+    .max_new_tokens = 16,
+    .cache_id = "geography",
+});
+```
+
+1. **`Chat` 和 `VisionLanguageModel` 啟動請求。** `Chat` 保存對話。在 `generate()` 中，`ModelLock` 保持目標模型和已附加的草稿模型存活，並防止其他請求在這次呼叫期間使用這些模型。
+2. **`VlmHelper` 和 `Tokenizer` 準備提示。** 輔助程式套用模型的聊天範本，權杖化器再把格式化後的文字轉成權杖 ID。對外介面會先驗證準備好的提示，再分配快取槽位。
+3. **`RequestScope` 選擇 `SequenceCache`。** 呼叫會啟用 `geography` 的槽位。後續請求若使用同一個 ID，且提示的開頭相符，就可以重複使用已儲存的計算結果。不同的 ID 會選擇各自儲存的狀態。
+4. **`LanguageModel` 產生權杖。** 預填時會處理無法重複使用其狀態的提示權杖，解碼時則產生回答。如果已附加草稿模型，會選擇模型的推測式解碼方法。
+5. **`LayerExecutor` 和 `MlaModelWithBuffer` 執行已編譯的程式。** 執行器會連接各階段的輸入和輸出。`MlaModelWithBuffer` 將程式加入佇列，並在 Modalix 加速器上執行。
+6. **`TextStreamer` 呼叫回呼函式，`ChatResult` 則存放最終答案。** 指定文字回呼函式後，呼叫端可以在產生回答期間收到文字片段。請求會先完成回呼處理，`generate()` 才會傳回解碼後的文字、權杖 ID、指標和結束原因。
+
+| 擁有者 | 保存的資料 | 存續期間 |
+| --- | --- | --- |
+| `LanguageAssets` | 已載入的模型資料，例如嵌入向量和位置表 | 由相容的已載入模型共用 |
+| `SequenceCache` | 已儲存的提示權杖、注意力 KV 資料和循環狀態 | 每個已分配的快取槽位各有一份 |
+| `LanguageWorkspace` | 工作緩衝區和已編譯程式的繫結 | 同一個模型的多次請求可以重複使用 |
+| `RequestScope` | 作用中的請求狀態、取消檢查及回呼完成處理 | 一次呼叫 |
+
+如果輸入權杖有誤，請先檢查提示準備。如果切換 ID 時才發生問題，請先檢查快取選擇。如果已編譯的程式執行失敗，請先檢查模型層的執行。
 
 ## 開發環境
 
@@ -93,7 +122,7 @@ python scripts/gen_models--openai--whisper.py \
 
 Whisper 模型儲存庫中，每個編碼器層各有一個 ELF。執行階段不支援編碼器 ELF 為單一整體的舊版儲存庫；請下載分層模型，或使用目前的 LLiMa 版本重新編譯檢查點。
 
-編譯器變更通常會影響 `sima_lmm/config/whisper_config.py`、`sima_lmm/model/whisper_*.py` 和腳本；執行階段變更會影響 `sima_lmm/devkit/cpp/whisper_*`。使用封裝的 C++ ASR 執行階段測試進行驗證，該測試的相關檔案位於 `tests/README.md` 中，並使用 Modalix 上的代表性音訊進行測試。這是一個 Whisper 專用的路徑，而不是一個通用的 ASR 架構框架。
+編譯器變更通常會影響 `sima_lmm/config/whisper_config.py`、`sima_lmm/model/whisper_*.py` 和腳本；執行階段變更會影響 `runtime/src/whisper/`。使用封裝的 C++ ASR 執行階段測試進行驗證，該測試的相關檔案位於 `tests/README.md` 中，並使用 Modalix 上的代表性音訊進行測試。這是一個 Whisper 專用的路徑，而不是一個通用的 ASR 架構框架。
 
 ### 原生圖元件
 
@@ -207,6 +236,86 @@ llima run <model_dir> --mode cli
 確認套件名稱、檔案擁有權、安裝資訊清單、相依性、檢查碼及中繼資料。
 
 ## 程式碼規範
+
+### C++ 程式碼風格
+
+本專案自有的 C++ 程式碼（`runtime/`、`tests/`）遵循同一種風格。`.clang-format` 定義排版，
+`.clang-tidy` 檢查下列命名規則；兩者都在 CI 的 Code Hygiene 作業中，以 clang-format 和
+clang-tidy 18 執行。`third_party/` 保留其上游風格。
+
+| 項目 | 慣例 | 範例 |
+| --- | --- | --- |
+| 型別（class、struct、enum class、別名） | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
+| 方法與自由函式 | `snake_case`，通常以動詞開頭 | `generate()`, `get_tool_call_format()` |
+| 公開資料欄位 | `snake_case` | `ChatResult::token_ids` |
+| 私有與受保護成員 | 尾端加底線的 `snake_case` | `workspace_` |
+| 靜態成員及其他靜態或全域變數 | `s_snake_case` | `s_instances` |
+| `static const` / `constexpr` 設定值 | `PascalCase` | `SampleRate` |
+| 參數與區域變數 | `snake_case` | `input_token_ids` |
+| 範本參數 | `T_PascalCase` | `T_Value` |
+| 列舉值 | `PascalCase` | `FinishReason::Stop` |
+| 檔案 | `PascalCase.cpp` / `PascalCase.hpp` | `LanguageModel.cpp` |
+| 巨集 | `UPPER_CASE` | |
+| 命名空間與資料夾 | 小寫 | `simaai::llima`, `runtime/src/language/` |
+
+縮寫字比照一般單字書寫：`MlaBuffer`、`KvCache`、`RopeConfig`、`VlmConfig`。
+
+函式名稱通常以動詞開頭；回傳布林值時，則讀起來像一個問句。下表說明哪些名稱容易閱讀，
+僅供參考，並非規則：更清楚的名稱優先（`ends_with_chinese_char`、
+`supports_image`）。
+
+| 前綴 | 意義 |
+| --- | --- |
+| `Get` / `Set` | 讀取或寫入屬性；值可能不存在時，`Get` 可回傳 `std::optional` |
+| `Is` / `Has` / `Contains` / `Should` | 沒有副作用的布林查詢 |
+| 動詞／過去分詞 | 動詞形式就地修改物件；過去分詞形式回傳修改後的副本，且為 `const` |
+| `Create` / `Destroy` | 建立或釋放擁有資源的物件（緩衝區、程式、上下文） |
+| `Make` | 純值型別的靜態工廠，該型別沒有需要釋放的資源 |
+| `Allocate` / `Free` | 從集區或配置器取得槽位或記憶體，或將其歸還 |
+| `From` / `To` / `As` | 從另一種表示法建構、轉換為另一種表示法，或重新解讀為另一種表示法 |
+| `Find` | 可能找不到結果的搜尋；回傳 `std::optional` 或 `std::expected` |
+| `Try` | 可能無法完成的嘗試；失敗屬於正常結果，回傳結果會指出是哪一種情況 |
+| `Compute` | 推導出需要實際運算的結果，不同於低成本的 `Get` |
+| `Queue` | 記錄稍後執行的工作 |
+| `Begin` / `End` | 開啟和關閉必須成對使用的範圍 |
+| `On` | 由執行階段叫用的回呼，而非直接呼叫 |
+| `Load` | 從檔案或其他來源讀取資料 |
+
+語言慣例：
+
+- 標頭檔以 `#pragma once` 開頭；巢狀命名空間寫成 `namespace simaai::llima`。
+- 僅在單一原始碼檔案內使用的輔助函式放在匿名命名空間中，而非使用 `static`。
+- 覆寫的方法標註 `override`；單一引數的建構函式為 `explicit`；取值函式為
+  `[[nodiscard]]`。
+- 每個 `if`、`else`、`for`、`while` 和 `do` 的主體都要加上大括號，即使只有單一陳述式也一樣。
+- 條件式從其 `if (`、`while (`、`for (` 或 `switch (` 所在的那一行開始；接續的各行以運算子開頭，
+  clang-format 會將它們對齊在第一個運算元的下方。
+- 能直接寫出型別且不顯冗贅時，優先使用明確型別而非 `auto`
+  （`const float scale = static_cast<float>(value);`）。`auto` 仍適用於迭代器、lambda 運算式、
+  結構化繫結和冗長的範本型別。
+- 控制區塊（`if`/`else`、`for`、`while`、`switch`）的前後，以及彼此相關的陳述式群組之間，
+  最好加上空白行，讓函式能按步驟閱讀。這是建議做法，
+  不由工具檢查。
+
+例外：
+
+- 序列化結構的資料成員沿用其鍵名作為名稱：JSON 設定
+  （`VlmConfig.hpp`、`WhisperConfig.hpp`）的成員加上 `// NOLINT(readability-identifier-naming): JSON key`，
+  ZMQ 中繼資料（`ZmqServer.hpp`）的成員加上 `// NOLINT(readability-identifier-naming): MessagePack key`。
+- C++ 或程式庫要求的名稱保留原有拼寫：`to_json` 和 `from_json`（nlohmann）、
+  `sink_it_` 和 `flush_`（spdlog 的 sink）、`main`，以及 nanobind 的 `NB_MODULE` 和 msgpack 的
+  `MSGPACK_DEFINE` 所產生的名稱。範圍型別會保留 `begin`/`end`；llima 目前沒有這類型別。
+- 在 `runtime/devkit/Binding.cpp` 中為 Python 註冊的名稱遵循 Python 的慣例。
+
+請在 SDK 容器中於本機檢查變更：`--changed-only` 檢查自與 `origin/develop` 的合併基準以來變更的檔案
+（若要使用其他基準，請加上 `--base <ref>`），`--all` 則檢查所有檔案。
+SDK 映像未內含 clang 工具，且 clang-tidy 會讀取在 SDK 中執行設定步驟所產生的編譯資料庫：
+
+```bash
+sudo apt-get install clang-format-18 clang-tidy-18 libomp-18-dev
+./build.sh --configure-only -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+tools/ci/run_code_hygiene.sh --changed-only
+```
 
 ### 相容性與界限
 

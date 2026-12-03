@@ -90,6 +90,17 @@ def test_zmq_generate_request_and_remote_stop(tmp_path):
         assert len(response[1]) == generated_tokens * 4
         assert response_metadata["infer_time_ns"] > 0
 
+        for budget in (0, 1, 8):
+            request = {**metadata, "type": "generate_for_perf", "max_num_tokens": 1 + budget,
+                       "stop_token_ids": []}
+            client.send_multipart([msgpack.packb(request, use_bin_type=True), struct.pack("=I", 0)])
+            header, payload = client.recv_multipart()
+            profile = msgpack.unpackb(header, raw=False)
+            assert profile["result_type"] == "token_durations"
+            assert profile["generated_tokens"] == budget
+            assert profile["tensor_shape"] == [1, budget]
+            assert all(math.isfinite(t) and t > 0 for t in struct.unpack(f"={budget}d", payload))
+
         client.send(b"stop")
         process.wait(timeout=30)
         output = process.stdout.read() if process.stdout is not None else ""
@@ -204,6 +215,22 @@ def test_zmq_image_text_generation_and_request_recovery(tmp_path):
                 assert profile_metadata["finish_reason"] in ("stop", "length")
                 if profile_metadata["finish_reason"] == "length":
                     assert profile["generated_tokens"] == output_budget
+
+        # A natural stop still has a duration even when it is omitted from the returned token IDs.
+        prompt = json.dumps({"messages": [{"role": "user", "content": [
+            {"type": "image", "image": encoded},
+            {"type": "text", "text": "Describe the scene in one sentence."},
+        ]}]}).encode()
+        options = dict(max_num_tokens=budget, max_new_tokens=64, enable_thinking=False)
+        generated, _ = request("generate_multimodal", prompt, **options)
+        profiled, body = request("generate_multimodal_for_perf", prompt, **options)
+        assert not generated.get("error"), generated
+        assert not profiled.get("error"), profiled
+        assert generated["finish_reason"] == profiled["finish_reason"]
+        if model.name == "LFM2.5-VL-450M-Autoround-a16w4":
+            assert profiled["finish_reason"] == "stop"
+        assert 0 < generated["generated_tokens"] == profiled["generated_tokens"] <= 64
+        assert len(json.loads(body)["token_durations"]) == profiled["generated_tokens"]
 
         client.send(b"stop")
         process.wait(timeout=30)

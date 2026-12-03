@@ -34,7 +34,7 @@ Do not publish a header solely for an in-tree test.
 Implement shared semantics in the common C++ layer, then inspect:
 
 - installed declarations and implementation;
-- internal `binding.cpp` bridge and Python CLI orchestration;
+- internal `Binding.cpp` bridge and Python CLI orchestration;
 - CLI, OpenAI-compatible HTTP, and ZMQ behavior;
 - errors, cancellation, and subsequent requests;
 - buffer, model, thread, process, and descriptor lifetime; and

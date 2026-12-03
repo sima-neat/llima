@@ -22,8 +22,8 @@ attention Q/K/V retain `[B, heads, T, D]`, as described in
    the model.
 4. Extend `StandardVisionLayerModel` when structurally compatible; specialize
    only for different graph semantics.
-5. Align host `sima_lmm/preproc/`, device `image_processor.cpp`, and
-   `vlm_helper.cpp` image-token handling.
+5. Align host `sima_lmm/preproc/`, device `ImageProcessor.cpp`, and
+   `VlmHelper.cpp` image-token handling.
 6. Verify language input sequence length, layout, dtype, and insertion points.
 
 ## Example: Qwen3-VL from Qwen2.5-VL
