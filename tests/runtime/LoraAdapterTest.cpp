@@ -45,6 +45,9 @@ namespace simaai::llima
 
 namespace
 {
+    constexpr const char* LoraModelEnv         = "SIMA_TEST_LLIMA_LORA_MODEL";
+    constexpr const char* DefaultLoraModelName = "Qwen2.5-0.5B-Instruct-LoRA-CI-a16w4";
+
     struct TestPackage
     {
         fs::path path;
@@ -502,21 +505,30 @@ int main(int argc, char** argv)
             std::cout << "Mixed-adapter queue matches both direct submissions\n";
             return 0;
         }
-        if (argc != 1 && argc != 2 && argc != 4)
+        if (argc > 4)
         {
-            throw std::invalid_argument("Usage: lora_adapter_test [MODEL_DIRECTORY [ADAPTER_A ADAPTER_B]] | "
+            throw std::invalid_argument("Usage: lora_adapter_test [[MODEL_DIRECTORY] [ADAPTER_A ADAPTER_B]] | "
                                         "--queue-elf ELF [IDLE_MODEL] | --graph-widths MODEL");
         }
-        const fs::path model = argc > 1 ?
-                                   fs::absolute(argv[1]) :
-                                   test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName,
-                                                           "LoRA recovery", "devkit/vlm_config.json");
+        // Without a model directory, two adapters select the LoRA fixture and none the text model.
+        const bool adapters = argc >= 3;
+        fs::path model;
+        if (argc == 2 || argc == 4) { model = fs::absolute(argv[1]); }
+        else if (adapters)
+        {
+            model = test::resolve_model_dir(LoraModelEnv, DefaultLoraModelName, "LoRA", "devkit/vlm_config.json");
+        }
+        else
+        {
+            model = test::resolve_model_dir("SIMA_TEST_LLIMA_TEXT_MODEL", test::DefaultTextModelName, "LoRA recovery",
+                                            "devkit/vlm_config.json");
+        }
         TestPackage package(model);
         const auto root = package.path / "npy_files";
-        if (argc == 4)
+        if (adapters)
         {
-            fs::create_directory_symlink(model / "npy_files" / argv[2], root / "adapter_a");
-            fs::create_directory_symlink(model / "npy_files" / argv[3], root / "adapter_b");
+            fs::create_directory_symlink(model / "npy_files" / argv[argc - 2], root / "adapter_a");
+            fs::create_directory_symlink(model / "npy_files" / argv[argc - 1], root / "adapter_b");
             verify_descriptor_limit(package.path, "adapter_a");
         }
 
@@ -536,7 +548,7 @@ int main(int argc, char** argv)
             reject(target, "wrong_count", "Relocation count");
             target.unset_reloc();
             require(generate(target) == base, "Rejected adapter changed base generation");
-            if (argc == 4)
+            if (adapters)
             {
                 target.set_reloc("adapter_a");
                 const auto a = generate(target);
@@ -550,7 +562,7 @@ int main(int argc, char** argv)
                 verify_switch_descriptors(target);
             }
         }
-        if (argc == 4)
+        if (adapters)
         {
             verify_slab_sections(get_relocatable_elfs(package.path / "elf_files", elf));
             verify_mixed_queue(elf, sizes);

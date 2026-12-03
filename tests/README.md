@@ -352,14 +352,15 @@ the installed runtime and use the image and audio assets installed by
 ### GenAI model preparation
 
 The dedicated `Prepare GenAI models` step keeps the shared text and VLM runtime
-fixtures aligned with Core. It adds a layered-encoder Whisper fixture and two
-LLiMa-specific reasoning fixtures:
+fixtures aligned with Core. It adds a layered-encoder Whisper fixture, two
+LLiMa-specific reasoning fixtures and a two-adapter LoRA fixture:
 
 - `Qwen2.5-0.5B-Instruct-Autoround-a16w4`
 - `LFM2.5-VL-450M-Autoround-a16w4`
 - `simaai/whisper-small-a16w8`
 - `Qwen3-0.6B-Autoround-a16w4`
 - `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`
+- `simaai/Qwen2.5-0.5B-Instruct-LoRA-CI-a16w4`
 
 The shared environment contract is:
 
@@ -370,6 +371,7 @@ The shared environment contract is:
 - `SIMA_TEST_LLIMA_ASR_REPO`
 - `SIMA_TEST_LLIMA_REASONING_QWEN_MODEL`
 - `SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL`
+- `SIMA_TEST_LLIMA_LORA_MODEL`
 - `SIMA_TEST_VISION_MLA_ELF`
 
 Models are retained on the runner between CI runs.
@@ -411,10 +413,13 @@ CTest executes serially with a dispatcher resource lock:
 | `runtime.embedding_offload_generation` | Resident/automatic-offload token equivalence, DRAM savings, n128 boundaries, cancellation/recovery, image prompts and logits when supported |
 | `runtime.shared_mla_process.<scenario>` | A vision program driven through Runner's public MLA API and LLiMa text generation in one process: either side opening the shared MLA context first, alternating and concurrent execution compared with each side's solo output, the applied priority following the first opener, and either side releasing its share while the other continues |
 | `runtime.lora_adapter` | Malformed adapters with a wrong relocation count, an unknown graph width or an unknown graph are rejected and leave base generation unchanged |
+| `runtime.lora_adapter.switching` | The same rejections on the LoRA fixture, then the two-adapter checks described below |
 | `runtime.gemma4_mtp_helpers` | Packed causal masks at compiled context widths, sliding-window offsets, ordered-embedding selection, shared-KV/query position alignment, and verification bonus-token handling without model inference |
 
-CI runs `runtime.lora_adapter` without arguments. Its other modes need a text
-model with two deployed adapters under `npy_files/`, and are run manually:
+CI runs `runtime.lora_adapter` without arguments, and
+`runtime.lora_adapter.switching` with `adapter_a adapter_b` on the LoRA fixture
+named by `SIMA_TEST_LLIMA_LORA_MODEL`. The other modes need a text model with
+two deployed adapters under `npy_files/`, and are run manually:
 
 ```bash
 ./lib/sima-lmm/tests/sima_lmm_lora_adapter_test <model> <adapter_a> <adapter_b>

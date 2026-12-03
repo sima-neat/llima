@@ -794,6 +794,7 @@ jobs:
           export SIMA_TEST_LLIMA_ASR_MODEL="${SIMA_TEST_LLIMA_ASR_MODEL:-whisper-small-a16w8}"
           export SIMA_TEST_LLIMA_REASONING_QWEN_MODEL="${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL:-Qwen3-0.6B-Autoround-a16w4}"
           export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-TextOnly-GPTQ-a16w4}"
+          export SIMA_TEST_LLIMA_LORA_MODEL="${SIMA_TEST_LLIMA_LORA_MODEL:-Qwen2.5-0.5B-Instruct-LoRA-CI-a16w4}"
           prepare_models="_work/runtime-tests/share/sima-lmm/tests/runtime/prepare_genai_models.sh"
           test -x "${prepare_models}"
 
@@ -823,6 +824,7 @@ jobs:
             printf 'SIMA_TEST_LLIMA_ASR_MODEL=%s\n' "${SIMA_TEST_LLIMA_ASR_MODEL}"
             printf 'SIMA_TEST_LLIMA_REASONING_QWEN_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL}"
             printf 'SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL}"
+            printf 'SIMA_TEST_LLIMA_LORA_MODEL=%s\n' "${SIMA_TEST_LLIMA_LORA_MODEL}"
           } >> "${GITHUB_ENV}"
 
       - name: Run packaged C++ runtime tests

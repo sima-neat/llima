@@ -108,6 +108,9 @@ set_tests_properties(runtime.gemma4_mtp_cache PROPERTIES
     LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
 add_test(runtime.lora_adapter "./sima_lmm_lora_adapter_test")
 set_tests_properties(runtime.lora_adapter PROPERTIES LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 600)
+add_test(runtime.lora_adapter.switching "./sima_lmm_lora_adapter_test" "adapter_a" "adapter_b")
+set_tests_properties(runtime.lora_adapter.switching PROPERTIES
+    LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 900)
 add_test(runtime.program_lifetime "./sima_lmm_runtime_program_lifetime_test")
 set_tests_properties(runtime.program_lifetime PROPERTIES LABELS "devkit;runtime" RESOURCE_LOCK mla TIMEOUT 120)
 

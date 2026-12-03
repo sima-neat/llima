@@ -298,6 +298,9 @@ set_target_properties(sima_lmm_lora_adapter_test PROPERTIES
     INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
 add_test(NAME runtime.lora_adapter COMMAND sima_lmm_lora_adapter_test)
 set_tests_properties(runtime.lora_adapter PROPERTIES LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 600)
+add_test(NAME runtime.lora_adapter.switching COMMAND sima_lmm_lora_adapter_test adapter_a adapter_b)
+set_tests_properties(runtime.lora_adapter.switching PROPERTIES
+    LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 900)
 install(TARGETS sima_lmm_lora_adapter_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
 # This regression uses a private header, so only its binary is shipped in extras.
