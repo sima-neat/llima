@@ -67,6 +67,7 @@ def run_installer(
     *removed_packages: str,
     extra_package: str = "",
     additional_removal: str = "",
+    runtime_only: bool = False,
 ) -> subprocess.CompletedProcess:
     bundle = tmp_path / "bundle"
     commands = tmp_path / "commands"
@@ -137,6 +138,7 @@ exec "$@"
     env["TEST_APT_ARGS"] = str(tmp_path / "apt-args")
     env["PATH"] = f"{commands}:{env['PATH']}"
     env["LLIMA_INSTALLER_SKIP_PLATFORM_CHECK"] = "ON"
+    env["LLIMA_INSTALLER_RUNTIME_ONLY"] = "ON" if runtime_only else "OFF"
     return subprocess.run(
         [str(installer)],
         cwd=bundle,
@@ -155,6 +157,19 @@ def test_installer_accepts_the_three_llima_packages(tmp_path: Path) -> None:
     assert "--no-remove" in (tmp_path / "apt-args").read_text().splitlines()
     assert "Validated 3 Debian package(s)" in result.stdout
     assert "LLiMa 0.4.0 installed successfully" in result.stdout
+    assert "sima-lmm-dev_0.4.0_arm64.deb" in (tmp_path / "apt-args").read_text()
+
+
+@requires_associative_arrays
+def test_runtime_only_installer_passes_only_core_and_cli_to_apt(tmp_path: Path) -> None:
+    result = run_installer(tmp_path, runtime_only=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Validated 3 Debian package(s)" in result.stdout
+    apt_arguments = (tmp_path / "apt-args").read_text()
+    assert "sima-lmm-core_0.4.0_arm64.deb" in apt_arguments
+    assert "sima-lmm-cli_0.4.0_arm64.deb" in apt_arguments
+    assert "sima-lmm-dev_0.4.0_arm64.deb" not in apt_arguments
 
 
 @requires_associative_arrays

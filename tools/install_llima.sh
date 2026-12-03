@@ -7,6 +7,7 @@ LLIMA_PACKAGE_MANIFEST="${LLIMA_PACKAGE_MANIFEST:-llima-package-manifest.json}"
 LLIMA_BUILDINFO_FILE="${LLIMA_BUILDINFO_FILE:-/etc/buildinfo}"
 ELXR_SDK_RELEASE_FILE="${ELXR_SDK_RELEASE_FILE:-/etc/sdk-release}"
 LLIMA_INSTALLER_SKIP_PLATFORM_CHECK="${LLIMA_INSTALLER_SKIP_PLATFORM_CHECK:-OFF}"
+LLIMA_INSTALLER_RUNTIME_ONLY="${LLIMA_INSTALLER_RUNTIME_ONLY:-OFF}"
 SUDO_PASSWORD="${SUDO_PASSWORD:-${DEVKIT_PASSWORD:-}}"
 DEFAULT_SUDO_PASSWORD="${DEFAULT_SUDO_PASSWORD:-edgeai}"
 
@@ -173,7 +174,6 @@ while IFS= read -r line || [[ -n "${line}" ]]; do
     exit 1
   fi
   seen_files["${line}"]=1
-  debs+=("${deb_path}")
 
   package="$(dpkg-deb -f "${deb_path}" Package 2>/dev/null || true)"
   version="$(dpkg-deb -f "${deb_path}" Version 2>/dev/null || true)"
@@ -195,9 +195,12 @@ while IFS= read -r line || [[ -n "${line}" ]]; do
       exit 1
       ;;
   esac
+  if [[ "${LLIMA_INSTALLER_RUNTIME_ONLY}" != "ON" || "${package}" != "sima-lmm-dev" ]]; then
+    debs+=("${deb_path}")
+  fi
 done < "${manifest_path}"
 
-if [[ "${#debs[@]}" -eq 0 ]]; then
+if [[ "${#seen_files[@]}" -eq 0 ]]; then
   echo "The LLiMa install manifest does not contain any Debian packages." >&2
   exit 1
 fi
@@ -221,7 +224,7 @@ for package in sima-lmm-core sima-lmm-cli sima-lmm-dev; do
   fi
 done
 
-log "Validated ${#debs[@]} Debian package(s); LLiMa version ${expected_version}."
+log "Validated ${#seen_files[@]} Debian package(s); LLiMa version ${expected_version}."
 
 # Skip APT refresh because the board must already have the required platform packages.
 # log "Refreshing APT package indexes."
