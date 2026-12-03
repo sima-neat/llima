@@ -19,6 +19,7 @@
 
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
+#include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
 
@@ -390,6 +391,7 @@ namespace simaai::llima
                     program->queued_runs      = 0;
                     program->unload_requested = false;
                     program->active_reloc.reset();
+                    program->relocation_unknown = false;
                     program->neutral_reloc.reset();
                 }
             }
@@ -405,18 +407,18 @@ namespace simaai::llima
     // while the model is idle and retain the imports until a later binding takes over.
     void RuntimeProgram::activate_relocation(const std::shared_ptr<const RuntimeRelocation>& desired)
     {
-        if (active_reloc == desired) { return; }
-        const auto& binding = desired ? desired : neutral_reloc;
-        auto* model         = get_model_for(index);
-        if (!model) { throw std::logic_error(fmt::format("MLA model is not loaded: {}", get_path_for(index))); }
-        RunnerError error;
-        if (!model->updateRelocation(binding->ports, &error))
-        {
-            throw std::runtime_error(
-                fmt::format("MLA-RT relocation failed for {}: {}", get_path_for(index), describe(error)));
-        }
-        active_reloc = desired;
-        if (desired) { neutral_reloc = desired->neutral; }
+        apply_relocation(active_reloc, relocation_unknown, desired, [&] {
+            const auto& binding = desired ? desired : neutral_reloc;
+            auto* model         = get_model_for(index);
+            if (!model) { throw std::logic_error(fmt::format("MLA model is not loaded: {}", get_path_for(index))); }
+            RunnerError error;
+            if (!model->updateRelocation(binding->ports, &error))
+            {
+                throw std::runtime_error(
+                    fmt::format("MLA-RT relocation failed for {}: {}", get_path_for(index), describe(error)));
+            }
+            if (desired) { neutral_reloc = desired->neutral; }
+        });
     }
 
     RuntimeContext& RuntimeContext::get_instance()
@@ -464,6 +466,7 @@ namespace simaai::llima
         }
         free_model(*context, index);
         active_reloc.reset();
+        relocation_unknown = false;
         neutral_reloc.reset();
         unload_requested = false;
     }
@@ -676,7 +679,7 @@ namespace simaai::llima
                                               get_path_for(queued.program->index));
                     break;
                 }
-                if (queued.program->active_reloc != queued.relocation)
+                if (queued.program->relocation_unknown || queued.program->active_reloc != queued.relocation)
                 {
                     // The driver rejects relocation changes on a model with pending
                     // jobs. Finish this batch before starting the next adapter.

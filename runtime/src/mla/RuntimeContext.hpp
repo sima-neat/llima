@@ -44,6 +44,7 @@ namespace simaai::llima
         bool unload_requested = false;
         std::shared_ptr<const RuntimeRelocation> neutral_reloc;
         std::shared_ptr<const RuntimeRelocation> active_reloc; // Null selects the base model.
+        bool relocation_unknown = false;                       // A failed update left either binding in effect.
     };
 
     // One fixed submission lane; every lane is idle whenever execution_mutex is free.

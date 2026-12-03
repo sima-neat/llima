@@ -8,6 +8,7 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -120,6 +121,21 @@ namespace simaai::llima
                                             + std::to_string(RelocationAlignment) + " bytes");
             }
         }
+    }
+
+    // Issues update() unless desired is known to be applied. A failed update can leave either relocation in
+    // effect, so the next call issues the update again, even for the relocation that was active before.
+    template <class T_Relocation, class T_Update>
+    void apply_relocation(std::shared_ptr<const T_Relocation>& active,
+                          bool& unknown,
+                          const std::shared_ptr<const T_Relocation>& desired,
+                          T_Update update)
+    {
+        if (!unknown && active == desired) { return; }
+        unknown = true;
+        update();
+        active  = desired;
+        unknown = false;
     }
 
 } // namespace simaai::llima

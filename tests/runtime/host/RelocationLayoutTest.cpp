@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
@@ -174,6 +175,28 @@ int main()
                 "A relocation alignment beyond a page was accepted");
         require_throws<std::runtime_error>([] { check_relocation_alignment("/proc/self/status"); },
                                            "A file that is not an ELF was accepted");
+
+        // A failed update leaves the applied relocation unknown, so the next run issues it again.
+        struct Relocation
+        {};
+        const auto a = std::make_shared<const Relocation>();
+        const auto b = std::make_shared<const Relocation>();
+        std::shared_ptr<const Relocation> active;
+        bool unknown      = false;
+        size_t issued     = 0;
+        const auto update = [&] {
+            ++issued;
+        };
+        apply_relocation(active, unknown, a, update);
+        apply_relocation(active, unknown, a, update);
+        require(issued == 1 && active == a, "An applied relocation was issued again");
+        require_throws<std::runtime_error>(
+            [&] { apply_relocation(active, unknown, b, [] { throw std::runtime_error("EIO"); }); },
+            "A failed relocation update was not reported");
+        apply_relocation(active, unknown, a, update);
+        require(issued == 2 && active == a && !unknown, "The relocation after a failed update was not issued again");
+        apply_relocation(active, unknown, std::shared_ptr<const Relocation>(), update);
+        require(issued == 3 && !active, "Returning to the base model was not issued");
 
         require(pack_relocation_sections({}).slab_sizes.empty(), "An empty layout needs no slab");
         require_throws<std::invalid_argument>([] { pack_relocation_sections({ 16, 0 }); },
