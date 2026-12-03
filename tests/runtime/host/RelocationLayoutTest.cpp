@@ -53,20 +53,20 @@ int main()
         validate(layout, lengths, RelocationSlabBytes);
         require(layout.slab_sizes.size() == 1, "2000 sections of about 75 MB need more than one slab");
 
-        constexpr size_t SmallSlab = 16 * RelocationAlignment;
-        lengths.push_back(SmallSlab + 1);
+        constexpr size_t small_slab = 16 * RelocationAlignment;
+        lengths.push_back(small_slab + 1);
         lengths.push_back(1);
-        const auto split = pack_relocation_sections(lengths, SmallSlab);
-        validate(split, lengths, SmallSlab);
+        const auto split = pack_relocation_sections(lengths, small_slab);
+        validate(split, lengths, small_slab);
         require(split.placements[lengths.size() - 2].offset == 0 && split.placements.back().offset == 0,
                 "An oversized section shares its slab");
 
         // The slab count follows the adapter's bytes, not its section or program count.
-        constexpr size_t AdapterBytes = size_t { 64 } << 20;
+        constexpr size_t adapter_bytes = size_t { 64 } << 20;
         for (const size_t sections : { 16, 256, 2000, 16384 })
         {
             const std::vector<size_t> equal(sections,
-                                            AdapterBytes / sections / RelocationAlignment * RelocationAlignment);
+                                            adapter_bytes / sections / RelocationAlignment * RelocationAlignment);
             const auto packed = pack_relocation_sections(equal);
             validate(packed, equal, RelocationSlabBytes);
             require(packed.slab_sizes.size() == 1, "More sections of the same bytes added slabs");

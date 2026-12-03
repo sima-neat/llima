@@ -1,24 +1,47 @@
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <optional>
 #include <regex>
 #include <stdexcept>
 #include <system_error>
 #include <thread>
 
 #include <cnpy.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "MlaModel.hpp"
 #include "RuntimeTestUtils.hpp"
 #include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 #include "VlmConfig.hpp"
+#include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
 using namespace simaai::llima;
 namespace fs = std::filesystem;
+
+namespace simaai::llima
+{
+    // Binds sections at byte offsets, which the public update_reloc cannot express.
+    struct MlaModelTestAccess
+    {
+        static void bind_sections(MlaModelWithBuffer& model, std::map<std::string, MlaRelocBinding> relocs)
+        {
+            std::lock_guard lock(RuntimeContext::get_instance().execution_mutex);
+            auto binding = model.prepare_reloc(relocs, true);
+            model.program_->activate_relocation(binding);
+            model.reloc_buffers_.swap(relocs);
+            model.relocation_ = std::move(binding);
+        }
+    };
+} // namespace simaai::llima
 
 namespace
 {
@@ -109,6 +132,26 @@ namespace
         return { copy(model.ifmLengths()), copy(model.ofmLengths()), copy(model.relocLengths()) };
     }
 
+    // Another relocatable N1 pre ELF, then the given ELF, whose sections then follow another program's.
+    std::vector<fs::path> get_relocatable_elfs(const fs::path& directory, const fs::path& elf)
+    {
+        static const std::regex PreElf(R"(_n1_pre_layer\d+_stage1_mla\.elf$)");
+        std::vector<fs::path> candidates;
+        for (const auto& entry : fs::directory_iterator(directory))
+        {
+            if (entry.path() != elf && std::regex_search(entry.path().filename().string(), PreElf))
+            {
+                candidates.push_back(entry.path());
+            }
+        }
+        std::ranges::sort(candidates);
+        for (const auto& candidate : candidates)
+        {
+            if (!get_port_lengths(candidate).reloc_len_array.empty()) { return { candidate, elf }; }
+        }
+        return { elf };
+    }
+
     void expect_malformed_rejected(const fs::path& path, const std::string& stem, size_t count)
     {
         fs::create_directory(path);
@@ -161,6 +204,92 @@ namespace
         std::cout << "Validated N" << width << " as the active width with grouped prefill disabled\n";
     }
 
+    std::string generate(VisionLanguageModel& model)
+    {
+        auto chat = model.create_chat();
+        chat.clear_system_prompt();
+        chat.add_query("Translate: the sky is blue.");
+        auto result = model
+                          .generate(chat, { .max_new_tokens = 32,
+                                            .callbacks      = { .text =
+                                                                    [](const std::string&, bool, bool) {
+                                                               } } })
+                          .text;
+        require(!result.empty(), "Expected generated text");
+        return result;
+    }
+
+    size_t count_open_descriptors()
+    {
+        return static_cast<size_t>(std::distance(fs::directory_iterator("/proc/self/fd"), fs::directory_iterator {}));
+    }
+
+    // An adapter costs two descriptors per slab (its allocation and Runner's import) and one for the shared
+    // zero allocation, whatever its program count; eight leaves room for the files read while loading.
+    // The child connects on its own; the parent has not connected yet.
+    void verify_descriptor_limit(const fs::path& package, const char* adapter)
+    {
+        const pid_t child = ::fork();
+        require(child >= 0, "Could not fork the descriptor-limit check");
+        if (child == 0)
+        {
+            int code = 1;
+            try
+            {
+                test::Connection connection("/tmp/llima-lora-limit-test.log", spdlog::level::warn);
+                {
+                    VisionLanguageModel target(package);
+                    size_t programs = 0;
+                    for (const auto& model : RuntimeContext::get_instance().models)
+                    {
+                        programs += model && !model->relocLengths().empty() ? 1 : 0;
+                    }
+                    require(programs > 0, "Expected relocatable programs");
+                    rlimit limit {};
+                    require(::getrlimit(RLIMIT_NOFILE, &limit) == 0, "Could not read the descriptor limit");
+                    limit.rlim_cur = count_open_descriptors() + 8;
+                    require(::setrlimit(RLIMIT_NOFILE, &limit) == 0, "Could not lower the descriptor limit");
+                    target.set_reloc(adapter);
+                    generate(target);
+                    std::cout << "Loaded " << adapter << " for " << programs << " relocatable programs under "
+                              << limit.rlim_cur << " descriptors\n";
+                }
+                connection.close();
+                code = 0;
+            }
+            catch (const std::exception& error)
+            {
+                std::cerr << "Descriptor-limit check failed: " << error.what() << '\n';
+            }
+            std::exit(code);
+        }
+        int status = 0;
+        require(::waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                "Loading an adapter needed descriptors per program");
+    }
+
+    // Each switch frees the previous adapter, its imports and the lanes that reserved them.
+    void verify_switch_descriptors(VisionLanguageModel& target)
+    {
+        std::map<std::string, size_t> bound;
+        std::optional<size_t> unset;
+        for (int i = 0; i < 10; ++i)
+        {
+            const std::string adapter = i % 2 == 0 ? "adapter_a" : "adapter_b";
+            target.set_reloc(adapter);
+            generate(target);
+            const auto [count, first] = bound.try_emplace(adapter, count_open_descriptors());
+            require(first || count->second == count_open_descriptors(), "Switching to an adapter leaked descriptors");
+            target.unset_reloc();
+            generate(target);
+            require(unset.value_or(count_open_descriptors()) == count_open_descriptors(),
+                    "Unsetting an adapter leaked descriptors");
+            unset = count_open_descriptors();
+        }
+        std::cout << "Ten switches kept " << bound["adapter_a"] << " and " << bound["adapter_b"]
+                  << " descriptors with an adapter and " << *unset << " without\n";
+    }
+
     using Buffers = std::vector<std::unique_ptr<MlaBuffer>>;
 
     Buffers allocate(const std::vector<int>& lengths, const std::string& name, int pattern)
@@ -181,6 +310,14 @@ namespace
             buffers.push_back(std::move(buffer));
         }
         return buffers;
+    }
+
+    std::unique_ptr<MlaBuffer> upload_bytes(const std::string& name, const uint8_t* data, size_t size)
+    {
+        auto buffer = std::make_unique<MlaBuffer>(name, std::vector<size_t> { size }, "int8", false);
+        buffer->allocate();
+        buffer->upload(data);
+        return buffer;
     }
 
     std::vector<MlaBufferSlice> get_views(const Buffers& buffers)
@@ -208,6 +345,93 @@ namespace
             buffer->download(bytes.data() + begin);
         }
         return bytes;
+    }
+
+    // Sections of several programs share one slab, each with its own bytes: with an ignored offset every
+    // port would read the slab's first section. Zero relocations bind every port at offset 0 of one
+    // allocation, so aliased ports must match separate copies too.
+    void verify_slab_sections(const std::vector<fs::path>& elfs)
+    {
+        std::vector<PortLengths> sizes;
+        std::vector<size_t> lengths;
+        for (const auto& elf : elfs)
+        {
+            sizes.push_back(get_port_lengths(elf));
+            require(!sizes.back().reloc_len_array.empty(),
+                    "Expected relocation sections in " + elf.filename().string());
+            lengths.insert(lengths.end(), sizes.back().reloc_len_array.begin(), sizes.back().reloc_len_array.end());
+        }
+        const auto layout = pack_relocation_sections(lengths);
+        require(layout.slab_sizes.size() == 1, "Expected the sections to fit one slab");
+        std::vector<uint8_t> image(layout.slab_sizes.front(), 0);
+        for (size_t i = 0; i < lengths.size(); ++i)
+        {
+            for (size_t j = 0; j < lengths[i]; ++j)
+            {
+                image[layout.placements[i].offset + j] = static_cast<uint8_t>(j * 31u + 7u + i * 69u);
+            }
+        }
+        MlaBuffer slab("slab", { image.size() }, "int8", false);
+        slab.allocate();
+        slab.upload(image.data());
+        size_t first     = 0;
+        size_t detecting = 0;
+        for (size_t e = 0; e < elfs.size(); ++e)
+        {
+            const auto& size   = sizes[e];
+            const size_t count = size.reloc_len_array.size();
+            const auto largest = *std::max_element(lengths.begin() + first, lengths.begin() + first + count);
+            auto shared        = upload_bytes("shared", image.data() + layout.placements[first].offset, largest);
+            Buffers separate;
+            Buffers at_zero;
+            Buffers copies;
+            std::map<std::string, MlaRelocBinding> in_slab;
+            std::map<std::string, MlaRelocBinding> aliased;
+            for (size_t k = 0; k < count; ++k)
+            {
+                const auto i      = first + k;
+                const auto offset = layout.placements[i].offset;
+                const auto key    = fmt::format("port_{:03d}", k);
+                separate.push_back(upload_bytes("separate", image.data() + offset, lengths[i]));
+                at_zero.push_back(upload_bytes("at_zero", image.data(), lengths[i]));
+                copies.push_back(upload_bytes("copy", image.data() + layout.placements[first].offset, lengths[i]));
+                in_slab.emplace(key, MlaRelocBinding { &slab, offset, lengths[i] });
+                aliased.emplace(key, MlaRelocBinding { shared.get(), 0, lengths[i] });
+            }
+            auto inputs = allocate(size.ifm_len_array, "input", -1);
+            std::array<Buffers, 5> outputs;
+            for (auto& output : outputs) { output = allocate(size.ofm_len_array, "output", 0); }
+            MlaModelWithBuffer by_buffer(elfs[e], get_views(inputs), get_views(outputs[0]));
+            MlaModelWithBuffer by_offset(elfs[e], get_views(inputs), get_views(outputs[1]));
+            MlaModelWithBuffer by_zero(elfs[e], get_views(inputs), get_views(outputs[2]));
+            MlaModelWithBuffer by_copy(elfs[e], get_views(inputs), get_views(outputs[3]));
+            MlaModelWithBuffer by_alias(elfs[e], get_views(inputs), get_views(outputs[4]));
+            by_buffer.update_reloc(make_reloc_map(separate));
+            by_buffer.run();
+            by_zero.update_reloc(make_reloc_map(at_zero));
+            by_zero.run();
+            MlaModelTestAccess::bind_sections(by_offset, in_slab);
+            by_offset.run();
+            by_copy.update_reloc(make_reloc_map(copies));
+            by_copy.run();
+            MlaModelTestAccess::bind_sections(by_alias, aliased);
+            by_alias.run();
+            const auto expected = take_snapshot(outputs[0]);
+            const bool detects  = take_snapshot(outputs[2]) != expected;
+            detecting += detects ? 1 : 0;
+            require(take_snapshot(outputs[1]) == expected, "Slab relocation sections differ from separate buffers");
+            require(take_snapshot(outputs[4]) == take_snapshot(outputs[3]),
+                    "Ports aliasing one allocation at offset 0 differ from separate copies");
+            for (auto* model : { &by_buffer, &by_offset, &by_zero, &by_copy, &by_alias }) { model->reset_reloc(); }
+            std::cout << elfs[e].filename().string() << ": " << count << " sections at slab offsets up to "
+                      << layout.placements[first + count - 1].offset << " match separate buffers; " << count
+                      << " ports aliasing offset 0 match separate copies"
+                      << (detects ? "; an ignored offset changes the output\n" : "\n");
+            first += count;
+        }
+        require(detecting > 0, "Chosen ELFs and input cannot detect an ignored relocation offset");
+        std::cout << "Slab relocation of " << lengths.size() << " sections from " << elfs.size() << " programs in "
+                  << image.size() << " bytes matches separate buffers\n";
     }
 
     void verify_mixed_queue(const fs::path& elf, const PortLengths& sizes, const fs::path& idle_model = {})
@@ -273,7 +497,9 @@ int main(int argc, char** argv)
         if ((argc == 3 || argc == 4) && std::string_view(argv[1]) == "--queue-elf")
         {
             test::Connection connection("/tmp/llima-lora-queue-test.log", spdlog::level::warn);
-            verify_mixed_queue(argv[2], get_port_lengths(argv[2]), argc == 4 ? argv[3] : "");
+            const auto sizes = get_port_lengths(argv[2]);
+            verify_slab_sections({ argv[2] });
+            verify_mixed_queue(argv[2], sizes, argc == 4 ? argv[3] : "");
             connection.close();
             std::cout << "Mixed-adapter queue matches both direct submissions\n";
             return 0;
@@ -293,6 +519,7 @@ int main(int argc, char** argv)
         {
             fs::create_directory_symlink(model / "npy_files" / argv[2], root / "adapter_a");
             fs::create_directory_symlink(model / "npy_files" / argv[3], root / "adapter_b");
+            verify_descriptor_limit(package.path, "adapter_a");
         }
 
         test::Connection connection("/tmp/llima-lora-adapter-test.log", spdlog::level::warn);
@@ -305,39 +532,31 @@ int main(int argc, char** argv)
         expect_malformed_rejected(root / "unknown_graph", "model_n1_pre_layer255_stage1_mla", 1);
         {
             VisionLanguageModel target(package.path);
-            auto chat = target.create_chat();
-            chat.clear_system_prompt();
-            chat.add_query("Translate: the sky is blue.");
-            auto generate = [&] {
-                auto result = target
-                                  .generate(chat, { .max_new_tokens = 32,
-                                                    .callbacks      = { .text =
-                                                                            [](const std::string&, bool, bool) {
-                                                                       } } })
-                                  .text;
-                require(!result.empty(), "Expected generated text");
-                return result;
-            };
-            const auto base = generate();
+            const auto base = generate(target);
             reject(target, "unknown_width", "graph not present");
             reject(target, "unknown_graph", "graph not present");
             reject(target, "wrong_count", "Relocation count");
             target.unset_reloc();
-            require(generate() == base, "Rejected adapter changed base generation");
+            require(generate(target) == base, "Rejected adapter changed base generation");
             if (argc == 4)
             {
                 target.set_reloc("adapter_a");
-                const auto a = generate();
+                const auto a = generate(target);
                 reject(target, "wrong_count", "Relocation count");
-                require(generate() == a, "Rejected adapter displaced the selected adapter");
+                require(generate(target) == a, "Rejected adapter displaced the selected adapter");
                 target.set_reloc("adapter_b");
-                require(generate() != a, "Adapters A and B generated identical text");
+                require(generate(target) != a, "Adapters A and B generated identical text");
                 target.set_reloc("adapter_a");
-                require(generate() == a, "Adapter A was not restored");
+                require(generate(target) == a, "Adapter A was not restored");
                 target.unset_reloc();
+                verify_switch_descriptors(target);
             }
         }
-        if (argc == 4) { verify_mixed_queue(elf, sizes); }
+        if (argc == 4)
+        {
+            verify_slab_sections(get_relocatable_elfs(package.path / "elf_files", elf));
+            verify_mixed_queue(elf, sizes);
+        }
         connection.close();
     }
     catch (const std::exception& error)

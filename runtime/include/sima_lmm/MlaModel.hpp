@@ -40,6 +40,7 @@ namespace simaai::llima
     {
         friend class LanguageModel;
         friend class LayerExecutor;
+        friend struct MlaModelTestAccess;
 
     public:
 
