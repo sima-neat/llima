@@ -105,7 +105,7 @@ representative; cover configuration variants with small hermetic tests.
 
 - Location: `tests/compilation/unit/`
 - Marker: `compiler_unit`
-- Expected cases: 447
+- Expected cases: 449
 
 Fast, hermetic tests that run before model inputs are downloaded:
 
