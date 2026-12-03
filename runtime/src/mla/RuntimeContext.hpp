@@ -86,6 +86,9 @@ namespace simaai::llima
         uint64_t connection_generation = 0;
         // Allocation identity follows storage when recurrent state swaps buffers.
         std::unordered_map<uint64_t, std::shared_ptr<RuntimeBufferImport>> imported_buffers;
+        // Zeroed allocation that every zero relocation port reads at offset 0; those relocations own it.
+        std::weak_ptr<RuntimeBufferImport> zero_import;
+        size_t zero_bytes = 0;
     };
 
 } // namespace simaai::llima

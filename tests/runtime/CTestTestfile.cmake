@@ -113,6 +113,8 @@ set_tests_properties(runtime.program_lifetime PROPERTIES LABELS "devkit;runtime"
 
 add_test(runtime.cache_slots "./sima_lmm_cache_slots_test")
 set_tests_properties(runtime.cache_slots PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+add_test(runtime.relocation_layout "./sima_lmm_relocation_layout_test")
+set_tests_properties(runtime.relocation_layout PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
 add_test(runtime.cache_contexts "./sima_lmm_cache_contexts_test")
 set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
 foreach(scenario IN ITEMS vision_first llima_first vision_released llima_disconnected concurrent)

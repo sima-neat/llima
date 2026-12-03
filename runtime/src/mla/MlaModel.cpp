@@ -4,6 +4,7 @@
 #include <limits>
 #include <mutex>
 #include <new>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -214,6 +215,40 @@ namespace simaai::llima
                 .emplace(generation, std::shared_ptr<RuntimeBufferImport>(
                                          new RuntimeBufferImport { std::move(*import), state.connection_generation }))
                 .first->second;
+        }
+
+        size_t get_largest_relocation(std::span<const int> lengths)
+        {
+            const auto largest = std::ranges::max_element(lengths);
+            return largest == lengths.end() || *largest <= 0 ? 0 : static_cast<size_t>(*largest);
+        }
+
+        // Every port of a zero relocation reads offset 0 of one zeroed allocation shared by all programs,
+        // sized for the largest section of every loaded program. Runner's import keeps the allocation
+        // after the buffer closes its descriptor; nothing writes it again.
+        std::shared_ptr<const RuntimeRelocation> make_zero_relocation(std::span<const int> lengths)
+        {
+            auto& state = get_runtime_state();
+            auto zero   = state.zero_import.lock();
+            if (!zero || zero->connection_generation != state.connection_generation
+                || state.zero_bytes < get_largest_relocation(lengths))
+            {
+                size_t bytes = get_largest_relocation(lengths);
+                for (const auto& model : state.models)
+                {
+                    if (model) { bytes = std::max(bytes, get_largest_relocation(model->relocLengths())); }
+                }
+                MlaBuffer buffer("zero_relocation", { bytes }, "int8", false);
+                buffer.allocate();
+                buffer.clear();
+                zero              = import_buffer(&buffer);
+                state.zero_import = zero;
+                state.zero_bytes  = bytes;
+            }
+            auto relocation = std::make_shared<RuntimeRelocation>();
+            relocation->ports.assign(lengths.size(), runner::DirectMlaExtent { &zero->import, 0 });
+            relocation->imports.push_back(std::move(zero));
+            return relocation;
         }
 
         bool path_matches_family(const std::filesystem::path& model_path,
@@ -705,46 +740,38 @@ namespace simaai::llima
     }
 
     std::shared_ptr<const RuntimeRelocation>
-    MlaModelWithBuffer::prepare_reloc(const std::map<std::string, MlaBuffer*>& buffers, bool complete_sections)
+    MlaModelWithBuffer::prepare_reloc(const std::map<std::string, MlaRelocBinding>& relocs, bool complete_sections)
     {
-        if (buffers.empty()) { return {}; }
+        if (relocs.empty()) { return {}; }
         load();
         const auto lengths = get_model_for(program_->index)->relocLengths();
-        if (lengths.size() != buffers.size())
+        if (lengths.size() != relocs.size())
         {
             throw std::invalid_argument(fmt::format("Relocation count for {} is {}, model expects {}",
-                                                    get_path_for(program_->index), buffers.size(), lengths.size()));
+                                                    get_path_for(program_->index), relocs.size(), lengths.size()));
         }
-        auto binding  = std::make_shared<RuntimeRelocation>();
-        auto neutral  = program_->neutral_reloc ? nullptr : std::make_shared<RuntimeRelocation>();
-        auto add_port = [&](RuntimeRelocation& reloc, MlaBuffer& buffer) {
-            const auto& lease = import_buffer(&buffer);
-            reloc.ports.push_back({ &lease->import, buffer.get_buf_addr_offset() });
-            reloc.imports.push_back(lease);
-        };
-        for (const auto& [name, buffer] : buffers)
+        auto binding = std::make_shared<RuntimeRelocation>();
+        for (const auto& [name, reloc] : relocs)
         {
             const auto size = lengths[binding->ports.size()];
-            if (!buffer || size <= 0 || buffer->get_allocation_size() < static_cast<size_t>(size))
+            if (!reloc.buffer || size <= 0 || reloc.offset > reloc.buffer->get_allocation_size()
+                || std::max<uint64_t>(reloc.size, size) > reloc.buffer->get_allocation_size() - reloc.offset)
             {
-                throw std::invalid_argument(
-                    fmt::format("Relocation {} for {} needs {} bytes", name, get_path_for(program_->index), size));
+                throw std::invalid_argument(fmt::format("Relocation {} for {} needs {} bytes at offset {}", name,
+                                                        get_path_for(program_->index), size, reloc.offset));
             }
-            if (complete_sections && buffer->get_num_elems() * buffer->get_elem_size() != static_cast<size_t>(size))
+            if (complete_sections && reloc.size != static_cast<uint64_t>(size))
             {
                 throw std::invalid_argument(fmt::format("LoRA tensor {} must contain exactly {} bytes for {}", name,
                                                         size, get_path_for(program_->index)));
             }
-            add_port(*binding, *buffer);
-            if (neutral)
-            {
-                MlaBuffer zero(name + "_neutral", { static_cast<size_t>(size) }, "int8", false);
-                zero.allocate();
-                zero.clear();
-                add_port(*neutral, zero);
-            }
+            // Sections sharing an allocation share its import.
+            const auto& lease = import_buffer(reloc.buffer);
+            binding->ports.push_back({ &lease->import, reloc.offset });
+            if (binding->imports.empty() || binding->imports.back() != lease) { binding->imports.push_back(lease); }
         }
-        binding->neutral = neutral ? std::move(neutral) : program_->neutral_reloc;
+        binding->neutral = program_->neutral_reloc;
+        if (!binding->neutral) { binding->neutral = make_zero_relocation(lengths); }
         return binding;
     }
 
@@ -761,7 +788,12 @@ namespace simaai::llima
     {
         if (buffers.empty()) { return; }
         std::lock_guard lock(get_runtime_state().execution_mutex);
-        auto desired = buffers;
+        std::map<std::string, MlaRelocBinding> desired;
+        for (const auto& [name, buffer] : buffers)
+        {
+            const uint64_t size = buffer ? buffer->get_num_elems() * buffer->get_elem_size() : 0;
+            desired.emplace(name, MlaRelocBinding { buffer, 0, size });
+        }
         auto binding = prepare_reloc(desired);
         program_->activate_relocation(binding);
         reloc_buffers_.swap(desired);
