@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
+#include <exception>
 #include <stdexcept>
 #include <vector>
 
@@ -54,6 +56,26 @@ namespace simaai::llima
             layout.slab_sizes.back() = offset + length;
         }
         return layout;
+    }
+
+    // Packs the sections and calls allocate(layout). When allocation fails, as on a fragmented heap, halves the
+    // slab size and retries, down to one section per slab.
+    template <class T_Allocate>
+    RelocationLayout allocate_relocation_layout(const std::vector<size_t>& lengths, T_Allocate allocate)
+    {
+        for (size_t slab_bytes = RelocationSlabBytes;; slab_bytes = std::max(slab_bytes / 2, RelocationAlignment))
+        {
+            auto layout = pack_relocation_sections(lengths, slab_bytes);
+            try
+            {
+                allocate(layout);
+                return layout;
+            }
+            catch (const std::exception&)
+            {
+                if (layout.slab_sizes.size() == lengths.size()) { throw; }
+            }
+        }
     }
 
 } // namespace simaai::llima

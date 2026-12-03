@@ -152,7 +152,8 @@ namespace simaai::llima
                 }
                 graph_files[graph->second].emplace(entry.path().stem().string(), filename);
             }
-            // Slabs keep the adapter's descriptors and imports independent of its tensor and program counts.
+            // Slabs keep the adapter's descriptors and imports independent of its tensor and program counts
+            // while the heap can hold them.
             std::vector<std::tuple<size_t, std::string, std::string>> sections; // Program index, key, path.
             std::vector<size_t> lengths;
             for (const auto& [index, files] : graph_files)
@@ -175,14 +176,16 @@ namespace simaai::llima
                     lengths.push_back(count);
                 }
             }
-            const auto layout = pack_relocation_sections(lengths);
-            for (const auto size : layout.slab_sizes)
-            {
-                auto name = reloc_name + "_slab" + std::to_string(adapter->slabs.size());
-                adapter->slabs.push_back(
-                    std::make_unique<MlaBuffer>(std::move(name), std::vector<size_t> { size }, "int8", false));
-                adapter->slabs.back()->allocate();
-            }
+            const auto layout = allocate_relocation_layout(lengths, [&](const RelocationLayout& candidate) {
+                adapter->slabs.clear();
+                for (const auto size : candidate.slab_sizes)
+                {
+                    auto name = reloc_name + "_slab" + std::to_string(adapter->slabs.size());
+                    adapter->slabs.push_back(
+                        std::make_unique<MlaBuffer>(std::move(name), std::vector<size_t> { size }, "int8", false));
+                    adapter->slabs.back()->allocate();
+                }
+            });
             for (size_t i = 0; i < sections.size(); ++i)
             {
                 const auto& [index, key, path] = sections[i];

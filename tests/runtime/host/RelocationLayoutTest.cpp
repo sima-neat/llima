@@ -3,6 +3,7 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 using namespace simaai::llima;
 using simaai::llima::test::require;
@@ -75,6 +76,43 @@ int main()
         const auto slabs = pack_relocation_sections(large);
         validate(slabs, large, RelocationSlabBytes);
         require(slabs.slab_sizes.size() == 5, "1000 MiB of 100 MiB sections need five 256 MiB slabs");
+
+        // One program's sections straddle two slabs; an oversized section and the section after it open slabs.
+        const std::vector<size_t> straddling { 30000, 30000, 30000, small_slab + 1, 100 };
+        const auto two = pack_relocation_sections(straddling, small_slab);
+        validate(two, straddling, small_slab);
+        const std::vector<std::pair<size_t, size_t>> expected { { 0, 0 }, { 0, 32768 }, { 1, 0 }, { 2, 0 }, { 3, 0 } };
+        for (size_t i = 0; i < expected.size(); ++i)
+        {
+            require(two.placements[i].slab == expected[i].first && two.placements[i].offset == expected[i].second,
+                    "Sections straddling a slab boundary are misplaced");
+        }
+
+        // A heap that cannot allocate more than 1 MiB at once still takes the sections in smaller slabs.
+        constexpr size_t largest_free = size_t { 1 } << 20;
+        std::vector<size_t> attempts;
+        const auto fragmented = allocate_relocation_layout(lengths, [&](const RelocationLayout& candidate) {
+            attempts.push_back(candidate.slab_sizes.size());
+            for (const auto size : candidate.slab_sizes)
+            {
+                if (size > largest_free) { throw std::runtime_error("Failed to allocate buffer"); }
+            }
+        });
+        validate(fragmented, lengths, largest_free);
+        require(attempts.size() > 1 && attempts.front() == 1, "Allocation was not first tried in one slab");
+        require(fragmented.slab_sizes.size() == attempts.back(), "The returned layout is not the allocated one");
+        require(allocate_relocation_layout(lengths, [](const RelocationLayout&) {}).slab_sizes.size() == 1,
+                "A heap with room was not used for one slab");
+        size_t last_slab_count = 0;
+        require_throws<std::runtime_error>(
+            [&] {
+                allocate_relocation_layout(straddling, [&](const RelocationLayout& candidate) {
+                    last_slab_count = candidate.slab_sizes.size();
+                    throw std::runtime_error("Failed to allocate buffer");
+                });
+            },
+            "A heap without room for single sections was accepted");
+        require(last_slab_count == straddling.size(), "Allocation stopped before trying one section per slab");
 
         require(pack_relocation_sections({}).slab_sizes.empty(), "An empty layout needs no slab");
         require_throws<std::invalid_argument>([] { pack_relocation_sections({ 16, 0 }); },
