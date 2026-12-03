@@ -65,8 +65,13 @@ namespace simaai::llima
     {
     public:
 
-        // MLA-RT's per-connection job limit: a whole step is queued before the first wait.
+        // Lanes in the submission ring, MLA-RT's per-connection job limit. A queue's job i takes
+        // lane i every step, so a lane keeps the binding and imports of one job.
         static constexpr size_t RunnerQueueDepth = 256;
+        // Jobs LLiMa keeps outstanding at once. MLA-RT runs a context's jobs in submit order, so
+        // another workload's job waits behind at most this many.
+        static constexpr size_t MaxOutstandingJobs = 4;
+        static_assert(MaxOutstandingJobs <= RunnerQueueDepth);
         // The largest timeout Runner accepts, so a job waits without a deadline.
         static constexpr uint32_t RunnerJobTimeoutMs = std::numeric_limits<uint32_t>::max();
         static RuntimeContext& get_instance();

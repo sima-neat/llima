@@ -656,11 +656,11 @@ namespace simaai::llima
         if (const char* message = connection_error(state)) { first_error = message; }
         RunnerError error;
 
-        // Submit ahead through the fixed lanes and reap in submission order, one
-        // kernel scheduling boundary per model; longer queues advance as lanes are reaped.
+        // Submit up to MaxOutstandingJobs ahead through the fixed lanes and reap in submission
+        // order; the queue advances as lanes are reaped.
         while (next < run_count || inflight > 0)
         {
-            while (first_error.empty() && next < run_count && inflight < depth)
+            while (first_error.empty() && next < run_count && inflight < RuntimeContext::MaxOutstandingJobs)
             {
                 const auto& queued = s_queued_runs[next];
                 if (queued.connection_generation != state.connection_generation)

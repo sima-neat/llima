@@ -324,6 +324,7 @@ install(TARGETS sima_lmm_cache_contexts_test RUNTIME DESTINATION lib/sima-lmm/te
 install(FILES CacheContextsTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
 
 add_executable(sima_lmm_shared_mla_process_test SharedMlaProcessTest.cpp)
+target_include_directories(sima_lmm_shared_mla_process_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
 target_link_libraries(sima_lmm_shared_mla_process_test PRIVATE sima_lmm_runtime SimaRunner::mla)
 set_target_properties(sima_lmm_shared_mla_process_test PROPERTIES
     INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
