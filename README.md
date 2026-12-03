@@ -152,11 +152,13 @@ Model files load in parallel by default. When starting LLiMa alongside an
 active MLA workload, set `SIMA_LLIMA_RUN_DISABLE_PARALLEL_LOAD=1` to load models
 one at a time so other inference requests can run between model loads.
 
-LLiMa connects through MLA-RT's `/dev/mla` backend and requests scheduler group
-priority 10, leaving the platform default priority 0 available to
-latency-sensitive vision processes. Set `MLA_CTX_PRIORITY` before startup to
-override this value; lower numbers have higher priority, and negative values
-require `CAP_SYS_NICE`.
+LLiMa runs its programs through the Runner MLA backend. In a process of its own,
+LLiMa requests scheduler group priority 10, leaving the platform default
+priority 0 available to latency-sensitive vision processes. Set
+`MLA_CTX_PRIORITY` before startup to override this value; lower numbers have
+higher priority, and negative values require `CAP_SYS_NICE`. A vision model and
+LLiMa in the same process share one MLA context and one priority; see
+[Run vision and GenAI models together](docs/runtime.md#run-vision-and-genai-models-together).
 
 For EAGLE3 or Gemma4 MTP speculative decoding, pass the parent compiled-model
 directory containing the target and draft model subdirectories. `llima run`
@@ -176,18 +178,6 @@ llima pull <model>
 llima list
 llima rm <model>
 ```
-
-### Vision and GenAI models in one process
-
-An application can run a vision model through Runner and a GenAI model through
-LLiMa in the same process. MLA-RT allows one MLA context per process, so both
-models share it and run at one priority. That priority is the request of
-whichever opens the context first: the platform default when the vision model
-opens first, or 10 when LLiMa connects first. `MLA_CTX_PRIORITY` overrides it.
-LLiMa queues all MLA jobs of a generation step at once, so a vision frame
-submitted during a step waits behind that step's queued jobs. For vision with
-strict latency requirements, run vision and LLiMa in separate processes so that
-each keeps its own priority.
 
 ## Interactive CLI
 

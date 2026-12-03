@@ -48,7 +48,7 @@ auto result = model.generate(chat, {
 2. **`VlmHelper`와 `Tokenizer`가 프롬프트를 준비합니다.** 헬퍼가 모델의 채팅 템플릿을 적용하고 토크나이저가 서식이 적용된 텍스트를 토큰 ID로 변환합니다. 파사드는 캐시 슬롯을 할당하기 전에 준비된 프롬프트를 검증합니다.
 3. **`RequestScope`가 `SequenceCache`를 선택합니다.** 호출은 `geography` 슬롯을 활성화합니다. 같은 ID를 사용하고 프롬프트의 앞부분이 일치하는 후속 요청은 저장된 계산 결과를 재사용할 수 있습니다. 다른 ID는 별도의 저장 상태를 선택합니다.
 4. **`LanguageModel`이 토큰을 생성합니다.** 프리필에서는 상태를 재사용할 수 없는 프롬프트 토큰을 처리합니다. 디코딩에서는 답변을 생성합니다. 드래프트 모델이 연결된 경우 모델에 맞는 추측 디코딩 방식을 선택합니다.
-5. **`LayerExecutor`와 `MlaModelWithBuffer`가 컴파일된 프로그램을 실행합니다.** 실행기가 각 단계에 입력과 출력을 연결합니다. `MlaModelWithBuffer`는 프로그램을 큐에 넣고 Modalix 가속기에서 실행합니다.
+5. **`LayerExecutor`와 `MlaModelWithBuffer`가 컴파일된 프로그램을 실행합니다.** 실행기가 각 단계에 입력과 출력을 연결합니다. `MlaModelWithBuffer`는 Runner MLA 백엔드를 통해 프로그램을 큐에 넣고, 백엔드가 이를 Modalix 가속기에서 실행합니다.
 6. **`TextStreamer`가 콜백을 호출하고 `ChatResult`가 최종 답변을 담습니다.** 텍스트 콜백을 지정하면 호출자가 생성 중에 텍스트 조각을 받을 수 있습니다. 요청은 `generate()`가 디코딩된 텍스트, 토큰 ID, 지표, 종료 이유를 반환하기 전에 콜백 처리를 완료합니다.
 
 | 소유자 | 보관하는 데이터 | 수명 |

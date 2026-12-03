@@ -385,6 +385,12 @@ reject over-capacity requests, remove and reuse slots, clear assignments, and
 verify that cancellation leaves the other context reusable. Both are included
 in the runtime extras package.
 
+The `runtime.relocation_layout` unit test packs synthetic LoRA section lengths
+into relocation slabs without a model. It checks that sections are aligned,
+ordered and non-overlapping, that only an oversized section exceeds the slab
+size, and that the slab count follows the adapter's bytes rather than its
+section or program count. It is also included in the runtime extras package.
+
 ### C++ runtime tests
 
 CTest executes serially with a dispatcher resource lock:
@@ -400,7 +406,26 @@ CTest executes serially with a dispatcher resource lock:
 | `runtime.embedding_offload` | Exact row gathers, duplicate IDs, padded destinations, truncated files, invalid modes, and NVMe backing-device detection with synthetic fixtures |
 | `runtime.embedding_offload_generation` | Resident/automatic-offload token equivalence, DRAM savings, n128 boundaries, cancellation/recovery, image prompts and logits when supported |
 | `runtime.shared_mla_process.<scenario>` | A vision program driven through Runner's public MLA API and LLiMa text generation in one process: either side opening the shared MLA context first, alternating and concurrent execution compared with each side's solo output, the applied priority following the first opener, and either side releasing its share while the other continues |
+| `runtime.lora_adapter` | Malformed adapters with a wrong relocation count, an unknown graph width or an unknown graph are rejected and leave base generation unchanged |
 | `runtime.gemma4_mtp_helpers` | Packed causal masks at compiled context widths, sliding-window offsets, ordered-embedding selection, shared-KV/query position alignment, and verification bonus-token handling without model inference |
+
+CI runs `runtime.lora_adapter` without arguments. Its other modes need a text
+model with two deployed adapters under `npy_files/`, and are run manually:
+
+```bash
+./lib/sima-lmm/tests/sima_lmm_lora_adapter_test <model> <adapter_a> <adapter_b>
+./lib/sima-lmm/tests/sima_lmm_lora_adapter_test --queue-elf <elf> [<idle_model>]
+./lib/sima-lmm/tests/sima_lmm_lora_adapter_test --graph-widths <model>
+```
+
+With two adapters, the test also checks that switching adapters changes the
+output and restores it, that loading an adapter needs a fixed number of file
+descriptors rather than one per program, that ten switches leak no descriptors,
+that sections packed into shared slabs and aliased zero relocations match
+separate buffers for every relocatable program, and that a queue mixing both
+adapters matches direct runs. `--queue-elf` runs the slab and mixed-queue checks
+on one compiled program. `--graph-widths` checks adapter rejection with group
+prefill disabled.
 
 The embedding generation test requires raw embedding tables on accessible storage
 and defaults to `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`; override it with
@@ -454,7 +479,7 @@ Pytest validates the installed package and external interfaces:
 
 | Test | Coverage |
 |------|----------|
-| Installed Python lifecycle | Imports the installed extension and connects to and disconnects from MLA-RT |
+| Installed Python lifecycle | Imports the installed extension and connects to and disconnects from MLA-RT through Runner |
 | CLI black box | Starts `llima`, submits a real Qwen query, validates the answer, sends `quit`, and verifies teardown |
 | Model manager | Hermetically validates concurrent downloads, transient retries, cancellation, largest-first scheduling, locking, and file-granular resume without accessing the network or dispatcher |
 | OpenAI/Ollama HTTP | Existing recovery and cancellation coverage plus real Qwen3/Gemma4 reasoning separation for streaming, non-streaming, thinking-disabled, and structured tool-call requests |
