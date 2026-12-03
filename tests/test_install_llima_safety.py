@@ -77,6 +77,7 @@ def run_installer(
     additional_removal: str = "",
     runner_packages: dict[str, tuple[str, str]] = RUNNER_PACKAGES,
     installed: tuple[tuple[str, str, str, str], ...] = (),
+    runtime_only: bool = False,
 ) -> subprocess.CompletedProcess:
     bundle = tmp_path / "bundle"
     commands = tmp_path / "commands"
@@ -165,6 +166,7 @@ exec "$@"
     env["TEST_APT_SIMULATED"] = str(tmp_path / "apt-simulated")
     env["PATH"] = f"{commands}:{env['PATH']}"
     env["LLIMA_INSTALLER_SKIP_PLATFORM_CHECK"] = "ON"
+    env["LLIMA_INSTALLER_RUNTIME_ONLY"] = "ON" if runtime_only else "OFF"
     return subprocess.run(
         [str(installer)],
         cwd=bundle,
@@ -186,6 +188,7 @@ def test_installer_accepts_the_llima_packages_with_their_runner(tmp_path: Path) 
     assert "Validated 5 Debian package(s)" in result.stdout
     assert "simaai-runner 0.7.0+local.1" in result.stdout
     assert "LLiMa 0.4.0 installed successfully" in result.stdout
+    assert any(arg.endswith("sima-lmm-dev_0.4.0_arm64.deb") for arg in apt_args)
 
 
 @requires_associative_arrays
@@ -297,6 +300,20 @@ def test_installer_accepts_installed_packages_pinning_the_bundled_runner(tmp_pat
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "LLiMa 0.4.0 installed successfully" in result.stdout
+
+
+@requires_associative_arrays
+def test_runtime_only_installer_passes_only_core_and_cli_to_apt(tmp_path: Path) -> None:
+    result = run_installer(tmp_path, runtime_only=True)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Validated 5 Debian package(s)" in result.stdout
+    apt_arguments = (tmp_path / "apt-args").read_text()
+    assert "sima-lmm-core_0.4.0_arm64.deb" in apt_arguments
+    assert "sima-lmm-cli_0.4.0_arm64.deb" in apt_arguments
+    assert "simaai-runner_0.7.0+local.1_arm64.deb" in apt_arguments
+    assert "simaai-kernels-dev_0.7.0+local.2_arm64.deb" in apt_arguments
+    assert "sima-lmm-dev_0.4.0_arm64.deb" not in apt_arguments
 
 
 @requires_associative_arrays
