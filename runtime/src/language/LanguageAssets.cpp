@@ -228,6 +228,10 @@ namespace simaai::llima
                 buf.upload(host.data());
             }
         }
+        if (draft_model && cfg.lm_cfg.speculative_decoding_cfg && cfg.lm_cfg.speculative_decoding_cfg->is_dflash2())
+        {
+            load_dflash2_codebooks();
+        }
 
         // Upload freq real and imag.
         auto rope_table = calc_freq_real_imag(
@@ -304,6 +308,37 @@ namespace simaai::llima
             const auto scale_file = get_model_asset_name(cfg.language_model_name, "per_layer_embedding_scales.bin");
             load_whole_file(buffers.at("per_layer_embedding_scales"), *package->files->open_stream(scale_file),
                             scale_file);
+        }
+    }
+
+    void LanguageAssets::load_dflash2_codebooks()
+    {
+        const auto& spec             = cfg.lm_cfg.speculative_decoding_cfg.value();
+        const size_t expected_values = static_cast<size_t>(cfg.lm_cfg.token_cfg.vocab_size) * spec.dflash_selector_rank;
+        for (auto [name, codebook] : { std::pair { "predecessor_codebook", &dflash2_predecessor_codebook },
+                                       std::pair { "successor_codebook", &dflash2_successor_codebook } })
+        {
+            const auto asset = get_model_asset_name(cfg.language_model_name, fmt::format("dflash2_{}.bin", name));
+            const auto path  = package->files->get_path(asset);
+            std::ifstream file(path, std::ios::binary);
+            if (!file) { throw std::runtime_error(fmt::format("Missing DFlash 2 {} file: {}", name, path.string())); }
+            const auto expected_bytes = static_cast<std::uintmax_t>(expected_values * sizeof(Eigen::bfloat16));
+            const auto actual_bytes   = std::filesystem::file_size(path);
+            if (actual_bytes != expected_bytes)
+            {
+                throw std::runtime_error(
+                    fmt::format("DFlash 2 {} file {} has {} bytes, expected {} for {} tokens x rank {}. "
+                                "The file is stale or truncated; recompile the model.",
+                                name, path.string(), actual_bytes, expected_bytes, cfg.lm_cfg.token_cfg.vocab_size,
+                                spec.dflash_selector_rank));
+            }
+            codebook->resize(expected_values);
+            file.read(reinterpret_cast<char*>(codebook->data()), static_cast<std::streamsize>(expected_bytes));
+            if (!file)
+            {
+                throw std::runtime_error(fmt::format("Failed to read DFlash 2 {} file: {}", name, path.string()));
+            }
+            package->files->release(asset);
         }
     }
 
