@@ -408,10 +408,8 @@ namespace simaai::llima
     {
         apply_relocation(active_reloc, relocation_unknown, desired, [&] {
             const auto& binding = desired ? desired : neutral_reloc;
-            auto* model         = get_model_for(index);
-            if (!model) { throw std::logic_error(fmt::format("MLA model is not loaded: {}", get_path_for(index))); }
             RunnerError error;
-            if (!model->updateRelocation(binding->ports, &error))
+            if (!get_model_for(index)->updateRelocation(binding->ports, &error))
             {
                 throw std::runtime_error(
                     fmt::format("MLA-RT relocation failed for {}: {}", get_path_for(index), describe(error)));
@@ -514,9 +512,8 @@ namespace simaai::llima
                          "or MLA_CTX_PRIORITY is set, and every MLA workload in the process shares it",
                          applied, group_priority);
         }
-        state.ring       = std::move(ring);
-        state.ring_ports = 0;
-        state.lease      = std::move(lease);
+        state.ring  = std::move(ring);
+        state.lease = std::move(lease);
         ++state.connection_generation;
         // Tear down before MLA-RT's own static destructors run at process exit.
         static bool s_exit_registered = false;
