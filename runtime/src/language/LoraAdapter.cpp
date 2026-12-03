@@ -158,6 +158,7 @@ namespace simaai::llima
             std::vector<size_t> lengths;
             for (const auto& [index, files] : graph_files)
             {
+                check_relocation_alignment(paths.at(index));
                 for (const auto& [key, filename] : files)
                 {
                     const std::string path = files_->get_path("npy_files/" + reloc_name + "/" + filename);

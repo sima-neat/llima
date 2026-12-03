@@ -2,8 +2,15 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <elf.h>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace simaai::llima
@@ -74,6 +81,43 @@ namespace simaai::llima
             catch (const std::exception&)
             {
                 if (layout.slab_sizes.size() == lengths.size()) { throw; }
+            }
+        }
+    }
+
+    // Throws unless RelocationAlignment is a multiple of the alignment each relocatable section of an MLA ELF
+    // declares.
+    inline void check_relocation_alignment(const std::filesystem::path& elf)
+    {
+        std::ifstream file(elf, std::ios::binary);
+        const auto read = [&](void* data, size_t bytes, uint64_t offset) {
+            file.seekg(static_cast<std::streamoff>(offset));
+            file.read(static_cast<char*>(data), static_cast<std::streamsize>(bytes));
+            if (!file) { throw std::runtime_error("Could not read the ELF section headers of " + elf.string()); }
+        };
+        Elf64_Ehdr header {};
+        read(&header, sizeof(header), 0);
+        if (std::memcmp(header.e_ident, ELFMAG, SELFMAG) != 0 || header.e_ident[EI_CLASS] != ELFCLASS64
+            || header.e_ident[EI_DATA] != ELFDATA2LSB || header.e_shentsize != sizeof(Elf64_Shdr)
+            || header.e_shstrndx >= header.e_shnum)
+        {
+            throw std::runtime_error("Not a little-endian 64-bit ELF with section names: " + elf.string());
+        }
+        std::vector<Elf64_Shdr> sections(header.e_shnum);
+        read(sections.data(), sections.size() * sizeof(Elf64_Shdr), header.e_shoff);
+        std::string names(sections[header.e_shstrndx].sh_size, '\0');
+        read(names.data(), names.size(), sections[header.e_shstrndx].sh_offset);
+        constexpr std::string_view prefix = "data.reloc.";
+        for (const auto& section : sections)
+        {
+            if (section.sh_name < names.size() && names.compare(section.sh_name, prefix.size(), prefix) == 0
+                && section.sh_addralign > 1 && RelocationAlignment % section.sh_addralign != 0)
+            {
+                const std::string name = names.c_str() + section.sh_name;
+                throw std::invalid_argument(elf.filename().string() + " section " + name + " needs "
+                                            + std::to_string(section.sh_addralign)
+                                            + "-byte alignment; LoRA sections are aligned to "
+                                            + std::to_string(RelocationAlignment) + " bytes");
             }
         }
     }

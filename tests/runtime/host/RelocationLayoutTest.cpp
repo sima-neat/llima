@@ -1,8 +1,14 @@
 #include "mla/RelocationLayout.hpp"
 #include "TestSupport.hpp"
 
+#include <cstring>
+#include <elf.h>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <string>
+#include <unistd.h>
 #include <utility>
 
 using namespace simaai::llima;
@@ -37,6 +43,54 @@ namespace
                     "A slab does not end at its last section");
             require(layout.slab_sizes[slab] <= slab_bytes || counts[slab] == 1, "A slab exceeds its size");
         }
+    }
+
+    // An MLA ELF whose relocatable sections declare reloc_alignment; other sections declare 64 KiB.
+    std::filesystem::path write_elf(uint64_t reloc_alignment)
+    {
+        const std::vector<std::pair<std::string, uint64_t>> named { { "data.reloc.filter.a", 8 },
+                                                                    { "data.reloc.scale.b", reloc_alignment },
+                                                                    { "code.r0.c0", 65536 } };
+        std::string names(1, '\0');
+        std::vector<Elf64_Shdr> sections(1);
+        for (const auto& [name, alignment] : named)
+        {
+            sections.emplace_back().sh_name = names.size();
+            sections.back().sh_addralign    = alignment;
+            names += name + '\0';
+        }
+        auto& strings   = sections.emplace_back();
+        strings.sh_name = names.size();
+        strings.sh_type = SHT_STRTAB;
+        names += std::string(".shstrtab") + '\0';
+        strings.sh_offset = sizeof(Elf64_Ehdr);
+        strings.sh_size   = names.size();
+        Elf64_Ehdr header {};
+        std::memcpy(header.e_ident, ELFMAG, SELFMAG);
+        header.e_ident[EI_CLASS] = ELFCLASS64;
+        header.e_ident[EI_DATA]  = ELFDATA2LSB;
+        header.e_shoff           = sizeof(Elf64_Ehdr) + names.size();
+        header.e_shentsize       = sizeof(Elf64_Shdr);
+        header.e_shnum           = sections.size();
+        header.e_shstrndx        = sections.size() - 1;
+        const auto path =
+            std::filesystem::temp_directory_path()
+            / ("llima-relocation-" + std::to_string(::getpid()) + "-" + std::to_string(reloc_alignment) + ".elf");
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+        file.write(names.data(), static_cast<std::streamsize>(names.size()));
+        file.write(reinterpret_cast<const char*>(sections.data()),
+                   static_cast<std::streamsize>(sections.size() * sizeof(Elf64_Shdr)));
+        return path;
+    }
+
+    bool alignment_accepted(uint64_t reloc_alignment)
+    {
+        const auto path = write_elf(reloc_alignment);
+        const bool accepted =
+            !simaai::llima::test::throws<std::invalid_argument>([&] { check_relocation_alignment(path); });
+        std::filesystem::remove(path);
+        return accepted;
     }
 
 } // namespace
@@ -113,6 +167,13 @@ int main()
             },
             "A heap without room for single sections was accepted");
         require(last_slab_count == straddling.size(), "Allocation stopped before trying one section per slab");
+
+        require(alignment_accepted(8) && alignment_accepted(4096) && alignment_accepted(0),
+                "Relocation alignments that divide a page were rejected");
+        require(!alignment_accepted(8192) && !alignment_accepted(48),
+                "A relocation alignment beyond a page was accepted");
+        require_throws<std::runtime_error>([] { check_relocation_alignment("/proc/self/status"); },
+                                           "A file that is not an ELF was accepted");
 
         require(pack_relocation_sections({}).slab_sizes.empty(), "An empty layout needs no slab");
         require_throws<std::invalid_argument>([] { pack_relocation_sections({ 16, 0 }); },
