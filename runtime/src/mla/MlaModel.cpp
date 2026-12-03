@@ -141,10 +141,11 @@ namespace simaai::llima
             for (auto& slot : state.ring) { release_slot(state, slot); }
         }
 
-        // Readies a lane and records the imports it is about to bind, so that freeing
-        // a buffer releases only the lanes that used it.
+        // Readies a lane and records the imports it is about to bind, including the program's
+        // relocation, so that freeing a buffer releases only the lanes that used it.
         void ready_slot(RuntimeContext& state,
                         RuntimeSlot& slot,
+                        const RuntimeProgram& program,
                         const std::vector<runner::DirectMlaExtent>& ifms,
                         const std::vector<runner::DirectMlaExtent>& ofms)
         {
@@ -154,15 +155,17 @@ namespace simaai::llima
                 if (state.ring_ports) { provision(slot.job, state.ring_ports); }
                 slot.released = false;
             }
+            auto record = [&](const runner::DirectMlaImport* import) {
+                if (std::ranges::find(slot.imports, import) == slot.imports.end()) { slot.imports.push_back(import); }
+            };
             for (const auto* extents : { &ifms, &ofms })
             {
-                for (const auto& extent : *extents)
-                {
-                    if (std::ranges::find(slot.imports, extent.buffer) == slot.imports.end())
-                    {
-                        slot.imports.push_back(extent.buffer);
-                    }
-                }
+                for (const auto& extent : *extents) { record(extent.buffer); }
+            }
+            // Unloading a program releases every lane, so its zero binding needs no record.
+            if (program.active_reloc)
+            {
+                for (const auto& lease : program.active_reloc->imports) { record(&lease->import); }
             }
         }
 
@@ -578,7 +581,7 @@ namespace simaai::llima
         make_bindings(ofms_, ofm_map_ptr, "OFM", ofms);
         auto& model = *get_model_for(program_->index);
         auto& slot  = state.ring.front();
-        ready_slot(state, slot, ifms, ofms);
+        ready_slot(state, slot, *program_, ifms, ofms);
         RunnerError error;
         if (!prepare_and_submit(model, slot, ifms, ofms, error))
         {
@@ -696,7 +699,7 @@ namespace simaai::llima
                 auto& slot = state.ring[(head + inflight) % depth];
                 try
                 {
-                    ready_slot(state, slot, queued.ifms, queued.ofms);
+                    ready_slot(state, slot, *queued.program, queued.ifms, queued.ofms);
                 }
                 catch (const std::exception& failure)
                 {
