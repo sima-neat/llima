@@ -224,9 +224,8 @@ namespace
         return static_cast<size_t>(std::distance(fs::directory_iterator("/proc/self/fd"), fs::directory_iterator {}));
     }
 
-    // An adapter costs two descriptors per slab (its allocation and Runner's import) and one for the shared
-    // zero allocation, whatever its program count; eight leaves room for the files read while loading.
-    // The child connects on its own; the parent has not connected yet.
+    // A forked child, connected on its own, loads an adapter with two descriptors per slab and one for the
+    // zero allocation, whatever its program count; eight leave room for the files read while loading.
     void verify_descriptor_limit(const fs::path& package, const char* adapter)
     {
         const pid_t child = ::fork();
@@ -347,9 +346,8 @@ namespace
         return bytes;
     }
 
-    // Sections of several programs share one slab, each with its own bytes: with an ignored offset every
-    // port would read the slab's first section. Zero relocations bind every port at offset 0 of one
-    // allocation, so aliased ports must match separate copies too.
+    // Sections of several programs packed into one slab must match separate buffers, which an ignored offset
+    // would not; ports aliasing offset 0 of one allocation, as zero relocations do, must match copies.
     void verify_slab_sections(const std::vector<fs::path>& elfs)
     {
         std::vector<PortLengths> sizes;

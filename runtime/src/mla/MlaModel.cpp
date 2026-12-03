@@ -227,9 +227,8 @@ namespace simaai::llima
             return largest == lengths.end() || *largest <= 0 ? 0 : static_cast<size_t>(*largest);
         }
 
-        // Every port of a zero relocation reads offset 0 of one zeroed allocation shared by all programs,
-        // sized for the largest section of every loaded program. Runner's import keeps the allocation
-        // after the buffer closes its descriptor; nothing writes it again.
+        // Every zero relocation port of every program reads offset 0 of one zeroed allocation sized for the
+        // largest loaded section; Runner's import keeps it after the buffer closes, and nothing writes it.
         std::shared_ptr<const RuntimeRelocation> make_zero_relocation(std::span<const int> lengths)
         {
             auto& state = get_runtime_state();
