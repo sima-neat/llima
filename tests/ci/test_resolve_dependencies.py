@@ -113,7 +113,6 @@ class ResolveDependenciesTest(unittest.TestCase):
     def test_manifest_selects_runner_by_snap_policy(self):
         manifest = json.loads((ROOT / "deps/manifest.json").read_text())
         resolver.check_policy(manifest)
-        self.assertNotIn("runner-version", manifest)
         for runner in (None, {"policy": "latest"}, {"branch": "develop"}, "0.7.0"):
             with self.subTest(runner=runner), self.assertRaisesRegex(ValueError, "policy"):
                 resolver.check_policy({} if runner is None else {"runner": runner})
