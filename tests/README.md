@@ -389,7 +389,11 @@ The `runtime.relocation_layout` unit test packs synthetic LoRA section lengths
 into relocation slabs without a model. It checks that sections are aligned,
 ordered and non-overlapping, that only an oversized section exceeds the slab
 size, and that the slab count follows the adapter's bytes rather than its
-section or program count. It is also included in the runtime extras package.
+section or program count. With an injected allocation limit, it checks that
+smaller slabs are tried, down to one section per slab. It also checks that
+synthetic ELFs whose relocatable sections need more than 4096-byte alignment
+are rejected, and that a failed relocation update is issued again on the next
+activation. It is also included in the runtime extras package.
 
 ### C++ runtime tests
 
