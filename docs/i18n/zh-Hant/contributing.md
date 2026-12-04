@@ -48,7 +48,7 @@ auto result = model.generate(chat, {
 2. **`VlmHelper` 和 `Tokenizer` 準備提示。** 輔助程式套用模型的聊天範本，權杖化器再把格式化後的文字轉成權杖 ID。對外介面會先驗證準備好的提示，再分配快取槽位。
 3. **`RequestScope` 選擇 `SequenceCache`。** 呼叫會啟用 `geography` 的槽位。後續請求若使用同一個 ID，且提示的開頭相符，就可以重複使用已儲存的計算結果。不同的 ID 會選擇各自儲存的狀態。
 4. **`LanguageModel` 產生權杖。** 預填時會處理無法重複使用其狀態的提示權杖，解碼時則產生回答。如果已附加草稿模型，會選擇模型的推測式解碼方法。
-5. **`LayerExecutor` 和 `MlaModelWithBuffer` 執行已編譯的程式。** 執行器會連接各階段的輸入和輸出。`MlaModelWithBuffer` 將程式加入佇列，並在 Modalix 加速器上執行。
+5. **`LayerExecutor` 和 `MlaModelWithBuffer` 執行已編譯的程式。** 執行器會連接各階段的輸入和輸出。`MlaModelWithBuffer` 透過 Runner MLA 後端將程式加入佇列，由後端在 Modalix 加速器上執行。
 6. **`TextStreamer` 呼叫回呼函式，`ChatResult` 則存放最終答案。** 指定文字回呼函式後，呼叫端可以在產生回答期間收到文字片段。請求會先完成回呼處理，`generate()` 才會傳回解碼後的文字、權杖 ID、指標和結束原因。
 
 | 擁有者 | 保存的資料 | 存續期間 |

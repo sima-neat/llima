@@ -38,6 +38,13 @@ controls the two expensive test jobs. Latest-tag promotion requires successful
 artifact publication and accepts an intentional test skip only when the
 corresponding resolver output is false.
 
+After a successful latest-tag promotion on `develop` in the production Vulcan
+environment, the `refresh-core` job dispatches Core's `vulcan-ci.yml` on
+`develop` with a GitHub App token scoped to Core, so Core is rebuilt with the
+LLiMa build that was just promoted. A rejected dispatch fails the job; Core
+tests and promotion remain separate. `tests/ci/test_core_refresh.py` checks the
+job condition, token scope and dispatch command.
+
 ## MoLE evaluator checks
 
 Run `tests/mole/` in the candidate MoLE environment with network access disabled
@@ -105,7 +112,7 @@ representative; cover configuration variants with small hermetic tests.
 
 - Location: `tests/compilation/unit/`
 - Marker: `compiler_unit`
-- Expected cases: 447
+- Expected cases: 449
 
 Fast, hermetic tests that run before model inputs are downloaded:
 
@@ -352,14 +359,15 @@ the installed runtime and use the image and audio assets installed by
 ### GenAI model preparation
 
 The dedicated `Prepare GenAI models` step keeps the shared text and VLM runtime
-fixtures aligned with Core. It adds a layered-encoder Whisper fixture and two
-LLiMa-specific reasoning fixtures:
+fixtures aligned with Core. It adds a layered-encoder Whisper fixture, two
+LLiMa-specific reasoning fixtures and a two-adapter LoRA fixture:
 
 - `Qwen2.5-0.5B-Instruct-Autoround-a16w4`
 - `LFM2.5-VL-450M-Autoround-a16w4`
 - `simaai/whisper-small-a16w8`
 - `Qwen3-0.6B-Autoround-a16w4`
 - `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`
+- `simaai/Qwen2.5-0.5B-Instruct-LoRA-CI-a16w4`
 
 The shared environment contract is:
 
@@ -370,8 +378,14 @@ The shared environment contract is:
 - `SIMA_TEST_LLIMA_ASR_REPO`
 - `SIMA_TEST_LLIMA_REASONING_QWEN_MODEL`
 - `SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL`
+- `SIMA_TEST_LLIMA_LORA_MODEL`
+- `SIMA_TEST_VISION_MLA_ELF`
 
 Models are retained on the runner between CI runs.
+
+The same step downloads the `resnet_50` `w8a8` package from the model zoo with
+`sima-cli models download`, as Core's DevKit CI does, and sets
+`SIMA_TEST_VISION_MLA_ELF` to its compiled MLA program.
 
 The `runtime.cache_slots` unit test checks bounded named and legacy slot assignment
 without a model. `runtime.cache_contexts` uses the selected text model to
@@ -379,6 +393,16 @@ alternate two independent contexts, compare cold and warm outputs and metrics,
 reject over-capacity requests, remove and reuse slots, clear assignments, and
 verify that cancellation leaves the other context reusable. Both are included
 in the runtime extras package.
+
+The `runtime.relocation_layout` unit test packs synthetic LoRA section lengths
+into relocation slabs without a model. It checks that sections are aligned,
+ordered and non-overlapping, that only an oversized section exceeds the slab
+size, and that the slab count follows the adapter's bytes rather than its
+section or program count. With an injected allocation limit, it checks that
+smaller slabs are tried, down to one section per slab. It also checks that
+synthetic ELFs whose relocatable sections need more than 4096-byte alignment
+are rejected, and that a failed relocation update is issued again on the next
+activation. It is also included in the runtime extras package.
 
 ### C++ runtime tests
 
@@ -394,7 +418,30 @@ CTest executes serially with a dispatcher resource lock:
 | `runtime.reasoning_parser` | Qwen/Gemma reasoning boundary parsing and streaming provenance without model inference |
 | `runtime.embedding_offload` | Exact row gathers, duplicate IDs, padded destinations, truncated files, invalid modes, and NVMe backing-device detection with synthetic fixtures |
 | `runtime.embedding_offload_generation` | Resident/automatic-offload token equivalence, DRAM savings, n128 boundaries, cancellation/recovery, image prompts and logits when supported |
+| `runtime.shared_mla_process.<scenario>` | A vision program driven through Runner's public MLA API and LLiMa text generation in one process: either side opening the shared MLA context first, alternating and concurrent execution compared with each side's solo output, the applied priority following the first opener, either side releasing its share while the other continues, and LLiMa's outstanding MLA jobs reaching but never exceeding `MaxOutstandingJobs` |
+| `runtime.lora_adapter` | Malformed adapters with a wrong relocation count, an unknown graph width or an unknown graph are rejected and leave base generation unchanged |
+| `runtime.lora_adapter.switching` | The same rejections on the LoRA fixture, then the two-adapter checks described below |
 | `runtime.gemma4_mtp_helpers` | Packed causal masks at compiled context widths, sliding-window offsets, ordered-embedding selection, shared-KV/query position alignment, and verification bonus-token handling without model inference |
+
+CI runs `runtime.lora_adapter` without arguments, and
+`runtime.lora_adapter.switching` with `adapter_a adapter_b` on the LoRA fixture
+named by `SIMA_TEST_LLIMA_LORA_MODEL`. The other modes need a text model with
+two deployed adapters under `npy_files/`, and are run manually:
+
+```bash
+./lib/sima-lmm/tests/sima_lmm_lora_adapter_test <model> <adapter_a> <adapter_b>
+./lib/sima-lmm/tests/sima_lmm_lora_adapter_test --queue-elf <elf> [<idle_model>]
+./lib/sima-lmm/tests/sima_lmm_lora_adapter_test --graph-widths <model>
+```
+
+With two adapters, the test also checks that switching adapters changes the
+output and restores it, that loading an adapter needs a fixed number of file
+descriptors rather than one per program, that ten switches leak no descriptors,
+that sections packed into shared slabs and aliased zero relocations match
+separate buffers for every relocatable program, and that a queue mixing both
+adapters matches direct runs. `--queue-elf` runs the slab and mixed-queue checks
+on one compiled program. `--graph-widths` checks adapter rejection with group
+prefill disabled.
 
 The embedding generation test requires raw embedding tables on accessible storage
 and defaults to `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`; override it with
@@ -448,7 +495,7 @@ Pytest validates the installed package and external interfaces:
 
 | Test | Coverage |
 |------|----------|
-| Installed Python lifecycle | Imports the installed extension and connects to and disconnects from MLA-RT |
+| Installed Python lifecycle | Imports the installed extension and connects to and disconnects from MLA-RT through Runner |
 | CLI black box | Starts `llima`, submits a real Qwen query, validates the answer, sends `quit`, and verifies teardown |
 | Model manager | Hermetically validates concurrent downloads, transient retries, cancellation, largest-first scheduling, locking, and file-granular resume without accessing the network or dispatcher |
 | OpenAI/Ollama HTTP | Existing recovery and cancellation coverage plus real Qwen3/Gemma4 reasoning separation for streaming, non-streaming, thinking-disabled, and structured tool-call requests |
@@ -486,6 +533,7 @@ An `if: always()` workflow step removes:
 - `_work/llima-install`
 - `_work/runtime-tests`
 - `_work/runtime-test-venv`
+- `_work/vision-mla`
 
 Runtime test dependency installation uses `pip --no-cache-dir`.
 

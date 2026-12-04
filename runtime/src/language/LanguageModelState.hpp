@@ -11,13 +11,13 @@
 namespace simaai::llima
 {
 
-    // Loaded adapter buffers and their per-program relocation bindings.
+    // Loaded adapter slabs and their per-program relocation bindings.
     // Retained by a workspace while bound to its programs.
     struct LoraAdapter
     {
         std::string name;
-        std::map<std::string, MlaBuffer> buffers;
-        std::map<size_t, std::map<std::string, MlaBuffer*>> bindings; // Runtime program index -> sections.
+        std::vector<std::unique_ptr<MlaBuffer>> slabs;
+        std::map<size_t, std::map<std::string, MlaRelocBinding>> bindings; // Runtime program index -> sections.
     };
 
     // Shared loaded language-model data, including embeddings and original position tables.
