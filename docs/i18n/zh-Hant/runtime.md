@@ -84,12 +84,6 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 在用 `llima run` 驗證您的模型後，請參閱
 [GenAI 模型 ](/develop-apps/development-workflow/genai-model/)，以便透過通用的 API 端點來部署它，或直接從 C++ 或 Python 應用程式中使用它。
 
-## 同時執行視覺模型與 GenAI 模型
-
-LLiMa 透過 Runner MLA 後端（`simaai-runner`）執行其程式。LLiMa 在獨立的行程中執行時，會要求 MLA 排程器優先順序 10，將平台預設優先順序 0 留給對延遲敏感的視覺行程。若要覆寫此值，請在啟動前設定 `MLA_CTX_PRIORITY`；數字越小優先順序越高，負值需要 `CAP_SYS_NICE`。
-
-應用程式也可以在同一個行程中，透過 Runner 執行視覺模型，並透過 LLiMa 執行 GenAI 模型。MLA-RT 每個行程只允許一個 MLA 上下文，因此兩個模型會共用它，並以同一個優先順序執行。該優先順序是先開啟上下文的一方所要求的值：視覺模型先開啟時為平台預設值，LLiMa 先連線時為 10。`MLA_CTX_PRIORITY` 會覆寫它。LLiMa 最多同時保有四個未完成的 MLA 工作，因此在生成期間提交的視覺影格，最多排在四個 LLiMa 工作之後。對於有嚴格延遲要求的視覺處理，請在不同的行程中執行視覺與 LLiMa，讓兩者各自保有自己的優先順序。
-
 ## 自 LLiMa 0.7 起的 C++ API 名稱
 
 LLiMa 0.7 的 C++ API 遵循[貢獻者指南](contributing.md)的命名慣例。

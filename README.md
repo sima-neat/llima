@@ -156,9 +156,7 @@ LLiMa runs its programs through the Runner MLA backend. In a process of its own,
 LLiMa requests scheduler group priority 10, leaving the platform default
 priority 0 available to latency-sensitive vision processes. Set
 `MLA_CTX_PRIORITY` before startup to override this value; lower numbers have
-higher priority, and negative values require `CAP_SYS_NICE`. A vision model and
-LLiMa in the same process share one MLA context and one priority; see
-[Run vision and GenAI models together](docs/runtime.md#run-vision-and-genai-models-together).
+higher priority, and negative values require `CAP_SYS_NICE`.
 
 For EAGLE3 or Gemma4 MTP speculative decoding, pass the parent compiled-model
 directory containing the target and draft model subdirectories. `llima run`

@@ -99,24 +99,6 @@ After validating your model with `llima run`, see
 through common API endpoints or use it directly from a C++ or Python
 application.
 
-## Run vision and GenAI models together
-
-LLiMa runs its programs through the Runner MLA backend (`simaai-runner`). In a
-process of its own, LLiMa requests MLA scheduler priority 10, which leaves the
-platform default priority 0 to latency-sensitive vision processes. Set
-`MLA_CTX_PRIORITY` before startup to override this value; lower numbers have
-higher priority, and negative values require `CAP_SYS_NICE`.
-
-An application can also run a vision model through Runner and a GenAI model
-through LLiMa in the same process. MLA-RT allows one MLA context per process, so
-both models share it and run at one priority. That priority is the request of
-whichever opens the context first: the platform default when the vision model
-opens first, or 10 when LLiMa connects first. `MLA_CTX_PRIORITY` overrides it.
-LLiMa keeps at most four MLA jobs outstanding, so a vision frame submitted during
-generation waits behind at most four LLiMa jobs. For vision with strict latency
-requirements, run vision and LLiMa in separate processes so that each keeps its
-own priority.
-
 ## C++ API names since LLiMa 0.7
 
 LLiMa 0.7 follows the [C++ naming conventions](contributing.md). Headers,
