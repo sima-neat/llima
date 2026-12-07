@@ -149,9 +149,13 @@ namespace simaai::llima
 
     ArrayXXbf WhisperPreprocessor::preprocess(const std::filesystem::path& audio_file_name)
     {
-        auto audio_tensor = load_audio_ffmpeg(audio_file_name);
-        auto log_spec     = log_mel_spectrogram(audio_tensor);
-        return log_spec;
+        auto audio = load_audio_ffmpeg(audio_file_name);
+        return preprocess_pcm({ audio.data(), static_cast<size_t>(audio.size()) }, SampleRate);
+    }
+
+    ArrayXf WhisperPreprocessor::load_audio(const std::filesystem::path& audio_file_name)
+    {
+        return load_audio_ffmpeg(audio_file_name);
     }
 
 
@@ -234,12 +238,10 @@ namespace simaai::llima
         ScopedPtr<AVFrame> frame(av_frame_alloc());
         if (!packet || !frame) { throw std::runtime_error("LibAv: Allocation failed"); }
 
-        std::vector<int16_t> samples(NSamples, 0);
-        size_t total = 0;
+        std::vector<int16_t> samples;
         std::vector<int16_t> pcm_buf;
 
         auto process_data = [&](const uint8_t** in_data, int in_count) {
-            if (total >= NSamples) { return; }
             int delay     = swr_get_delay(swr_ctx.get(), codec_ctx->sample_rate);
             int out_count = av_rescale_rnd(delay + in_count, 16000, codec_ctx->sample_rate, AV_ROUND_UP);
 
@@ -251,9 +253,12 @@ namespace simaai::llima
                 int ret = swr_convert(swr_ctx.get(), out_ptrs, out_count, in_data, in_count);
                 if (ret > 0)
                 {
-                    size_t copy_len = std::min(static_cast<size_t>(ret), NSamples - total);
-                    std::memcpy(samples.data() + total, pcm_buf.data(), copy_len * sizeof(int16_t));
-                    total += copy_len;
+                    if (samples.size() + ret > MaxAudioSamples)
+                    {
+                        throw std::invalid_argument(
+                            fmt::format("Audio longer than {} s is not supported", MaxAudioSeconds));
+                    }
+                    samples.insert(samples.end(), pcm_buf.begin(), pcm_buf.begin() + ret);
                 }
             }
         };
@@ -271,14 +276,13 @@ namespace simaai::llima
                 }
             }
             av_packet_unref(packet.get());
-            if (total >= NSamples) { break; }
         }
 
         // Flush resampler
-        if (total < NSamples) { process_data(nullptr, 0); }
+        process_data(nullptr, 0);
 
         // 6. Return
-        Eigen::Map<ArrayXi16> map(samples.data(), NSamples);
+        Eigen::Map<ArrayXi16> map(samples.data(), samples.size());
         return map.cast<float>() * (1.0f / 32768.0f);
     }
 
@@ -414,6 +418,18 @@ namespace simaai::llima
         std::optional<float> avg_logprob;
     };
 
+    // Text tokens and metadata from one 30-second window.
+    struct WhisperWindowResult
+    {
+        std::vector<uint32_t> tokens;
+        bool finished = false; // False when the window stopped at the token limit or was cancelled.
+        std::string language;
+        std::string task;
+        float no_speech_prob   = 0.0f;
+        float logprob_sum      = 0.0f;
+        uint32_t logprob_count = 0;
+    };
+
     namespace
     {
         // Locks the transcription workspace and starts callbacks for one request.
@@ -487,9 +503,9 @@ namespace simaai::llima
         return transcribe_from_pcm(pcm, sample_rate, TranscriptionOptions { language, task });
     }
 
-    template <class T_MakeMel>
+    template <class T_LoadPcm>
     WhisperModel::TranscriptionResult WhisperModel::transcribe_with(const TranscriptionOptions& options,
-                                                                    const T_MakeMel& make_mel)
+                                                                    const T_LoadPcm& load_pcm)
     {
         if (options.stop.stop_requested())
         {
@@ -501,8 +517,9 @@ namespace simaai::llima
             return request.complete({ {}, options.language, options.task, 0.0f, std::nullopt });
         }
         const auto prompt_ids = encode_prompt(options.prompt);
-        auto mel              = make_mel();
-        return request.complete(transcribe_mel(mel, options.language, options.task, prompt_ids, options.stop));
+        const auto& audio     = load_pcm();
+        return request.complete(transcribe_pcm({ audio.data(), static_cast<size_t>(audio.size()) },
+                                               WhisperPreprocessor::SampleRate, options, prompt_ids));
     }
 
     WhisperModel::TranscriptionResult WhisperModel::transcribe(const std::filesystem::path& audio_file,
@@ -510,7 +527,7 @@ namespace simaai::llima
     {
         return transcribe_with(options, [&] {
             logger_->info("Audio file: {}", audio_file);
-            return workspace_->preprocessor.preprocess(audio_file);
+            return workspace_->preprocessor.load_audio(audio_file);
         });
     }
 
@@ -518,22 +535,90 @@ namespace simaai::llima
                                                                         uint32_t sample_rate,
                                                                         const TranscriptionOptions& options)
     {
-        return transcribe_with(options, [&] { return workspace_->preprocessor.preprocess_pcm(pcm, sample_rate); });
+        return transcribe_with(options, [&] { return pcm; });
     }
 
 
-    WhisperDecodeResult WhisperModel::transcribe_mel(const ArrayXXbf& mel,
-                                                     const std::string& language,
-                                                     const std::string& task,
-                                                     const std::vector<uint32_t>& prompt_ids,
-                                                     std::stop_token stop)
+    WhisperDecodeResult WhisperModel::transcribe_pcm(std::span<const float> pcm,
+                                                     uint32_t sample_rate,
+                                                     const TranscriptionOptions& options,
+                                                     const std::vector<uint32_t>& prompt_ids)
+    {
+        if (pcm.size() > WhisperPreprocessor::MaxAudioSamples)
+        {
+            throw std::invalid_argument(
+                fmt::format("Audio longer than {} s is not supported", WhisperPreprocessor::MaxAudioSeconds));
+        }
+        const auto cancelled = [&] {
+            return options.stop.stop_requested() || !workspace_->is_running.load(std::memory_order_relaxed);
+        };
+
+        // Audio longer than one encoder input runs as consecutive fixed windows. A trailing remainder
+        // under 100 ms, such as resampler rounding, cannot hold speech and is skipped.
+        constexpr size_t window_samples     = WhisperPreprocessor::NSamples;
+        constexpr size_t min_window_samples = WhisperPreprocessor::SampleRate / 10;
+        size_t num_windows                  = pcm.size() / window_samples;
+        if (num_windows == 0 || pcm.size() % window_samples >= min_window_samples) { ++num_windows; }
+        if (num_windows > 1) { logger_->info("Whisper long-form audio: {} windows", num_windows); }
+
+        const size_t max_context_tokens = cfg_.max_target_positions / 2 - 1;
+        // Text before context_begin is not carried into later windows.
+        size_t context_begin = 0;
+        std::string language = options.language;
+        WhisperDecodeResult result { {}, options.language, options.task, 1.0f, std::nullopt };
+        float logprob_sum      = 0.0f;
+        uint32_t logprob_count = 0;
+        for (size_t window_idx = 0; window_idx < num_windows; ++window_idx)
+        {
+            if (window_idx > 0 && cancelled()) { break; }
+
+            // The prompt applies to every window, and preceding text fills the remaining context.
+            std::vector<uint32_t> context_ids = prompt_ids;
+            if (options.condition_on_previous_text)
+            {
+                const size_t budget = max_context_tokens - prompt_ids.size();
+                const size_t begin =
+                    std::max(context_begin, result.tokens.size() - std::min(budget, result.tokens.size()));
+                context_ids.insert(context_ids.end(), result.tokens.begin() + begin, result.tokens.end());
+            }
+
+            const size_t offset = window_idx * window_samples;
+            const auto window   = pcm.subspan(offset, std::min(window_samples, pcm.size() - offset));
+            auto window_result  = transcribe_window(workspace_->preprocessor.preprocess_pcm(window, sample_rate),
+                                                    language, options.task, context_ids, window_idx == 0, options.stop);
+            if (window_idx == 0)
+            {
+                // Later windows keep the language detected in the first one.
+                language        = window_result.language;
+                result.language = std::move(window_result.language);
+                result.task     = std::move(window_result.task);
+            }
+            result.no_speech_prob = std::min(result.no_speech_prob, window_result.no_speech_prob);
+            logprob_sum += window_result.logprob_sum;
+            logprob_count += window_result.logprob_count;
+            result.tokens.insert(result.tokens.end(), window_result.tokens.begin(), window_result.tokens.end());
+            // A window cut off at the token limit is often a repetition loop; don't carry it on.
+            if (!window_result.finished) { context_begin = result.tokens.size(); }
+        }
+        if (cfg_.log_probe_enabled) { result.avg_logprob = logprob_count > 0 ? logprob_sum / logprob_count : 0.0f; }
+        return result;
+    }
+
+
+    WhisperWindowResult WhisperModel::transcribe_window(const ArrayXXbf& mel,
+                                                        const std::string& language,
+                                                        const std::string& task,
+                                                        const std::vector<uint32_t>& context_ids,
+                                                        bool first_window,
+                                                        std::stop_token stop)
     {
         const auto cancelled = [&] {
             return stop.stop_requested() || !workspace_->is_running.load(std::memory_order_relaxed);
         };
         // Keep CPU preprocessing and callback completion outside the MLA transaction.
         std::lock_guard execution_lock(RuntimeContext::get_instance().execution_mutex);
-        if (cancelled()) { return { {}, language, task, 0.0f, std::nullopt }; }
+        WhisperWindowResult result { .language = language, .task = task };
+        if (cancelled()) { return result; }
 
         ChronoTimer timer_ttft(true);
         logger_->info("Language: {}", language);
@@ -541,34 +626,34 @@ namespace simaai::llima
         // Upload audio_tensor and run the encoder model.
         get_buffer("encoder_ifm").upload(mel.data());
         run_encoder();
-        if (cancelled()) { return { {}, language, task, 0.0f, std::nullopt }; }
+        if (cancelled()) { return result; }
 
         auto language_detect_result = run_language_detect();
-        if (cancelled()) { return { {}, language, task, 0.0f, std::nullopt }; }
+        result.no_speech_prob       = language_detect_result.no_speech_prob;
+        if (cancelled()) { return result; }
 
         // Update language token id.
-        std::string resolved_language;
         if (is_auto_language(language))
         {
             auto detected_language_index = language_detect_result.language_index;
             auto detected_language_token = get_language_token(detected_language_index);
             set_language_token(detected_language_token);
-            resolved_language = get_language_code(detected_language_token);
-            logger_->info("Detected language: {} token={} index={}", resolved_language, detected_language_token,
+            result.language = get_language_code(detected_language_token);
+            logger_->info("Detected language: {} token={} index={}", result.language, detected_language_token,
                           detected_language_index);
         }
-        else { resolved_language = update_language(language); }
-        auto resolved_task = update_task(task);
+        else { result.language = update_language(language); }
+        result.task = update_task(task);
 
-        // A prompt precedes the start sequence as <|startofprev|> context, as in OpenAI Whisper.
+        // Context precedes the start sequence after <|startofprev|>, as in OpenAI Whisper.
         const auto& input_token_ids = workspace_->input_token_ids;
         std::vector<uint32_t> decoder_input_ids;
-        if (!prompt_ids.empty())
+        if (!context_ids.empty())
         {
-            decoder_input_ids.reserve(1 + prompt_ids.size() + input_token_ids.size());
-            logger_->info("Whisper prompt tokens: {}", prompt_ids.size());
+            decoder_input_ids.reserve(1 + context_ids.size() + input_token_ids.size());
+            logger_->info("Whisper context tokens: {}", context_ids.size());
             decoder_input_ids.emplace_back(workspace_->tokenizer_ptr->token_to_id("<|startofprev|>"));
-            decoder_input_ids.insert(decoder_input_ids.end(), prompt_ids.begin(), prompt_ids.end());
+            decoder_input_ids.insert(decoder_input_ids.end(), context_ids.begin(), context_ids.end());
         }
         decoder_input_ids.insert(decoder_input_ids.end(), input_token_ids.begin(), input_token_ids.end());
 
@@ -583,22 +668,21 @@ namespace simaai::llima
                                         i * token_embed_size, token_embed_size);
         }
 
-        auto& new_token_buf     = get_buffer("new_token");
-        uint32_t* new_token_ptr = reinterpret_cast<uint32_t*>(new_token_buf.get_virtual_addr());
-        std::vector<uint32_t> new_tokens;
-        float logprob_sum      = 0.0f;
-        uint32_t logprob_count = 0;
+        auto& new_token_buf          = get_buffer("new_token");
+        uint32_t* new_token_ptr      = reinterpret_cast<uint32_t*>(new_token_buf.get_virtual_addr());
+        const uint32_t stop_token_id = workspace_->stop_token_id;
         // Reads the token the last decoder run wrote and accumulates its log-probability.
         const auto read_token = [&] {
             new_token_buf.invalidate_cache();
-            new_tokens.emplace_back(new_token_ptr[0]);
+            const uint32_t token = new_token_ptr[0];
             if (cfg_.log_probe_enabled)
             {
                 auto& logits_buf = get_buffer("decoder_logits");
                 logits_buf.invalidate_cache();
-                logprob_sum += compute_token_logprob(logits_buf, new_tokens.back());
-                ++logprob_count;
+                result.logprob_sum += compute_token_logprob(logits_buf, token);
+                ++result.logprob_count;
             }
+            return token;
         };
 
         // The init model consumes the first input tokens and single-token steps consume the rest
@@ -614,42 +698,40 @@ namespace simaai::llima
             const uint32_t chunk_end = std::min<uint32_t>(token_idx + prefix_chunk_tokens, decoder_input_ids.size());
             for (; token_idx < chunk_end; ++token_idx) { queue_decoder_step(token_idx, decoder_input_ids[token_idx]); }
             MlaModelWithBuffer::run_queue();
-            if (cancelled())
-            {
-                return { {},
-                         std::move(resolved_language),
-                         std::move(resolved_task),
-                         language_detect_result.no_speech_prob,
-                         std::nullopt };
-            }
+            if (cancelled()) { return result; }
             if (token_idx == decoder_input_ids.size()) { break; }
         }
-        read_token();
+        uint32_t token    = read_token();
         const double ttft = timer_ttft.stop();
-        logger_->info("Time to the first token: {:d} in {:.5f}s", new_tokens.back(), ttft);
-        workspace_->streamer->push(DecodeCallbackType::Ttft, new_tokens.back(), ttft);
+        if (first_window)
+        {
+            logger_->info("Time to the first token: {:d} in {:.5f}s", token, ttft);
+            workspace_->streamer->push(DecodeCallbackType::Ttft, token, ttft);
+        }
+        else
+        {
+            logger_->info("Got window token {:d} in {:.5f}s", token, ttft);
+            if (token != stop_token_id) { workspace_->streamer->push(DecodeCallbackType::Tps, token, ttft); }
+        }
+
         // Run decoder pre/cache/post models to generate other tokens.
         ChronoTimer timer_tps(true);
-        for (uint32_t token_idx = decoder_input_ids.size();
-             new_tokens.back() != workspace_->stop_token_id && token_idx < cfg_.max_target_positions; ++token_idx)
+        for (uint32_t token_idx = decoder_input_ids.size(); token != stop_token_id; ++token_idx)
         {
-            if (cancelled()) { break; }
+            if (token < stop_token_id) { result.tokens.emplace_back(token); }
+            if (token_idx >= cfg_.max_target_positions || cancelled()) { return result; }
 
-            queue_decoder_step(token_idx, new_tokens.back());
+            queue_decoder_step(token_idx, token);
             MlaModelWithBuffer::run_queue();
-            if (cancelled()) { break; }
-            read_token();
+            if (cancelled()) { return result; }
+            token             = read_token();
             const double ttnt = timer_tps.stop(true);
-            logger_->info("Got token {:d} in {:.5f}s", new_tokens.back(), ttnt);
+            logger_->info("Got token {:d} in {:.5f}s", token, ttnt);
 
-            if (new_tokens.back() == workspace_->stop_token_id) { break; }
-
-            workspace_->streamer->push(DecodeCallbackType::Tps, new_tokens.back(), ttnt);
+            if (token != stop_token_id) { workspace_->streamer->push(DecodeCallbackType::Tps, token, ttnt); }
         }
-        std::optional<float> avg_logprob = std::nullopt;
-        if (cfg_.log_probe_enabled) { avg_logprob = logprob_count > 0 ? logprob_sum / logprob_count : 0.0f; }
-        return { std::move(new_tokens), std::move(resolved_language), std::move(resolved_task),
-                 language_detect_result.no_speech_prob, avg_logprob };
+        result.finished = true;
+        return result;
     }
 
 

@@ -44,6 +44,13 @@ namespace
         return normalized;
     }
 
+    size_t count_occurrences(const std::string& text, const std::string& phrase)
+    {
+        size_t count = 0;
+        for (auto pos = text.find(phrase); pos != std::string::npos; pos = text.find(phrase, pos + 1)) { ++count; }
+        return count;
+    }
+
 } // namespace
 
 int main()
@@ -153,6 +160,26 @@ int main()
             if (transcribe_prompted(prefixed_long_prompt) != transcribe_prompted(long_prompt))
             {
                 throw std::runtime_error("ASR prompt truncation did not keep the last prompt tokens");
+            }
+            // The sample at 0 s and again at 31 s spans two 30 s windows.
+            constexpr uint32_t sample_rate = simaai::llima::WhisperPreprocessor::SampleRate;
+            const auto sample              = simaai::llima::WhisperPreprocessor(model_dir / "devkit").load_audio(audio);
+            std::vector<float> long_audio(31 * sample_rate + sample.size(), 0.0F);
+            std::copy_n(sample.data(), sample.size(), long_audio.begin());
+            std::copy_n(sample.data(), sample.size(), long_audio.begin() + 31 * sample_rate);
+            const auto long_audio_text = survivor->transcribe_from_pcm(long_audio, sample_rate, {}).text;
+            const auto unconditioned_long_audio_text =
+                survivor
+                    ->transcribe_from_pcm(long_audio, sample_rate,
+                                          simaai::llima::TranscriptionOptions { .condition_on_previous_text = false })
+                    .text;
+            std::cout << "LLIMA_ASR long_audio_text=" << long_audio_text << '\n';
+            for (const auto& text : { long_audio_text, unconditioned_long_audio_text })
+            {
+                if (count_occurrences(normalize_transcript(text), "why is the sky blue") != 2)
+                {
+                    throw std::runtime_error("Unexpected long-form ASR transcript: " + text);
+                }
             }
             simaai::llima::test::require_throws<std::invalid_argument>([&] { transcribe_prompted("<|en|> sky"); },
                                                                        "ASR prompt with special tokens was accepted");

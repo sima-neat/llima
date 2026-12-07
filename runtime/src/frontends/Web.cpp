@@ -540,6 +540,18 @@ namespace simaai::llima
             auto prompt = get_form_value(req, "prompt");
             if (!prompt) { prompt = get_form_value(req, "initial_prompt"); }
             if (prompt) { options.prompt = *prompt; }
+            if (auto condition = get_form_value(req, "condition_on_previous_text"))
+            {
+                if (*condition == "true" || *condition == "1" || *condition == "True")
+                {
+                    options.condition_on_previous_text = true;
+                }
+                else if (*condition == "false" || *condition == "0" || *condition == "False")
+                {
+                    options.condition_on_previous_text = false;
+                }
+                else { throw std::invalid_argument("condition_on_previous_text must be true or false"); }
+            }
             // Reject an invalid prompt before barge-in and before a stream commits to HTTP 200.
             models_.whisper->validate_prompt(options.prompt);
 
