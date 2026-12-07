@@ -602,23 +602,27 @@ namespace simaai::llima
         };
 
         // The init model consumes the first input tokens and single-token steps consume the rest
-        // of a prompted input, all in one queue. Only the prediction after the last one is kept.
+        // of a prompted input. Only the prediction after the last one is kept. Prompt tokens run in
+        // bounded chunks so that a stop request takes effect between them.
+        constexpr uint32_t prefix_chunk_tokens = 32;
         for (uint8_t layer_idx = 0; layer_idx < cfg_.decoder_layers; ++layer_idx)
         {
             workspace_->decoder_init_model_map.at(layer_idx).add_to_queue();
         }
-        for (uint32_t token_idx = input_token_ids.size(); token_idx < decoder_input_ids.size(); ++token_idx)
+        for (uint32_t token_idx = input_token_ids.size();;)
         {
-            queue_decoder_step(token_idx, decoder_input_ids[token_idx]);
-        }
-        MlaModelWithBuffer::run_queue();
-        if (cancelled())
-        {
-            return { {},
-                     std::move(resolved_language),
-                     std::move(resolved_task),
-                     language_detect_result.no_speech_prob,
-                     std::nullopt };
+            const uint32_t chunk_end = std::min<uint32_t>(token_idx + prefix_chunk_tokens, decoder_input_ids.size());
+            for (; token_idx < chunk_end; ++token_idx) { queue_decoder_step(token_idx, decoder_input_ids[token_idx]); }
+            MlaModelWithBuffer::run_queue();
+            if (cancelled())
+            {
+                return { {},
+                         std::move(resolved_language),
+                         std::move(resolved_task),
+                         language_detect_result.no_speech_prob,
+                         std::nullopt };
+            }
+            if (token_idx == decoder_input_ids.size()) { break; }
         }
         read_token();
         const double ttft = timer_ttft.stop();
