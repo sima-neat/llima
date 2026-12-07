@@ -135,7 +135,10 @@ Output is raw mono float32 PCM at 24 kHz. The optional next argument supplies
 raw mono float32 input PCM at 16 kHz; use `-` when no input is supplied. A
 task argument accepts `interleaved` (default), `asr` or `tts`. ASR and TTS use
 sequential generation and the pinned source's fixed system prompts. TTS selects
-the UK male voice, temperature 0.8 and top-k 64; other tasks use greedy sampling.
+the UK male voice, temperature 0.8 and top-k 64. Interleaved speech uses audio
+temperature 1.0 and top-k 4, matching the pinned reference examples; text tokens
+remain greedy. ASR uses greedy text generation. Each independent request starts
+with sampling seed zero.
 The runner uses the saved Jinja template through Minja and the saved tokenizer.
 It reports text, code frames, samples and elapsed time. The step limit is a
 generation limit, not an audio-duration limit.
@@ -152,6 +155,10 @@ availability and per-stage times. Requests start before audio preprocessing and
 prompt preparation; constructor, input-file reads, HTTP and network time are
 excluded. The legacy `elapsed_seconds` covers generation plus waveform decoding
 and excludes audio preprocessing/encoding and prompt preparation.
+`stop_reason` distinguishes `eos`, `max_steps`, `cancelled` and
+`callback_stopped`; reaching the generation limit does not establish a complete
+spoken answer. First PCM measures a nonempty chunk, which may contain silence,
+rather than the first audible word.
 
 Temporal, depth and decoder caches are separate. Depth resets for every frame.
 Partial prompt tails use a zero-padded prefill group, with attention masks,
@@ -237,11 +244,16 @@ write reports outside the checkout:
 
 ```bash
 python3 examples/lfm2_audio/validate_server.py http://localhost:8096 \
-  /path/to/mono-16k.f32 --output /path/to/server-validation
+  /path/to/mono-16k.f32 --output /path/to/server-validation \
+  --max-silence-seconds 2
 ```
 
 This checks invalid input, contention, matching-request cancellation, subsequent
-requests and deterministic state reset. It saves streamed replies as WAV files.
+requests, generation-limit reporting, natural EOS and repeatable state/seed
+reset. The optional silence threshold checks 10 ms PCM windows below -50 dBFS;
+choose it for the supplied fixture. It saves streamed replies as WAV files.
+These checks do not establish that every displayed word is spoken; compare
+the WAV transcript with the displayed answer separately.
 Run it while the demo is idle. Actual microphone and speaker quality should also
 be checked interactively with the browser.
 
@@ -604,3 +616,56 @@ fixture, producing 24.48 seconds of output. Matching that run does not establish
 correct natural stopping. This quality limit needs separate diagnosis. The
 30-second profile, live demo and delivery ZIP are unchanged; SDK 3.0.1 release
 validation remains open.
+
+## Speech reply sampling and completion, 2026-12-07
+
+The original speech-to-speech server selected every audio code greedily.
+The pinned reference examples instead use audio temperature 1.0 and top-k 4.
+In the reproduced 15-second-profile failure, greedy generation completed the
+text but entered a silent audio-code loop without selecting end-of-audio.
+Fourteen text tokens and 306 audio frames exhausted the 320-step limit, giving
+24.48 seconds of audio with only the first sentence spoken.
+
+Decoding the captured codes through the pinned FP32 reference detokenizer
+reproduced the same 22.56-second quiet tail. This locates this failure in code
+generation, upstream of the compiled detokenizer, inverse FFT and browser.
+The original short-window sample also contains a 6.72-second quiet interval
+from 2.38 to 9.10 seconds in both buffered and streaming output. Faster prefill
+and bit parity against that baseline did not validate its speech quality.
+
+The server and native runner now share the reference task sampling settings:
+interleaved audio uses temperature 1.0/top-k 4, TTS retains 0.8/64, and text
+remains greedy. The trained six-text/twelve-audio cadence, BF16/INT8 precision,
+1,024-token context and all 104 ELF artifacts are unchanged. No model
+recompilation is required. A fixed seed resets for each independent request.
+
+For the same failing input, two controlled seeds now produce 4.24 and 4.08
+seconds of audio, select end-of-audio, and reach natural EOS. Independent
+Whisper transcribes both displayed sentences in each run; the longest internal
+quiet interval is 0.87 seconds. The exact question “What is two plus four?”
+also produces both sentences and natural EOS in both seeds, with 4.80/4.40
+seconds of audio. A full 15-second input (11.35 seconds of synthetic speech
+followed by silence) produces both reply sentences and natural EOS in
+5.44/5.36 seconds. These are selected synthetic fixtures, not a
+speech-quality corpus; the full-input transcripts have minor phonetic word
+substitutions, so word-perfect speech is not established.
+
+The rebuilt core/dev packages and extracted core library were tested on
+Modalix. Focused native tests cover sampling policy, EOS, limit exhaustion,
+callback termination, cancellation and waveform/frontend behavior. Packaged
+server checks cover invalid input, contention, cancellation, disconnect cleanup,
+limit reporting, natural EOS, quiet intervals and repeatable request resets.
+Warm medians from three requests after a discarded first request are:
+
+| Input in the 15-second profile | First visible text | First PCM |
+| --- | --- | --- |
+| 1.58-second “two plus four” question | 101.03 ms | 365.53 ms |
+| Full 15-second math question | 268.25 ms | 533.80 ms |
+
+Timings start after upload and exclude recording, network and playback. These
+are first-PCM timings, not first-audible-word timings. The browser recording
+limit now follows the compiled model's health response instead of imposing
+2.5 seconds, and its fallback timer follows that duration. A `max_steps` stop
+is shown as a potentially incomplete reply instead of normal completion.
+Physical microphone/speaker checks, broader speech quality, hard frame
+latency bounds and matching SDK 3.0.1 release validation remain open.

@@ -9,6 +9,25 @@
 
 namespace simaai::llima {
 
+AudioSamplingOptions audio_sampling_options_for_task(std::string_view task) {
+    // Match the pinned reference recipes. Greedy audio can repeat silent codes
+    // while the separately generated text has already finished.
+    if (task == "interleaved") return {.temperature = 1.f, .top_k = 4};
+    if (task == "tts") return {.temperature = .8f, .top_k = 64};
+    if (task == "asr") return {};
+    throw std::invalid_argument("Unknown audio generation task");
+}
+
+const char* audio_generation_stop_reason_name(AudioGenerationEngine::StopReason reason) {
+    switch (reason) {
+        case AudioGenerationEngine::StopReason::EndOfSequence: return "eos";
+        case AudioGenerationEngine::StopReason::TokenLimit: return "max_steps";
+        case AudioGenerationEngine::StopReason::Cancelled: return "cancelled";
+        case AudioGenerationEngine::StopReason::CallbackStopped: return "callback_stopped";
+    }
+    throw std::invalid_argument("Unknown audio generation stop reason");
+}
+
 uint32_t sample_audio_model_token(
     std::span<const float> logits, const AudioSamplingOptions& options, std::mt19937_64& random
 ) {
@@ -49,7 +68,7 @@ AudioGenerationEngine::AudioGenerationEngine(
     if (!text_run || !audio_run) throw std::invalid_argument("Audio generation runs must be positive");
 }
 
-void AudioGenerationEngine::generate(
+AudioGenerationEngine::StopReason AudioGenerationEngine::generate(
     Mode mode, std::span<const float> prompt_embeddings, uint32_t max_new_tokens,
     const AudioSamplingOptions& text_options, const AudioSamplingOptions& audio_options,
     const Callback& callback
@@ -74,10 +93,11 @@ void AudioGenerationEngine::generate(
         if (!audio) {
             token.text = sample_audio_model_token(_backend.text_logits(hidden), text_options, _random);
             // Sequential generation yields EOS. Interleaved generation stops before yielding it.
-            if (mode == Mode::Interleaved && token.text == 7) return;
-            if (!callback(token) || _stopped.load()) return;
+            if (mode == Mode::Interleaved && token.text == 7) return StopReason::EndOfSequence;
+            if (!callback(token)) return _stopped.load() ? StopReason::Cancelled : StopReason::CallbackStopped;
+            if (_stopped.load()) return StopReason::Cancelled;
             if (mode == Mode::Sequential) {
-                if (token.text == 7) return;
+                if (token.text == 7) return StopReason::EndOfSequence;
                 if (token.text == 128) audio = true;
             } else {
                 if (token.text == 130) text_done = true;
@@ -99,11 +119,13 @@ void AudioGenerationEngine::generate(
                 token.codes.fill(2048);
                 audio = false;
             }
-            if (!callback(token) || _stopped.load()) return;
+            if (!callback(token)) return _stopped.load() ? StopReason::Cancelled : StopReason::CallbackStopped;
+            if (_stopped.load()) return StopReason::Cancelled;
             input = _backend.audio_embedding(token.codes);
         }
         if (input.size() != width) throw std::runtime_error("Audio embedding has the wrong width");
     }
+    return _stopped.load() ? StopReason::Cancelled : StopReason::TokenLimit;
 }
 
 struct AudioWaveformSynthesizer::Impl {

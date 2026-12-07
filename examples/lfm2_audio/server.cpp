@@ -217,9 +217,10 @@ int main(int argc, char** argv) {
                             samples += pcm.size();
                             return send({{"type", "audio"}, {"sample_rate", 24000}, {"pcm_s16le", pcm_base64(pcm)}});
                         };
-                        if (!job->cancelled.load()) job->engine.generate(
+                        auto stop_reason = AudioGenerationEngine::StopReason::Cancelled;
+                        if (!job->cancelled.load()) stop_reason = job->engine.generate(
                             job->task == "interleaved" ? AudioGenerationEngine::Mode::Interleaved : AudioGenerationEngine::Mode::Sequential,
-                            prompt, job->max_steps, {}, job->task == "tts" ? AudioSamplingOptions{.temperature=.8f, .top_k=64} : AudioSamplingOptions{},
+                            prompt, job->max_steps, {}, audio_sampling_options_for_task(job->task),
                             [&](const AudioGeneratedToken& token) {
                                 if (job->cancelled.load() || !sink.is_writable()) return false;
                                 if (token.is_audio) {
@@ -238,6 +239,7 @@ int main(int argc, char** argv) {
                             });
                         if (connected && !job->cancelled.load()) connected = emit_pcm(model.decode_codes({}, true));
                         Json metrics{{"type", "done"}, {"id", job->id}, {"cancelled", job->cancelled.load()},
+                            {"stop_reason", audio_generation_stop_reason_name(stop_reason)},
                             {"request_ms", elapsed()}, {"audio_frames", frames}, {"samples", samples},
                             {"output_audio_seconds", samples / 24000.}, {"text", model.decode_text(text)},
                             {"input_audio_seconds", job->pcm.size() / 16000.}, {"waveform_delivery", "streamed"}};

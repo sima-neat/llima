@@ -53,7 +53,8 @@ void generation_modes() {
     auto collect = [&](const auto& token) { output.push_back(token); return true; };
     backend.text = {128, 7};
     backend.semantic = {42, 2048};
-    engine.generate(AudioGenerationEngine::Mode::Sequential, prompt, 20, {}, {}, collect);
+    auto reason = engine.generate(AudioGenerationEngine::Mode::Sequential, prompt, 20, {}, {}, collect);
+    assert(reason == AudioGenerationEngine::StopReason::EndOfSequence);
     assert(std::string(backend.trace.begin(), backend.trace.end()) == "TAAT");
     assert(output.size() == 4 && output.back().text == 7);
     assert(output[2].is_audio && std::all_of(output[2].codes.begin(), output[2].codes.end(), [](auto x) { return x == 2048; }));
@@ -62,23 +63,40 @@ void generation_modes() {
     output.clear();
     backend.text = {12, 13, 7};
     backend.semantic.clear();
-    engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, collect);
+    reason = engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, collect);
+    assert(reason == AudioGenerationEngine::StopReason::EndOfSequence);
     assert(std::string(backend.trace.begin(), backend.trace.end()) == "TTAAAT");
     assert(output.size() == 5); // Interleaved EOS is not yielded.
 
     output.clear();
     backend.text = {130, 7};
     backend.semantic = {4, 5, 6, 7, 2048};
-    engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, collect);
+    reason = engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, collect);
+    assert(reason == AudioGenerationEngine::StopReason::EndOfSequence);
     assert(std::string(backend.trace.begin(), backend.trace.end()) == "TAAAAAT");
     assert(output.size() == 6); // text_end keeps audio active past its ordinary run.
 
     backend.text = {12, 13};
-    engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, [](const auto&) { return false; });
+    reason = engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, [](const auto&) { return false; });
+    assert(reason == AudioGenerationEngine::StopReason::CallbackStopped);
     assert(backend.trace.size() == 1);
+
+    reason = engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 3, {}, {}, [](const auto&) { return true; });
+    assert(reason == AudioGenerationEngine::StopReason::TokenLimit);
+    assert(std::string(audio_generation_stop_reason_name(reason)) == "max_steps");
+    reason = engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, [&](const auto&) {
+        engine.stop(); return false;
+    });
+    assert(reason == AudioGenerationEngine::StopReason::Cancelled);
 }
 
 void sampling() {
+    const auto speech = audio_sampling_options_for_task("interleaved");
+    assert(speech.temperature == 1.f && speech.top_k == 4);
+    const auto tts = audio_sampling_options_for_task("tts");
+    assert(tts.temperature == .8f && tts.top_k == 64);
+    const auto asr = audio_sampling_options_for_task("asr");
+    assert(!asr.temperature && !asr.top_k);
     std::mt19937_64 random(5);
     const std::array logits{1.f, 3.f, 3.f, -1.f};
     assert(sample_audio_model_token(logits, {}, random) == 1);

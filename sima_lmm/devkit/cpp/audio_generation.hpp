@@ -9,6 +9,7 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace simaai::llima {
@@ -17,6 +18,8 @@ struct AudioSamplingOptions {
     std::optional<float> temperature;
     std::optional<uint32_t> top_k;
 };
+
+AudioSamplingOptions audio_sampling_options_for_task(std::string_view task);
 
 uint32_t sample_audio_model_token(
     std::span<const float> logits, const AudioSamplingOptions& options, std::mt19937_64& random
@@ -46,13 +49,14 @@ public:
 class AudioGenerationEngine {
 public:
     enum class Mode { Sequential, Interleaved };
+    enum class StopReason { EndOfSequence, TokenLimit, Cancelled, CallbackStopped };
     using Callback = std::function<bool(const AudioGeneratedToken&)>;
 
     AudioGenerationEngine(
         AudioGenerationBackend& backend, uint32_t text_run = 6, uint32_t audio_run = 12,
         uint64_t seed = 0
     );
-    void generate(
+    StopReason generate(
         Mode mode, std::span<const float> prompt_embeddings, uint32_t max_new_tokens,
         const AudioSamplingOptions& text_options, const AudioSamplingOptions& audio_options,
         const Callback& callback
@@ -67,6 +71,8 @@ private:
     std::atomic<bool> _stopped{false};
     std::mutex _generation_mutex;
 };
+
+const char* audio_generation_stop_reason_name(AudioGenerationEngine::StopReason reason);
 
 // Streaming form of the reference decoder's "same"-padded inverse STFT.
 // FFT implementation details stay private; the saved checkpoint window is used.

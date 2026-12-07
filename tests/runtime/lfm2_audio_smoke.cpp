@@ -42,8 +42,7 @@ int main(int argc, char** argv) {
         }
         const auto maximum = argc >= 5 ? std::stoull(argv[4]) : 32;
         const auto mode = task == "interleaved" ? AudioGenerationEngine::Mode::Interleaved : AudioGenerationEngine::Mode::Sequential;
-        const AudioSamplingOptions audio_options = task == "tts"
-            ? AudioSamplingOptions{.temperature = .8f, .top_k = 64} : AudioSamplingOptions{};
+        const auto audio_options = audio_sampling_options_for_task(task);
         for (size_t trial = 0; trial < repeats; ++trial) {
             const auto request_started = Clock::now();
             std::vector<AudioPromptMessage> messages{
@@ -59,7 +58,7 @@ int main(int argc, char** argv) {
             std::vector<uint32_t> text;
             std::vector<std::array<uint32_t, 8>> codes;
             std::optional<double> first_event, first_text, first_audio, first_pcm;
-            engine.generate(mode, prompt, maximum, {}, audio_options, [&](const auto& token) {
+            const auto stop_reason = engine.generate(mode, prompt, maximum, {}, audio_options, [&](const auto& token) {
                 const auto elapsed = milliseconds(request_started, Clock::now());
                 if (!first_event) first_event = elapsed;
                 if (token.is_audio) {
@@ -101,6 +100,7 @@ int main(int argc, char** argv) {
                 {"text_tokens", text.size()}, {"audio_frames", codes.size()}, {"samples", waveform.size()},
                 {"input_audio_seconds", pcm.size() / 16000.}, {"output_audio_seconds", waveform.size() / 24000.},
                 {"text", model.decode_text(text)}, {"waveform_delivery", "buffered_after_generation"},
+                {"stop_reason", audio_generation_stop_reason_name(stop_reason)},
             };
             auto add_optional = [&](const char* name, const auto& value) {
                 metrics[name] = value ? nlohmann::json(*value) : nlohmann::json(nullptr);

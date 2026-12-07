@@ -7,6 +7,7 @@ import argparse
 import base64
 import http.client
 import json
+import math
 from pathlib import Path
 import struct
 import time
@@ -20,6 +21,8 @@ def main():
     parser.add_argument("input_f32", type=Path, help="Mono float32 PCM at 16 kHz, within the compiled input limit")
     parser.add_argument("--output", type=Path, required=True, help="Validation report directory, outside the repository")
     parser.add_argument("--expected-text")
+    parser.add_argument("--max-silence-seconds", type=float,
+                        help="Reject longer quiet runs in this fixture's generated PCM (-50 dBFS, 10 ms windows)")
     args = parser.parse_args()
     url = urlsplit(args.base_url)
     if url.scheme != "http" or url.path not in ("", "/"):
@@ -51,6 +54,12 @@ def main():
     simple("/api/text?id=bad-limit", b'{"text":"hi","max_steps":0}', "application/json", 400)
     simple("/api/text?id=fractional-limit", b'{"text":"hi","max_steps":1.5}', "application/json", 400)
     simple("/api/text?id=wrong-type", b'{"text":"hi"}', "text/plain", 415)
+    connection, response = open_request("/api/text?id=step-limit",
+        b'{"text":"Say hello.","max_steps":1}', "application/json")
+    assert response.status == 200
+    limited = [json.loads(line) for line in response if line.strip()]
+    connection.close()
+    assert limited[-1]["type"] == "done" and limited[-1]["stop_reason"] == "max_steps", limited
 
     # Read the start event before checking contention and cancellation.
     connection, response = open_request("/api/text?id=cancel-check",
@@ -65,6 +74,7 @@ def main():
     events = [json.loads(line) for line in response if line.strip()]
     connection.close()
     assert events[-1]["type"] == "done" and events[-1]["cancelled"], events
+    assert events[-1]["stop_reason"] == "cancelled", events
     cancellation_ms = (time.monotonic() - stopped) * 1000
     assert cancellation_ms < 5000, cancellation_ms
     assert not simple("/api/health")["busy"]
@@ -98,8 +108,18 @@ def main():
         connection.close()
         final = events[-1]
         assert final["type"] == "done" and not final["cancelled"]
+        assert final["stop_reason"] == "eos", "Speech reply did not end naturally"
         assert output and len(output) == final["samples"] * 2
         assert final["first_pcm_ms"] < final["request_ms"]
+        samples = [value[0] for value in struct.iter_unpack("<h", output)]
+        longest, quiet = 0, 0
+        for begin in range(0, len(samples) - 239, 240):
+            rms = math.sqrt(sum(value*value for value in samples[begin:begin+240]) / 240) / 32768
+            quiet = quiet + 1 if rms < 10**(-50/20) else 0
+            longest = max(longest, quiet)
+        final["longest_quiet_audio_seconds"] = longest * .01
+        if args.max_silence_seconds is not None:
+            assert final["longest_quiet_audio_seconds"] <= args.max_silence_seconds, final
         if args.expected_text: assert final["text"] == args.expected_text, final["text"]
         final["client_first_pcm_ms"] = first_pcm
         final["client_complete_ms"] = (time.monotonic() - started) * 1000
@@ -107,7 +127,7 @@ def main():
             wav.setnchannels(1); wav.setsampwidth(2); wav.setframerate(24000); wav.writeframes(output)
         (args.output / f"speech-{trial}.ndjson").write_text("".join(json.dumps(e) + "\n" for e in events))
         results.append(final)
-    assert results[0]["text"] == results[1]["text"], "Independent greedy requests must reset state"
+    assert results[0]["text"] == results[1]["text"], "Independent requests must reset state and sampling seed"
     assert (args.output / "speech-0.wav").read_bytes() == (args.output / "speech-1.wav").read_bytes()
     report = {"health": health, "protocol_checks": "passed", "cancellation_ms": cancellation_ms,
               "disconnect_cleanup_ms": disconnect_ms, "speech_requests": results}

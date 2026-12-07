@@ -86,8 +86,11 @@ async function request(path, body, contentType) {
             browser_playback_scheduled_ms: playbackStart,
             output_audio_seconds: event.output_audio_seconds,
             cancelled: event.cancelled,
+            stop_reason: event.stop_reason,
           }, null, 2);
-          status(event.cancelled ? 'Reply stopped.' : 'Reply complete. You can record another question.');
+          status(event.cancelled ? 'Reply stopped.' : event.stop_reason === 'max_steps'
+            ? 'Generation limit reached. The spoken reply may be incomplete.'
+            : 'Reply complete. You can record another question.');
         }
       }
       if (done) break;
@@ -131,7 +134,8 @@ $('record').onclick = async () => {
     if (!workletLoaded) { await audio.audioWorklet.addModule('/recorder.js'); workletLoaded = true; }
     source = audio.createMediaStreamSource(capture); recorder = new AudioWorkletNode(audio, 'llima-recorder');
     chunks = []; captured = 0; recording = true;
-    const maximum = Math.floor(Math.min(2.5, health.max_input_seconds - .01) * audio.sampleRate);
+    const seconds = health.max_input_seconds - .01;
+    const maximum = Math.floor(seconds * audio.sampleRate);
     recorder.port.onmessage = ({data}) => {
       if (!recording) return;
       const part = data.slice(0, maximum - captured); chunks.push(part); captured += part.length;
@@ -139,7 +143,7 @@ $('record').onclick = async () => {
     };
     source.connect(recorder); recorder.connect(audio.destination);
     status('Recording… speak a short question, then press Send recording.'); buttons();
-    timer = setTimeout(() => void stopRecording(), 2600);
+    timer = setTimeout(() => void stopRecording(), (seconds + .1) * 1000);
   } catch (error) {
     capture?.getTracks().forEach(track => track.stop());
     status(error.message); busy = false; buttons();
@@ -160,6 +164,6 @@ $('stop').onclick = async () => {
 };
 fetch('/api/health').then(response => response.json()).then(value => {
   health = value;
-  $('limit').textContent = `Microphone limit: ${Math.min(2.5, health.max_input_seconds - .01).toFixed(2)} seconds per question. Use your computer’s microphone and speakers or headphones.`;
+  $('limit').textContent = `Microphone limit: ${(health.max_input_seconds - .01).toFixed(2)} seconds per question. Use your computer’s microphone and speakers or headphones.`;
   status(health.busy ? 'Model is serving another request.' : 'Ready.'); buttons();
 }).catch(error => status(`Server unavailable: ${error.message}`));
