@@ -736,6 +736,25 @@ class ModelGraph(SimaBuilder):
             scores = self.add(scores, mask)
         return self.matmul(self.softmax(scores, axis=3), value)
 
+    def attention_node(
+        self,
+        query: NodeOrHandle,
+        key: NodeOrHandle,
+        value: NodeOrHandle,
+        mask: NodeOrHandle | None = None,
+    ) -> NodeOrHandle:
+        """Compute softmax(QK^T + mask)V as one AttentionOp, which N2A segments as a whole.
+
+        Queries are already scaled. Each key/value head serves consecutive query heads.
+        """
+        if not hasattr(self, "create_attention_node"):
+            raise RuntimeError(
+                "LLiMa needs a Model SDK that provides AttentionOp "
+                "(SimaBuilder.create_attention_node); install the SDK version "
+                "pinned in deps/manifest.json"
+            )
+        return self.create_attention_node(query, key, value, mask)
+
     def rope(
         self,
         data: NodeOrHandle,

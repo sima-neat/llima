@@ -4,6 +4,8 @@ import numpy as np
 import pytest
 
 from afe.ir.execute import create_node_executor, create_node_quant_executor
+from afe.ir.operations import AttentionOp
+from afe.ir.sima_builder import SimaBuilder
 from sima_lmm.config.vlm_config import LlmArchType, PipelineConfig
 from sima_lmm.model.language_cache_model import (
     LanguageCacheModel,
@@ -213,3 +215,96 @@ def test_gemma2_native_cache_softcapping(monkeypatch, quantizable):
         np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-6)
     else:
         np.testing.assert_array_equal(actual, expected)
+
+
+def _attention_cache_model(
+    arch: LlmArchType, num_tokens: int, context_length: int, head_dim: int = 16,
+    group_size: int = 128, cache_mask_size: int = 1,
+) -> LanguageCacheModel:
+    """A cache model whose 4 query heads share 2 key/value heads."""
+    softcapping = 50.0 if arch == LlmArchType.GEMMA else None
+    attention = SimpleNamespace(
+        num_attention_heads=4, num_key_value_heads=2, get_head_dim=lambda _: head_dim,
+        get_q_size=lambda _: 4 * head_dim, get_kv_size=lambda _: 2 * head_dim,
+    )
+    cfg = SimpleNamespace(
+        model_type="llama",
+        lm_cfg=SimpleNamespace(
+            attn_cfg=attention, speculative_decoding_cfg=None, arch=arch,
+            model_type={LlmArchType.GEMMA: "gemma2", LlmArchType.GPT_OSS: "gpt_oss"}.get(
+                arch, "llama"
+            ),
+            attn_logit_softcapping=softcapping,
+        ),
+        pipeline_cfg=SimpleNamespace(
+            quantize_kv_cache=False, input_token_group_offsets=[0],
+            input_token_group_size=group_size,
+            get_cache_mask_size=lambda *args, **kwargs: cache_mask_size,
+        ),
+    )
+    return LanguageCacheModel(
+        cfg, "cache", num_tokens=num_tokens, token_idx=context_length - num_tokens,
+        logit_softcapping=softcapping,
+    )
+
+
+def _generated_graph(monkeypatch, model: LanguageCacheModel, quantizable: bool):
+    saved = []
+    monkeypatch.setattr(
+        ModelGraph, "save", lambda graph, outputs: saved.append(graph.finish(outputs))
+    )
+    model.generate_graph({}, quantizable=quantizable)
+    return saved[0]
+
+
+@pytest.mark.parametrize(
+    ("arch", "num_tokens", "context_length", "head_dim", "group_size", "attention_node"),
+    [
+        (LlmArchType.LLAMA, 1, 8192, 256, 128, True),     # decode up to the limits
+        (LlmArchType.LLAMA, 1, 9216, 16, 128, False),     # longer context
+        (LlmArchType.LLAMA, 1, 1024, 512, 128, False),    # larger head
+        (LlmArchType.LLAMA, 128, 8192, 16, 128, True),    # prefill group up to the context limit
+        (LlmArchType.LLAMA, 320, 4096, 16, 320, True),    # larger group up to the scores limit
+        (LlmArchType.LLAMA, 320, 8192, 16, 320, False),   # larger group with more scores
+        (LlmArchType.LLAMA, 4, 1024, 16, 128, False),     # multi-token part that is not a group
+        (LlmArchType.GEMMA, 1, 1024, 16, 128, False),     # gemma2 soft capping
+        (LlmArchType.GPT_OSS, 1, 1024, 16, 128, False),   # gpt-oss attention sinks
+    ],
+)
+def test_attention_node_where_supported(
+    monkeypatch, arch, num_tokens, context_length, head_dim, group_size, attention_node
+):
+    """The cache attention is one attention node where the N2A Attention operator supports it."""
+    model = _attention_cache_model(arch, num_tokens, context_length, head_dim, group_size)
+    net = _generated_graph(monkeypatch, model, quantizable=False)
+
+    nodes = list(net.iter_nodes_recursive())
+    assert any(isinstance(getattr(n.ir, "operation", None), AttentionOp) for n in nodes) == attention_node
+
+
+def test_attention_node_shares_key_value_heads_and_adds_mask(monkeypatch):
+    """Each key/value head serves two consecutive query heads, and the attn_mask input is added."""
+    model = _attention_cache_model(LlmArchType.LLAMA, 1, 32, cache_mask_size=32)
+    net = _generated_graph(monkeypatch, model, quantizable=True)
+    rng = np.random.default_rng(7)
+    query = rng.normal(0, 0.5, (1, 4, 1, 16)).astype(np.float32)
+    keys = rng.normal(0, 0.5, (1, 2, 32, 16)).astype(np.float32)
+    values = rng.normal(0, 0.5, (1, 2, 32, 16)).astype(np.float32)
+    mask = np.zeros((1, 1, 1, 32), dtype=np.float32)
+    mask[..., 20:] = np.finfo(np.float32).min
+
+    scores = query @ np.repeat(keys, 2, axis=1).swapaxes(-1, -2) + mask
+    probabilities = np.exp(scores - scores.max(axis=-1, keepdims=True))
+    probabilities /= probabilities.sum(axis=-1, keepdims=True)
+    expected = (probabilities @ np.repeat(values, 2, axis=1)).transpose(0, 2, 1, 3).reshape(1, 1, 1, 64)
+    inputs = {"input": query, "cached_keys": keys, "attn_mask": mask, "cached_values": values}
+    actual = net.run(inputs, node_callable=create_node_executor(False))
+    actual = actual[0] if isinstance(actual, (tuple, list)) else actual
+    np.testing.assert_allclose(actual, expected, rtol=2e-6, atol=2e-6)
+
+
+def test_attention_node_needs_sdk_attention_op(monkeypatch):
+    monkeypatch.delattr(SimaBuilder, "create_attention_node", raising=False)
+
+    with pytest.raises(RuntimeError, match="AttentionOp"):
+        _attention_cache_model(LlmArchType.LLAMA, 1, 1024).generate_graph({}, quantizable=False)
