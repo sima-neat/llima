@@ -117,9 +117,15 @@ def rope_channel_layout(
     side of that contract; the runtime builds the same layout in rope_utils.cpp
     rope_channel_layout.
     """
+    if (
+        rope_dimension_count <= 0 or rope_dimension_count > head_dim or rope_dimension_count % 2
+        or (proportional and head_dim % 2)
+    ):
+        raise ValueError(
+            f"RoPE dimension must be positive, even and <= {head_dim}; got {rope_dimension_count}"
+        )
     half_rope_dim = rope_dimension_count // 2
     imag_start = head_dim // 2 if proportional else half_rope_dim
-    assert imag_start + half_rope_dim <= head_dim
     return half_rope_dim, imag_start
 
 

@@ -13,6 +13,7 @@ from afe.ir.serializer import load_awesomenet
 from afe.ir.sima_builder import SimaBuilder
 from afe.ir.tensor_type import ScalarType, TensorType
 from sima_lmm.model.model_graph import ModelGraph, tensor_type, activation_dtype, activation_type
+from sima_lmm.utils import rope_channel_layout
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
@@ -427,6 +428,16 @@ def test_linear_padding_preserves_grouped_projection(dtype, tokens, channels, re
     x = np.linspace(-0.5, 0.5, tokens * 48).reshape(1, 1, tokens, 48).astype(activation_dtype(False))
     actual, expected = graph.run(x=x)
     np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize(
+    ("rope_dimension_count", "head_dim", "proportional"),
+    [(7, 16, False), (0, 16, False), (18, 16, False), (8, 15, True)],
+    ids=["odd", "zero", "too_wide", "proportional_odd_head"],
+)
+def test_rope_channel_layout_rejects_invalid_widths(rope_dimension_count, head_dim, proportional):
+    with pytest.raises(ValueError, match="RoPE dimension must be positive, even"):
+        rope_channel_layout(rope_dimension_count, head_dim, proportional)
 
 
 @pytest.mark.parametrize("proportional", [False, True])
