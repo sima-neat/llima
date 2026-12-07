@@ -37,8 +37,8 @@ class PlatformPolicyContracts(unittest.TestCase):
         return path
 
     def test_current_declaration_requires_matching_derived_receipt(self):
-        policy.validate_request(ROOT / "deps/manifest.json", '3.0.1')
-        self.assertEqual(policy.declaration(ROOT / "deps/manifest.json"), '3.0.1_master_B2796')
+        policy.validate_request(ROOT / "deps/manifest.json", '3.1.0~git202612020244.3e3b68e-3120')
+        self.assertEqual(policy.declaration(ROOT / "deps/manifest.json"), '3.1.0_develop_B3120')
         with self.assertRaises(ValueError):
             policy.validate_request(ROOT / "deps/manifest.json", '3.0.1~pre2796')
 
@@ -63,8 +63,10 @@ class PlatformPolicyContracts(unittest.TestCase):
         env = {**os.environ, 'PATH': str(bindir) + ':' + os.environ['PATH'],
                'SYSROOT': str(root), 'SDK_RELEASE_FILE': str(release),
                'LLIMA_DISPOSABLE_CI': '1', 'INVOCATION': str(marker)}
+        manifest = self.manifest(**{'platform-version': '3.0.1', 'elxr_version': '3.0.1_master_B2796',
+                                    'sdk': {'channel': 'develop', 'sysroot-version': '3.0.1'}})
         def run():
-            return subprocess.run(['bash', str(ROOT / 'scripts/ci/prepare_sysroot.sh'), '3.0.1'],
+            return subprocess.run(['bash', str(ROOT / 'scripts/ci/prepare_sysroot.sh'), '3.0.1', str(manifest)],
                                   env=env, text=True, capture_output=True)
         result = run()
         self.assertEqual(result.returncode, 0, result.stderr)

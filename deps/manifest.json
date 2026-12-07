@@ -1,9 +1,8 @@
 {
   "sdk": {
-    "channel": "develop",
-    "sysroot-version": "3.0.1"
+    "channel": "develop"
   },
-  "package-version": "0.7.0",
-  "platform-version": "3.0.1",
-  "elxr_version": "3.0.1_master_B2796"
+  "package-version": "1.0.0",
+  "platform-version": "3.1.0",
+  "elxr_version": "3.1.0_develop_B3120"
 }
