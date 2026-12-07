@@ -112,10 +112,10 @@ through LLiMa in the same process. MLA-RT allows one MLA context per process, so
 both models share it and run at one priority. That priority is the request of
 whichever opens the context first: the platform default when the vision model
 opens first, or 10 when LLiMa connects first. `MLA_CTX_PRIORITY` overrides it.
-LLiMa queues all MLA jobs of a generation step at once, so a vision frame
-submitted during a step waits behind that step's queued jobs. For vision with
-strict latency requirements, run vision and LLiMa in separate processes so that
-each keeps its own priority.
+LLiMa keeps at most four MLA jobs outstanding, so a vision frame submitted during
+generation waits behind at most four LLiMa jobs. For vision with strict latency
+requirements, run vision and LLiMa in separate processes so that each keeps its
+own priority.
 
 ## C++ API names since LLiMa 0.7
 
