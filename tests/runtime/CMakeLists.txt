@@ -323,15 +323,12 @@ set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;ge
 install(TARGETS sima_lmm_cache_contexts_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(FILES CacheContextsTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
 
-add_executable(sima_lmm_shared_mla_process_test SharedMlaProcessTest.cpp)
-target_include_directories(sima_lmm_shared_mla_process_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
-target_link_libraries(sima_lmm_shared_mla_process_test PRIVATE sima_lmm_runtime SimaRunner::mla)
-set_target_properties(sima_lmm_shared_mla_process_test PROPERTIES
+add_executable(sima_lmm_outstanding_mla_jobs_test OutstandingMlaJobsTest.cpp)
+target_link_libraries(sima_lmm_outstanding_mla_jobs_test PRIVATE sima_lmm_runtime SimaRunner::mla)
+set_target_properties(sima_lmm_outstanding_mla_jobs_test PROPERTIES
     INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
-foreach(scenario IN ITEMS vision_first llima_first vision_released llima_disconnected concurrent)
-    add_test(NAME runtime.shared_mla_process.${scenario} COMMAND sima_lmm_shared_mla_process_test ${scenario})
-    set_tests_properties(runtime.shared_mla_process.${scenario} PROPERTIES
-        LABELS "devkit;runtime;mla;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
-endforeach()
-install(TARGETS sima_lmm_shared_mla_process_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
-install(FILES SharedMlaProcessTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
+add_test(NAME runtime.outstanding_mla_jobs COMMAND sima_lmm_outstanding_mla_jobs_test)
+set_tests_properties(runtime.outstanding_mla_jobs PROPERTIES
+    LABELS "devkit;runtime;mla;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+install(TARGETS sima_lmm_outstanding_mla_jobs_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(FILES OutstandingMlaJobsTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)

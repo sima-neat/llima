@@ -322,8 +322,6 @@ jobs:
         tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
           "./lib/sima-lmm/tests/sima_lmm_gemma4_mtp_helpers_test" >/dev/null
         tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
-          "./lib/sima-lmm/tests/sima_lmm_shared_mla_process_test" >/dev/null
-        tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
           "./share/sima-lmm/tests/runtime/pytest.ini" >/dev/null
         tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
           "./share/sima-lmm/tests/runtime/test_model_manager.py" >/dev/null
@@ -806,19 +804,7 @@ jobs:
             3600 \
             "${prepare_models}"
 
-          # A compiled vision program for the shared MLA process test, fetched as Core's CI does.
-          vision_dir="${GITHUB_WORKSPACE}/_work/vision-mla"
-          rm -rf "${vision_dir}"
-          mkdir -p "${vision_dir}/home"
-          vision_zip="$(HOME="${vision_dir}/home" sima-cli models download --branch main \
-            --id resnet_50 --variant w8a8 --output "${vision_dir}" --json |
-            python3 -c 'import json, sys; print(json.load(sys.stdin)["path"])')"
-          python3 -m zipfile -e "${vision_zip}" "${vision_dir}"
-          tar -C "${vision_dir}" -xzf "${vision_dir}/resnet_50_w8a8_mpk.tar.gz" resnet_50_w8a8_stage1_mla.elf
-          test -s "${vision_dir}/resnet_50_w8a8_stage1_mla.elf"
-
           {
-            printf 'SIMA_TEST_VISION_MLA_ELF=%s\n' "${vision_dir}/resnet_50_w8a8_stage1_mla.elf"
             printf 'LLIMA_MODELS_PATH=%s\n' "${LLIMA_MODELS_PATH}"
             printf 'SIMA_TEST_LLIMA_TEXT_MODEL=%s\n' "${SIMA_TEST_LLIMA_TEXT_MODEL}"
             printf 'SIMA_TEST_LLIMA_VLM_MODEL=%s\n' "${SIMA_TEST_LLIMA_VLM_MODEL}"
@@ -877,7 +863,6 @@ jobs:
             "_work/llima-install"
             "_work/runtime-tests"
             "_work/runtime-test-venv"
-            "_work/vision-mla"
           )
           for cleanup_path in "${cleanup_paths[@]}"; do
             if [[ -e "${cleanup_path}" || -L "${cleanup_path}" ]]; then
