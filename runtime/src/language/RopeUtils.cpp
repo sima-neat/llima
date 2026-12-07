@@ -118,17 +118,8 @@ namespace simaai::llima
         }
     } // namespace
 
-    // Channel layout of a rotation over layer_head_dim channels: {half_rope_dim, imag_start}.
-    // The rotation pairs channel i with channel imag_start + i for i < half_rope_dim and leaves
-    // every other channel unchanged. Partial RoPE rotates a prefix of the head and passes the
-    // tail through; proportional RoPE (Gemma4 full-attention layers) keeps the imaginary half at
-    // layer_head_dim / 2, so an unrotated segment sits between the halves.
-    //
-    // The frequency tables the language pre models consume are laid out to match: each frequency
-    // appears on both channels of its pair, with the sin of the real channel i negated, and
-    // unrotated channels hold the neutral rotation of cos 1 and sin 0. This is the runtime side of
-    // that contract; the compiler builds the same layout in sima_lmm/utils.py rope_channel_layout
-    // and consumes it in language_pre_model.py.
+    // {half_rope_dim, imag_start}: channel i pairs with imag_start + i for i < half_rope_dim.
+    // Mirrors rope_channel_layout in sima_lmm/utils.py.
     namespace
     {
         std::pair<uint16_t, uint16_t>
@@ -142,7 +133,7 @@ namespace simaai::llima
     } // namespace
 
 
-    // The result is layer_head_dim wide per token, in the layout rope_channel_layout describes.
+    // layer_head_dim-wide cos and sin tables; mirrors calc_freq_real_imag in sima_lmm/utils.py.
     RopeTable calc_freq_real_imag(uint16_t max_num_tokens,
                                   const std::string& rope_type,
                                   double theta,
@@ -199,11 +190,8 @@ namespace simaai::llima
             im_float *= yarn_attention_factor;
         }
 
-        // Each frequency lands on both channels of its rotation pair. The pre model multiplies sin
-        // by a pure channel swap of the data, so the sin of the real channel carries the minus sign
-        // of the rotation: out[i] = x[i] * cos - x[imag_start + i] * sin. Channels the rotation
-        // does not reach keep the neutral rotation of cos 1 and sin 0: the tail of a partial
-        // rotation, the middle segment of a proportional one, and any frequency the scaling dropped.
+        // Each frequency fills both channels of its pair, with the real channel's sin negated;
+        // channels outside the rotation keep cos 1 and sin 0.
         MatrixXXbf re = MatrixXXbf::Ones(max_num_tokens, layer_head_dim);
         MatrixXXbf im = MatrixXXbf::Zero(max_num_tokens, layer_head_dim);
         for (const uint16_t start : { uint16_t(0), imag_start })
@@ -226,9 +214,8 @@ namespace simaai::llima
                                     uint32_t image_token_id,
                                     std::span<const uint32_t> input_token_ids)
     {
-        // Map the pre-calculated rope table in std::vector back to Eigen array. The table is
-        // layer_head_dim wide, so every mrope section lives twice in it: once at the real half and
-        // once at the imaginary half.  See rope_channel_layout.
+        // Map the pre-calculated rope table in std::vector back to Eigen array. Each mrope
+        // section appears in both halves of the layer_head_dim-wide table.
         const auto& max_num_tokens             = vlm_cfg.pipeline_cfg.max_num_tokens;
         const auto& rope_cfg                   = vlm_cfg.lm_cfg.rope_cfg;
         uint16_t table_width                   = master_rope_table.re.size() / max_num_tokens;
@@ -256,8 +243,7 @@ namespace simaai::llima
         const auto& mrope_sections    = rope_scaling.mrope_section.value();
         const auto& mrope_interleaved = rope_scaling.mrope_interleaved;
 
-        // Construct the updated rope table.  Channels the mrope sections do not reach keep the
-        // neutral rotation of cos 1 and sin 0, as calc_freq_real_imag leaves them.
+        // Construct the updated rope table; channels outside the sections keep cos 1 and sin 0.
         RopeTable updated_rope_table;
         updated_rope_table.re.assign(static_cast<size_t>(max_num_tokens) * table_width, Eigen::bfloat16 { 1.0f });
         updated_rope_table.im.assign(static_cast<size_t>(max_num_tokens) * table_width, Eigen::bfloat16 { 0.0f });

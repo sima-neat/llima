@@ -74,9 +74,7 @@ def _rope_scaling_longrope(
 
     https://github.com/huggingface/transformers/blob/main/src/transformers/modeling_rope_utils.py#L322.
 
-    The companion post-processing scale on cos/sin is not computed here: RoPEConfig derives
-    it once as rope_scaling.attention_factor, and both calc_freq_real_imag and the runtime's
-    rope_utils.cpp read it from there so host and DevKit cannot disagree.
+    The cos/sin scale is rope_scaling.attention_factor, applied by calc_freq_real_imag.
 
     Args:
         inv_freq: Precomputed RoPE inverse frequencies without scaling.
@@ -106,16 +104,8 @@ def rope_channel_layout(
     """
     Channel layout of a rotation over head_dim channels: (half_rope_dim, imag_start).
 
-    The rotation pairs channel i with channel imag_start + i for i < half_rope_dim and leaves
-    every other channel unchanged. Partial RoPE rotates a prefix of the head and passes the
-    tail through; proportional RoPE (Gemma4 full-attention layers) keeps the imaginary half
-    at head_dim // 2, so an unrotated segment sits between the halves.
-
-    The frequency tables the language pre models consume are laid out to match: each
-    frequency appears on both channels of its pair, with the sin of the real channel i negated,
-    and unrotated channels hold the neutral rotation of cos 1 and sin 0. This is the compiler
-    side of that contract; the runtime builds the same layout in rope_utils.cpp
-    rope_channel_layout.
+    Channel i pairs with imag_start + i for i < half_rope_dim; other channels are not rotated.
+    Mirrors rope_channel_layout in runtime/src/language/RopeUtils.cpp.
     """
     if (
         rope_dimension_count <= 0 or rope_dimension_count > head_dim or rope_dimension_count % 2
@@ -165,17 +155,12 @@ def calc_freq_real_imag(
     head_dim: int, scaling_cfg: dict, idx_base: int = 0
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Build the head_dim-wide cos and sin tables that the language pre models consume.
+    Build the (1, 1, max_num_tokens, head_dim) cos and sin tables of the language pre models.
 
-    Returns two (1, 1, max_num_tokens, head_dim) arrays in HWC layout.
-
-    This is the compiler side of the frequency-table contract. The runtime side is
-    rope_utils.cpp calc_freq_real_imag, which the DevKit uploads into the same freq_real /
-    freq_imag inputs; the two must stay numerically identical, so every rope_type either
-    both accept or both reject.
+    Mirrors calc_freq_real_imag in runtime/src/language/RopeUtils.cpp, which feeds the same
+    inputs on the DevKit; both must accept the same rope types.
     """
-    # Proportional RoPE (Gemma4 full-attention layers) spaces the active frequencies over the
-    # full head dim; every other variant spaces them over the active rotary dim itself.
+    # Proportional RoPE spaces the frequencies over head_dim, the others over the rotary dim.
     proportional = rope_type == "proportional"
     frequency_denominator = head_dim if proportional else rope_dimension_count
     inv_freq = 1.0 / (
@@ -188,11 +173,7 @@ def calc_freq_real_imag(
     attention_factor = 1.0
     factor = scaling_cfg.get("factor")
     match rope_type:
-        # "mrope" and "proportional" select a channel layout and a frequency spacing, not a
-        # frequency rescaling, so the inverse frequencies stay unscaled here. mRoPE's
-        # per-section token indices are a separate, later step: the DevKit applies them in
-        # rope_utils.cpp calc_mrope_with_image, and host evaluation uses this text-only
-        # table as it stands.
+        # No rescaling; the DevKit applies mRoPE's per-section positions (calc_mrope_with_image).
         case "" | "default" | "mrope" | "proportional":
             pass
         case "linear":
@@ -236,22 +217,12 @@ def calc_freq_real_imag(
     # Transpose to HWC layout, then copy so that the last dimension is contiguous.
     angles = np.expand_dims(angles.transpose(1, 0), axis=(0, 1)).copy()
 
-    # cos and sin stay in float32, attention factor included, to match the runtime, which
-    # evaluates and scales them in float32 on the float32 angles; the tables are consumed as
-    # bfloat16, so a wider intermediate would buy nothing and cost bit-exactness against the
-    # DevKit.
-    #
-    # LongRoPE and YaRN scale the rotated channels; the neutral channels below must stay at
-    # cos 1 and sin 0, so apply it here rather than to the finished tables.
+    # float32, as in the runtime. The attention factor scales only the rotated channels.
     cos = np.cos(angles) * np.float32(attention_factor)
     sin = np.sin(angles) * np.float32(attention_factor)
 
-    # Each frequency lands on both channels of its rotation pair. The pre model multiplies sin
-    # by a pure channel swap of the data, so the sin of the real channel carries the minus
-    # sign of the rotation: out[i] = x[i] * cos - x[imag_start + i] * sin. Channels the
-    # rotation does not reach keep the neutral rotation of cos 1 and sin 0: the tail of a
-    # partial rotation, the middle segment of a proportional one, and any frequency that the
-    # scaling dropped.
+    # Each frequency fills both channels of its pair, with the real channel's sin negated;
+    # channels outside the rotation keep cos 1 and sin 0.
     re = np.ones((1, 1, max_num_tokens, head_dim), dtype=np.float32)
     im = np.zeros((1, 1, max_num_tokens, head_dim), dtype=np.float32)
     for start, sign in ((0, -1), (imag_start, 1)):

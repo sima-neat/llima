@@ -72,9 +72,7 @@ namespace simaai::llima
 
     void LanguageModel::define_buffer_freq_table(const std::string& name, uint32_t layer_head_dim)
     {
-        // The pre models take head_dim-wide cos and sin tables, which calc_freq_real_imag fills.
-        // The layers that bind "local" are exactly the ones whose head dim is sliding_head_dim, so
-        // one width per prefix is enough.
+        // head_dim-wide cos and sin tables; only sliding layers bind "local".
         define_buffer(fmt::format("{}_freq_real", name), { cfg_.pipeline_cfg.max_num_tokens, layer_head_dim });
         define_buffer(fmt::format("{}_freq_imag", name), { cfg_.pipeline_cfg.max_num_tokens, layer_head_dim });
     }

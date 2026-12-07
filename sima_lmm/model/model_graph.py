@@ -1133,9 +1133,7 @@ class ModelGraph(SimaBuilder):
     def channel_permute(self, data: NodeOrHandle, perm: Sequence[int]) -> NodeOrHandle:
         """Reorder the channel axis: output channel j is input channel perm[j].
 
-        The permutation is a ChannelPermuteOp, a data-movement node that keeps the input's type
-        and quantization. N2A compiles it as whole 16-channel block moves when the permutation
-        allows it.
+        Emits a ChannelPermuteOp, which keeps the input's type and quantization.
 
         Args:
             data: The input node.
