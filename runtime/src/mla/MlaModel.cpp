@@ -406,6 +406,8 @@ namespace simaai::llima
     // while the model is idle and retain the imports until a later binding takes over.
     void RuntimeProgram::activate_relocation(const std::shared_ptr<const RuntimeRelocation>& desired)
     {
+        // A failed first update must still be able to restore the base model.
+        if (desired && !neutral_reloc) { neutral_reloc = desired->neutral; }
         apply_relocation(active_reloc, relocation_unknown, desired, [&] {
             const auto& binding = desired ? desired : neutral_reloc;
             RunnerError error;
@@ -414,7 +416,6 @@ namespace simaai::llima
                 throw std::runtime_error(
                     fmt::format("MLA-RT relocation failed for {}: {}", get_path_for(index), describe(error)));
             }
-            if (desired) { neutral_reloc = desired->neutral; }
         });
     }
 

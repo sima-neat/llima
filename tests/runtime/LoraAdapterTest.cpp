@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -10,8 +11,11 @@
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <utility>
 
 #include <cnpy.h>
+#include <dlfcn.h>
+#include <simaai/gst-api.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -47,6 +51,9 @@ namespace
 {
     constexpr const char* LoraModelEnv         = "SIMA_TEST_LLIMA_LORA_MODEL";
     constexpr const char* DefaultLoraModelName = "Qwen2.5-0.5B-Instruct-LoRA-CI-a16w4";
+
+    // Makes the next relocation update fail before it reaches MLA-RT.
+    bool s_fail_next_update = false;
 
     struct TestPackage
     {
@@ -270,6 +277,25 @@ namespace
                 "Loading an adapter needed descriptors per program");
     }
 
+    // The first update of a program fails, so no adapter was ever applied; the base model must still run.
+    void verify_first_update_failure(VisionLanguageModel& target)
+    {
+        const auto base    = generate(target);
+        s_fail_next_update = true;
+        bool reported      = false;
+        try
+        {
+            target.set_reloc("adapter_a");
+        }
+        catch (const std::runtime_error& error)
+        {
+            reported = std::string_view(error.what()).find("MLA-RT relocation failed") != std::string_view::npos;
+        }
+        require(reported && !s_fail_next_update, "A failed first relocation update was not reported");
+        require(generate(target) == base, "A failed first relocation update changed base generation");
+        std::cout << "The base model runs after a failed first relocation update\n";
+    }
+
     // Each switch frees the previous adapter, its imports and the lanes that reserved them.
     void verify_switch_descriptors(VisionLanguageModel& target)
     {
@@ -484,6 +510,16 @@ namespace
     }
 } // namespace
 
+// Wrap MLA-RT's relocation update to inject a failure.
+extern "C" int mla_update_model_reloc(mla_model_p model, int count, const mla_tensor relocations[])
+{
+    static auto* const Update =
+        reinterpret_cast<decltype(&mla_update_model_reloc)>(::dlsym(RTLD_NEXT, "mla_update_model_reloc"));
+    if (!Update) { std::abort(); }
+    if (std::exchange(s_fail_next_update, false)) { return -ENOMEM; }
+    return Update(model, count, relocations);
+}
+
 int main(int argc, char** argv)
 {
     try
@@ -550,6 +586,7 @@ int main(int argc, char** argv)
             require(generate(target) == base, "Rejected adapter changed base generation");
             if (adapters)
             {
+                verify_first_update_failure(target);
                 target.set_reloc("adapter_a");
                 const auto a = generate(target);
                 reject(target, "wrong_count", "Relocation count");

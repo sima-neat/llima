@@ -435,7 +435,8 @@ two deployed adapters under `npy_files/`, and are run manually:
 ```
 
 With two adapters, the test also checks that switching adapters changes the
-output and restores it, that loading an adapter needs a fixed number of file
+output and restores it, that the base model still runs after the first
+relocation update fails, that loading an adapter needs a fixed number of file
 descriptors rather than one per program, that ten switches leak no descriptors,
 that sections packed into shared slabs and aliased zero relocations match
 separate buffers for every relocatable program, and that a queue mixing both

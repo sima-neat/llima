@@ -28,7 +28,7 @@ namespace simaai::llima
     {
         std::vector<runner::DirectMlaExtent> ports;
         std::vector<std::shared_ptr<RuntimeBufferImport>> imports;
-        // Keep the zero binding with the candidate until its native update succeeds.
+        // The zero binding that restores the base model.
         std::shared_ptr<const RuntimeRelocation> neutral;
     };
     // Shared native program and relocation state.
