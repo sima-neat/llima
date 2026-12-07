@@ -440,7 +440,7 @@ what is the temperature outside?
 
         expect(calls.at(0).at("function").at("name") == "get_weather",
                "a newline-wrapped Qwen tool call must keep its function name");
-        expect(extract_arguments(calls) == nlohmann::json{ { "city", "Paris" }, { "unit", "celsius" } },
+        expect(extract_arguments(calls) == nlohmann::json { { "city", "Paris" }, { "unit", "celsius" } },
                "a newline-wrapped Qwen tool call must preserve its complete arguments");
     }
 
