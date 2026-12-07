@@ -1,6 +1,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <stdexcept>
 
 #include "ReasoningParser.hpp"
 #include "Utils.hpp"
@@ -19,6 +20,7 @@ clear history      : clear prompts, responses and images; keep system prompt.
 print history      : print chat history.
 set audio <fn>     : set the audio file to be transcribed as query.
 set language <lang>: set transcription language; omit <lang> or use auto to detect it.
+set prompt <text>  : set transcription context such as domain terms; omit <text> to clear it.
 set lora           : set the model to use LoRA weights from a npy_files folder.
 unset lora         : revert LoRA model to baseline model.
 enable-thinking    : enable thinking mode and clear chat history.
@@ -33,15 +35,24 @@ help               : print this page.
              std::optional<std::filesystem::path> whisper_model_path,
              std::optional<std::filesystem::path> draft_model_path,
              std::optional<std::string> system_prompt,
-             std::optional<std::string> chat_template) :
+             std::optional<std::string> chat_template,
+             std::optional<std::string> stt_prompt) :
         instance_("CLI"),
         models_(vlm_model_path,
                 draft_model_path,
                 whisper_model_path,
                 ModelOptions { .system_prompt = std::move(system_prompt), .chat_template = std::move(chat_template) }),
-        sigint_(*this)
+        default_stt_prompt_(stt_prompt.value_or("")), sigint_(*this)
     {
-        if (models_.whisper) { models_.whisper->set_performance_summary_enabled(true); }
+        if (!default_stt_prompt_.empty() && !models_.whisper)
+        {
+            throw std::invalid_argument("stt_prompt requires a Whisper model");
+        }
+        if (models_.whisper)
+        {
+            models_.whisper->validate_prompt(default_stt_prompt_);
+            models_.whisper->set_performance_summary_enabled(true);
+        }
     }
 
 
@@ -54,6 +65,7 @@ help               : print this page.
     void Cli::run()
     {
         std::string language       = "en";
+        std::string stt_prompt     = default_stt_prompt_;
         auto chat                  = models_.target->create_chat();
         const bool highlight_draft = []() {
             const char* value = std::getenv("SIMA_LLIMA_ENABLE_DRAFT_HIGHLIGHT");
@@ -141,6 +153,17 @@ help               : print this page.
                 language           = command.substr(pos);
                 continue;
             }
+            else if (command == "set prompt")
+            {
+                stt_prompt.clear();
+                continue;
+            }
+            else if (command.starts_with("set prompt "))
+            {
+                constexpr auto pos = std::string("set prompt ").length();
+                stt_prompt         = command.substr(pos);
+                continue;
+            }
             else if (command.starts_with("add image "))
             {
                 constexpr auto pos                    = std::string("add image ").length();
@@ -202,11 +225,21 @@ help               : print this page.
                 std::cout << "Transcribed query: " << std::flush;
                 TranscriptionOptions options;
                 options.language       = language;
+                options.prompt         = stt_prompt;
                 options.callbacks.text = [](const std::string& text, bool stream_end, bool) {
                     std::cout << text << std::flush;
                     if (stream_end) { std::cout << '\n'; }
                 };
-                auto result = models_.whisper->transcribe(audio_file_name, options);
+                WhisperModel::TranscriptionResult result;
+                try
+                {
+                    result = models_.whisper->transcribe(audio_file_name, options);
+                }
+                catch (const std::exception& ex)
+                {
+                    std::cout << '\n' << "Transcription failed: " << ex.what() << '\n';
+                    continue;
+                }
                 if (result.finish == FinishReason::Cancelled)
                 {
                     std::cout << "Transcription interrupted." << '\n';

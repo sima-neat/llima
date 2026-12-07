@@ -1,4 +1,6 @@
+#include <cstdlib>
 #include <fstream>
+#include <stdexcept>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -40,14 +42,22 @@ namespace simaai::llima
              std::optional<std::filesystem::path> draft_model_path,
              std::optional<std::string> system_prompt,
              std::optional<std::string> chat_template,
-             bool enable_thinking) :
+             bool enable_thinking,
+             std::optional<std::string> stt_prompt) :
         instance_("WEB"),
         models_(vlm_model_path,
                 draft_model_path,
                 whisper_model_path,
                 ModelOptions { .system_prompt = std::move(system_prompt), .chat_template = std::move(chat_template) }),
-        enable_thinking_(enable_thinking), logger_(make_component_logger("WEB")), sigint_(*this)
-    {}
+        default_stt_prompt_(stt_prompt.value_or("")), enable_thinking_(enable_thinking),
+        logger_(make_component_logger("WEB")), sigint_(*this)
+    {
+        if (!default_stt_prompt_.empty() && !models_.whisper)
+        {
+            throw std::invalid_argument("stt_prompt requires a Whisper model");
+        }
+        if (models_.whisper) { models_.whisper->validate_prompt(default_stt_prompt_); }
+    }
 
 
     Web::~Web()
@@ -458,6 +468,44 @@ namespace simaai::llima
         }
     }
 
+    namespace
+    {
+        // Older cpp-httplib stores plain multipart fields in params.
+        std::optional<std::string> get_form_value(const httplib::Request& req, const std::string& name)
+        {
+            if (req.has_param(name)) { return req.get_param_value(name); }
+            if (req.has_file(name)) { return req.get_file_value(name).content; }
+            return std::nullopt;
+        }
+
+        // Reject OpenAI audio options that Whisper decoding cannot honor instead of ignoring them.
+        std::optional<std::string> get_unsupported_audio_option(const httplib::Request& req)
+        {
+            if (auto format = get_form_value(req, "response_format"); format && *format != "json")
+            {
+                return "Unsupported response_format '" + *format + "'; only json is supported";
+            }
+            if (auto temperature = get_form_value(req, "temperature"))
+            {
+                char* end          = nullptr;
+                const double value = std::strtod(temperature->c_str(), &end);
+                if (end == temperature->c_str() || *end != '\0' || value != 0.0)
+                {
+                    return "Unsupported temperature '" + *temperature + "'; only 0 (greedy decoding) is supported";
+                }
+            }
+            for (const char* name : { "timestamp_granularities[]", "chunking_strategy", "include[]" })
+            {
+                if (get_form_value(req, name)) { return std::string { "Unsupported option '" } + name + "'"; }
+            }
+            if (get_form_value(req, "prompt") && get_form_value(req, "initial_prompt"))
+            {
+                return "Use either prompt or initial_prompt, not both";
+            }
+            return std::nullopt;
+        }
+    } // namespace
+
     void Web::handle_audio_transcriptions(const httplib::Request& req, httplib::Response& res, const std::string& task)
     {
         set_cors_headers(res);
@@ -469,6 +517,31 @@ namespace simaai::llima
                 res.set_content(R"({"error": "No 'file' part"})", "application/json");
                 return;
             }
+            if (auto error = get_unsupported_audio_option(req))
+            {
+                res.status = 400;
+                res.set_content(nlohmann::json({ { "error", *error } }).dump(), "application/json");
+                return;
+            }
+
+            if (!models_.whisper)
+            {
+                res.status = 503;
+                res.set_content(R"({"error": "Whisper model not loaded"})", "application/json");
+                return;
+            }
+
+            // A request prompt, even an empty one, replaces the default prompt.
+            TranscriptionOptions options { .language = "auto", .task = task, .prompt = default_stt_prompt_ };
+            if (auto language = get_form_value(req, "language"); language && !language->empty())
+            {
+                options.language = *language;
+            }
+            auto prompt = get_form_value(req, "prompt");
+            if (!prompt) { prompt = get_form_value(req, "initial_prompt"); }
+            if (prompt) { options.prompt = *prompt; }
+            // Reject an invalid prompt before barge-in and before a stream commits to HTTP 200.
+            models_.whisper->validate_prompt(options.prompt);
 
             // Barge-in check
             stop_chat();
@@ -479,42 +552,14 @@ namespace simaai::llima
             output_file.write(file.content.c_str(), file.content.size());
             output_file.close();
 
-            // Get language from form data
-            std::string language = "auto";
-            // Older cpp-httplib stores plain multipart fields in params.
-            if (req.has_param("language")) { language = req.get_param_value("language"); }
-            else if (req.has_file("language"))
+            const auto stream_value = get_form_value(req, "stream").value_or("false");
+            if (stream_value == "true" || stream_value == "1" || stream_value == "True")
             {
-                const auto lang_file = req.get_file_value("language");
-                if (!lang_file.content.empty()) { language = lang_file.content; }
-            }
-
-            if (!models_.whisper)
-            {
-                res.status = 503;
-                res.set_content(R"({"error": "Whisper model not loaded"})", "application/json");
+                execute_streaming_audio_transcription(res, options);
                 return;
             }
 
-            bool stream = false;
-            if (req.has_param("stream"))
-            {
-                auto value = req.get_param_value("stream");
-                stream     = value == "true" || value == "1" || value == "True";
-            }
-            else if (req.has_file("stream"))
-            {
-                auto value = req.get_file_value("stream").content;
-                stream     = value == "true" || value == "1" || value == "True";
-            }
-
-            if (stream)
-            {
-                execute_streaming_audio_transcription(res, language, task);
-                return;
-            }
-
-            auto result = models_.whisper->run_model(AudioFileName, language, task);
+            auto result = models_.whisper->transcribe(AudioFileName, options);
             if (result.finish == FinishReason::Cancelled)
             {
                 res.status = 409;
@@ -528,6 +573,11 @@ namespace simaai::llima
             if (result.avg_logprob.has_value()) { response["avg_logprob"] = result.avg_logprob.value(); }
             res.set_content(response.dump(), "application/json");
         }
+        catch (const std::invalid_argument& e)
+        {
+            res.status = 400;
+            res.set_content(nlohmann::json({ { "error", e.what() } }).dump(), "application/json");
+        }
         catch (const std::exception& e)
         {
             logger_->error("Error in transcription: {}", e.what());
@@ -536,17 +586,15 @@ namespace simaai::llima
         }
     }
 
-    void Web::execute_streaming_audio_transcription(httplib::Response& res,
-                                                    const std::string& language,
-                                                    const std::string& task)
+    void Web::execute_streaming_audio_transcription(httplib::Response& res, const TranscriptionOptions& options)
     {
         res.set_header("Content-Type", "text/event-stream");
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
 
-        res.set_chunked_content_provider("text/event-stream", [this, language, task](size_t offset,
-                                                                                     httplib::DataSink& sink) {
+        res.set_chunked_content_provider("text/event-stream", [this, options](size_t offset, httplib::DataSink& sink) {
             (void) offset;
+            const std::string& task = options.task;
             std::optional<double> ttft_value;
             std::optional<double> tps_value;
             std::optional<std::string> finish_reason;
@@ -576,10 +624,10 @@ namespace simaai::llima
 
             try
             {
-                TranscriptionOptions options { language, task };
-                options.callbacks.info = info_callback;
-                options.callbacks.text = text_callback;
-                auto result            = models_.whisper->transcribe(AudioFileName, options);
+                auto request_options           = options;
+                request_options.callbacks.info = info_callback;
+                request_options.callbacks.text = text_callback;
+                auto result                    = models_.whisper->transcribe(AudioFileName, request_options);
                 std::string chunk =
                     format_audio_sse_chunk(
                         "", task, true,

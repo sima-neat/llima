@@ -500,8 +500,9 @@ namespace simaai::llima
         {
             return request.complete({ {}, options.language, options.task, 0.0f, std::nullopt });
         }
-        auto mel = make_mel();
-        return request.complete(transcribe_mel(mel, options.language, options.task, options.stop));
+        const auto prompt_ids = encode_prompt(options.prompt);
+        auto mel              = make_mel();
+        return request.complete(transcribe_mel(mel, options.language, options.task, prompt_ids, options.stop));
     }
 
     WhisperModel::TranscriptionResult WhisperModel::transcribe(const std::filesystem::path& audio_file,
@@ -524,6 +525,7 @@ namespace simaai::llima
     WhisperDecodeResult WhisperModel::transcribe_mel(const ArrayXXbf& mel,
                                                      const std::string& language,
                                                      const std::string& task,
+                                                     const std::vector<uint32_t>& prompt_ids,
                                                      std::stop_token stop)
     {
         const auto cancelled = [&] {
@@ -558,14 +560,26 @@ namespace simaai::llima
         else { resolved_language = update_language(language); }
         auto resolved_task = update_task(task);
 
+        // A prompt precedes the start sequence as <|startofprev|> context, as in OpenAI Whisper.
+        const auto& input_token_ids = workspace_->input_token_ids;
+        std::vector<uint32_t> decoder_input_ids;
+        if (!prompt_ids.empty())
+        {
+            decoder_input_ids.reserve(1 + prompt_ids.size() + input_token_ids.size());
+            logger_->info("Whisper prompt tokens: {}", prompt_ids.size());
+            decoder_input_ids.emplace_back(workspace_->tokenizer_ptr->token_to_id("<|startofprev|>"));
+            decoder_input_ids.insert(decoder_input_ids.end(), prompt_ids.begin(), prompt_ids.end());
+        }
+        decoder_input_ids.insert(decoder_input_ids.end(), input_token_ids.begin(), input_token_ids.end());
+
         // Upload the decoder input embeds.
         const uint8_t* token_embeddings_ptr =
             reinterpret_cast<const uint8_t*>(get_buffer("token_embeddings").get_virtual_addr());
         auto token_embed_size  = cfg_.d_model * 2;
         auto& decoder_init_buf = get_buffer("decoder_init");
-        for (uint32_t i = 0; i < workspace_->input_token_ids.size(); ++i)
+        for (uint32_t i = 0; i < input_token_ids.size(); ++i)
         {
-            decoder_init_buf.upload_raw(token_embeddings_ptr + workspace_->input_token_ids[i] * token_embed_size,
+            decoder_init_buf.upload_raw(token_embeddings_ptr + decoder_input_ids[i] * token_embed_size,
                                         i * token_embed_size, token_embed_size);
         }
 
@@ -587,10 +601,15 @@ namespace simaai::llima
             }
         };
 
-        // Run decoder init model to generate the first token.
+        // The init model consumes the first input tokens and single-token steps consume the rest
+        // of a prompted input, all in one queue. Only the prediction after the last one is kept.
         for (uint8_t layer_idx = 0; layer_idx < cfg_.decoder_layers; ++layer_idx)
         {
             workspace_->decoder_init_model_map.at(layer_idx).add_to_queue();
+        }
+        for (uint32_t token_idx = input_token_ids.size(); token_idx < decoder_input_ids.size(); ++token_idx)
+        {
+            queue_decoder_step(token_idx, decoder_input_ids[token_idx]);
         }
         MlaModelWithBuffer::run_queue();
         if (cancelled())
@@ -607,28 +626,12 @@ namespace simaai::llima
         workspace_->streamer->push(DecodeCallbackType::Ttft, new_tokens.back(), ttft);
         // Run decoder pre/cache/post models to generate other tokens.
         ChronoTimer timer_tps(true);
-        for (uint32_t token_idx = workspace_->input_token_ids.size();
+        for (uint32_t token_idx = decoder_input_ids.size();
              new_tokens.back() != workspace_->stop_token_id && token_idx < cfg_.max_target_positions; ++token_idx)
         {
             if (cancelled()) { break; }
 
-            for (uint8_t layer_idx = 0; layer_idx < cfg_.decoder_layers; ++layer_idx)
-            {
-                WhisperDecoderModelMapKey model_key { layer_idx, token_idx };
-
-                std::map<uint8_t, MlaBufferSlice> ifm_map;
-                if (layer_idx == 0)
-                {
-                    ifm_map.emplace(std::piecewise_construct, std::forward_as_tuple(0),
-                                    std::forward_as_tuple(&get_buffer("token_embeddings"),
-                                                          std::vector<uint32_t> { new_tokens.back(), 0 },
-                                                          std::vector<uint32_t> { 1, cfg_.d_model }));
-                }
-                workspace_->decoder_pre_model_map.at(model_key).add_to_queue(&ifm_map);
-                workspace_->decoder_cache_model_map.at(model_key).add_to_queue();
-                workspace_->decoder_post_model_map.at(model_key).add_to_queue();
-            }
-
+            queue_decoder_step(token_idx, new_tokens.back());
             MlaModelWithBuffer::run_queue();
             if (cancelled()) { break; }
             read_token();
@@ -927,6 +930,58 @@ namespace simaai::llima
             encoder_layer_model.add_to_queue();
         }
         MlaModelWithBuffer::run_queue();
+    }
+
+
+    void WhisperModel::validate_prompt(const std::string& prompt) const
+    {
+        (void) encode_prompt(prompt);
+    }
+
+
+    std::vector<uint32_t> WhisperModel::encode_prompt(const std::string& prompt) const
+    {
+        constexpr const char* whitespace = " \t\n\v\f\r";
+        const auto begin                 = prompt.find_first_not_of(whitespace);
+        if (begin == std::string::npos) { return {}; }
+        const auto end = prompt.find_last_not_of(whitespace);
+
+        // Match OpenAI Whisper: encode the stripped text after a space and keep the most recent
+        // tokens that fit in half of the decoder context together with <|startofprev|>.
+        auto prompt_ids = workspace_->tokenizer_ptr->encode(" " + prompt.substr(begin, end - begin + 1), false);
+        // Whisper vocabularies place all special and timestamp tokens from <|endoftext|> onward.
+        const auto stop_token_id = workspace_->stop_token_id;
+        if (std::ranges::any_of(prompt_ids, [stop_token_id](uint32_t id) { return id >= stop_token_id; }))
+        {
+            throw std::invalid_argument("Whisper prompt must not contain special tokens");
+        }
+        const size_t max_prompt_tokens = cfg_.max_target_positions / 2 - 1;
+        if (prompt_ids.size() > max_prompt_tokens)
+        {
+            prompt_ids.erase(prompt_ids.begin(), prompt_ids.end() - max_prompt_tokens);
+        }
+        return prompt_ids;
+    }
+
+
+    void WhisperModel::queue_decoder_step(uint32_t token_idx, uint32_t token_id)
+    {
+        for (uint8_t layer_idx = 0; layer_idx < cfg_.decoder_layers; ++layer_idx)
+        {
+            WhisperDecoderModelMapKey model_key { layer_idx, token_idx };
+
+            std::map<uint8_t, MlaBufferSlice> ifm_map;
+            if (layer_idx == 0)
+            {
+                ifm_map.emplace(std::piecewise_construct, std::forward_as_tuple(0),
+                                std::forward_as_tuple(&get_buffer("token_embeddings"),
+                                                      std::vector<uint32_t> { token_id, 0 },
+                                                      std::vector<uint32_t> { 1, cfg_.d_model }));
+            }
+            workspace_->decoder_pre_model_map.at(model_key).add_to_queue(&ifm_map);
+            workspace_->decoder_cache_model_map.at(model_key).add_to_queue();
+            workspace_->decoder_post_model_map.at(model_key).add_to_queue();
+        }
     }
 
 

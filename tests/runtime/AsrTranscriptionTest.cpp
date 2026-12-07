@@ -132,6 +132,34 @@ int main()
             {
                 throw std::runtime_error("Releasing one ASR wrapper corrupted the survivor");
             }
+
+            const auto transcribe_prompted = [&](const std::string& prompt) {
+                return survivor->transcribe(audio, simaai::llima::TranscriptionOptions { .prompt = prompt }).text;
+            };
+            const auto prompted_text = transcribe_prompted("Rayleigh scattering of sunlight.");
+            std::cout << "LLIMA_ASR prompted_text=" << prompted_text << '\n';
+            if (normalize_transcript(prompted_text).find("why is the sky blue") == std::string::npos)
+            {
+                throw std::runtime_error("Unexpected prompted ASR transcript: " + prompted_text);
+            }
+            // Both prompts exceed the token limit and share their last tokens, so truncation must give
+            // identical decoder inputs. Long repetitive prompts make Whisper repeat them, so only the
+            // equality is checked, not the transcript.
+            std::string long_prompt;
+            for (int i = 0; i < 100; ++i) { long_prompt += "Rayleigh scattering. "; }
+            std::string prefixed_long_prompt;
+            for (int i = 0; i < 40; ++i) { prefixed_long_prompt += "Agenda item. "; }
+            prefixed_long_prompt += long_prompt;
+            if (transcribe_prompted(prefixed_long_prompt) != transcribe_prompted(long_prompt))
+            {
+                throw std::runtime_error("ASR prompt truncation did not keep the last prompt tokens");
+            }
+            simaai::llima::test::require_throws<std::invalid_argument>([&] { transcribe_prompted("<|en|> sky"); },
+                                                                       "ASR prompt with special tokens was accepted");
+            if (survivor->run_model(audio, "auto").text != result.text)
+            {
+                throw std::runtime_error("Unprompted ASR transcript changed after prompted runs");
+            }
         }
 
         connection.close();
