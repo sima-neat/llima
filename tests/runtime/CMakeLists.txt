@@ -325,7 +325,9 @@ install(FILES CacheContextsTest.cpp DESTINATION share/sima-lmm/tests/runtime COM
 
 add_executable(sima_lmm_outstanding_mla_jobs_test OutstandingMlaJobsTest.cpp)
 target_link_libraries(sima_lmm_outstanding_mla_jobs_test PRIVATE sima_lmm_runtime SimaRunner::mla)
+# Runner reaches the test's MLA-RT wrappers only if the executable exports them.
 set_target_properties(sima_lmm_outstanding_mla_jobs_test PROPERTIES
+    ENABLE_EXPORTS ON
     INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
 add_test(NAME runtime.outstanding_mla_jobs COMMAND sima_lmm_outstanding_mla_jobs_test)
 set_tests_properties(runtime.outstanding_mla_jobs PROPERTIES
