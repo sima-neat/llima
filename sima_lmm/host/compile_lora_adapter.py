@@ -537,7 +537,7 @@ def compile_lora_adapter(
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LoRA Adapter compiler")
+    parser = argparse.ArgumentParser(description="LoRA Adapter compiler", allow_abbrev=False)
     parser.add_argument(
         "base_path", type=Path,
         help="Path of base model directory"

@@ -180,7 +180,9 @@ _LOGGING_LEVELS: dict[str, int] = {
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Vision and Language Model compiler")
+    parser = argparse.ArgumentParser(
+        description="Vision and Language Model compiler", allow_abbrev=False
+    )
     parser.add_argument(
         "model_path", type=Path,
         help="Path of GGUF model file or HuggingFace model directory"

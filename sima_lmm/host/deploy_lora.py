@@ -56,7 +56,7 @@ def deploy(src_dir: Path, dst_dir: str) -> None:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="LoRA deploy utility")
+    parser = argparse.ArgumentParser(description="LoRA deploy utility", allow_abbrev=False)
     parser.add_argument(
         "src_dir", type=Path,
         help="Path to the source directory with LoRA numpy files"
