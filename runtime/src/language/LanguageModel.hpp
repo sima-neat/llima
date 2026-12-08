@@ -251,12 +251,10 @@ namespace simaai::llima
         [[nodiscard]] bool is_paired_with(const LanguageModel& draft) const;
         [[nodiscard]] std::vector<uint8_t> validate_pair(const LanguageModel& draft) const;
         void commit_pair(LanguageModel& draft, std::vector<uint8_t> mtp_layers);
-        void invalidate_cache_slots(bool reset_slots);
         void validate_eagle3_target() const;
         void validate_dflash_pair(const LanguageModel& draft) const;
         [[nodiscard]] std::vector<uint8_t> validate_mtp_pair(const LanguageModel& draft) const;
         void bind_adapter(const std::shared_ptr<LoraAdapter>& adapter);
-        void set_image_identity(std::string identity);
 
         std::shared_ptr<LanguageAssets> assets_;
         const VlmConfig& cfg_;

@@ -1,4 +1,3 @@
-#include <openssl/sha.h>
 #include <spdlog/spdlog.h>
 
 #include <mutex>
@@ -19,20 +18,12 @@
 namespace simaai::llima
 {
 
-    // Owns encoded image bytes and their identity.
+    // Owns encoded image bytes.
     // A weak reference to the vision package validates later reuse.
     struct EncodedImageData
     {
         std::weak_ptr<ModelResources<VlmConfig>> resources;
-        std::string identity;
         std::vector<std::vector<std::byte>> outputs;
-    };
-
-    // CPU-prepared prompt and the image identity associated with its cached state.
-    struct VisionLanguageModel::PreparedChatInputs
-    {
-        PreprocessedChat prompt;
-        std::string image_identity;
     };
 
     // Shared language model, prompt helper, streamer and request lock.
@@ -99,17 +90,6 @@ namespace simaai::llima
         {
             if (!max_new_tokens) { return std::nullopt; }
             return std::min<size_t>(capacity, prompt_size + *max_new_tokens);
-        }
-    } // namespace
-
-    namespace
-    {
-        std::string compute_image_digest(const std::vector<Eigen::bfloat16>& tensor)
-        {
-            unsigned char digest[SHA256_DIGEST_LENGTH];
-            SHA256(reinterpret_cast<const unsigned char*>(tensor.data()), tensor.size() * sizeof(Eigen::bfloat16),
-                   digest);
-            return { reinterpret_cast<const char*>(digest), sizeof(digest) };
         }
     } // namespace
 
@@ -199,7 +179,6 @@ namespace simaai::llima
             auto tensor     = language_->helper.preprocess_image(pixels);
             auto data       = std::make_shared<EncodedImageData>();
             data->resources = vision_model_->resources_;
-            data->identity  = compute_image_digest(tensor);
             data->outputs   = vision_model_->encode(tensor);
             EncodedImage image;
             image.data_ = std::move(data);
@@ -245,13 +224,12 @@ namespace simaai::llima
             // Each benchmark sample measures cold prefill for the selected pair.
             request.invalidate_prompt_reuse();
         }
-        request.set_image_identity(std::move(input.image_identity));
         stage_chat_inputs(request, input, options.images);
 
-        const auto limit = get_context_limit(input.prompt.input_token_ids.size(), options.max_new_tokens,
+        const auto limit = get_context_limit(input.input_token_ids.size(), options.max_new_tokens,
                                              get_config().pipeline_cfg.max_num_tokens);
-        auto ids         = models.get_target().generate_tokens(request, input.prompt.input_token_ids, limit, timer_ttft,
-                                                               &result.performance, input.prompt.stable_prefix_token_count);
+        auto ids         = models.get_target().generate_tokens(request, input.input_token_ids, limit, timer_ttft,
+                                                               &result.performance, input.stable_prefix_token_count);
         request.finish(&result.performance);
 
         if (request.is_cancelled())
@@ -314,18 +292,17 @@ namespace simaai::llima
         return preserved_tokens;
     }
 
-    VisionLanguageModel::PreparedChatInputs VisionLanguageModel::prepare_chat_inputs(const RequestScope& request,
-                                                                                     const Chat& chat,
-                                                                                     const GenerationOptions& options,
-                                                                                     ChatBenchmark* benchmark)
+    PreprocessedChat VisionLanguageModel::prepare_chat_inputs(const RequestScope& request,
+                                                              const Chat& chat,
+                                                              const GenerationOptions& options,
+                                                              ChatBenchmark* benchmark)
     {
         if (request.is_cancelled()) { return {}; }
         ChronoTimer timer_preprocess(true);
         if (!benchmark) { language_->resources->logger->info("Chat:\n{}", chat.get_messages().dump(4)); }
         const bool supplied_images = !options.images.empty();
-        PreparedChatInputs input { language_->helper.preprocess(chat, !supplied_images), {} };
-        auto& prompt           = input.prompt;
-        const auto prompt_size = prompt.input_token_ids.size();
+        auto prompt                = language_->helper.preprocess(chat, !supplied_images);
+        const auto prompt_size     = prompt.input_token_ids.size();
         if (options.reject_oversized_prompt)
         {
             const auto context_size = language_->resources->cfg.pipeline_cfg.max_num_tokens;
@@ -368,37 +345,34 @@ namespace simaai::llima
                                                prompt.image_count);
         }
         else { language_->resources->logger->info("Formatted prompt: {}", prompt.formatted_prompt); }
-        // Placeholder IDs alone do not identify the pixels encoded into the cache.
-        for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
+        if (supplied_images)
         {
-            if (request.is_cancelled()) { return input; }
-            auto& tensor = prompt.image_tensors[i];
-            if (!supplied_images) { input.image_identity += compute_image_digest(tensor); }
-            else if (const auto* pixels = std::get_if<cv::Mat>(&options.images[i]))
+            for (size_t i = 0; i < options.images.size(); ++i)
             {
-                tensor = language_->helper.preprocess_image(*pixels);
-                input.image_identity += compute_image_digest(tensor);
-            }
-            else
-            {
-                const auto& image = std::get<EncodedImage>(options.images[i]);
-                if (!image.data_ || image.data_->resources.lock() != vision_model_->resources_)
+                if (request.is_cancelled()) { return prompt; }
+                if (const auto* pixels = std::get_if<cv::Mat>(&options.images[i]))
                 {
-                    throw std::invalid_argument("Encoded image belongs to a different model package");
+                    prompt.image_tensors[i] = language_->helper.preprocess_image(*pixels);
                 }
-                input.image_identity += image.data_->identity;
+                else
+                {
+                    const auto& image = std::get<EncodedImage>(options.images[i]);
+                    if (!image.data_ || image.data_->resources.lock() != vision_model_->resources_)
+                    {
+                        throw std::invalid_argument("Encoded image belongs to a different model package");
+                    }
+                }
             }
         }
         language_->resources->logger->info("Preprocess time: {:.2f}s", timer_preprocess.stop());
-        return input;
+        return prompt;
     }
 
     void VisionLanguageModel::stage_chat_inputs(const RequestScope& request,
-                                                const PreparedChatInputs& input,
+                                                const PreprocessedChat& prompt,
                                                 std::span<const ImageInput> images)
     {
         if (request.is_cancelled()) { return; }
-        const auto& prompt = input.prompt;
 
         // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
         // vision models.
