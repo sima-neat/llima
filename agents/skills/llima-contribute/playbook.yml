@@ -1,0 +1,13 @@
+id: llima-contribute
+name: Contribute to LLiMa
+version: 0.2.1
+agents: [codex, claude]
+description: Find ownership, contribution rules, and validation entry points for LLiMa compiler, runtime, packaging, and CI work.
+compatibility:
+  env_types: [host, sdk]
+  env_subtypes: [linux, palette]
+  min_cli_version: 2.1.2
+runtime:
+  requires:
+    - git
+    - python3

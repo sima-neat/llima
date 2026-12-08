@@ -104,3 +104,56 @@ After validating your model with `llima run`, see
 [GenAI Model](/develop-apps/development-workflow/genai-model/) to serve it
 through common API endpoints or use it directly from a C++ or Python
 application.
+
+## C++ API names since LLiMa 0.7
+
+LLiMa 0.7 follows the [C++ naming conventions](contributing.md). Headers,
+types, and enum values use `PascalCase`. Functions and fields use `snake_case`,
+for example `model.generate(chat, options)` and `ModelOptions::max_cache_slots`.
+Include `<sima_lmm/VisionLanguageModel.hpp>` and use `FinishReason` for the
+result's finish reason. The CLI, Python API, and compiled model formats are unchanged.
+
+## Reuse independent prompt contexts
+
+Standalone LLiMa CLI, web mode, and ZMQ use the unnamed context.
+
+C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
+(default one) and select a context with `GenerationOptions.cache_id`:
+
+```cpp
+#include <sima_lmm/VisionLanguageModel.hpp>
+
+simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
+auto chat = model.create_chat();
+chat.add_query("Hello");
+simaai::llima::GenerationOptions options;
+options.cache_id = "assistant";
+auto result = model.generate(chat, options);
+model.remove_cache("assistant");
+```
+
+Send the complete prompt/history every time. IDs select reusable prefix state;
+they do not store application messages. The unnamed context also consumes
+a slot. Device cache storage is allocated on first use; weights and execution
+workspace are shared. `get_cache_bytes_per_slot()` reports device bytes per slot
+and `get_cache_count()` counts assigned IDs, including the unnamed context.
+`remove_cache()` releases a named association, and `clear_caches()` releases
+all associations while retaining physical allocations. New IDs at capacity raise
+`CacheCapacityError`; there is no automatic eviction. `get_cache_count()` is available
+during generation. Removing or clearing caches requires an idle model. Cancellation invalidates
+the selected context; changing LoRA invalidates all contexts. Only the speculative
+target needs a slot limit. A draft allocates its corresponding slots on demand
+and retains them for reuse, including when it is shared by targets with different
+limits. The draft's allocated slots add to the target's cache memory. Rebuild consumers against matching
+LLiMa headers and library; the added options and metrics change value-type layouts.
+
+Chat and raw-token generation accept a cache ID. Scoring and timing use the
+unnamed context, discard its reusable state, and need a slot available to it.
+Chat and Whisper report cancellation as `FinishReason::Cancelled`. Raw-token
+generation, scoring, and timing throw `RequestCancelledError`. Chat output and
+performance summaries are opt-in. Pass fresh and encoded images in placeholder
+order through `GenerationOptions.images`.
+
+A stop requested from the final callback still cancels the request. Cancelled
+chat results have empty text and token IDs. Text already sent to callbacks
+stays delivered. Whisper can return the transcript produced so far.

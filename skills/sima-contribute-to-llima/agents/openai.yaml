@@ -1,4 +1,0 @@
-interface:
-  display_name: "Contribute to LLiMa"
-  short_description: "Modify, diagnose, or review the LLiMa repository"
-  default_prompt: "Use $sima-contribute-to-llima to implement or review this change in the LLiMa repository."

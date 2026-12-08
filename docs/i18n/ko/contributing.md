@@ -1,21 +1,17 @@
 # LLiMa에 기여하기
 
-LLiMa에는 호스트 측 GenAI 컴파일러와 Modalix용 C++ 런타임이 포함되어 있습니다. 런타임은 패키징된 CLI/HTTP/ZMQ 진입점을 통해 운영됩니다. Python은 CLI 오케스트레이션이며, 별도의 공개 런타임 API가 아닙니다. 컴파일러와 런타임 환경 및 종속성을 분리하십시오. 저장소 체크아웃 시, `CONTRIBUTING.md`는 빠른 시작 방법을 제공하고, `AGENTS.md`는 에이전트별 규칙을 정의합니다. 이 가이드는 상세한 기여 정책입니다.
+LLiMa는 호스트에서 실행되는 GenAI 컴파일러와 Modalix용 C++ 런타임으로 구성됩니다.
+런타임 패키지는 CLI, HTTP 및 ZMQ 진입점을 제공하며, Python은 CLI 동작을 제어합니다.
+컴파일러와 런타임의 환경 및 종속성을 분리하세요.
 
 ## 코딩 에이전트 기술
 
-표준 기여자 설정의 일부로 두 가지 기여자 기술인 LLiMa를 모두 설치합니다.
-이 기술들은 기본 Neat SDK 플레이북 인덱스에 의도적으로 설치되지 않습니다.
+LLiMa 체크아웃에서 기여자 스킬을 사용합니다. `AGENTS.md`는 각 작업에 맞는 `agents/skills/`의 스킬을 안내합니다. Codex는 `.agents/skills/`의 링크를 사용하고 Claude Code는 `.claude/skills/`의 링크를 사용합니다.
 
-```bash
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-contribute-to-llima
-sima-cli playbooks install \
-  gh:sima-neat/llima/skills/sima-add-llima-model-support
-```
+저장소 지침을 찾을 때는 `llima-contribute`를, 아키텍처나 체크포인트를 다룰 때는 `llima-add-model-support`를 사용합니다. 지원되는 체크포인트를 컴파일하고 실행할 때는 `sima-llima-compile-run` 플레이북을 사용합니다.
 
-일반 기여 기술은 저장소 전체의 컴파일러, 런타임, 패키징, 테스트, 문서, 그리고 기술 변경 사항을 포괄합니다. 모델 지원 기술은 LLM 및 VLM 아키텍처, 체크포인트, 텐서 레이아웃, 토크나이저 및 프롬프트 계약에 대한 호환성과 구현 워크플로를 추가합니다. 두 가지 모두 설치하여 기여 내용이 해당 범위를 넘나들 때 적절한 지침을 제공할 수 있도록 합니다.
-
+기존에 `sima-contribute-to-llima` 또는 `sima-add-llima-model-support`를 설치했다면,
+플레이북을 업데이트하기 전에 설치한 기존 ID마다 `sima-cli playbooks remove <id>`를 실행합니다.
 
 ## 저장소 지도
 
@@ -26,20 +22,49 @@ sima-cli playbooks install \
 | 컴파일 | `sima_lmm/model/`, `sima_lmm/preproc/` | 모델 구성 요소, 양자화, 그래프, 전처리 |
 | 호스트 도구 | `sima_lmm/host/` | 컴파일하고, 배포하고, LoRA를 적용하고, 벤치마크 진입 지점을 설정합니다. |
 | 평가 | `sima_lmm/mole/` | MoLE 워크플로우 |
-| 런타임 CLI | `sima_lmm/devkit/` | Python CLI를 사용한 오케스트레이션 및 모델 관리 |
-| C++ 런타임 | `sima_lmm/devkit/cpp/` | 모델, 토크나이저, MLA, CLI/HTTP/ZMQ 구현, 그리고 내부 CLI 바인딩 |
+| 런타임 CLI | `runtime/devkit/` | Python CLI를 사용한 오케스트레이션 및 모델 관리 |
+| C++ 런타임 | `runtime/src/`, `runtime/include/sima_lmm/`, `runtime/devkit/Binding.cpp` | 모델, 토크나이저, MLA, CLI/HTTP/ZMQ 구현, 그리고 내부 CLI 바인딩 |
 | 테스트 | `tests/` | 컴파일러 및 Modalix 런타임 테스트 |
 | 포장 | `CMakeLists.txt`, `cmake/`, `build*.sh`, `tools/install_*.sh` | 데비안, 휠, 그리고 아티팩트 패키징 |
 | 지속적 통합/캐시 | `.github/workflows/`, `tools/ci/`, `tools/hf-safetensors/` | 빌드, 테스트, 모델 캐시 생성 |
-| 문서/기술 | `README.md`, `docs/`, `skills/` | 사용자, 기여자, 그리고 플레이북 안내 |
+| 문서/기술 | `README.md`, `docs/`, `agents/skills/`, `skills/` | 사용자, 기여자, 그리고 플레이북 안내 |
 
-컴파일러 전용 종속성은 `sima_lmm/devkit/` 또는 Modalix 런타임 패키지에 포함되어서는 안 됩니다.
+컴파일러 전용 종속성은 `runtime/` 또는 Modalix 런타임 패키지에 포함되어서는 안 됩니다.
+
+## 런타임 아키텍처
+
+`model`은 로드된 `VisionLanguageModel`이고 사용 가능한 캐시 슬롯이 있다고 가정합니다. 이 요청은 새 토큰을 최대 16개 생성하고 `geography` 컨텍스트를 선택합니다.
+
+```cpp
+auto chat = model.create_chat();
+chat.add_query("Where is Paris?");
+auto result = model.generate(chat, {
+    .max_new_tokens = 16,
+    .cache_id = "geography",
+});
+```
+
+1. **`Chat`과 `VisionLanguageModel`이 요청을 시작합니다.** `Chat`은 대화 내용을 보관합니다. `generate()`에서 `ModelLock`은 대상 모델과 연결된 드래프트 모델을 유지하고 이 호출이 진행되는 동안 다른 요청이 해당 모델을 사용하지 못하게 합니다.
+2. **`VlmHelper`와 `Tokenizer`가 프롬프트를 준비합니다.** 헬퍼가 모델의 채팅 템플릿을 적용하고 토크나이저가 서식이 적용된 텍스트를 토큰 ID로 변환합니다. 파사드는 캐시 슬롯을 할당하기 전에 준비된 프롬프트를 검증합니다.
+3. **`RequestScope`가 `SequenceCache`를 선택합니다.** 호출은 `geography` 슬롯을 활성화합니다. 같은 ID를 사용하고 프롬프트의 앞부분이 일치하는 후속 요청은 저장된 계산 결과를 재사용할 수 있습니다. 다른 ID는 별도의 저장 상태를 선택합니다.
+4. **`LanguageModel`이 토큰을 생성합니다.** 프리필에서는 상태를 재사용할 수 없는 프롬프트 토큰을 처리합니다. 디코딩에서는 답변을 생성합니다. 드래프트 모델이 연결된 경우 모델에 맞는 추측 디코딩 방식을 선택합니다.
+5. **`LayerExecutor`와 `MlaModelWithBuffer`가 컴파일된 프로그램을 실행합니다.** 실행기가 각 단계에 입력과 출력을 연결합니다. `MlaModelWithBuffer`는 프로그램을 큐에 넣고 Modalix 가속기에서 실행합니다.
+6. **`TextStreamer`가 콜백을 호출하고 `ChatResult`가 최종 답변을 담습니다.** 텍스트 콜백을 지정하면 호출자가 생성 중에 텍스트 조각을 받을 수 있습니다. 요청은 `generate()`가 디코딩된 텍스트, 토큰 ID, 지표, 종료 이유를 반환하기 전에 콜백 처리를 완료합니다.
+
+| 소유자 | 보관하는 데이터 | 수명 |
+| --- | --- | --- |
+| `LanguageAssets` | 임베딩과 위치 테이블 등 로드된 모델 데이터 | 호환되는 로드된 모델 간에 공유 |
+| `SequenceCache` | 저장된 프롬프트 토큰, 어텐션 KV 데이터, 순환 상태 | 할당된 캐시 슬롯마다 하나 |
+| `LanguageWorkspace` | 작업 버퍼와 컴파일된 프로그램 바인딩 | 한 모델에서 여러 요청에 걸쳐 재사용 |
+| `RequestScope` | 활성 요청 상태, 취소 확인, 콜백 완료 | 호출 한 번 |
+
+입력 토큰이 잘못되면 프롬프트 준비부터, ID를 전환할 때 문제가 생기면 캐시 선택부터, 컴파일된 프로그램이 실패하면 레이어 실행부터 확인합니다.
 
 ## 개발 환경
 
 ### 런타임 및 패키징
 
-지원되는 빌드 환경으로 Neat SDK를 사용하세요. 모든 런타임 패키지와 패키지화된 테스트를 다음 명령어로 빌드합니다.
+Palette SDK에서 모든 런타임 패키지와 패키지에 포함되는 테스트를 빌드합니다.
 
 ```bash
 ./build.sh --all --clean
@@ -98,7 +123,7 @@ python scripts/gen_models--openai--whisper.py \
 
 Whisper 모델 리포지토리에는 인코더 계층마다 하나의 ELF가 포함됩니다. 런타임은 인코더 ELF가 하나로 통합된 기존 리포지토리를 지원하지 않습니다. 계층화된 모델을 다운로드하거나 현재 LLiMa 버전으로 체크포인트를 다시 컴파일하십시오.
 
-컴파일러 변경 사항은 일반적으로 `sima_lmm/config/whisper_config.py`, `sima_lmm/model/whisper_*.py` 및 스크립트에 영향을 미치고, 런타임 변경 사항은 `sima_lmm/devkit/cpp/whisper_*`에 영향을 미칩니다. `tests/README.md`에 설명된 패키지된 C++ ASR 런타임 테스트와 Modalix의 대표 오디오를 사용하여 유효성을 검사합니다. 이것은 일반적인 ASR 아키텍처 프레임워크가 아닌 Whisper에 특정한 경로입니다.
+컴파일러 변경 사항은 일반적으로 `sima_lmm/config/whisper_config.py`, `sima_lmm/model/whisper_*.py` 및 스크립트에 영향을 미치고, 런타임 변경 사항은 `runtime/src/whisper/`에 영향을 미칩니다. `tests/README.md`에 설명된 패키지된 C++ ASR 런타임 테스트와 Modalix의 대표 오디오를 사용하여 유효성을 검사합니다. 이것은 일반적인 ASR 아키텍처 프레임워크가 아닌 Whisper에 특정한 경로입니다.
 
 ### 네이티브 그래프 컴포넌트
 
@@ -172,7 +197,9 @@ DFlash의 컨텍스트 융합, K/V 투영 및 상태 해석기 컴포넌트도 `
 
 ## 테스트
 
-실패 지표에 따라 테스트를 선택합니다. 빌드는 동작 검증을 대체하지 않으며, 건너뛴 필수 테스트 케이스는 통과로 간주되지 않습니다.
+변경된 동작에 맞는 검증 범위는 [테스트 가이드](https://github.com/sima-neat/llima/blob/develop/tests/README.md)에서 선택합니다.
+기존 테스트를 재사용하고 필요한 경우 변경 사항에 초점을 맞춘 테스트를 추가합니다.
+필수 테스트가 실행되어 통과했는지 확인합니다.
 
 ### 기밀성 테스트
 
@@ -184,56 +211,112 @@ pytest -q <targeted-test-path>
 
 ### 모델 기반 컴파일러 테스트
 
-컴파일러 테스트는 `tests/compilation/` 디렉터리에 있습니다. 영향을 받는 그룹과 `tests/README.md`에 설명된 마커를 선택하세요. 예를 들어:
-
-```bash
-export LLIMA_HF_MODELS_PATH=/path/to/llima-model-inputs
-python -P -m pytest \
-  -c pytest.ini \
-  tests/compilation/configuration \
-  -m compiler_config \
-  --strict-markers \
-  -vv -ra
-```
-
-`--model-inputs-path` 및 `LLIMA_HF_MODELS_PATH`는 준비된 Hugging Face/GGUF 입력 루트를 선택합니다. CI는 `tools/hf-safetensors/` 아래의 매니페스트를 사용합니다.
-테스트 생략을 허용하는 대신 필요한 입력을 구성합니다.
-
-테스트 매트릭스, 예상 개수, 베이스라인 정책은 `tests/README.md`에 있습니다. CI 호출은 `.github/workflows/model-compiler-tests.yml`에 있습니다. 바이너리 베이스라인을 커밋하는 대신 실행 중에 네이티브 SDK 그래프와 수치 비교 아티팩트를 생성하세요.
+[컴파일러 테스트 명령](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-compiler-tests-locally)에서 변경의 영향을 받는 그룹을 선택하고
+필요한 모델 입력을 준비합니다. 네이티브 SDK 그래프와 수치 비교용 아티팩트는 테스트 실행 중에 생성합니다.
 
 ### 런타임 유효성 검사
 
-후보 패키지와 런타임 테스트용 추가 기능을 빌드합니다.
-
-```bash
-./build.sh --all --clean
-```
-
-이 작업은 빌드만 수행하며 테스트는 실행하지 않습니다. Modalix에 일치하는 후보 LLiMa 패키지를 설치하고, 추가 아카이브를 추출한 다음, `tests/README.md`의 DevKit 런타임 테스트 지침에 따라 패키지화된 CTest와 pytest를 실행합니다.
-
-모델 로딩, 추론, 토큰화, 다중 모달 전처리, 추론 디코딩, CLI/HTTP/ZMQ 또는 리소스 수명 주기에 변경 사항이 적용될 때 관련 하드웨어 테스트를 실행합니다. 필요한 경우 대표적인 간단한 테스트를 추가합니다.
+후보 런타임 패키지와 테스트용 extras 아카이브를 빌드합니다.
+모델 로딩, 추론, 토큰화, 멀티모달 전처리, 추측 디코딩, CLI/HTTP/ZMQ 또는
+리소스 수명 주기를 변경했다면 Modalix에서 [DevKit 테스트 명령](https://github.com/sima-neat/llima/blob/develop/tests/README.md#running-runtime-tests-on-a-devkit)을 실행합니다.
+필요한 경우 대표 스모크 테스트를 추가합니다.
 
 ```bash
 llima run <model_dir> --mode cli
 ```
 
-VLM 변경 사항의 경우, 이미지 기반 프롬프트를 포함합니다. 수동 스모크 테스트는 영향을 받는 패키지 적용 범위를 보완하지만 대체하지는 않습니다.
+VLM을 변경했다면 이미지 내용을 바탕으로 답할 수 있는 프롬프트를 포함합니다.
 
-Neat Core는 LLiMa의 설치된 C++ API 및 런타임 패키지를 사용합니다. 해당 요소 중 하나 또는 Core의 GenAI API를 통해 노출되는 동작이 변경되면, 게시되거나 캐시된 LLiMa 빌드 대신 후보 `sima-lmm-core` 및 `sima-lmm-dev` 패키지를 사용하여 Core를 빌드합니다. 영향을 받는 Core GenAI C++ 테스트를 Modalix에서 실행합니다. 이 하위 단계 검증은 독립적인 컴파일러, 문서 또는 테스트 전용 변경 사항에는 필요하지 않습니다.
+설치된 C++ API, 런타임 패키지 또는 Neat Core의 GenAI API로 제공되는 동작을 변경했다면
+후보 `sima-lmm-core` 및 `sima-lmm-dev` 패키지를 사용해 Core를 빌드합니다.
+Modalix에서 영향을 받는 Core GenAI C++ 테스트를 실행합니다.
 
 ### 포장 검증
 
-변경된 각 프로필을 빌드합니다.
-
-```bash
-./build.sh --all --clean
-./build_compiler_wheel.sh
-./build_mole_package.sh
-```
-
+개발 환경 섹션의 명령으로 변경의 영향을 받는 각 프로필을 빌드합니다.
 패키지 이름, 파일 소유권, 설치 매니페스트, 종속성, 체크섬 및 메타데이터를 확인합니다.
 
 ## 코딩 표준
+
+### C++ 스타일
+
+자체 C++ 코드(`runtime/`, `tests/`)는 하나의 스타일을 따릅니다. `.clang-format`은 레이아웃을 정의하고
+`.clang-tidy`는 아래의 명명 규칙을 검사합니다. 둘 다 clang-format 및 clang-tidy 18을 사용하여
+Code Hygiene CI 작업에서 실행됩니다. `third_party/`는 업스트림 스타일을 그대로 유지합니다.
+
+| 대상 | 규칙 | 예시 |
+| --- | --- | --- |
+| 유형(class, struct, enum class, 별칭) | `PascalCase` | `VisionLanguageModel`, `MlaBuffer` |
+| 메서드 및 자유 함수 | `snake_case`, 보통 동사로 시작 | `generate()`, `get_tool_call_format()` |
+| 공개 데이터 필드 | `snake_case` | `ChatResult::token_ids` |
+| 비공개 및 보호된 멤버 | 끝에 밑줄을 붙인 `snake_case` | `workspace_` |
+| 정적 멤버 및 기타 정적 또는 전역 변수 | `s_snake_case` | `s_instances` |
+| `static const` / `constexpr` 구성 값 | `PascalCase` | `SampleRate` |
+| 매개변수 및 지역 변수 | `snake_case` | `input_token_ids` |
+| 템플릿 매개변수 | `T_PascalCase` | `T_Value` |
+| 열거형 값 | `PascalCase` | `FinishReason::Stop` |
+| 파일 | `PascalCase.cpp` / `PascalCase.hpp` | `LanguageModel.cpp` |
+| 매크로 | `UPPER_CASE` | |
+| 네임스페이스 및 폴더 | 소문자 | `simaai::llima`, `runtime/src/language/` |
+
+약어는 하나의 단어처럼 표기합니다: `MlaBuffer`, `KvCache`, `RopeConfig`, `VlmConfig`.
+
+함수 이름은 보통 동사로 시작하며, 불리언을 반환하는 경우에는 질문처럼 읽히도록 짓습니다. 아래
+표는 규칙이 아니라 읽기 좋은 이름을 위한 안내이며, 더 명확한 이름이 우선합니다(`ends_with_chinese_char`,
+`supports_image`).
+
+| 접두사 | 의미 |
+| --- | --- |
+| `Get` / `Set` | 속성 읽기 또는 쓰기. 값이 없을 수 있으면 `Get`은 `std::optional`을 반환할 수 있음 |
+| `Is` / `Has` / `Contains` / `Should` | 부작용이 없는 불리언 조회 |
+| 동사 / 과거분사 | 동사형은 객체를 제자리에서 변경하고, 과거분사형은 변경된 복사본을 반환하며 `const`임 |
+| `Create` / `Destroy` | 리소스(버퍼, 프로그램, 컨텍스트)를 소유하는 객체의 생성 또는 해제 |
+| `Make` | 해제할 것이 없는 단순 값 유형을 위한 정적 팩터리 |
+| `Allocate` / `Free` | 풀이나 할당자에서 슬롯 또는 메모리를 가져오거나 반환 |
+| `From` / `To` / `As` | 다른 표현으로부터 생성, 다른 표현으로 변환, 또는 다른 표현으로 재해석 |
+| `Find` | 결과가 없을 수 있는 검색. `std::optional` 또는 `std::expected`를 반환 |
+| `Try` | 이루어지지 않을 수 있는 시도. 실패는 정상적인 결과이며 반환값이 성공 여부를 알려 줌 |
+| `Compute` | 비용이 낮은 `Get`과 달리 실제 연산이 필요한 결과 도출 |
+| `Queue` | 나중에 실행할 작업 기록 |
+| `Begin` / `End` | 쌍을 이루어야 하는 범위의 시작과 종료 |
+| `On` | 직접 호출하지 않고 런타임이 호출하는 콜백 |
+| `Load` | 파일 또는 기타 소스에서 데이터 읽기 |
+
+언어 규칙:
+
+- 헤더는 `#pragma once`로 시작하고, 중첩 네임스페이스는 `namespace simaai::llima`로 씁니다.
+- 소스 파일 안에서만 쓰는 헬퍼는 `static` 대신 익명 네임스페이스에 둡니다.
+- 재정의하는 메서드에는 `override`를, 단일 인수 생성자에는 `explicit`을, 게터에는
+  `[[nodiscard]]`를 붙입니다.
+- `if`, `else`, `for`, `while`, `do`의 본문은 문장이 하나뿐이더라도 항상 중괄호로 감쌉니다.
+- 조건식은 `if (`, `while (`, `for (`, `switch (`와 같은 줄에서 시작합니다. 이어지는 줄은 연산자로 시작하며,
+  clang-format이 이를 첫 번째 피연산자 아래에 맞춰 정렬합니다.
+- 유형을 장황하지 않게 쓸 수 있다면 `auto`보다 명시적인 유형을 선호합니다
+  (`const float scale = static_cast<float>(value);`). 반복자, 람다,
+  구조적 바인딩, 긴 템플릿 유형에는 `auto`를 계속 사용해도 됩니다.
+- 제어 블록(`if`/`else`, `for`, `while`, `switch`)의 앞뒤와 서로 관련된 문장 묶음 사이에는
+  빈 줄을 두어 함수를 단계별로 읽을 수 있게 하는 것을 선호합니다. 도구로 검사하지 않는
+  권장 사항입니다.
+
+예외:
+
+- 직렬화되는 구조체의 데이터 멤버는 키를 그대로 이름으로 사용합니다. JSON 구성
+  (`VlmConfig.hpp`, `WhisperConfig.hpp`)에는 `// NOLINT(readability-identifier-naming): JSON key`를,
+  ZMQ 메타데이터(`ZmqServer.hpp`)에는 `// NOLINT(readability-identifier-naming): MessagePack key`를 붙입니다.
+- C++나 라이브러리가 요구하는 이름은 철자를 그대로 유지합니다. `to_json` 및 `from_json`(nlohmann),
+  `sink_it_` 및 `flush_`(spdlog 싱크), `main`, 그리고 nanobind의 `NB_MODULE`과 msgpack의
+  `MSGPACK_DEFINE`이 생성하는 이름이 이에 해당합니다. 범위 유형이라면 `begin`/`end`를 유지하겠지만, 현재 llima에는 없습니다.
+- `runtime/devkit/Binding.cpp`에서 Python용으로 등록하는 이름은 Python 규칙을 따릅니다.
+
+SDK 컨테이너에서 변경 사항을 로컬로 검사합니다. `--changed-only`는 `origin/develop`과의 병합 기준점 이후
+변경된 파일을 검사하고(다른 기준은 `--base <ref>`), `--all`은 모든 파일을 검사합니다. SDK
+이미지에는 clang 도구가 포함되어 있지 않으며, clang-tidy는 SDK에서 수행한 구성 단계가 만든 컴파일 데이터베이스를 읽습니다:
+
+```bash
+sudo apt-get install clang-format-18 clang-tidy-18 libomp-18-dev
+./build.sh --configure-only -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+tools/ci/run_code_hygiene.sh --changed-only
+```
 
 ### 호환성과 한계
 
@@ -248,9 +331,9 @@ Neat Core는 LLiMa의 설치된 C++ API 및 런타임 패키지를 사용합니�
   기계적인 재구성.
 - 설치된 인터페이스의 수를 최소화하고 구현 세부 사항은 비공개로 유지하십시오.
 - 가능한 경우 Python 유형 주석을 추가하세요.
-- 명확하지 않은 계약 조건, 수치적 가정, 그리고 하드웨어에 대해 설명하십시오.
-  제약 조건: 코드에 대한 설명을 덧붙이지 마십시오.
-- 추상화를 추가하기 전에 먼저 근처에 있는 기존 함수나 코드를 재사용하세요.
+- 코드 주석은 짧게 작성합니다. 소유권, 수치적 가정, 하드웨어 요구 사항과 같은
+  제약을 설명하고, 설계 근거는 풀 리퀘스트에 작성합니다.
+- 관련 헬퍼를 재사용합니다. 가드와 대체 경로는 실제로 도달 가능한 실패에 근거해 추가합니다.
 - 결정론적 모델 선택, 그래프 구조, 직렬화 등을 유지합니다.
   아티팩트 이름. 시드 값을 기록하고 파일 시스템/프로세스 순서 지정은 피합니다.
 - 지원되지 않거나 유효하지 않은 입력은 관련 정보와 함께 거부하고, 원래 원인은 보존합니다.
@@ -275,46 +358,24 @@ Neat Core는 LLiMa의 설치된 C++ API 및 런타임 패키지를 사용합니�
 
 ## 문서, 기술, 그리고 코드 변경 요청
 
-가장 최신 버전의 사용자 가이드로 업데이트하세요.
+독자에게 새로운 지침이 필요하면 [설치](setup.md), [컴파일](compilation_genai.md),
+[배포](deployment.md), [런타임](runtime.md), [MoLE](mole.md) 중 해당 가이드를 수정합니다.
+번역된 페이지에는 [현지화 가이드](https://github.com/sima-neat/llima/blob/develop/docs/i18n/README.md)를 따릅니다.
 
-- [시스템 요구 사항](setup.md)
-- [모델 컴파일](compilation_genai.md)
-- [모델 배포](deployment.md)
-- [ LLiMa CLI ](runtime.md)
-- [MoLE](mole.md)
-
-루트 디렉터리에 있는 `CONTRIBUTING.md` 파일을 빠른 시작 가이드로, 이 파일을 상세 정책으로, 그리고 `AGENTS.md` 파일을 적용 가능한 에이전트 규칙으로 유지합니다. 스킬에는 유효한 `SKILL.md`, `playbook.yml` 및 에이전트 메타데이터가 포함되어야 합니다. 주요 워크플로를 간결하게 유지하고 조건부 세부 사항은 직접 참조로 이동합니다.
-
-Neat SDK에서 저장소 루트의 모든 스킬 페이로드를 검증하되, 설치된 에이전트의 상태를 변경하지 마십시오.
+깨끗한 체크아웃에서 스킬 메타데이터와 검색 여부를 확인합니다.
+플레이북 설치를 검증하려면 일회용 Palette SDK의 저장소 루트에서 아래 명령을 실행합니다.
+세 번째 명령은 SDK에 사전 설치된 컴파일 및 실행 플레이북을 교체합니다.
 
 ```bash
-playbooks_validation_dir="$(mktemp -d)"
-CODEX_HOME="${playbooks_validation_dir}/codex" \
-CLAUDE_HOME="${playbooks_validation_dir}/claude" \
-SIMA_CLI_HOME="${playbooks_validation_dir}/sima-cli" \
-sima-cli playbooks install ./skills
+sima-cli playbooks install ./agents/skills/llima-contribute
+sima-cli playbooks install ./agents/skills/llima-add-model-support
+sima-cli playbooks install --force ./skills/sima-llima-compile-run
 ```
 
-설치 요약에는 `detected: 3`, `valid: 3` 및 `discarded: 0`가 반드시 포함되어야 합니다.
-각 `playbook.yml`에서 `sima-cli` 버전은 `min_cli_version`을 충족해야 합니다.
+각 설치 결과는 `detected: 1`, `valid: 1`, `discarded: 0`이어야 합니다.
+`sima-cli` 버전은 각 `playbook.yml`의 `min_cli_version`을 충족해야 합니다.
 
-결함을 보고할 때는 [버그 보고 템플릿](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/bug_report.md)을,
-개선을 제안할 때는 [기능 요청 템플릿](https://github.com/sima-neat/llima/blob/develop/.github/ISSUE_TEMPLATE/feature_request.md)을 사용하세요.
-해당 항목을 작성하고 로그와 재현 절차에서 비밀 정보를 삭제하세요.
-
-풀 리퀘스트의 경우:
-
-- 현재 `develop` 브랜치에서 분기하여 해당 브랜치를 대상으로 함
-- 명령형 주어를 사용하여 커밋 내용을 명확하고 간결하게 작성하세요.
-- `.github/PULL_REQUEST_TEMPLATE.md`를 사용합니다.
-- 해결된 문제와 `Fixes #<issue>`를 연결합니다.
-- 위험 요소 보고, 호환성/마이그레이션, 문서에 미치는 영향, 재현 가능한 명령어
-  모델/패키지 버전, 하드웨어 증거, 건너뛴 검사, 잔여 위험; 그리고
-- 인증 정보와 개인 자산은 제외합니다.
-
-예상치 않은 건너뛰기 없이 관련 테스트가 통과하고, 필수 패키지 및 Modalix
-검사가 완료되거나 사용할 수 없음이 명시되며, 호환성과 문서 문제가 해결되고,
-PR에 재현 가능한 증거가 포함되면 기여할 준비가 된 것입니다.
+이슈와 풀 리퀘스트는 [CONTRIBUTING.md](https://github.com/sima-neat/llima/blob/develop/CONTRIBUTING.md)에 따라 작성합니다.
 
 ## SDK 패키지 잠금 처리
 

@@ -15,6 +15,15 @@ Compiler tests live under `tests/compilation/`. Runtime tests live under
 `tests/runtime/`. Runtime coverage never falls back to host-only execution or
 mock hardware services.
 
+The attention-cache binding tests also run on a development host with a C++20
+compiler and the Eigen, nlohmann-json, fmt and spdlog development headers.
+
+```bash
+cmake -S tests/runtime/host -B /tmp/llima-host-tests
+cmake --build /tmp/llima-host-tests
+ctest --test-dir /tmp/llima-host-tests --output-on-failure
+```
+
 ### CI test scope selection
 
 Vulcan CI compares feature branches with `develop` and independently decides
@@ -368,6 +377,13 @@ The shared environment contract is:
 
 Models are retained on the runner between CI runs.
 
+The `runtime.cache_slots` unit test checks bounded named and legacy slot assignment
+without a model. `runtime.cache_contexts` uses the selected text model to
+alternate two independent contexts, compare cold and warm outputs and metrics,
+reject over-capacity requests, remove and reuse slots, clear assignments, and
+verify that cancellation leaves the other context reusable. Both are included
+in the runtime extras package.
+
 ### C++ runtime tests
 
 CTest executes serially with a dispatcher resource lock:
@@ -410,24 +426,23 @@ flat `assistant_*` keys are unsupported: migrate the model JSONs when updating
 the runtime; reuse the compiled model binaries. Rebuild C++ consumers against
 the matching development package because the configuration layout changes.
 
-The manual Gemma4 MTP prefix-cache test takes an individual deployed target and
-assistant directory. It checks exact generated-token parity for cold/warm
+The Gemma4 MTP prefix-cache test takes a deployed target and assistant directory.
+It checks exact generated-token parity for cold/warm
 requests, prefill group boundaries, partial prefixes, continuation through the
 committed KV boundary, cancellation recovery, and long-context reuse (4,097
 tokens for an 8K model). Public token-ID requests are checked against direct
 MTP output, including token limits, stop-token overrides, timing dispatch, and
 restoring chat streaming after an error. It also
-asserts the actual prefill dispatch positions from runtime logs, rather than
-relying only on reported cache hits, and prints TTFT for comparison:
+asserts prefill dispatch positions from runtime logs and prints TTFT for
+comparison. The command below runs the test directly.
 
 ```bash
 ./lib/sima-lmm/tests/sima_lmm_gemma4_mtp_cache_test \
   /path/to/deployed-mtp/target /path/to/deployed-mtp/assistant
 ```
 
-This test needs a target with at least three prefill groups.
-It is built and packaged with `./build.sh --all`, but is not in the automatic
-CTest suite until a compiled MTP pair is available in the CI fixture manifest.
+This test needs a target with at least three prefill groups. Vulcan runs
+`runtime.gemma4_mtp_cache` against the pinned pair from `prepare_genai_models.sh`.
 TTFT is reported without a timing threshold; dispatch counts establish that
 cached prefill work was skipped even when device timing varies.
 
@@ -542,9 +557,10 @@ _work/runtime-test-venv/bin/python -m pip install --no-cache-dir \
 When adding runtime coverage:
 
 1. Use a real DevKit, installed packages, and the dispatcher path.
-2. Add C++ targets and extras installation rules in
-   `tests/runtime/CMakeLists.txt`, or package a pytest under
-   `tests/runtime/`.
+2. Register C++ cases and install their binaries in the extras using
+   [CMakeLists.txt](runtime/CMakeLists.txt). Add cases meant for the DevKit job to
+   the [packaged CTest manifest](runtime/CTestTestfile.cmake) with the `devkit`
+   label. Add Python test files to the extras install list in the same CMake file.
 3. Keep model names and environment variables aligned with Core.
 4. Add a bounded timeout and dispatcher serialization.
 5. Assert observable behavior and teardown, not only process startup.
