@@ -362,7 +362,7 @@ LLiMa-specific reasoning fixtures:
 - `simaai/whisper-small-a16w8`
 - `Qwen3-0.6B-Autoround-a16w4`
 - `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`
-- `florianvoss/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4` (audio HTTP fixture)
+- `simaai/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4` (audio HTTP fixture)
 
 The shared environment contract is:
 

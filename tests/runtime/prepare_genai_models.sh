@@ -18,8 +18,8 @@ DEFAULT_REASONING_GEMMA_MODEL="Gemma-4-E2B-it-TextOnly-GPTQ-a16w4"
 DEFAULT_REASONING_GEMMA_REPO="simaai/Gemma-4-E2B-it-TextOnly-GPTQ-a16w4"
 DEFAULT_REASONING_GEMMA_REVISION="fa19c0cabc94f4b91747ee17c7292b2a2c4ecd3f"
 DEFAULT_AUDIO_MODEL="Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
-DEFAULT_AUDIO_REPO="florianvoss/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
-DEFAULT_AUDIO_REVISION="ef5cbcf1f4635fb05455f4a2b4ec22441bdd2a7e"
+DEFAULT_AUDIO_REPO="simaai/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
+DEFAULT_AUDIO_REVISION="425897956a8e63ea9cf5ce4bda1518e7d393ecdb"
 
 validate_model_name() {
   local env_name="$1"
