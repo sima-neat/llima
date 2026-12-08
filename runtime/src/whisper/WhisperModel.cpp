@@ -504,8 +504,8 @@ namespace simaai::llima
     }
 
     template <class T_LoadPcm>
-    WhisperModel::TranscriptionResult WhisperModel::transcribe_with(const TranscriptionOptions& options,
-                                                                    const T_LoadPcm& load_pcm)
+    WhisperModel::TranscriptionResult
+    WhisperModel::transcribe_with(const TranscriptionOptions& options, uint32_t sample_rate, const T_LoadPcm& load_pcm)
     {
         if (options.stop.stop_requested())
         {
@@ -518,14 +518,14 @@ namespace simaai::llima
         }
         const auto prompt_ids = encode_prompt(options.prompt);
         const auto& audio     = load_pcm();
-        return request.complete(transcribe_pcm({ audio.data(), static_cast<size_t>(audio.size()) },
-                                               WhisperPreprocessor::SampleRate, options, prompt_ids));
+        return request.complete(
+            transcribe_pcm({ audio.data(), static_cast<size_t>(audio.size()) }, sample_rate, options, prompt_ids));
     }
 
     WhisperModel::TranscriptionResult WhisperModel::transcribe(const std::filesystem::path& audio_file,
                                                                const TranscriptionOptions& options)
     {
-        return transcribe_with(options, [&] {
+        return transcribe_with(options, WhisperPreprocessor::SampleRate, [&] {
             logger_->info("Audio file: {}", audio_file);
             return workspace_->preprocessor.load_audio(audio_file);
         });
@@ -535,7 +535,7 @@ namespace simaai::llima
                                                                         uint32_t sample_rate,
                                                                         const TranscriptionOptions& options)
     {
-        return transcribe_with(options, [&] { return pcm; });
+        return transcribe_with(options, sample_rate, [&] { return pcm; });
     }
 
 
@@ -544,6 +544,10 @@ namespace simaai::llima
                                                      const TranscriptionOptions& options,
                                                      const std::vector<uint32_t>& prompt_ids)
     {
+        if (sample_rate != WhisperPreprocessor::SampleRate)
+        {
+            throw std::runtime_error("WhisperPreprocessor::preprocess_pcm requires 16 kHz PCM");
+        }
         if (pcm.size() > WhisperPreprocessor::MaxAudioSamples)
         {
             throw std::invalid_argument(

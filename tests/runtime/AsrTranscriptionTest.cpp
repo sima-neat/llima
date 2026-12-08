@@ -174,6 +174,9 @@ int main()
                                           simaai::llima::TranscriptionOptions { .condition_on_previous_text = false })
                     .text;
             std::cout << "LLIMA_ASR long_audio_text=" << long_audio_text << '\n';
+            simaai::llima::test::require_throws<std::runtime_error>(
+                [&] { survivor->transcribe_from_pcm(long_audio, sample_rate / 2, {}); },
+                "ASR PCM with an unsupported sample rate was accepted");
             for (const auto& text : { long_audio_text, unconditioned_long_audio_text })
             {
                 if (count_occurrences(normalize_transcript(text), "why is the sky blue") != 2)

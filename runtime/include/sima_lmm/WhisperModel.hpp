@@ -154,7 +154,8 @@ namespace simaai::llima
 
         void initialize();
         template <class T_LoadPcm>
-        TranscriptionResult transcribe_with(const TranscriptionOptions& options, const T_LoadPcm& load_pcm);
+        TranscriptionResult
+        transcribe_with(const TranscriptionOptions& options, uint32_t sample_rate, const T_LoadPcm& load_pcm);
         WhisperDecodeResult transcribe_pcm(std::span<const float> pcm,
                                            uint32_t sample_rate,
                                            const TranscriptionOptions& options,
