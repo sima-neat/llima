@@ -1,8 +1,6 @@
 
 #pragma once
 
-#include <cstdio>
-
 #include <ctime>
 #include <filesystem>
 #include <memory>
@@ -86,17 +84,6 @@ namespace simaai::llima
                                                std::optional<double> tps                = std::nullopt,
                                                bool from_draft                          = false,
                                                bool reasoning                           = false);
-        std::string format_audio_sse_chunk(const std::string& text,
-                                           const std::string& event_task,
-                                           bool finished,
-                                           const std::optional<std::string>& finish_reason = std::nullopt,
-                                           std::optional<double> ttft                      = std::nullopt,
-                                           std::optional<double> tps                       = std::nullopt,
-                                           std::optional<std::string> language             = std::nullopt,
-                                           std::optional<std::string> task                 = std::nullopt,
-                                           std::optional<float> no_speech_prob             = std::nullopt,
-                                           std::optional<float> avg_logprob                = std::nullopt);
-
         // Helpers for chat completion
         std::optional<Chat> prepare_chat_context(const httplib::Request& req,
                                                  httplib::Response& res,
@@ -115,9 +102,7 @@ namespace simaai::llima
                                  const std::string& model,
                                  ChatProtocol protocol,
                                  std::stop_token stop);
-        void execute_streaming_audio_transcription(httplib::Response& res,
-                                                   std::shared_ptr<FILE> upload,
-                                                   TranscriptionOptions options);
+
         SingleInstance<Web> instance_; // First: claimed before any model loads.
         FrontendModels models_;
         bool enable_thinking_;

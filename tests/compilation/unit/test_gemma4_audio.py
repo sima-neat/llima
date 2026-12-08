@@ -1,5 +1,4 @@
 from types import SimpleNamespace
-from dataclasses import asdict
 import json
 import wave
 from pathlib import Path
@@ -16,13 +15,13 @@ from sima_lmm.config.vlm_config import AudioModelConfig, AudioPreprocessorConfig
 from sima_lmm.model import vision_language_model
 from sima_lmm.model.gemma4_audio_model import Gemma4AudioLayerModel
 from sima_lmm.model.model_graph import ModelGraph
-from sima_lmm.preproc.audio_preprocessing import gemma4_audio_features, load_audio
+from sima_lmm.preproc.audio_preprocessing import load_audio
 
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
 
-def test_audio_duration_controls_encoder_capacity_and_input_limit(monkeypatch, tmp_path):
+def test_audio_duration_controls_compiled_encoder_capacity(monkeypatch, tmp_path):
     reference = Path(__file__).parents[1] / "configuration/references/gemma4_e2b_it_vlm_config.json"
     raw_config = json.loads(reference.read_text())
     raw_config["audio_cfg"].update({"output_proj_dims": 1536,
@@ -42,15 +41,13 @@ def test_audio_duration_controls_encoder_capacity_and_input_limit(monkeypatch, t
     audio = model.cfg.audio_cfg
     assert (audio.max_tokens, audio.num_frames, audio.padded_tokens) == (250, 1000, 252)
     frontend = AudioPreprocessorConfig()
-    frontend.set_config(Gemma4AudioFeatureExtractor(), audio)
+    extractor = Gemma4AudioFeatureExtractor()
+    frontend.set_config(extractor, audio)
     assert (frontend.sampling_rate, frontend.num_mel_bins, frontend.frame_length,
             frontend.hop_length, frontend.fft_length) == (16000, 128, 320, 160, 512)
     assert frontend.feature_extractor_type == "Gemma4AudioFeatureExtractor"
-    features, mask = gemma4_audio_features(np.zeros(160000, np.float32), audio, frontend)
-    assert features.shape == (1, 1, 1000, 128)
-    assert np.count_nonzero(mask[0, 0, ::4]) == 250
-    with pytest.raises(ValueError, match="compiled token budget"):
-        gemma4_audio_features(np.zeros(160001, np.float32), audio, frontend)
+    np.testing.assert_array_equal(frontend.window, extractor.window)
+    np.testing.assert_array_equal(frontend.mel_filters, extractor.mel_filters)
 
     config_path = model.sima_devkit_path / "vlm_config.json"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -73,22 +70,6 @@ def test_load_audio_preserves_resampler_tail_and_budget(tmp_path, rate):
     np.testing.assert_array_equal(samples, np.full(1600, 0.25, dtype=np.float32))
     with pytest.raises(ValueError, match="compiled token budget"):
         load_audio(path, max_samples=1599)
-
-
-@pytest.mark.parametrize("samples", [641, 801, 16000, 480000])
-def test_gemma_audio_features_and_mask_match_transformers(samples):
-    audio = AudioModelConfig()
-    extractor = Gemma4AudioFeatureExtractor()
-    wave = np.random.default_rng(43).normal(0, 0.1, samples).astype(np.float32)
-    frontend = AudioPreprocessorConfig()
-    frontend.set_config(extractor, audio)
-    frontend = AudioPreprocessorConfig(**json.loads(json.dumps(asdict(frontend))))
-    actual, mask = gemma4_audio_features(wave, audio, frontend)
-    expected = extractor([wave], sampling_rate=16000)
-    features, valid = expected.input_features[0], expected.input_features_mask[0]
-    np.testing.assert_allclose(actual[0, 0, :len(features)], features, rtol=1e-6, atol=1e-6)
-    np.testing.assert_array_equal(mask[0, 0, :len(valid), 0], valid)
-    assert not mask[0, 0, len(valid):].any()
 
 
 @pytest.mark.parametrize("layer_idx", [0, 1, 2])

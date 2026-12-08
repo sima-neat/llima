@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 
 extern "C"
 {
@@ -451,35 +452,6 @@ namespace simaai::llima
         return chunk.dump() + "\n";
     }
 
-    std::string Web::format_audio_sse_chunk(const std::string& text,
-                                            const std::string& event_task,
-                                            bool finished,
-                                            const std::optional<std::string>& finish_reason,
-                                            std::optional<double> ttft,
-                                            std::optional<double> tps,
-                                            std::optional<std::string> language,
-                                            std::optional<std::string> task,
-                                            std::optional<float> no_speech_prob,
-                                            std::optional<float> avg_logprob)
-    {
-        nlohmann::json chunk;
-        const auto object_prefix = event_task == "translate" ? "audio.translation" : "audio.transcription";
-        chunk["object"]          = object_prefix + std::string(finished ? ".done" : ".chunk");
-        chunk["text"]            = text;
-        if (finished)
-        {
-            chunk["finish_reason"] = finish_reason.value_or("stop");
-            if (language.has_value()) { chunk["language"] = language.value(); }
-            if (task.has_value()) { chunk["task"] = task.value(); }
-            if (no_speech_prob.has_value()) { chunk["no_speech_prob"] = no_speech_prob.value(); }
-            if (avg_logprob.has_value()) { chunk["avg_logprob"] = avg_logprob.value(); }
-        }
-        if (ttft.has_value()) { chunk["ttft"] = ttft.value(); }
-        if (tps.has_value()) { chunk["tps"] = tps.value(); }
-        return "data: " + chunk.dump() + "\n\n";
-    }
-
-
     void Web::handle_chat_completions(const httplib::Request& req, httplib::Response& res, ChatProtocol protocol)
     {
         const bool is_openai = protocol == ChatProtocol::OpenAI;
@@ -541,6 +513,50 @@ namespace simaai::llima
             const auto file = req.get_file_value("file");
             return open_audio_upload({ reinterpret_cast<const uint8_t*>(file.content.data()), file.content.size() });
         }
+
+        void stream_transcription(httplib::Response& res, const std::string& task, auto run)
+        {
+            const std::string prefix = task == "translate" ? "audio.translation" : "audio.transcription";
+            res.set_header("Cache-Control", "no-cache");
+            res.set_header("Connection", "keep-alive");
+            res.set_chunked_content_provider(
+                "text/event-stream", [run = std::move(run), prefix, task](size_t, httplib::DataSink& sink) mutable {
+                    auto write_event = [&](const nlohmann::json& event, bool last = false) {
+                        auto data = "data: " + event.dump() + "\n\n";
+                        if (last) { data += "data: [DONE]\n\n"; }
+                        return sink.write(data.data(), data.size());
+                    };
+
+                    nlohmann::json done = { { "object", prefix + ".done" },
+                                            { "text", "" },
+                                            { "task", task },
+                                            { "finish_reason", "stop" } };
+                    std::stop_source disconnected;
+                    StreamCallbacks callbacks;
+                    callbacks.info = [&](const std::string& metric, double value) {
+                        if (metric == "ttft" || metric == "tps") { done[metric] = value; }
+                        else if (metric == "FULL") { done["finish_reason"] = "length"; }
+                        else if (metric == "END") { done["finish_reason"] = "stop"; }
+                    };
+                    callbacks.text = [&](const std::string& text, bool, bool) {
+                        if (!text.empty() && !write_event({ { "object", prefix + ".chunk" }, { "text", text } }))
+                        {
+                            disconnected.request_stop();
+                        }
+                    };
+                    try
+                    {
+                        done.update(run(std::move(callbacks), disconnected));
+                        write_event(done, true);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        write_event({ { "object", prefix + ".error" }, { "error", error.what() } }, true);
+                    }
+                    sink.done();
+                    return true;
+                });
+        }
     } // namespace
 
     void Web::handle_audio_transcriptions(const httplib::Request& req, httplib::Response& res, const std::string& task)
@@ -568,7 +584,19 @@ namespace simaai::llima
             options.stop = begin_chat();
             if (multipart_stream(req))
             {
-                execute_streaming_audio_transcription(res, std::move(upload), std::move(options));
+                auto transcribe = [this, upload = std::move(upload),
+                                   options = std::move(options)](StreamCallbacks callbacks, std::stop_source&) mutable {
+                    options.callbacks = std::move(callbacks);
+                    std::lock_guard lock(generation_mutex_);
+                    const auto result       = models_.whisper->transcribe(audio_upload_path(upload.get()), options);
+                    nlohmann::json metadata = { { "language", result.language },
+                                                { "task", result.task },
+                                                { "no_speech_prob", result.no_speech_prob } };
+                    if (result.avg_logprob) { metadata["avg_logprob"] = *result.avg_logprob; }
+                    if (result.finish == FinishReason::Cancelled) { metadata["finish_reason"] = "interrupted"; }
+                    return metadata;
+                };
+                stream_transcription(res, task, std::move(transcribe));
                 return;
             }
 
@@ -639,48 +667,13 @@ namespace simaai::llima
                                { { { "type", "text" }, { "text", instruction } },
                                  { { "type", "audio" }, { "audio", audio_upload_path(upload.get()) } } } } });
         chat.set_messages(std::move(messages));
-        const auto stop = begin_chat();
 
-        auto prepared = stream ? models_.target->prepare_streaming_chat(chat) : nullptr;
-        auto execute  = [this, chat = std::move(chat), upload = std::move(upload), language, stop,
-                        prepared = std::move(prepared)](httplib::DataSink* sink) {
-            GenerationOptions options;
-            options.reject_oversized_prompt = true;
-            std::stop_source stream_stop;
-            std::stop_callback upstream(stop, [&] { stream_stop.request_stop(); });
-            options.stop = stream_stop.get_token();
-            std::optional<double> ttft, tps;
-            if (sink)
-            {
-                options.callbacks.info = [&](const std::string& metric, double value) {
-                    if (metric == "ttft") { ttft = value; }
-                    else if (metric == "tps") { tps = value; }
-                };
-                options.callbacks.text = [&](const std::string& text, bool, bool) {
-                    if (text.empty()) { return; }
-                    const auto chunk = format_audio_sse_chunk(text, "transcribe", false);
-                    if (!sink->write(chunk.data(), chunk.size())) { stream_stop.request_stop(); }
-                };
-            }
-            auto result = run_chat(chat, options, prepared.get());
-            std::optional<std::string> requested_language;
-            if (!language.empty()) { requested_language = language; }
-            if (sink)
-            {
-                std::string finish = "stop";
-                if (result.finish == FinishReason::Cancelled) { finish = "cancelled"; }
-                if (result.finish == FinishReason::Length) { finish = "length"; }
-                const auto chunk =
-                    format_audio_sse_chunk("", "transcribe", true, finish, ttft, tps, requested_language, "transcribe")
-                    + "data: [DONE]\n\n";
-                sink->write(chunk.data(), chunk.size());
-            }
-            return result;
-        };
-
+        GenerationOptions options;
+        options.reject_oversized_prompt = true;
+        options.stop                    = begin_chat();
         if (!stream)
         {
-            auto result = execute(nullptr);
+            auto result = run_chat(chat, options);
             if (result.finish == FinishReason::Cancelled)
             {
                 res.status = 409;
@@ -694,90 +687,20 @@ namespace simaai::llima
                             format == "text" ? "text/plain; charset=utf-8" : "application/json");
             return;
         }
-        res.set_header("Cache-Control", "no-cache");
-        res.set_chunked_content_provider("text/event-stream", [execute](size_t, httplib::DataSink& sink) {
-            try
-            {
-                execute(&sink);
-            }
-            catch (const std::exception& error)
-            {
-                const auto body =
-                    nlohmann::json { { "object", "audio.transcription.error" }, { "error", error.what() } };
-                const auto chunk = "data: " + body.dump() + "\n\ndata: [DONE]\n\n";
-                sink.write(chunk.data(), chunk.size());
-            }
-            sink.done();
-            return true;
-        });
-    }
-
-    void Web::execute_streaming_audio_transcription(httplib::Response& res,
-                                                    std::shared_ptr<FILE> upload,
-                                                    TranscriptionOptions options)
-    {
-        const auto task = options.task;
-        res.set_header("Content-Type", "text/event-stream");
-        res.set_header("Cache-Control", "no-cache");
-        res.set_header("Connection", "keep-alive");
-
-        res.set_chunked_content_provider("text/event-stream", [this, upload = std::move(upload),
-                                                               options = std::move(options),
-                                                               task](size_t offset, httplib::DataSink& sink) mutable {
-            (void) offset;
-            std::optional<double> ttft_value;
-            std::optional<double> tps_value;
-            std::optional<std::string> finish_reason;
-
-            auto info_callback = [&](const std::string& metric_type, double metric_value) {
-                if (metric_type == "ttft")
-                {
-                    ttft_value = metric_value;
-                    return;
-                }
-                if (metric_type == "tps")
-                {
-                    tps_value = metric_value;
-                    return;
-                }
-                if (metric_type == "END" || metric_type == "FULL")
-                {
-                    finish_reason = metric_type == "FULL" ? "length" : "stop";
-                }
-            };
-
-            auto text_callback = [&](const std::string& text, bool stream_end, bool) {
-                if (text.empty()) { return; }
-                std::string chunk = format_audio_sse_chunk(text, task, false);
-                sink.write(chunk.data(), chunk.size());
-            };
-
-            try
-            {
-                options.callbacks.info = info_callback;
-                options.callbacks.text = text_callback;
-                std::lock_guard lock(generation_mutex_);
-                auto result = models_.whisper->transcribe(audio_upload_path(upload.get()), options);
-                std::string chunk =
-                    format_audio_sse_chunk(
-                        "", task, true,
-                        result.finish == FinishReason::Cancelled ? "interrupted" : finish_reason.value_or("stop"),
-                        ttft_value, tps_value, result.language, result.task, result.no_speech_prob, result.avg_logprob)
-                    + "data: [DONE]\n\n";
-                sink.write(chunk.data(), chunk.size());
-            }
-            catch (const std::exception& e)
-            {
-                nlohmann::json error;
-                error["object"]   = task == "translate" ? "audio.translation.error" : "audio.transcription.error";
-                error["error"]    = e.what();
-                std::string chunk = "data: " + error.dump() + "\n\ndata: [DONE]\n\n";
-                sink.write(chunk.data(), chunk.size());
-            }
-
-            sink.done();
-            return true;
-        });
+        auto prepared   = models_.target->prepare_streaming_chat(chat);
+        auto transcribe = [this, chat = std::move(chat), language, options, prepared = std::move(prepared)](
+                              StreamCallbacks callbacks, std::stop_source& disconnected) mutable {
+            std::stop_callback upstream(options.stop, [&] { disconnected.request_stop(); });
+            options.stop            = disconnected.get_token();
+            options.callbacks       = std::move(callbacks);
+            const auto result       = run_chat(chat, options, prepared.get());
+            nlohmann::json metadata = { { "finish_reason", "stop" } };
+            if (!language.empty()) { metadata["language"] = language; }
+            if (result.finish == FinishReason::Cancelled) { metadata["finish_reason"] = "cancelled"; }
+            if (result.finish == FinishReason::Length) { metadata["finish_reason"] = "length"; }
+            return metadata;
+        };
+        stream_transcription(res, "transcribe", std::move(transcribe));
     }
 
 
