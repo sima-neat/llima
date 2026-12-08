@@ -4,6 +4,7 @@ add_subdirectory(host)
 install(TARGETS sima_lmm_attention_cache_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_eagle3_tree_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_relocation_layout_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
 add_executable(sima_lmm_embedding_offload_generation_test EmbeddingOffloadGenerationTest.cpp)
 target_link_libraries(sima_lmm_embedding_offload_generation_test PRIVATE sima_lmm_runtime)
@@ -292,19 +293,23 @@ install(FILES RequestGenerationTest.cpp DESTINATION share/sima-lmm/tests/runtime
 
 add_executable(sima_lmm_lora_adapter_test LoraAdapterTest.cpp)
 target_include_directories(sima_lmm_lora_adapter_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src" "${cnpy_SOURCE_DIR}")
-target_link_libraries(sima_lmm_lora_adapter_test PRIVATE sima_lmm_runtime cnpy-static "${SIMA_LMM_MLART_LIBRARY}")
-set_target_properties(sima_lmm_lora_adapter_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+target_link_libraries(sima_lmm_lora_adapter_test PRIVATE sima_lmm_runtime cnpy-static SimaRunner::mla)
+set_target_properties(sima_lmm_lora_adapter_test PROPERTIES
+    INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
 add_test(NAME runtime.lora_adapter COMMAND sima_lmm_lora_adapter_test)
 set_tests_properties(runtime.lora_adapter PROPERTIES LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 600)
+add_test(NAME runtime.lora_adapter.switching COMMAND sima_lmm_lora_adapter_test adapter_a adapter_b)
+set_tests_properties(runtime.lora_adapter.switching PROPERTIES
+    LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 900)
 install(TARGETS sima_lmm_lora_adapter_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
 # This regression uses a private header, so only its binary is shipped in extras.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/RuntimeProgramLifetimeTest.cpp")
     add_executable(sima_lmm_runtime_program_lifetime_test RuntimeProgramLifetimeTest.cpp)
     target_include_directories(sima_lmm_runtime_program_lifetime_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
-    target_link_libraries(sima_lmm_runtime_program_lifetime_test PRIVATE sima_lmm_runtime)
+    target_link_libraries(sima_lmm_runtime_program_lifetime_test PRIVATE sima_lmm_runtime SimaRunner::mla)
     set_target_properties(sima_lmm_runtime_program_lifetime_test PROPERTIES
-        INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+        INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
     add_test(NAME runtime.program_lifetime COMMAND sima_lmm_runtime_program_lifetime_test)
     set_tests_properties(runtime.program_lifetime PROPERTIES LABELS "devkit;runtime" RESOURCE_LOCK mla TIMEOUT 120)
     install(TARGETS sima_lmm_runtime_program_lifetime_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
@@ -317,3 +322,15 @@ add_test(NAME runtime.cache_contexts COMMAND sima_lmm_cache_contexts_test)
 set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
 install(TARGETS sima_lmm_cache_contexts_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(FILES CacheContextsTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
+
+add_executable(sima_lmm_outstanding_mla_jobs_test OutstandingMlaJobsTest.cpp)
+target_link_libraries(sima_lmm_outstanding_mla_jobs_test PRIVATE sima_lmm_runtime SimaRunner::mla)
+# Runner reaches the test's MLA-RT wrappers only if the executable exports them.
+set_target_properties(sima_lmm_outstanding_mla_jobs_test PROPERTIES
+    ENABLE_EXPORTS ON
+    INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR};${CMAKE_INSTALL_FULL_LIBDIR}/neat/runtime")
+add_test(NAME runtime.outstanding_mla_jobs COMMAND sima_lmm_outstanding_mla_jobs_test)
+set_tests_properties(runtime.outstanding_mla_jobs PROPERTIES
+    LABELS "devkit;runtime;mla;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+install(TARGETS sima_lmm_outstanding_mla_jobs_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(FILES OutstandingMlaJobsTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)

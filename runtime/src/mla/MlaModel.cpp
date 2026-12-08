@@ -1,11 +1,10 @@
-#include <dlfcn.h>
-
 #include <algorithm>
 #include <chrono>
-#include <cstring>
-#include <deque>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
+#include <new>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -16,11 +15,11 @@
 #include <fmt/format.h>
 #include <fmt/ranges.h>
 #include <fmt/std.h>
-#include <simaai/gst-api.h>
 #include <spdlog/spdlog.h>
 
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
+#include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
 
@@ -28,12 +27,6 @@ namespace simaai::llima
 {
     namespace
     {
-
-        // "rc=<rc> (<errno text>)"; MLA-RT returns errno values with either sign.
-        std::string describe_rc(int rc)
-        {
-            return fmt::format("rc={} ({})", rc, std::strerror(rc < 0 ? -rc : rc));
-        }
 
         // Owns a submitted run's program, relocations and buffer imports until execution or discard.
         struct QueuedRun
@@ -50,7 +43,7 @@ namespace simaai::llima
             void release_locked()
             {
                 auto& context = *program->context;
-                if (context.handle && connection_generation == context.connection_generation)
+                if (context.lease && connection_generation == context.connection_generation)
                 {
                     --program->queued_runs;
                     if (program->queued_runs == 0 && program->unload_requested) { program->unload(); }
@@ -64,9 +57,11 @@ namespace simaai::llima
             std::shared_ptr<const RuntimeRelocation> relocation;
             uint64_t connection_generation = 0;
             std::vector<std::shared_ptr<RuntimeBufferImport>> imports;
-            std::vector<mla_tensor> ifms;
-            std::vector<mla_tensor> ofms;
+            std::vector<runner::DirectMlaExtent> ifms;
+            std::vector<runner::DirectMlaExtent> ofms;
         };
+
+        using RunnerError = ::simaai::neat::internal::dmabuf::Error;
 
         RuntimeContext& get_runtime_state()
         {
@@ -76,11 +71,132 @@ namespace simaai::llima
         thread_local std::vector<QueuedRun> s_queued_runs;
         thread_local std::size_t s_queued_run_count = 0;
 
-        mla_handle_p require_handle()
+        std::string describe(const RunnerError& error)
         {
-            auto& state = get_runtime_state();
-            if (!state.handle) { throw std::runtime_error("MLA-RT is not connected; call connect() first"); }
-            return state.handle;
+            return fmt::format("{} (errno {})", error.message(), error.code);
+        }
+
+        const char* connection_error(const RuntimeContext& state)
+        {
+            if (!state.lease) { return "MLA-RT is not connected; call connect() first"; }
+            if (state.retirement_unknown)
+            {
+                return "An MLA job's retirement is unknown; "
+                       "the MLA connection is unusable until the process restarts";
+            }
+            return nullptr;
+        }
+
+        void require_connection()
+        {
+            if (const char* error = connection_error(get_runtime_state())) { throw std::runtime_error(error); }
+        }
+
+        void provision(runner::DirectMlaJob& job, std::size_t ports)
+        {
+            RunnerError error;
+            if (!job.prepareMemoryAccessV1(ports, &error))
+            {
+                throw std::runtime_error(fmt::format("MLA job provisioning failed: {}", describe(error)));
+            }
+        }
+
+        // Raises every idle lane's device-reservation capacity to the model's port count;
+        // a job also reserves each allocation bound to the model's relocations.
+        void provision_ring(RuntimeContext& state, const runner::DirectMlaModel& model)
+        {
+            const auto ports = model.ifmLengths().size() + model.ofmLengths().size() + model.relocLengths().size();
+            if (ports <= state.ring_ports) { return; }
+            for (auto& slot : state.ring)
+            {
+                if (!slot.released) { provision(slot.job, ports); }
+            }
+            state.ring_ports = ports;
+        }
+
+        // Waiting on, resetting or destroying a job whose retirement is unknown blocks
+        // forever, so such a job is never released.
+        void abandon(RuntimeContext& state, RuntimeSlot& slot) noexcept
+        {
+            state.retirement_unknown = true;
+            static_cast<void>(new (std::nothrow) runner::DirectMlaJob(std::move(slot.job)));
+            slot.released = true;
+        }
+
+        // An idle lane and its last binding keep the buffers and models it used alive.
+        void release_slot(RuntimeContext& state, RuntimeSlot& slot) noexcept
+        {
+            slot.binding.reset();
+            slot.imports.clear();
+            if (slot.released) { return; }
+            if (slot.job.retirementUnknown()) { abandon(state, slot); }
+            else
+            {
+                runner::DirectMlaJob released(std::move(slot.job));
+                slot.released = true;
+            }
+        }
+
+        void release_ring(RuntimeContext& state) noexcept
+        {
+            for (auto& slot : state.ring) { release_slot(state, slot); }
+        }
+
+        // Readies a lane and records the imports it is about to bind, including the program's
+        // relocation, so that freeing a buffer releases only the lanes that used it.
+        void ready_slot(RuntimeContext& state,
+                        RuntimeSlot& slot,
+                        const RuntimeProgram& program,
+                        const std::vector<runner::DirectMlaExtent>& ifms,
+                        const std::vector<runner::DirectMlaExtent>& ofms)
+        {
+            if (slot.released)
+            {
+                slot.job = runner::DirectMlaJob(runner::DirectMlaCollection::Caller);
+                if (state.ring_ports) { provision(slot.job, state.ring_ports); }
+                slot.released = false;
+            }
+            auto record = [&](const runner::DirectMlaImport* import) {
+                if (std::ranges::find(slot.imports, import) == slot.imports.end()) { slot.imports.push_back(import); }
+            };
+            for (const auto* extents : { &ifms, &ofms })
+            {
+                for (const auto& extent : *extents) { record(extent.buffer); }
+            }
+            // Unloading a program releases every lane, so its zero binding needs no record.
+            if (program.active_reloc)
+            {
+                for (const auto& lease : program.active_reloc->imports) { record(&lease->import); }
+            }
+        }
+
+        bool prepare_and_submit(runner::DirectMlaModel& model,
+                                RuntimeSlot& slot,
+                                const std::vector<runner::DirectMlaExtent>& ifms,
+                                const std::vector<runner::DirectMlaExtent>& ofms,
+                                RunnerError& error)
+        {
+            return model.prepareExtents(ifms, ofms, &slot.binding, &error)
+                   && model.submit(slot.binding, &slot.job, RuntimeContext::RunnerJobTimeoutMs, &error);
+        }
+
+        void free_model(RuntimeContext& state, std::size_t index) noexcept
+        {
+            if (!state.models[index]) { return; }
+            release_ring(state);
+            state.models[index].reset();
+        }
+
+        std::optional<runner::DirectMlaSubmitResult> reap(RuntimeContext& state, RuntimeSlot& slot, RunnerError& error)
+        {
+            if (!slot.job.retirementUnknown())
+            {
+                auto result = slot.job.wait(&error);
+                if (result || !slot.job.retirementUnknown()) { return result; }
+            }
+            error = { slot.job.retirementError(), "MLA job retirement is unknown" };
+            abandon(state, slot);
+            return std::nullopt;
         }
 
         const std::shared_ptr<RuntimeBufferImport>& import_buffer(MlaBuffer* buffer)
@@ -92,14 +208,50 @@ namespace simaai::llima
             const auto found = state.imported_buffers.find(generation);
             if (found != state.imported_buffers.end()) { return found->second; }
 
-            uint32_t id = 0;
-            // The driver holds its own dma_buf_get() reference until this import is released.
-            const int rc = mla_import_dmabuf(require_handle(), buffer->get_dmabuf_fd(), MLA_BUF_IFM, &id, nullptr);
-            if (rc != 0) { throw std::runtime_error("MLA-RT failed to import DMA-BUF: " + describe_rc(rc)); }
+            require_connection();
+            RunnerError error;
+            auto import = runner::DirectMlaImport::create(buffer->get_dmabuf_fd(), &error);
+            if (!import)
+            {
+                throw std::runtime_error(fmt::format("MLA-RT failed to import DMA-BUF: {}", describe(error)));
+            }
             return state.imported_buffers
                 .emplace(generation, std::shared_ptr<RuntimeBufferImport>(
-                                         new RuntimeBufferImport { &state, id, state.connection_generation }))
+                                         new RuntimeBufferImport { std::move(*import), state.connection_generation }))
                 .first->second;
+        }
+
+        size_t get_largest_relocation(std::span<const int> lengths)
+        {
+            const auto largest = std::ranges::max_element(lengths);
+            return largest == lengths.end() || *largest <= 0 ? 0 : static_cast<size_t>(*largest);
+        }
+
+        // Every zero relocation port of every program reads offset 0 of one zeroed allocation sized for the
+        // largest loaded section; Runner's import keeps it after the buffer closes, and nothing writes it.
+        std::shared_ptr<const RuntimeRelocation> make_zero_relocation(std::span<const int> lengths)
+        {
+            auto& state = get_runtime_state();
+            auto zero   = state.zero_import.lock();
+            if (!zero || zero->connection_generation != state.connection_generation
+                || state.zero_bytes < get_largest_relocation(lengths))
+            {
+                size_t bytes = get_largest_relocation(lengths);
+                for (const auto& model : state.models)
+                {
+                    if (model) { bytes = std::max(bytes, get_largest_relocation(model->relocLengths())); }
+                }
+                MlaBuffer buffer("zero_relocation", { bytes }, "int8", false);
+                buffer.allocate();
+                buffer.clear();
+                zero              = import_buffer(&buffer);
+                state.zero_import = zero;
+                state.zero_bytes  = bytes;
+            }
+            auto relocation = std::make_shared<RuntimeRelocation>();
+            relocation->ports.assign(lengths.size(), runner::DirectMlaExtent { &zero->import, 0 });
+            relocation->imports.push_back(std::move(zero));
+            return relocation;
         }
 
         bool path_matches_family(const std::filesystem::path& model_path,
@@ -164,7 +316,7 @@ namespace simaai::llima
         void make_bindings(const std::vector<MlaBufferSlice>& defaults,
                            const std::map<uint8_t, MlaBufferSlice>* overrides,
                            const char* kind,
-                           std::vector<mla_tensor>& bindings,
+                           std::vector<runner::DirectMlaExtent>& bindings,
                            std::vector<std::shared_ptr<RuntimeBufferImport>>* imports = nullptr)
         {
             validate_override_indices(overrides, defaults.size(), kind);
@@ -184,23 +336,20 @@ namespace simaai::llima
                     throw std::out_of_range(fmt::format("{} binding {} starts at {} outside its {}-byte dma-buf", kind,
                                                         i, offset, buffer->get_allocation_size()));
                 }
-                // The fd binding describes the accessible carrier extent from this
-                // offset. The model's descriptors define which bytes are actually
-                // touched; this matters for strided KV-cache slices whose ELF section
-                // size is larger than their per-token access span.
-                const uint64_t length = buffer->get_allocation_size() - offset;
-                const auto& lease     = import_buffer(buffer);
-                bindings.push_back({ lease->id, 0, offset, length });
+                // The extent runs to the allocation end: the model's descriptors decide which
+                // bytes are touched, as strided KV-cache slices need.
+                const auto& lease = import_buffer(buffer);
+                bindings.push_back({ &lease->import, offset });
                 if (imports) { imports->push_back(lease); }
             }
         }
 
-        mla_model_p get_model_for(std::size_t index)
+        runner::DirectMlaModel* get_model_for(std::size_t index)
         {
             auto& state = get_runtime_state();
             std::lock_guard lock(state.execution_mutex);
             if (index >= state.models.size()) { throw std::out_of_range("MLA model registry index is invalid"); }
-            return state.models[index];
+            return state.models[index].get();
         }
 
         std::filesystem::path get_path_for(std::size_t index)
@@ -222,23 +371,52 @@ namespace simaai::llima
             return MlaBufferSlice(buffer);
         }
 
+        void teardown_mla_rt(bool release_thread_queue)
+        {
+            auto& state = get_runtime_state();
+            std::lock_guard execution_lock(state.execution_mutex);
+            release_ring(state);
+            for (auto& model : state.models) { model.reset(); }
+            // At process exit the calling thread's queued runs were already destroyed.
+            if (release_thread_queue)
+            {
+                s_queued_runs.clear();
+                s_queued_run_count = 0;
+            }
+            for (const auto& weak : state.programs)
+            {
+                if (auto program = weak.lock())
+                {
+                    program->queued_runs      = 0;
+                    program->unload_requested = false;
+                    program->active_reloc.reset();
+                    program->relocation_unknown = false;
+                    program->neutral_reloc.reset();
+                }
+            }
+            state.imported_buffers.clear();
+            state.ring.clear();
+            state.ring_ports = 0;
+            state.lease.reset();
+        }
+
     } // namespace
 
     // MLA relocations apply to the native model until replaced. Only change them
     // while the model is idle and retain the imports until a later binding takes over.
     void RuntimeProgram::activate_relocation(const std::shared_ptr<const RuntimeRelocation>& desired)
     {
-        if (active_reloc == desired) { return; }
-        const auto& binding = desired ? desired : neutral_reloc;
-        const int rc        = mla_update_model_reloc(get_model_for(index), static_cast<int>(binding->ports.size()),
-                                                     binding->ports.data());
-        if (rc != 0)
-        {
-            throw std::runtime_error(
-                fmt::format("MLA-RT relocation failed for {}: {}", get_path_for(index), describe_rc(rc)));
-        }
-        active_reloc = desired;
-        if (desired) { neutral_reloc = desired->neutral; }
+        // A failed first update must still be able to restore the base model.
+        if (desired && !neutral_reloc) { neutral_reloc = desired->neutral; }
+        apply_relocation(active_reloc, relocation_unknown, desired, [&] {
+            const auto& binding = desired ? desired : neutral_reloc;
+            RunnerError error;
+            if (!get_model_for(index)->updateRelocation(binding->ports, &error))
+            {
+                throw std::runtime_error(
+                    fmt::format("MLA-RT relocation failed for {}: {}", get_path_for(index), describe(error)));
+            }
+        });
     }
 
     RuntimeContext& RuntimeContext::get_instance()
@@ -262,26 +440,10 @@ namespace simaai::llima
         if (auto existing = programs[index].lock()) { return existing; }
         // A last lease can expire before its destructor obtains execution_mutex.
         // Retire its native handle before publishing a replacement lease.
-        if (models[index])
-        {
-            mla_free_model(models[index]);
-            models[index] = nullptr;
-        }
+        free_model(*this, index);
         auto program    = std::shared_ptr<RuntimeProgram>(new RuntimeProgram { this, index });
         programs[index] = program;
         return program;
-    }
-
-    RuntimeBufferImport::~RuntimeBufferImport()
-    {
-        std::lock_guard execution_lock(context->execution_mutex);
-        if (!context->handle || context->connection_generation != connection_generation) { return; }
-        const int rc = mla_release_dmabuf(context->handle, id);
-        if (rc != 0)
-        {
-            context->failed_buffer_releases.push_back(id);
-            spdlog::error("MLA-RT DMA import release failed: id={}, {}", id, describe_rc(rc));
-        }
     }
 
     RuntimeProgram::~RuntimeProgram()
@@ -300,12 +462,9 @@ namespace simaai::llima
             unload_requested = true;
             return;
         }
-        if (context->models[index])
-        {
-            mla_free_model(context->models[index]);
-            context->models[index] = nullptr;
-        }
+        free_model(*context, index);
         active_reloc.reset();
+        relocation_unknown = false;
         neutral_reloc.reset();
         unload_requested = false;
     }
@@ -318,6 +477,13 @@ namespace simaai::llima
         if (found == state.imported_buffers.end()) { return; }
 
         // Queued submissions retain their imports until their final wait completes.
+        for (auto& slot : state.ring)
+        {
+            if (std::ranges::find(slot.imports, &found->second->import) != slot.imports.end())
+            {
+                release_slot(state, slot);
+            }
+        }
         state.imported_buffers.erase(found);
     }
 
@@ -325,88 +491,46 @@ namespace simaai::llima
     {
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
-        if (state.handle) { return; }
-
-        Dl_info info {};
-        if (dladdr(reinterpret_cast<void*>(mla_get_handle_argv), &info) && info.dli_fname)
+        if (state.lease) { return; }
+        if (!args.empty())
         {
-            spdlog::info("Loaded libMLArt.so: {}", info.dli_fname);
+            spdlog::warn("Ignoring MLA-RT connection arguments [{}]; Runner owns the process MLA-RT context",
+                         fmt::join(args, ", "));
         }
 
-        std::vector<std::string> effective_args = args;
-        if (effective_args.empty())
+        // LLiMa is a throughput workload. Keep latency-sensitive vision processes
+        // at the platform default priority above it.
+        constexpr int group_priority = 10;
+        RunnerError error;
+        auto lease = runner::DirectMlaContext::acquire(group_priority, &error);
+        if (!lease) { throw std::runtime_error(fmt::format("Failed to connect MLA-RT: {}", describe(error))); }
+        std::vector<RuntimeSlot> ring(RuntimeContext::RunnerQueueDepth);
+        const int applied = lease->appliedGroupPriority();
+        if (applied == group_priority) { spdlog::info("MLA-RT context group priority: {}", applied); }
+        else
         {
-            effective_args = { "libMLArt.so", "--connect", "kernel,ma", "-t", "-b=no", "-x", "4" };
+            spdlog::info("MLA-RT context group priority: {}, not {}: the process context was opened earlier "
+                         "or MLA_CTX_PRIORITY is set, and every MLA workload in the process shares it",
+                         applied, group_priority);
         }
-        std::vector<char*> argv;
-        argv.reserve(effective_args.size());
-        for (auto& value : effective_args) { argv.push_back(value.data()); }
-
-        spdlog::info("Connect MLA-RT with args: [{}]", fmt::join(effective_args, ", "));
-        try
-        {
-            // LLiMa is a throughput workload. Keep latency-sensitive vision
-            // processes at the platform default priority above it. MLA_CTX_PRIORITY
-            // can override this request before the first connection.
-            mla_ctx_cfg cfg {};
-            cfg.fields     = MLA_CTX_CFG_GROUP_PRIO;
-            cfg.group_prio = 10;
-            state.handle   = mla_get_handle_cfg(static_cast<int>(argv.size()), argv.data(), &cfg);
-        }
-        catch (const std::exception& error)
-        {
-            throw std::runtime_error(fmt::format("Failed to connect MLA-RT: {}", error.what()));
-        }
-        if (!state.handle) { throw std::runtime_error("Failed to connect MLA-RT"); }
-
-        mla_ctx_cfg applied_cfg {};
-        const int cfg_rc = mla_get_ctx_cfg(state.handle, &applied_cfg);
-        if (cfg_rc != 0)
-        {
-            mla_free_handle(state.handle);
-            state.handle = nullptr;
-            throw std::runtime_error("MLA-RT failed to read back context priority: " + describe_rc(cfg_rc));
-        }
+        state.ring  = std::move(ring);
+        state.lease = std::move(lease);
         ++state.connection_generation;
-        spdlog::info("MLA-RT context group priority: {}", applied_cfg.group_prio);
+        // Tear down before MLA-RT's own static destructors run at process exit.
+        static bool s_exit_registered = false;
+        if (!s_exit_registered)
+        {
+            s_exit_registered = true;
+            if (std::atexit([] { teardown_mla_rt(false); }) != 0)
+            {
+                spdlog::warn("Could not register MLA-RT teardown at process exit");
+            }
+        }
     }
 
     void disconnect_mla_rt()
     {
-        auto& state = get_runtime_state();
-        std::lock_guard execution_lock(state.execution_mutex);
-        for (auto& model : state.models)
-        {
-            if (model)
-            {
-                mla_free_model(model);
-                model = nullptr;
-            }
-        }
-        s_queued_runs.clear();
-        s_queued_run_count = 0;
-        for (const auto& weak : state.programs)
-        {
-            if (auto program = weak.lock())
-            {
-                program->queued_runs      = 0;
-                program->unload_requested = false;
-                program->active_reloc.reset();
-                program->neutral_reloc.reset();
-            }
-        }
-        state.imported_buffers.clear();
-        for (const auto id : state.failed_buffer_releases)
-        {
-            const int rc = mla_release_dmabuf(state.handle, id);
-            if (rc != 0) { spdlog::error("MLA-RT DMA import release retry failed: id={}, {}", id, describe_rc(rc)); }
-        }
-        state.failed_buffer_releases.clear();
-        if (state.handle)
-        {
-            mla_free_handle(state.handle);
-            state.handle = nullptr;
-        }
+        teardown_mla_rt(true);
     }
 
     MlaModelWithBuffer::MlaModelWithBuffer(std::filesystem::path model_path,
@@ -420,15 +544,18 @@ namespace simaai::llima
     {
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
-        require_handle();
-        const auto index = program_->index;
-        if (state.models[index]) { return; }
-        state.models[index] = mla_load_model(state.handle, state.paths[index].c_str());
-        if (!state.models[index])
+        require_connection();
+        if (state.models[program_->index]) { return; }
+        RunnerError error;
+        auto model = runner::DirectMlaModel::load(state.paths[program_->index].string(), &error);
+        if (!model)
         {
-            throw std::runtime_error(fmt::format("MLA-RT failed to load model: {}", state.paths[index]));
+            throw std::runtime_error(
+                fmt::format("MLA-RT failed to load model: {}: {}", state.paths[program_->index], describe(error)));
         }
-        spdlog::info("Loaded model: {}", state.paths[index]);
+        provision_ring(state, *model);
+        state.models[program_->index] = std::move(model);
+        spdlog::info("Loaded model: {}", state.paths[program_->index]);
     }
 
     void MlaModelWithBuffer::free()
@@ -448,30 +575,29 @@ namespace simaai::llima
         program_->activate_relocation(relocation_);
         log_inputs_and_outputs("ifm", ifm_map_ptr);
 
-        std::vector<mla_tensor> ifms;
-        std::vector<mla_tensor> ofms;
+        std::vector<runner::DirectMlaExtent> ifms;
+        std::vector<runner::DirectMlaExtent> ofms;
         make_bindings(ifms_, ifm_map_ptr, "IFM", ifms);
         make_bindings(ofms_, ofm_map_ptr, "OFM", ofms);
-        mla_job_h job = nullptr;
-        int rc        = mla_submit_async(get_model_for(program_->index), static_cast<int>(ifms.size()), ifms.data(),
-                                         static_cast<int>(ofms.size()), ofms.data(), &job);
-        if (rc != 0)
+        auto& model = *get_model_for(program_->index);
+        auto& slot  = state.ring.front();
+        ready_slot(state, slot, *program_, ifms, ofms);
+        RunnerError error;
+        if (!prepare_and_submit(model, slot, ifms, ofms, error))
         {
             throw std::runtime_error(
-                fmt::format("MLA-RT submit failed for {}: {}", get_path_for(program_->index), describe_rc(rc)));
+                fmt::format("MLA-RT submit failed for {}: {}", get_path_for(program_->index), describe(error)));
         }
-        uint64_t tile_us           = 0;
-        uint64_t submit_to_reap_us = 0;
-        rc                         = mla_wait(job, &tile_us, &submit_to_reap_us);
-        if (rc != 0)
+        const auto result = reap(state, slot, error);
+        if (!result)
         {
             throw std::runtime_error(
-                fmt::format("MLA-RT wait failed for {}: {}", get_path_for(program_->index), describe_rc(rc)));
+                fmt::format("MLA-RT wait failed for {}: {}", get_path_for(program_->index), describe(error)));
         }
         if (s_profile)
         {
-            spdlog::info("MLA-RT run {}: tile={} us, submit-to-reap={} us", get_path_for(program_->index), tile_us,
-                         submit_to_reap_us);
+            spdlog::info("MLA-RT run {}: tile={} us, submit-to-reap={} us", get_path_for(program_->index),
+                         result->deviceLatencyUs, result->submitToReapUs);
         }
         log_inputs_and_outputs("ofm", ofm_map_ptr);
     }
@@ -519,22 +645,23 @@ namespace simaai::llima
         if (!s_enable_queue || s_queued_run_count == 0) { return; }
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
-        const std::size_t run_count             = s_queued_run_count;
-        s_queued_run_count                      = 0;
-        const auto queue_start                  = std::chrono::steady_clock::now();
-        uint64_t total_tile_us                  = 0;
-        constexpr std::size_t queue_ahead_depth = 256;
-        std::deque<std::pair<mla_job_h, std::size_t>> inflight;
-        std::size_t next = 0;
+        const std::size_t run_count = s_queued_run_count;
+        s_queued_run_count          = 0;
+        const auto queue_start      = std::chrono::steady_clock::now();
+        uint64_t total_tile_us      = 0;
+        const std::size_t depth     = state.ring.size();
+        std::size_t head            = 0;
+        std::size_t inflight        = 0;
+        std::size_t next            = 0;
         std::string first_error;
+        if (const char* message = connection_error(state)) { first_error = message; }
+        RunnerError error;
 
-        // Submit the complete model sequence before reaping, matching MLA-RT's
-        // legacy pipelined multi-model behavior while retaining one kernel
-        // scheduling boundary per model. The public async pool is capped at 256;
-        // longer queues advance as completed slots become available.
-        while (next < run_count || !inflight.empty())
+        // Submit up to MaxOutstandingJobs ahead through the fixed lanes and reap in submission
+        // order; the queue advances as lanes are reaped.
+        while (next < run_count || inflight > 0)
         {
-            while (first_error.empty() && next < run_count && inflight.size() < queue_ahead_depth)
+            while (first_error.empty() && next < run_count && inflight < RuntimeContext::MaxOutstandingJobs)
             {
                 const auto& queued = s_queued_runs[next];
                 if (queued.connection_generation != state.connection_generation)
@@ -542,22 +669,23 @@ namespace simaai::llima
                     first_error = "Queued MLA run belongs to a closed connection";
                     break;
                 }
-                mla_model_p model = get_model_for(queued.program->index);
+                auto* model = get_model_for(queued.program->index);
                 if (!model)
                 {
                     first_error = fmt::format("MLA model was released before queued execution: {}",
                                               get_path_for(queued.program->index));
                     break;
                 }
-                if (queued.program->active_reloc != queued.relocation)
+                if (queued.program->relocation_unknown || queued.program->active_reloc != queued.relocation)
                 {
                     // The driver rejects relocation changes on a model with pending
                     // jobs. Finish this batch before starting the next adapter.
-                    if (std::ranges::any_of(inflight,
-                                            [&](const auto& job) { return job.second == queued.program->index; }))
+                    bool busy = false;
+                    for (std::size_t i = 0; i < inflight; ++i)
                     {
-                        break;
+                        busy |= state.ring[(head + i) % depth].model_index == queued.program->index;
                     }
+                    if (busy) { break; }
                     try
                     {
                         queued.program->activate_relocation(queued.relocation);
@@ -568,30 +696,39 @@ namespace simaai::llima
                         break;
                     }
                 }
-                mla_job_h job = nullptr;
-                int rc        = mla_submit_async(model, static_cast<int>(queued.ifms.size()), queued.ifms.data(),
-                                                 static_cast<int>(queued.ofms.size()), queued.ofms.data(), &job);
-                if (rc != 0)
+                auto& slot = state.ring[(head + inflight) % depth];
+                try
                 {
-                    first_error = fmt::format("MLA-RT queued submit failed for {}: {}",
-                                              get_path_for(queued.program->index), describe_rc(rc));
+                    ready_slot(state, slot, *queued.program, queued.ifms, queued.ofms);
+                }
+                catch (const std::exception& failure)
+                {
+                    first_error = failure.what();
                     break;
                 }
-                inflight.emplace_back(job, queued.program->index);
+                if (!prepare_and_submit(*model, slot, queued.ifms, queued.ofms, error))
+                {
+                    // Another workload holds the shared job capacity: reap one of ours and retry.
+                    if (error.code == runner::kDirectMlaCapacityRejected && inflight > 0) { break; }
+                    first_error = fmt::format("MLA-RT queued submit failed for {}: {}",
+                                              get_path_for(queued.program->index), describe(error));
+                    break;
+                }
+                slot.model_index = queued.program->index;
+                ++inflight;
                 ++next;
             }
 
-            if (inflight.empty()) { break; }
-            const auto [job, model_index] = inflight.front();
-            inflight.pop_front();
-            uint64_t tile_us = 0;
-            const int rc     = mla_wait(job, &tile_us, nullptr);
-            if (rc != 0 && first_error.empty())
+            if (inflight == 0) { break; }
+            auto& slot = state.ring[head];
+            if (const auto result = reap(state, slot, error)) { total_tile_us += result->deviceLatencyUs; }
+            else if (first_error.empty())
             {
-                first_error =
-                    fmt::format("MLA-RT queued wait failed for {}: {}", get_path_for(model_index), describe_rc(rc));
+                first_error = fmt::format("MLA-RT queued wait failed for {}: {}", get_path_for(slot.model_index),
+                                          describe(error));
             }
-            total_tile_us += tile_us;
+            head = (head + 1) % depth;
+            --inflight;
         }
         // Every submitted job has been reaped; retain vector capacity, release ownership.
         for (size_t i = 0; i < run_count; ++i) { s_queued_runs[i].release_locked(); }
@@ -606,46 +743,38 @@ namespace simaai::llima
     }
 
     std::shared_ptr<const RuntimeRelocation>
-    MlaModelWithBuffer::prepare_reloc(const std::map<std::string, MlaBuffer*>& buffers, bool complete_sections)
+    MlaModelWithBuffer::prepare_reloc(const std::map<std::string, MlaRelocBinding>& relocs, bool complete_sections)
     {
-        if (buffers.empty()) { return {}; }
+        if (relocs.empty()) { return {}; }
         load();
-        const auto lengths = mla_get_ifm_ofm_len_vector(get_model_for(program_->index)).reloc_len_array;
-        if (lengths.size() != buffers.size())
+        const auto lengths = get_model_for(program_->index)->relocLengths();
+        if (lengths.size() != relocs.size())
         {
             throw std::invalid_argument(fmt::format("Relocation count for {} is {}, model expects {}",
-                                                    get_path_for(program_->index), buffers.size(), lengths.size()));
+                                                    get_path_for(program_->index), relocs.size(), lengths.size()));
         }
-        auto binding  = std::make_shared<RuntimeRelocation>();
-        auto neutral  = program_->neutral_reloc ? nullptr : std::make_shared<RuntimeRelocation>();
-        auto add_port = [&](RuntimeRelocation& reloc, MlaBuffer& buffer, size_t size) {
-            const auto& lease = import_buffer(&buffer);
-            reloc.ports.push_back({ lease->id, 0, buffer.get_buf_addr_offset(), size });
-            reloc.imports.push_back(lease);
-        };
-        for (const auto& [name, buffer] : buffers)
+        auto binding = std::make_shared<RuntimeRelocation>();
+        for (const auto& [name, reloc] : relocs)
         {
             const auto size = lengths[binding->ports.size()];
-            if (!buffer || size <= 0 || buffer->get_allocation_size() < static_cast<size_t>(size))
+            if (!reloc.buffer || size <= 0 || reloc.offset > reloc.buffer->get_allocation_size()
+                || std::max<uint64_t>(reloc.size, size) > reloc.buffer->get_allocation_size() - reloc.offset)
             {
-                throw std::invalid_argument(
-                    fmt::format("Relocation {} for {} needs {} bytes", name, get_path_for(program_->index), size));
+                throw std::invalid_argument(fmt::format("Relocation {} for {} needs {} bytes at offset {}", name,
+                                                        get_path_for(program_->index), size, reloc.offset));
             }
-            if (complete_sections && buffer->get_num_elems() * buffer->get_elem_size() != static_cast<size_t>(size))
+            if (complete_sections && reloc.size != static_cast<uint64_t>(size))
             {
                 throw std::invalid_argument(fmt::format("LoRA tensor {} must contain exactly {} bytes for {}", name,
                                                         size, get_path_for(program_->index)));
             }
-            add_port(*binding, *buffer, size);
-            if (neutral)
-            {
-                MlaBuffer zero(name + "_neutral", { static_cast<size_t>(size) }, "int8", false);
-                zero.allocate();
-                zero.clear();
-                add_port(*neutral, zero, size);
-            }
+            // Sections sharing an allocation share its import.
+            const auto& lease = import_buffer(reloc.buffer);
+            binding->ports.push_back({ &lease->import, reloc.offset });
+            if (binding->imports.empty() || binding->imports.back() != lease) { binding->imports.push_back(lease); }
         }
-        binding->neutral = neutral ? std::move(neutral) : program_->neutral_reloc;
+        binding->neutral = program_->neutral_reloc;
+        if (!binding->neutral) { binding->neutral = make_zero_relocation(lengths); }
         return binding;
     }
 
@@ -662,7 +791,12 @@ namespace simaai::llima
     {
         if (buffers.empty()) { return; }
         std::lock_guard lock(get_runtime_state().execution_mutex);
-        auto desired = buffers;
+        std::map<std::string, MlaRelocBinding> desired;
+        for (const auto& [name, buffer] : buffers)
+        {
+            const uint64_t size = buffer ? buffer->get_num_elems() * buffer->get_elem_size() : 0;
+            desired.emplace(name, MlaRelocBinding { buffer, 0, size });
+        }
         auto binding = prepare_reloc(desired);
         program_->activate_relocation(binding);
         reloc_buffers_.swap(desired);
@@ -687,42 +821,36 @@ namespace simaai::llima
     {
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
-        require_handle();
+        require_connection();
+        RunnerError error;
 
         // Deferred assets require serial fetch -> load -> evict, not batch loading.
         const bool must_pull = files != nullptr && files->pulls_files();
         if (!s_disable_parallel_load && !must_pull)
         {
-            std::map<std::filesystem::path, uint16_t> batch_paths;
+            std::vector<std::string> batch_paths;
+            std::vector<std::size_t> batch_indices;
             for (const auto& [path, index] : state.path_to_index)
             {
                 if (!state.models[index] && !state.programs[index].expired() && path_matches_family(path, relative_dir))
                 {
-                    if (batch_paths.size() > std::numeric_limits<uint16_t>::max())
-                    {
-                        throw std::overflow_error("MLA model batch exceeds MLA-RT index range");
-                    }
-                    batch_paths.emplace(path, static_cast<uint16_t>(batch_paths.size()));
+                    batch_paths.push_back(path.string());
+                    batch_indices.push_back(index);
                 }
             }
             if (!batch_paths.empty())
             {
-                std::vector<mla_model_p> batch_models(batch_paths.size(), nullptr);
-                mla_load_model_multi(state.handle, batch_paths, batch_models, std::nullopt);
-                // Retain every successful handle before reporting a partial batch failure.
-                // Program leases then release all partial results during constructor unwinding.
-                for (const auto& [path, batch_index] : batch_paths)
+                auto batch_models = runner::DirectMlaModel::loadBatch(batch_paths, &error);
+                if (batch_models.empty())
                 {
-                    state.models[state.path_to_index.at(path)] = batch_models[batch_index];
+                    throw std::runtime_error(
+                        fmt::format("MLA-RT bulk load of {} models failed: {}", batch_paths.size(), describe(error)));
                 }
-                for (const auto& [path, batch_index] : batch_paths)
+                for (const auto& model : batch_models) { provision_ring(state, *model); }
+                for (std::size_t i = 0; i < batch_models.size(); ++i)
                 {
-                    auto model = batch_models[batch_index];
-                    if (!model)
-                    {
-                        throw std::runtime_error(fmt::format("MLA-RT bulk load failed for model: {}", path));
-                    }
-                    spdlog::info("Loaded model: {}", path);
+                    state.models[batch_indices[i]] = std::move(batch_models[i]);
+                    spdlog::info("Loaded model: {}", batch_paths[i]);
                 }
             }
             return;
@@ -738,12 +866,14 @@ namespace simaai::llima
             {
                 files->fetch(path); // pull over PCIe (no-op on disk)
             }
-            state.models[index] = mla_load_model(state.handle, path.c_str());
-            if (!state.models[index])
+            auto model = runner::DirectMlaModel::load(path.string(), &error);
+            if (!model)
             {
                 // Leave the fetched file in place for debugging on failure.
-                throw std::runtime_error(fmt::format("MLA-RT failed to load model: {}", path));
+                throw std::runtime_error(fmt::format("MLA-RT failed to load model: {}: {}", path, describe(error)));
             }
+            provision_ring(state, *model);
+            state.models[index] = std::move(model);
             if (files)
             {
                 files->evict(path); // delete disk copy (no-op on disk)
@@ -763,8 +893,7 @@ namespace simaai::llima
             else
             {
                 // The final lease's destructor may still be waiting on this mutex.
-                mla_free_model(state.models[i]);
-                state.models[i] = nullptr;
+                free_model(state, i);
             }
         }
     }

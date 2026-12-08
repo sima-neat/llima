@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MANIFEST="${LLIMA_MANIFEST:-${ROOT_DIR}/deps/manifest.json}"
+# The resolved-dependencies.lock.json of a build that pins simaai-runner.
+RUNNER_LOCK="${1:-}"
 
 package_version="$(
   python3 - "${MANIFEST}" <<'PY'
@@ -60,4 +62,23 @@ if [[ -z "${short_sha}" ]]; then
   short_sha="unknown"
 fi
 
-printf '%s+%s.%s\n' "${package_version}" "${branch_for_deb}" "${short_sha}"
+# A commit rebuilt on another Runner build must get another version.
+runner_build=""
+if [[ -n "${RUNNER_LOCK}" ]]; then
+  runner_version="$(python3 -c \
+    'import json, sys; print(json.load(open(sys.argv[1]))["packages"]["simaai-runner"]["version"])' \
+    "${RUNNER_LOCK}")"
+  case "${runner_version}" in
+    *+local.*)
+      runner_version="${runner_version##*+local.}"
+      runner_version="${runner_version:0:12}"
+      ;;
+  esac
+  runner_build=".r$(
+    printf '%s' "${runner_version}" |
+      tr '[:upper:]' '[:lower:]' |
+      sed -E 's#[^a-z0-9.+~-]+#-#g'
+  )"
+fi
+
+printf '%s+%s.%s%s\n' "${package_version}" "${branch_for_deb}" "${short_sha}" "${runner_build}"
