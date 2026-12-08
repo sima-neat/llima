@@ -72,7 +72,9 @@ int main()
             {
                 throw std::runtime_error("Image swap changed the output from a cold run");
             }
-            if (swapped.performance.cached_prompt_tokens == 0)
+            // The pinned fixture has a reusable prefill block before the first image.
+            if (model_dir.filename() == simaai::llima::test::DefaultVlmModelName
+                && swapped.performance.cached_prompt_tokens == 0)
             {
                 throw std::runtime_error("Image swap discarded the matching text prefix");
             }
