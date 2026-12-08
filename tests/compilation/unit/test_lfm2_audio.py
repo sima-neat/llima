@@ -62,6 +62,40 @@ def test_audio_partial_stages_reject_stale_or_missing_intermediates(tmp_path, st
         _require_stage_inputs(model, entry, stage, matching=True)
 
 
+@pytest.mark.parametrize("change", ["shape", "order", "missing"])
+def test_audio_packaging_rejects_changed_compiled_interfaces(tmp_path, monkeypatch, change):
+    from sima_lmm.host import compile_lfm2_audio as compiler
+    from sima_lmm.host import prepare_lfm2_audio_runtime as packaging
+
+    recorded = {"mla_inputs": [{"name": "input", "shape": [1, 1, 1, 4]}],
+                "mla_outputs": [{"name": "output_0"}, {"name": "output_1"}]}
+    current = deepcopy(recorded)
+    if change == "shape":
+        current["mla_inputs"][0]["shape"][-1] = 8
+    elif change == "order":
+        current["mla_outputs"].reverse()
+    entry = {"compiled": True, "graph_signature": "source", "model_parameters": {}}
+    if change != "missing":
+        entry["interfaces"] = recorded
+    manifest = {"complete_compute_build": True, "identity": {"files": {}, "options": {}},
+                "units": {"unit": entry}}
+    path = tmp_path / "audio_compile_manifest.json"
+    path.write_text(json.dumps(manifest))
+    original_manifest = path.read_bytes()
+    model = SimpleNamespace(model_name="unit")
+    monkeypatch.setattr(packaging.Lfm2AudioCheckpoint, "from_directory", lambda _: SimpleNamespace(directory=tmp_path))
+    monkeypatch.setattr(packaging, "plan_audio_components", lambda *_a, **_k: [SimpleNamespace(model=model)])
+    monkeypatch.setattr(packaging, "_graph_signature", lambda _: "source")
+    monkeypatch.setattr(packaging, "_model_parameters", lambda _: {})
+    monkeypatch.setattr(compiler, "_interfaces", lambda _: current)
+
+    with pytest.raises(ValueError, match="Compiled tensor interfaces changed for unit"):
+        packaging.prepare_runtime(tmp_path, tmp_path)
+    assert not (tmp_path / "runtime/audio_runtime.json").exists()
+    assert not list((tmp_path / "runtime/elf").glob("*.elf"))
+    assert path.read_bytes() == original_manifest
+
+
 @pytest.fixture
 def audio_checkpoint(tmp_path):
     language_config = {

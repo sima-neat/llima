@@ -1,65 +1,71 @@
-add_executable(sima_lmm_embedding_offload_generation_test embedding_offload_generation_test.cpp)
-target_link_libraries(sima_lmm_embedding_offload_generation_test PRIVATE sima_lmm_runtime)
-add_executable(sima_lmm_embedding_offload_test embedding_offload_test.cpp
-    "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/embedding_offload.cpp")
-target_include_directories(sima_lmm_embedding_offload_test PRIVATE "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp")
-target_link_libraries(sima_lmm_embedding_offload_test PRIVATE OpenMP::OpenMP_CXX)
-add_test(NAME runtime.embedding_offload COMMAND sima_lmm_embedding_offload_test)
-set_tests_properties(runtime.embedding_offload PROPERTIES LABELS "runtime;unit" TIMEOUT 30)
-add_executable(sima_lmm_audio_generation_test audio_generation_test.cpp
-    "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/audio_generation.cpp")
-target_include_directories(sima_lmm_audio_generation_test PRIVATE "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp")
+# These are internal runtime tests; private headers are never exported to consumers.
+include_directories("${PROJECT_SOURCE_DIR}/runtime/src")
+add_subdirectory(host)
+install(TARGETS sima_lmm_attention_cache_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_eagle3_tree_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+
+
+add_executable(sima_lmm_audio_generation_test AudioGenerationTest.cpp
+    "${PROJECT_SOURCE_DIR}/runtime/src/audio/AudioGeneration.cpp")
 target_link_libraries(sima_lmm_audio_generation_test PRIVATE PkgConfig::FFTW3)
 target_compile_options(sima_lmm_audio_generation_test PRIVATE -UNDEBUG)
 add_test(NAME runtime.audio_generation COMMAND sima_lmm_audio_generation_test)
-set_tests_properties(runtime.audio_generation PROPERTIES LABELS "runtime;unit;audio" TIMEOUT 30)
-add_executable(sima_lmm_lfm2_audio_smoke lfm2_audio_smoke.cpp)
-add_executable(sima_lmm_lfm2_audio_prefill_test lfm2_audio_prefill_test.cpp)
-target_link_libraries(sima_lmm_lfm2_audio_prefill_test PRIVATE sima_lmm_runtime)
-set_target_properties(sima_lmm_lfm2_audio_prefill_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
-target_include_directories(sima_lmm_lfm2_audio_smoke PRIVATE "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp")
-target_link_libraries(sima_lmm_lfm2_audio_smoke PRIVATE sima_lmm_runtime)
-set_target_properties(sima_lmm_lfm2_audio_smoke PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
-add_executable(sima_lmm_audio_component_test audio_component_test.cpp)
-target_include_directories(sima_lmm_audio_component_test PRIVATE "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp")
-target_link_libraries(sima_lmm_audio_component_test PRIVATE sima_lmm_runtime)
-set_target_properties(sima_lmm_audio_component_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+set_tests_properties(runtime.audio_generation PROPERTIES LABELS "devkit;runtime;unit;audio" TIMEOUT 30)
+add_executable(sima_lmm_lfm2_audio_smoke Lfm2AudioSmoke.cpp)
+add_executable(sima_lmm_lfm2_audio_prefill_test Lfm2AudioPrefillTest.cpp)
+add_executable(sima_lmm_audio_component_test AudioComponentTest.cpp)
+foreach(audio_test IN ITEMS sima_lmm_lfm2_audio_smoke sima_lmm_lfm2_audio_prefill_test sima_lmm_audio_component_test)
+    target_link_libraries(${audio_test} PRIVATE sima_lmm_runtime)
+    set_target_properties(${audio_test} PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+endforeach()
+
+add_executable(sima_lmm_embedding_offload_generation_test EmbeddingOffloadGenerationTest.cpp)
+target_link_libraries(sima_lmm_embedding_offload_generation_test PRIVATE sima_lmm_runtime)
+add_executable(sima_lmm_embedding_offload_test EmbeddingOffloadTest.cpp
+    "${PROJECT_SOURCE_DIR}/runtime/src/language/EmbeddingOffload.cpp")
+target_include_directories(sima_lmm_embedding_offload_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
+target_link_libraries(sima_lmm_embedding_offload_test PRIVATE OpenMP::OpenMP_CXX)
+add_test(NAME runtime.embedding_offload COMMAND sima_lmm_embedding_offload_test)
+set_tests_properties(runtime.embedding_offload PROPERTIES LABELS "runtime;unit" TIMEOUT 30)
 add_test(NAME runtime.embedding_offload_generation COMMAND sima_lmm_embedding_offload_generation_test)
 set_tests_properties(runtime.embedding_offload_generation PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
 
 add_executable(
     sima_lmm_mla_rt_lifecycle_test
-    mla_rt_lifecycle_test.cpp
+    MlaRtLifecycleTest.cpp
 )
 add_executable(
     sima_lmm_text_generation_test
-    text_generation_test.cpp
+    TextGenerationTest.cpp
 )
 add_executable(
     sima_lmm_vision_generation_test
-    vision_generation_test.cpp
+    VisionGenerationTest.cpp
 )
 add_executable(
     sima_lmm_asr_transcription_test
-    asr_transcription_test.cpp
+    AsrTranscriptionTest.cpp
 )
 add_executable(
     sima_lmm_tool_call_parser_test
-    tool_call_parser_test.cpp
+    ToolCallParserTest.cpp
 )
 add_executable(
     sima_lmm_reasoning_parser_test
-    reasoning_parser_test.cpp
+    ReasoningParserTest.cpp
 )
 add_executable(
     sima_lmm_gemma4_mtp_helpers_test
-    gemma4_mtp_helpers_test.cpp
+    Gemma4MtpHelpersTest.cpp
 )
+target_include_directories(sima_lmm_gemma4_mtp_helpers_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
 add_executable(
     sima_lmm_gemma4_mtp_cache_test
-    gemma4_mtp_cache_test.cpp
+    Gemma4MtpCacheTest.cpp
 )
-target_link_libraries(sima_lmm_gemma4_mtp_cache_test PRIVATE sima_lmm_runtime)
+target_include_directories(sima_lmm_gemma4_mtp_cache_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
+target_link_libraries(sima_lmm_gemma4_mtp_cache_test PRIVATE sima_lmm_runtime minja)
 target_link_libraries(
     sima_lmm_mla_rt_lifecycle_test
     PRIVATE
@@ -74,6 +80,8 @@ target_link_libraries(
     sima_lmm_vision_generation_test
     PRIVATE
         sima_lmm_runtime
+        opencv_imgproc
+        opencv_imgcodecs
 )
 target_link_libraries(
     sima_lmm_asr_transcription_test
@@ -193,12 +201,12 @@ set_tests_properties(
 
 install(
     TARGETS
-        sima_lmm_embedding_offload_generation_test
-        sima_lmm_embedding_offload_test
         sima_lmm_audio_generation_test
         sima_lmm_lfm2_audio_smoke
         sima_lmm_lfm2_audio_prefill_test
         sima_lmm_audio_component_test
+        sima_lmm_embedding_offload_generation_test
+        sima_lmm_embedding_offload_test
         sima_lmm_mla_rt_lifecycle_test
         sima_lmm_text_generation_test
         sima_lmm_vision_generation_test
@@ -220,34 +228,34 @@ install(
 install(
     FILES
         CMakeLists.txt
-        embedding_offload_generation_test.cpp
-        embedding_offload_test.cpp
-        audio_generation_test.cpp
-        lfm2_audio_smoke.cpp
-        lfm2_audio_prefill_test.cpp
-        audio_component_test.cpp
-        "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/lfm2_audio_model.hpp"
-        "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/audio_generation.hpp"
-        "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/audio_generation.cpp"
-        "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/embedding_offload.hpp"
-        "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/embedding_offload.cpp"
-        asr_transcription_test.cpp
-        mla_rt_lifecycle_test.cpp
-        gemma4_mtp_helpers_test.cpp
-        gemma4_mtp_cache_test.cpp
+        AudioGenerationTest.cpp
+        AudioComponentTest.cpp
+        Lfm2AudioSmoke.cpp
+        Lfm2AudioPrefillTest.cpp
+        EmbeddingOffloadGenerationTest.cpp
+        EmbeddingOffloadTest.cpp
+        "${PROJECT_SOURCE_DIR}/runtime/src/language/EmbeddingOffload.hpp"
+        "${PROJECT_SOURCE_DIR}/runtime/src/language/EmbeddingOffload.cpp"
+        AsrTranscriptionTest.cpp
+        MlaRtLifecycleTest.cpp
+        Gemma4MtpHelpersTest.cpp
+        Gemma4MtpCacheTest.cpp
+        LanguageModelTestAccess.hpp
         pytest.ini
-        runtime_test_utils.hpp
+        RuntimeTestUtils.hpp
+        TestSupport.hpp
         test_cli_black_box.py
         test_http_black_box.py
         test_model_manager.py
         test_python_runtime_lifecycle.py
         test_zmq_black_box.py
-        text_generation_test.cpp
-        "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/reasoning_parser.hpp"
-        "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp/gemma4_mtp_helpers.hpp"
-        reasoning_parser_test.cpp
-        tool_call_parser_test.cpp
-        vision_generation_test.cpp
+        TextGenerationTest.cpp
+        "${PROJECT_SOURCE_DIR}/runtime/include/sima_lmm/ReasoningParser.hpp"
+        "${PROJECT_SOURCE_DIR}/runtime/src/language/speculative/Gemma4MtpHelpers.hpp"
+        "${PROJECT_SOURCE_DIR}/runtime/src/language/AttentionCache.hpp"
+        ReasoningParserTest.cpp
+        ToolCallParserTest.cpp
+        VisionGenerationTest.cpp
     DESTINATION share/sima-lmm/tests/runtime
     COMPONENT extras
 )
@@ -260,14 +268,75 @@ install(
     COMPONENT extras
 )
 
-foreach(provider_test IN ITEMS file_provider file_provider_routing)
-    add_executable(sima_lmm_${provider_test}_test ${provider_test}_test.cpp)
-    target_include_directories(sima_lmm_${provider_test}_test PRIVATE "${PROJECT_SOURCE_DIR}/sima_lmm/devkit/cpp")
+set(provider_tests file_provider file_provider_routing)
+set(provider_test_sources FileProviderTest.cpp FileProviderRoutingTest.cpp)
+foreach(provider_test provider_test_source IN ZIP_LISTS provider_tests provider_test_sources)
+    add_executable(sima_lmm_${provider_test}_test ${provider_test_source})
     target_link_libraries(sima_lmm_${provider_test}_test PRIVATE sima_lmm_runtime)
     add_test(NAME runtime.${provider_test} COMMAND sima_lmm_${provider_test}_test)
     set_tests_properties(runtime.${provider_test} PROPERTIES LABELS "devkit;runtime;provider" TIMEOUT 900)
     install(TARGETS sima_lmm_${provider_test}_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 endforeach()
+set_tests_properties(runtime.file_provider PROPERTIES TIMEOUT 30)
 set_tests_properties(runtime.file_provider_routing PROPERTIES LABELS "devkit;runtime;long" RESOURCE_LOCK mla)
-install(FILES file_provider_test.cpp file_provider_routing_test.cpp
+install(FILES FileProviderTest.cpp FileProviderRoutingTest.cpp
     DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
+
+add_executable(sima_lmm_request_lifecycle_test RequestLifecycleTest.cpp)
+target_include_directories(sima_lmm_request_lifecycle_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
+target_link_libraries(sima_lmm_request_lifecycle_test PRIVATE sima_lmm_runtime)
+set_target_properties(sima_lmm_request_lifecycle_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+add_test(NAME runtime.request_lifecycle COMMAND sima_lmm_request_lifecycle_test)
+set_tests_properties(runtime.request_lifecycle PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+install(TARGETS sima_lmm_request_lifecycle_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(FILES RequestLifecycleTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
+
+add_executable(sima_lmm_request_generation_test RequestGenerationTest.cpp)
+target_include_directories(sima_lmm_request_generation_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
+target_link_libraries(sima_lmm_request_generation_test PRIVATE sima_lmm_runtime minja)
+set_target_properties(sima_lmm_request_generation_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+add_test(NAME runtime.request_generation COMMAND sima_lmm_request_generation_test)
+set_tests_properties(runtime.request_generation PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+foreach(method IN ITEMS eagle3 dflash gemma4_mtp)
+    add_test(NAME runtime.speculative_request_generation.${method}
+        COMMAND /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/run_speculative_generation_test.py
+                $<TARGET_FILE:sima_lmm_request_generation_test> ${method})
+    set_tests_properties(runtime.speculative_request_generation.${method} PROPERTIES
+        LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
+endforeach()
+add_test(NAME runtime.gemma4_mtp_cache
+    COMMAND /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/run_speculative_generation_test.py
+            $<TARGET_FILE:sima_lmm_gemma4_mtp_cache_test> gemma4_mtp --skip-direct-pair)
+set_tests_properties(runtime.gemma4_mtp_cache PROPERTIES
+    LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
+install(FILES run_speculative_generation_test.py DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_request_generation_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(FILES RequestGenerationTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
+
+add_executable(sima_lmm_lora_adapter_test LoraAdapterTest.cpp)
+target_include_directories(sima_lmm_lora_adapter_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src" "${cnpy_SOURCE_DIR}")
+target_link_libraries(sima_lmm_lora_adapter_test PRIVATE sima_lmm_runtime cnpy-static "${SIMA_LMM_MLART_LIBRARY}")
+set_target_properties(sima_lmm_lora_adapter_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+add_test(NAME runtime.lora_adapter COMMAND sima_lmm_lora_adapter_test)
+set_tests_properties(runtime.lora_adapter PROPERTIES LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 600)
+install(TARGETS sima_lmm_lora_adapter_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+
+# This regression uses a private header, so only its binary is shipped in extras.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/RuntimeProgramLifetimeTest.cpp")
+    add_executable(sima_lmm_runtime_program_lifetime_test RuntimeProgramLifetimeTest.cpp)
+    target_include_directories(sima_lmm_runtime_program_lifetime_test PRIVATE "${PROJECT_SOURCE_DIR}/runtime/src")
+    target_link_libraries(sima_lmm_runtime_program_lifetime_test PRIVATE sima_lmm_runtime)
+    set_target_properties(sima_lmm_runtime_program_lifetime_test PROPERTIES
+        INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+    add_test(NAME runtime.program_lifetime COMMAND sima_lmm_runtime_program_lifetime_test)
+    set_tests_properties(runtime.program_lifetime PROPERTIES LABELS "devkit;runtime" RESOURCE_LOCK mla TIMEOUT 120)
+    install(TARGETS sima_lmm_runtime_program_lifetime_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+endif()
+
+add_executable(sima_lmm_cache_contexts_test CacheContextsTest.cpp)
+target_link_libraries(sima_lmm_cache_contexts_test PRIVATE sima_lmm_runtime)
+set_target_properties(sima_lmm_cache_contexts_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+add_test(NAME runtime.cache_contexts COMMAND sima_lmm_cache_contexts_test)
+set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+install(TARGETS sima_lmm_cache_contexts_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(FILES CacheContextsTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)

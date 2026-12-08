@@ -70,6 +70,16 @@ def _interfaces(model) -> dict:
     return interfaces
 
 
+def _checked_interfaces(model, entry: dict) -> dict:
+    interfaces = _interfaces(model)
+    if entry.get("interfaces") != interfaces:
+        raise ValueError(
+            f"Compiled tensor interfaces changed for {model.model_name}; "
+            "rebuild this unit before packaging or resuming"
+        )
+    return interfaces
+
+
 def _archive_metadata(path: Path) -> dict:
     with tarfile.open(path) as archive:
         description = next(
@@ -208,9 +218,7 @@ def main():
         if args.resume and entry["compiled"] and model.mpk_file_name.is_file():
             if _sha256(model.mpk_file_name) != entry["archive"]["sha256"]:
                 raise RuntimeError(f"Compiled artifact changed: {model.mpk_file_name}")
-            if "mla_inputs" not in entry.get("interfaces", {}):
-                entry["interfaces"] = _interfaces(model)
-                _write_manifest(manifest_path, manifest)
+            _checked_interfaces(model, entry)
             print(f"[{index}/{len(selected)}] REUSE {model.model_name}", flush=True)
             continue
         print(f"[{index}/{len(selected)}] BUILD {model.model_name}", flush=True)

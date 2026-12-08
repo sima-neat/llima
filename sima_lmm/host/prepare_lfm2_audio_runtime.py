@@ -10,7 +10,7 @@ import tarfile
 import numpy as np
 import torch
 from sima_lmm.hf.lfm2_audio import Lfm2AudioCheckpoint
-from sima_lmm.host.compile_lfm2_audio import _graph_signature, _interfaces, _model_parameters, _sha256, _write_manifest
+from sima_lmm.host.compile_lfm2_audio import _checked_interfaces, _graph_signature, _model_parameters, _sha256, _write_manifest
 from sima_lmm.model.lfm2_audio_compiler import plan_audio_components
 
 
@@ -94,9 +94,7 @@ def prepare_runtime(checkpoint_path: Path, build_path: Path) -> Path:
             raise ValueError(f"Graph parameters changed for {model.model_name}; resume compilation first")
         # Reconstruct metadata through the same compiler source; never guess
         # physical KV strides from logical tensor dimensions.
-        current = _interfaces(model)
-        if "mla_inputs" not in entry.get("interfaces", {}):
-            entry["interfaces"] = current
+        current = _checked_interfaces(model, entry)
         current_config = json.loads(json.dumps(asdict(model.cfg)))
         if entry["native_config"] != current_config:
             raise ValueError(f"Compiler configuration changed for {model.model_name}; resume compilation first")
