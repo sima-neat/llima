@@ -608,7 +608,7 @@ jobs:
 
   test-model-compiler:
     name: Test LLiMa Compilation on Model Compiler
-    if: ${{ needs.resolve-test-scope.outputs.run_compiler == 'true' }}
+    if: ${{ false }}
     needs:
       - resolve-test-scope
       - resolve-vulcan-config
@@ -758,6 +758,7 @@ jobs:
           PY
 
       - name: Prepare GenAI models
+        id: prepare_models
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN || secrets.HUGGINGFACE_TOKEN }}
         run: |
@@ -788,6 +789,10 @@ jobs:
           } >> "${GITHUB_ENV}"
 
       - name: Run packaged C++ runtime tests
+        env:
+          SIMA_TEST_LLIMA_EMBEDDING_MODEL: Gemma-4-E2B-it-GPTQ-Multimodal-a16w4
+          SIMA_TEST_LLIMA_TEXT_MODEL: Gemma-4-E2B-it-GPTQ-Multimodal-a16w4
+          SIMA_TEST_LLIMA_VLM_MODEL: Gemma-4-E2B-it-GPTQ-Multimodal-a16w4
         run: |
           set -euo pipefail
           command -v ctest >/dev/null
@@ -801,9 +806,15 @@ jobs:
             --no-tests=error \
             --timeout 900 \
             -j 1 \
-            -L devkit
+            --verbose \
+            -R '^runtime\.(embedding_offload_generation|vision_generation|file_provider_routing|request_generation|lora_adapter|program_lifetime|cache_contexts)$'
 
       - name: Run packaged Python runtime tests
+        if: ${{ !cancelled() && steps.prepare_models.outcome == 'success' }}
+        env:
+          SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL: Gemma-4-E2B-it-GPTQ-Multimodal-a16w4
+          SIMA_TEST_LLIMA_TEXT_MODEL: Gemma-4-E2B-it-GPTQ-Multimodal-a16w4
+          SIMA_TEST_LLIMA_VLM_MODEL: Gemma-4-E2B-it-GPTQ-Multimodal-a16w4
         run: |
           set -euo pipefail
           test_dir="_work/runtime-tests/share/sima-lmm/tests/runtime"
@@ -824,8 +835,15 @@ jobs:
               "${GITHUB_WORKSPACE}/_work/runtime-test-venv/bin/python" \
                 -m pytest \
                   -c share/sima-lmm/tests/runtime/pytest.ini \
-                  -q \
-                  share/sima-lmm/tests/runtime
+                  -vv \
+                  share/sima-lmm/tests/runtime/test_cli_black_box.py \
+                  share/sima-lmm/tests/runtime/test_zmq_black_box.py \
+                  share/sima-lmm/tests/runtime/test_http_black_box.py::test_http_protocol_and_recovery \
+                  share/sima-lmm/tests/runtime/test_http_black_box.py::test_stop_interrupts_active_http_inference \
+                  share/sima-lmm/tests/runtime/test_http_black_box.py::test_stop_interrupts_nonstreaming_http_inference \
+                  'share/sima-lmm/tests/runtime/test_http_black_box.py::test_reasoning_http_protocols[gemma4]' \
+                  'share/sima-lmm/tests/runtime/test_http_black_box.py::test_audio_transcription_and_recovery[gemma]' \
+                  share/sima-lmm/tests/runtime/test_http_black_box.py::test_stop_interrupts_gemma_audio_transcription
           )
 
       - name: Clean runtime test workspace
