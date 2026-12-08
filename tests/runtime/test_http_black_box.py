@@ -1,3 +1,4 @@
+import base64
 import http.client
 import json
 import os
@@ -260,10 +261,9 @@ def test_http_protocol_and_recovery(tmp_path):
         assert "capital of Germany is Berlin" in reconstructed
 
 
-def test_stop_interrupts_active_http_inference(tmp_path):
-    assert platform.machine() == "aarch64", "runtime tests require an ARM64 DevKit"
+@contextmanager
+def _chat_stream_expecting_cancellation():
     first_content = threading.Event()
-    stream_finished = threading.Event()
     stream_errors = []
     terminal_events = []
 
@@ -298,22 +298,25 @@ def test_stop_interrupts_active_http_inference(tmp_path):
             stream_errors.append(exc)
         finally:
             connection.close()
-            stream_finished.set()
 
+    consumer = threading.Thread(target=consume_long_stream, daemon=True)
+    consumer.start()
+    assert first_content.wait(timeout=30), "stream produced no content before timeout"
+    yield
+    consumer.join(timeout=30)
+    assert not consumer.is_alive()
+    assert not stream_errors, stream_errors
+    assert terminal_events == ["request_cancelled", "[DONE]"]
+
+
+def test_stop_interrupts_active_http_inference(tmp_path):
+    assert platform.machine() == "aarch64", "runtime tests require an ARM64 DevKit"
     with _running_web_server(tmp_path):
-        consumer = threading.Thread(target=consume_long_stream, daemon=True)
-        consumer.start()
-        assert first_content.wait(timeout=30), "stream produced no content before timeout"
-
-        stop_started = time.monotonic()
-        status, _, _ = _post("/stop", b"{}", timeout=30)
-        assert status == 200
-        assert stream_finished.wait(timeout=30), "stream remained active after /stop"
+        with _chat_stream_expecting_cancellation():
+            stop_started = time.monotonic()
+            status, _, _ = _post("/stop", b"{}", timeout=30)
+            assert status == 200
         assert time.monotonic() - stop_started < 30
-        consumer.join(timeout=1)
-        assert not consumer.is_alive()
-        assert not stream_errors
-        assert terminal_events == ["request_cancelled", "[DONE]"]
 
         status, _, body = _post("/v1/chat/completions", _chat_body(stream=False))
         assert status == 200, body.decode()
@@ -568,6 +571,14 @@ def test_audio_transcription_and_recovery(tmp_path, backend):
                 status, _, body = _post_audio(invalid_audio, **fields)
                 assert status == 400, body
                 assert json.loads(body)["error"]
+            for clip in (b"corrupt audio", _wav_clip(seconds=31)):
+                data = base64.b64encode(clip).decode()
+                part = {"type": "input_audio", "input_audio": {"data": data, "format": "wav"}}
+                message = {"role": "user", "content": [part, {"type": "text", "text": "Transcribe."}]}
+                payload = json.dumps({"messages": [message], "stream": True}).encode()
+                status, _, body = _post("/v1/chat/completions", payload)
+                assert status == 400, body
+                assert json.loads(body)["error"]["type"] == "invalid_request_error"
             status, _, body = _post_audio(audio)
             assert status == 200, body
             _assert_audio_transcript(json.loads(body)["text"])
@@ -579,40 +590,10 @@ def test_audio_transcription_and_recovery(tmp_path, backend):
             _assert_audio_transcript(translated["text"])
             # A transcription barges into chat, then waits for its worker and
             # callbacks to finish before running Whisper on the same hardware.
-            chat_started, chat_finished = threading.Event(), threading.Event()
-            chat_errors = []
-
-            def consume_chat():
-                connection = http.client.HTTPConnection(HOST, PORT, timeout=180)
-                try:
-                    connection.request("POST", "/v1/chat/completions",
-                                       _chat_body(stream=True, query="Count upward from 1 to 1000, writing every number."),
-                                       {"Content-Type": "application/json"})
-                    response = connection.getresponse()
-                    assert response.status == 200
-                    while line := response.readline():
-                        if line.startswith(b"data: "):
-                            data = line[6:].strip()
-                            if data == b"[DONE]":
-                                break
-                            if json.loads(data)["choices"][0]["delta"].get("content"):
-                                chat_started.set()
-                except BaseException as error:
-                    chat_errors.append(error)
-                finally:
-                    connection.close()
-                    chat_finished.set()
-
-            consumer = threading.Thread(target=consume_chat, daemon=True)
-            consumer.start()
-            assert chat_started.wait(timeout=60)
-            status, _, body = _post_audio(audio)
-            assert status == 200, body
-            _assert_audio_transcript(json.loads(body)["text"])
-            assert chat_finished.wait(timeout=30)
-            consumer.join(timeout=1)
-            assert not consumer.is_alive()
-            assert not chat_errors, chat_errors
+            with _chat_stream_expecting_cancellation():
+                status, _, body = _post_audio(audio)
+                assert status == 200, body
+                _assert_audio_transcript(json.loads(body)["text"])
         # Audio callbacks must not consume later chat tokens or use a dead SSE sink.
         status, _, body = _post("/v1/chat/completions", _chat_body(stream=False))
         assert status == 200, body

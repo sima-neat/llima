@@ -1,3 +1,4 @@
+import json
 import logging
 import numpy as np
 from dataclasses import dataclass, field
@@ -268,9 +269,19 @@ class VisionLanguageModel(BaseModel):
 
         precision = gen_config["precision"]
 
+        config_path = self.sima_devkit_path / "vlm_config.json"
+        if config_path.is_file():
+            saved_audio = json.loads(config_path.read_text()).get("audio_cfg") or {}
+            requested = self.cfg.audio_cfg.max_tokens if self.cfg.audio_cfg else None
+            if saved_audio.get("max_tokens") != requested:
+                raise ValueError(
+                    f"Audio capacity differs from {config_path}. Use the original --max_audio_duration "
+                    "or build in a fresh output directory."
+                )
+
         if gen_mode == FileGenMode.DEVKIT:
             return self.gen_devkit_files(precision=precision, resume=resume)
-        elif not (self.sima_devkit_path / "vlm_config.json").is_file():
+        if not config_path.is_file():
             self.gen_devkit_files(precision=precision, resume=False)
 
         if self.cfg.vm_cfg is not None and self.cfg.is_supported_multimodal:

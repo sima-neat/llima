@@ -156,10 +156,10 @@ namespace simaai::llima
         current.request_stop();
     }
 
-    ChatResult Web::run_chat(const Chat& chat, const GenerationOptions& options)
+    ChatResult Web::run_chat(const Chat& chat, const GenerationOptions& options, PreprocessedChat* prepared)
     {
         std::lock_guard lock(generation_mutex_);
-        return models_.target->generate(chat, options);
+        return models_.target->generate_chat(chat, options, nullptr, prepared);
     }
 
     void Web::handle_stop(const httplib::Request& req, httplib::Response& res)
@@ -641,15 +641,9 @@ namespace simaai::llima
         chat.set_messages(std::move(messages));
         const auto stop = begin_chat();
 
-        if (stream)
-        {
-            // Reject invalid media before committing the streaming HTTP response.
-            std::lock_guard lock(generation_mutex_);
-            models_.target->validate_audio_chat(chat);
-        }
-
-        auto execute = [this, chat = std::move(chat), upload = std::move(upload), language,
-                        stop](httplib::DataSink* sink) {
+        auto prepared = stream ? models_.target->prepare_streaming_chat(chat) : nullptr;
+        auto execute  = [this, chat = std::move(chat), upload = std::move(upload), language, stop,
+                        prepared = std::move(prepared)](httplib::DataSink* sink) {
             GenerationOptions options;
             options.reject_oversized_prompt = true;
             std::stop_source stream_stop;
@@ -668,7 +662,7 @@ namespace simaai::llima
                     if (!sink->write(chunk.data(), chunk.size())) { stream_stop.request_stop(); }
                 };
             }
-            auto result = run_chat(chat, options);
+            auto result = run_chat(chat, options, prepared.get());
             std::optional<std::string> requested_language;
             if (!language.empty()) { requested_language = language; }
             if (sink)
@@ -975,7 +969,8 @@ namespace simaai::llima
 
         res.set_chunked_content_provider(
             is_openai ? "text/event-stream" : "application/x-ndjson",
-            [this, chat, model, protocol, stop](size_t offset, httplib::DataSink& sink) {
+            [this, chat, model, protocol, stop,
+             prepared = models_.target->prepare_streaming_chat(chat)](size_t offset, httplib::DataSink& sink) {
                 (void) offset;
                 const bool is_openai     = protocol == ChatProtocol::OpenAI;
                 const auto created       = std::time(nullptr);
@@ -1160,7 +1155,7 @@ namespace simaai::llima
                 options.stop           = stop;
                 try
                 {
-                    send_completion(run_chat(chat, options).finish);
+                    send_completion(run_chat(chat, options, prepared.get()).finish);
                 }
                 catch (const std::exception& error)
                 {

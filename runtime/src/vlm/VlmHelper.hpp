@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -32,6 +33,7 @@ namespace simaai::llima
         std::vector<std::vector<Eigen::bfloat16>> image_tensors;
         uint32_t image_count = 0;
         std::vector<AudioInput> audio_tensors;
+        std::chrono::steady_clock::duration preprocessing_time {};
     };
 
     // Formats and tokenizes chat prompts and preprocesses media for execution.

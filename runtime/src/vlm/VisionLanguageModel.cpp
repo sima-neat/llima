@@ -99,14 +99,13 @@ namespace simaai::llima
     {
         return language_->resources->cfg.supports_image();
     }
-    void VisionLanguageModel::validate_audio_chat(const Chat& chat)
+    std::shared_ptr<PreprocessedChat> VisionLanguageModel::prepare_streaming_chat(const Chat& chat)
     {
-        ModelLock models(language_);
-        const auto prompt = language_->helper.preprocess(chat);
-        if (prompt.input_token_ids.size() >= get_config().pipeline_cfg.max_num_tokens)
-        {
-            throw std::invalid_argument("Audio and prompt exceed the compiled context length");
-        }
+        std::lock_guard lock(language_->run_mutex);
+        const auto start           = std::chrono::steady_clock::now();
+        auto prompt                = std::make_shared<PreprocessedChat>(language_->helper.preprocess(chat));
+        prompt->preprocessing_time = std::chrono::steady_clock::now() - start;
+        return prompt;
     }
 
     bool VisionLanguageModel::supports_audio() const
@@ -208,8 +207,10 @@ namespace simaai::llima
         return generate_chat(chat, options, nullptr);
     }
 
-    ChatResult
-    VisionLanguageModel::generate_chat(const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark)
+    ChatResult VisionLanguageModel::generate_chat(const Chat& chat,
+                                                  const GenerationOptions& options,
+                                                  ChatBenchmark* benchmark,
+                                                  PreprocessedChat* prepared)
     {
         ChatResult result;
         ModelLock models(language_);
@@ -227,12 +228,15 @@ namespace simaai::llima
                              options.stop_token_ids, options.cache_id);
 
         ChronoTimer timer_ttft(true);
-        auto input = prepare_chat_inputs(request, chat, options, benchmark);
+        if (prepared) { timer_ttft.include_elapsed(prepared->preprocessing_time); }
+        auto input = prepare_chat_inputs(request, chat, options, benchmark, prepared);
         if (request.is_cancelled())
         {
             result.finish = FinishReason::Cancelled;
             return result;
         }
+
+        language_->resources->logger->info("Preprocess time: {:.2f}s", timer_ttft.stop());
 
         request.start();
         if (benchmark)
@@ -311,18 +315,13 @@ namespace simaai::llima
     PreprocessedChat VisionLanguageModel::prepare_chat_inputs(const RequestScope& request,
                                                               const Chat& chat,
                                                               const GenerationOptions& options,
-                                                              ChatBenchmark* benchmark)
+                                                              ChatBenchmark* benchmark,
+                                                              PreprocessedChat* prepared)
     {
         if (request.is_cancelled()) { return {}; }
-        ChronoTimer timer_preprocess(true);
-        if (!benchmark) { language_->resources->logger->info("Chat:\n{}", chat.get_messages().dump(4)); }
         const bool supplied_images = !options.images.empty();
-        auto prompt                = language_->helper.preprocess(chat, !supplied_images);
-        const auto prompt_size     = prompt.input_token_ids.size();
-        if (!prompt.audio_tensors.empty() && prompt_size >= get_config().pipeline_cfg.max_num_tokens)
-        {
-            throw std::invalid_argument("Audio and text exceed the compiled context length");
-        }
+        auto prompt            = prepared ? std::move(*prepared) : language_->helper.preprocess(chat, !supplied_images);
+        const auto prompt_size = prompt.input_token_ids.size();
         if (options.reject_oversized_prompt)
         {
             const auto context_size = language_->resources->cfg.pipeline_cfg.max_num_tokens;
@@ -384,7 +383,6 @@ namespace simaai::llima
                 }
             }
         }
-        language_->resources->logger->info("Preprocess time: {:.2f}s", timer_preprocess.stop());
         return prompt;
     }
 

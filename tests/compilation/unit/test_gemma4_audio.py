@@ -52,6 +52,15 @@ def test_audio_duration_controls_encoder_capacity_and_input_limit(monkeypatch, t
     with pytest.raises(ValueError, match="compiled token budget"):
         gemma4_audio_features(np.zeros(160001, np.float32), audio, frontend)
 
+    config_path = model.sima_devkit_path / "vlm_config.json"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(reference.read_text())
+    for mode, resume in ((vision_language_model.FileGenMode.MODEL_SDK_COMPILE, False),
+                         (vision_language_model.FileGenMode.DEVKIT, True)):
+        with pytest.raises(ValueError, match="Audio capacity differs"):
+            model.gen_files(mode, gen_config={"precision": {}}, resume=resume)
+    assert json.loads(config_path.read_text())["audio_cfg"]["max_tokens"] == 750
+
 
 @pytest.mark.parametrize("rate", [16000, 48000])
 def test_load_audio_preserves_resampler_tail_and_budget(tmp_path, rate):

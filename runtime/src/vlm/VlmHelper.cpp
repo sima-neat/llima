@@ -332,6 +332,11 @@ namespace simaai::llima
         auto add_special_tokens = !formatted_prompt.starts_with(bos_token_);
         auto input_token_ids    = tokenizer_ptr_->encode(formatted_prompt, add_special_tokens);
 
+        if (!audio_tensors.empty() && input_token_ids.size() >= vlm_cfg_.pipeline_cfg.max_num_tokens)
+        {
+            throw std::invalid_argument("Audio and text exceed the compiled context length");
+        }
+
         uint16_t stable_prefix_token_count = 0;
         const auto& messages               = chat.get_messages();
         const auto& layer_types            = vlm_cfg_.lm_cfg.layer_types;

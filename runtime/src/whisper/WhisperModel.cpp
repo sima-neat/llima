@@ -51,15 +51,6 @@ namespace simaai::llima
         uint32_t stop_token_id;
     };
 
-    namespace
-    {
-        std::mutex& get_fftw_planner_mutex()
-        {
-            static std::mutex s_mutex;
-            return s_mutex;
-        }
-    } // namespace
-
     // Shared mel filters and window coefficients used by Whisper preprocessors.
     struct WhisperPreprocessResources
     {

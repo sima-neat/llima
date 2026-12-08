@@ -4,6 +4,7 @@
 #include <nlohmann/json.hpp>
 #include <stdexcept>
 
+#include "RuntimeUtils.hpp"
 #include "vlm/AudioPreprocessing.hpp"
 
 namespace simaai::llima
@@ -50,6 +51,7 @@ namespace simaai::llima
         stddev_    = read_bins("per_bin_stddev", 1.0);
         mel_floor_ = data.at("mel_floor").get<double>();
         if ((stddev_ <= 0).any() || mel_floor_ <= 0) { throw std::invalid_argument("Invalid audio feature scale"); }
+        std::lock_guard planner_lock(get_fftw_planner_mutex());
         fft_plan_ = fftw_plan_dft_r2c_1d(fft_length_, fft_input_.data(),
                                          reinterpret_cast<fftw_complex*>(fft_output_.data()), FFTW_ESTIMATE);
         if (!fft_plan_) { throw std::runtime_error("Could not create Gemma audio FFT plan"); }
@@ -57,6 +59,7 @@ namespace simaai::llima
 
     Gemma4AudioPreprocessor::~Gemma4AudioPreprocessor()
     {
+        std::lock_guard planner_lock(get_fftw_planner_mutex());
         fftw_destroy_plan(fft_plan_);
     }
 

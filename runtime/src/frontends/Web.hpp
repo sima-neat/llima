@@ -53,7 +53,7 @@ namespace simaai::llima
 
         std::stop_token begin_chat();
         void stop_chat();
-        ChatResult run_chat(const Chat& chat, const GenerationOptions& options);
+        ChatResult run_chat(const Chat& chat, const GenerationOptions& options, PreprocessedChat* prepared = nullptr);
         void handle_stop(const httplib::Request& req, httplib::Response& res);
         void handle_set_lora(const httplib::Request& req, httplib::Response& res);
         void handle_unset_lora(const httplib::Request& req, httplib::Response& res);

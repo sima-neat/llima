@@ -159,7 +159,7 @@ namespace simaai::llima
         // ZMQ also uses the model configuration and chat benchmark metadata.
         friend class ZmqServer;
         friend class Web;
-        void validate_audio_chat(const Chat& chat);
+        std::shared_ptr<PreprocessedChat> prepare_streaming_chat(const Chat& chat);
 
         // Settings and prompt details for an internal benchmark that starts without cached tokens.
         struct ChatBenchmark
@@ -169,11 +169,15 @@ namespace simaai::llima
             std::string formatted_prompt;
         };
         [[nodiscard]] const VlmConfig& get_config() const;
-        ChatResult generate_chat(const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark);
+        ChatResult generate_chat(const Chat& chat,
+                                 const GenerationOptions& options,
+                                 ChatBenchmark* benchmark,
+                                 PreprocessedChat* prepared = nullptr);
         PreprocessedChat prepare_chat_inputs(const RequestScope& request,
                                              const Chat& chat,
                                              const GenerationOptions& options,
-                                             ChatBenchmark* benchmark);
+                                             ChatBenchmark* benchmark,
+                                             PreprocessedChat* prepared);
         void stage_chat_inputs(const RequestScope& request,
                                const PreprocessedChat& prompt,
                                std::span<const ImageInput> images);
