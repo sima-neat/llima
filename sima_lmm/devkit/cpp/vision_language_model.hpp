@@ -83,6 +83,11 @@ class VisionLanguageModel : public BaseModel<VlmConfig> {
         // Encodes image files into the cache ahead of a chat, e.g. camera frames as they arrive
         // while the MLA is idle. Returns how many were encoded; the others were cached already.
         size_t encode_images(std::span<const std::filesystem::path> images);
+        // Image token merging (ToMe, merge_image_tokens): after the vision encoder, merges the given
+        // fraction of each image's tokens into their most similar neighbours, so the prompt is
+        // shorter; the kept tokens keep their grid positions. At most 0.5; 0, the default, disables it.
+        // Multi-resolution Cosmos3-Edge with quantized embeddings only. Clears the image cache.
+        void set_image_token_merge(double fraction);
 
         // Configure a non-owning draft VLM for speculative decoding. When set,
         // run_model dispatches through the spec path automatically.
@@ -136,6 +141,11 @@ class VisionLanguageModel : public BaseModel<VlmConfig> {
         );
 
         std::map<uint8_t, MLABufferSlice>& _image_cache_outputs(size_t resolution_idx);
+        // Runs the vision encoder on one preprocessed image and returns its image cache entry, with
+        // its tokens merged if set_image_token_merge is set (adding the merge time to merge_s).
+        ImageEmbeddingCache::Entry _encode_image(
+            const std::vector<Eigen::bfloat16>& tensor, size_t resolution_idx, double* merge_s = nullptr
+        );
 
         VlmHelper _vlm_helper;
         TextStreamer _text_streamer;

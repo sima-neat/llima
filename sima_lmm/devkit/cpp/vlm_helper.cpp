@@ -309,13 +309,17 @@ PreprocessedChat VlmHelper::preprocess(
         );
         std::vector<uint32_t> token_counts;
         for (const auto resolution_idx: image_resolution_indices)
-            token_counts.push_back(_vlm_cfg.mm_tokens_per_image(resolution_idx));
+            token_counts.push_back(static_cast<uint32_t>(merged_token_count(
+                _vlm_cfg.mm_tokens_per_image(resolution_idx), _image_token_merge
+            )));
         const auto num_placeholders = expand_image_placeholders(
             formatted_prompt, "<|image_pad|>", token_counts
         );
         if (num_placeholders != image_tensors.size())
             throw std::invalid_argument("Chat template image placeholders do not match image inputs");
     } else if (_vlm_cfg.support_image()) {
+        if (_image_token_merge > 0.0)
+            throw std::runtime_error("Image token merging needs a multi-resolution Cosmos3-Edge model");
         uint32_t num_images;
         if (_vlm_cfg.model_type == "vlm-llava") {
             std::string search = "<image>";

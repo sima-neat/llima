@@ -66,8 +66,12 @@ class LanguageModel : public BaseModel<VlmConfig> {
         );
         virtual ~LanguageModel() override { _finalize(); }
 
+        // image_layouts, if not empty, gives each image of the prompt its resolution and, after token
+        // merging, the grid cells of its tokens (ImageTokenLayout), in prompt order; they hold for
+        // this prompt's run. Otherwise each image spans its resolution's full grid.
         std::vector<std::map<uint8_t, MLABufferSlice>> create_input_buffers(
-            std::span<const uint32_t> input_token_ids
+            std::span<const uint32_t> input_token_ids,
+            std::span<const ImageTokenLayout> image_layouts = {}
         );
         std::optional<std::vector<uint32_t>> run_model(
             std::span<const uint32_t> input_token_ids,
@@ -636,6 +640,7 @@ class LanguageModel : public BaseModel<VlmConfig> {
         RopeTable _local_freq_host;   // empty if SWA not enabled
 
         bool _has_image_token;
+        std::vector<ImageTokenLayout> _image_layouts;  // Of the prompt of create_input_buffers.
 
         Eigen::bfloat16* _embeddings_tensor_ptr;
         size_t _per_layer_embedding_rows_per_shard = 0;

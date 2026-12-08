@@ -128,6 +128,27 @@ void VisionLanguageModel::set_image_cache_size(size_t max_images) {
 }
 
 
+void VisionLanguageModel::set_image_token_merge(double fraction) {
+    std::lock_guard<std::mutex> lock(_run_mutex);
+    // One bipartite matching merges at most every other token.
+    if (!(fraction >= 0.0 && fraction <= 0.5))
+        throw std::invalid_argument("The image token merge fraction must be between 0 and 0.5");
+    if (fraction > 0.0) {
+        if (!_vision_model_ptr || _cfg.model_type != "vlm-cosmos3_edge" || !_cfg.has_multiple_resolutions())
+            throw std::invalid_argument(
+                "Image token merging is only supported for Cosmos3-Edge compiled at several resolutions"
+            );
+        if (!_cfg.pipeline_cfg.quantize_embeddings)
+            throw std::invalid_argument("Image token merging needs quantized input embeddings");
+        if (!_cfg.vm_cfg.value().deepstack_visual_indexes.empty())
+            throw std::invalid_argument("Image token merging does not support deepstack vision features");
+    }
+    _vlm_helper.set_image_token_merge(fraction);
+    // Cached embeddings are merged at the fraction they were encoded with.
+    _image_cache.clear();
+}
+
+
 std::map<uint8_t, MLABufferSlice>& VisionLanguageModel::_image_cache_outputs(
     size_t resolution_idx
 ) {
@@ -182,16 +203,40 @@ size_t VisionLanguageModel::encode_images(std::span<const std::filesystem::path>
     }
     std::vector<size_t> resolution_indices;
     const auto tensors = _vlm_helper.preprocess_images(files, resolution_indices);
-    for (size_t i = 0; i < tensors.size(); ++i) {
-        auto& outputs = _image_cache_outputs(resolution_indices[i]);
-        _vision_model_ptr->run_model(tensors[i], &outputs, resolution_indices[i]);
-        _image_cache.insert(keys[i], {resolution_indices[i], read_vision_outputs(outputs)});
-    }
+    double merge_s = 0.0;
+    for (size_t i = 0; i < tensors.size(); ++i)
+        _image_cache.insert(keys[i], _encode_image(tensors[i], resolution_indices[i], &merge_s));
     _logger->info(
-        "Encoded {} of {} images ahead into the image cache: {:.3f}s",
-        tensors.size(), images.size(), timer.stop()
+        "Encoded {} of {} images ahead into the image cache: {:.3f}s (token merge {:.3f}s)",
+        tensors.size(), images.size(), timer.stop(), merge_s
     );
     return tensors.size();
+}
+
+
+ImageEmbeddingCache::Entry VisionLanguageModel::_encode_image(
+    const std::vector<Eigen::bfloat16>& tensor, size_t resolution_idx, double* merge_s
+) {
+    auto& outputs = _image_cache_outputs(resolution_idx);
+    _vision_model_ptr->run_model(tensor, &outputs, resolution_idx);
+    ImageEmbeddingCache::Entry entry{resolution_idx, read_vision_outputs(outputs)};
+    const double fraction = _vlm_helper.get_image_token_merge();
+    if (fraction > 0.0) {
+        ChronoTimer timer(true);
+        const size_t num_tokens = _cfg.mm_tokens_per_image(resolution_idx);
+        const auto& values = entry.outputs.at(0);
+        const auto& scales = entry.outputs.at(1);
+        std::vector<uint8_t> merged_values, merged_scales;
+        entry.cells = merge_quantized_image_tokens(
+            values, scales, num_tokens, _cfg.lm_cfg.hidden_size, scales.size() / num_tokens, fraction,
+            merged_values, merged_scales
+        );
+        entry.outputs[0] = std::move(merged_values);
+        entry.outputs[1] = std::move(merged_scales);
+        if (merge_s != nullptr)
+            *merge_s += timer.stop();
+    }
+    return entry;
 }
 
 
@@ -271,54 +316,84 @@ std::optional<std::vector<uint32_t>> VisionLanguageModel::_run_chat_model(
         _logger->info("Formatted prompt: {}", preprocessed_data.formatted_prompt);
     _logger->info("Preprocess time: {:.2f}s", timer_preprocess.stop());
 
-    // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
-    // vision models.
-    auto vision_ofm_maps = _language_model_ptr->create_input_buffers(
-        preprocessed_data.input_token_ids
-    );
-
     // Encode the image tensors to embeddings. The image embeddings are directly written to the
-    // input embeddings for the language models.
+    // input embeddings for the language models. With image token merging, the images are encoded
+    // and merged first, since the kept tokens decide each image's span of the prompt.
     ChronoTimer timer_image_encode(true);
-    if (vision_ofm_maps.size() != preprocessed_data.image_tensors.size()) {
-        throw std::runtime_error(fmt::format(
-            "Prompt has {} image spans for {} images",
-            vision_ofm_maps.size(), preprocessed_data.image_tensors.size()
-        ));
-    }
-    // Cached images first: caching the others may evict them.
-    size_t num_cached_images = 0;
-    for (size_t i = 0; i < vision_ofm_maps.size(); ++i) {
+    const size_t num_images = preprocessed_data.image_tensors.size();
+    const bool merge_tokens = _vlm_helper.get_image_token_merge() > 0.0;
+    if (merge_tokens && _draft_vlm_ptr != nullptr)
+        throw std::runtime_error("Image token merging does not support speculative decoding");
+    // Cached images first: caching the others may evict them, so they are cached last.
+    std::vector<const ImageEmbeddingCache::Entry*> cached_entries(num_images, nullptr);
+    for (size_t i = 0; i < num_images; ++i) {
         if (!preprocessed_data.image_tensors[i].empty())
             continue;
         const auto& file = preprocessed_data.image_files[i];
         const auto key = ImageEmbeddingCache::key_of(file);
-        const auto* entry = key.has_value() ? _image_cache.find(key.value()) : nullptr;
-        if (entry == nullptr)
+        cached_entries[i] = key.has_value() ? _image_cache.find(key.value()) : nullptr;
+        if (cached_entries[i] == nullptr)
             throw std::runtime_error(fmt::format(
                 "Image {} changed while the chat was prepared", file.string()
             ));
-        write_vision_outputs(entry->outputs, vision_ofm_maps[i]);
+    }
+    auto resolution_of = [&](size_t i) {
+        return i < preprocessed_data.image_resolution_indices.size()
+            ? preprocessed_data.image_resolution_indices[i] : size_t{0};
+    };
+    std::vector<ImageEmbeddingCache::Entry> merged_entries(merge_tokens ? num_images : 0);
+    std::vector<ImageTokenLayout> image_layouts;
+    double merge_s = 0.0;
+    if (merge_tokens) {
+        for (size_t i = 0; i < num_images; ++i) {
+            if (cached_entries[i] == nullptr)
+                merged_entries[i] = _encode_image(
+                    preprocessed_data.image_tensors[i], resolution_of(i), &merge_s
+                );
+            const auto& entry = cached_entries[i] != nullptr ? *cached_entries[i] : merged_entries[i];
+            image_layouts.push_back({entry.resolution_idx, entry.cells});
+        }
+    }
+
+    // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
+    // vision models.
+    auto vision_ofm_maps = _language_model_ptr->create_input_buffers(
+        preprocessed_data.input_token_ids, image_layouts
+    );
+    if (vision_ofm_maps.size() != num_images) {
+        throw std::runtime_error(fmt::format(
+            "Prompt has {} image spans for {} images", vision_ofm_maps.size(), num_images
+        ));
+    }
+    size_t num_cached_images = 0;
+    for (size_t i = 0; i < num_images; ++i) {
+        if (cached_entries[i] == nullptr)
+            continue;
+        write_vision_outputs(cached_entries[i]->outputs, vision_ofm_maps[i]);
         ++num_cached_images;
     }
-    for (size_t i = 0; i < vision_ofm_maps.size(); ++i) {
-        if (preprocessed_data.image_tensors[i].empty())
+    for (size_t i = 0; i < num_images; ++i) {
+        if (cached_entries[i] != nullptr)
             continue;
-        const size_t resolution_idx = i < preprocessed_data.image_resolution_indices.size()
-            ? preprocessed_data.image_resolution_indices[i] : 0;
-        _vision_model_ptr->run_model(
-            preprocessed_data.image_tensors[i], &vision_ofm_maps[i], resolution_idx
-        );
+        const size_t resolution_idx = resolution_of(i);
+        if (merge_tokens)
+            write_vision_outputs(merged_entries[i].outputs, vision_ofm_maps[i]);
+        else
+            _vision_model_ptr->run_model(
+                preprocessed_data.image_tensors[i], &vision_ofm_maps[i], resolution_idx
+            );
         if (use_image_cache && !preprocessed_data.image_files[i].empty()) {
             if (const auto key = ImageEmbeddingCache::key_of(preprocessed_data.image_files[i]))
                 _image_cache.insert(
-                    key.value(), {resolution_idx, read_vision_outputs(vision_ofm_maps[i])}
+                    key.value(), merge_tokens ? std::move(merged_entries[i])
+                        : ImageEmbeddingCache::Entry{resolution_idx, read_vision_outputs(vision_ofm_maps[i])}
                 );
         }
     }
     _logger->info(
-        "Image encode time: {:.2f}s ({} of {} images from the image cache)",
-        timer_image_encode.stop(), num_cached_images, vision_ofm_maps.size()
+        "Image encode time: {:.2f}s ({} of {} images from the image cache{})",
+        timer_image_encode.stop(), num_cached_images, num_images,
+        merge_tokens ? fmt::format("; token merge {:.3f}s", merge_s) : std::string()
     );
 
     // Decode the text and image embeddings. When a draft VLM is configured

@@ -199,7 +199,8 @@ RopeTable calc_mrope_with_image(
     const VlmConfig& vlm_cfg,
     const RopeTable& master_rope_table,
     uint32_t image_token_id,
-    std::span<const uint32_t> input_token_ids
+    std::span<const uint32_t> input_token_ids,
+    std::span<const ImageTokenLayout> image_layouts
 ) {
     // Map the pre-calculated rope table in std::vector back to Eigen array.
     const auto& max_num_tokens = vlm_cfg.pipeline_cfg.max_num_tokens;
@@ -209,7 +210,8 @@ RopeTable calc_mrope_with_image(
 
     // Image sizes are fixed at compile time, so the number of patches (or grids) per side is fixed
     // per compiled resolution. With several resolutions, each image is one contiguous span of image
-    // tokens whose length identifies its resolution.
+    // tokens whose length identifies its resolution, unless image_layouts gives each image's
+    // resolution and, after token merging, the grid cells of its tokens.
     const auto& vm_cfg = vlm_cfg.vm_cfg.value();
     size_t num_grids_h = vm_cfg.num_spatial_patches[0] / vm_cfg.spatial_merge_size;
     size_t num_grids_w = vm_cfg.num_spatial_patches[1] / vm_cfg.spatial_merge_size;
@@ -222,6 +224,9 @@ RopeTable calc_mrope_with_image(
     assert(rope_scaling.mrope_section.has_value());
     const auto& mrope_sections = rope_scaling.mrope_section.value();
     const auto& mrope_interleaved = rope_scaling.mrope_interleaved;
+    if (mrope_interleaved) {
+        assert(mrope_sections[0] >= mrope_sections[1] && mrope_sections[0] >= mrope_sections[2]);
+    }
 
     // Construct the updated rope table.
     RopeTable updated_rope_table;
@@ -229,6 +234,25 @@ RopeTable calc_mrope_with_image(
     updated_rope_table.im.resize(max_num_tokens * freq_dim);
     Eigen::Map<ArrayXXbf> updated_re(updated_rope_table.re.data(), max_num_tokens, freq_dim);
     Eigen::Map<ArrayXXbf> updated_im(updated_rope_table.im.data(), max_num_tokens, freq_dim);
+
+    // One image token at grid row i, column j: temporal, height and width frequencies.
+    auto fill_image_token = [&](auto& updated, const auto& master, size_t row, size_t pos, size_t i, size_t j) {
+        if (mrope_interleaved) {
+            updated.row(row) = master.row(pos);
+            updated(row, Eigen::seqN(1, mrope_sections[1], Eigen::fix<3>)) =
+                master(pos + i, Eigen::seqN(1, mrope_sections[1], Eigen::fix<3>));
+            updated(row, Eigen::seqN(2, mrope_sections[2], Eigen::fix<3>)) =
+                master(pos + j, Eigen::seqN(2, mrope_sections[2], Eigen::fix<3>));
+        } else {
+            const size_t height_offset = mrope_sections[0];
+            const size_t width_offset = height_offset + mrope_sections[1];
+            updated.block(row, 0, 1, mrope_sections[0]) = master.block(pos, 0, 1, mrope_sections[0]);
+            updated.block(row, height_offset, 1, mrope_sections[1]) =
+                master.block(pos + i, height_offset, 1, mrope_sections[1]);
+            updated.block(row, width_offset, 1, mrope_sections[2]) =
+                master.block(pos + j, width_offset, 1, mrope_sections[2]);
+        }
+    };
 
     size_t pos_idx = 0;
     size_t token_idx = 0;
@@ -263,102 +287,43 @@ RopeTable calc_mrope_with_image(
             token_idx += num_text_tokens;
         }
 
-        if (vlm_cfg.has_multiple_resolutions()) {
+        const ImageTokenLayout* layout = image_idx < image_layouts.size()
+            ? &image_layouts[image_idx] : nullptr;
+        if (layout != nullptr || vlm_cfg.has_multiple_resolutions()) {
             const auto span_begin = input_token_ids.begin() + token_idx;
             const auto span_end = std::find_if(
                 span_begin, input_token_ids.end(),
                 [image_token_id](uint32_t id) { return id != image_token_id; }
             );
-            mm_tokens_per_image = std::distance(span_begin, span_end);
+            const size_t span_length = std::distance(span_begin, span_end);
             const auto patches = vm_cfg.num_patches(
-                vlm_cfg.resolution_for_image_tokens(mm_tokens_per_image)
+                layout != nullptr ? layout->resolution_idx
+                                  : vlm_cfg.resolution_for_image_tokens(span_length)
             );
             num_grids_h = patches[0] / vm_cfg.spatial_merge_size;
             num_grids_w = patches[1] / vm_cfg.spatial_merge_size;
             max_num_grids_hw = std::max(num_grids_h, num_grids_w);
+            mm_tokens_per_image = layout != nullptr && !layout->cells.empty()
+                ? layout->cells.size() : num_grids_h * num_grids_w;
+            if (span_length != mm_tokens_per_image)
+                throw std::runtime_error(fmt::format(
+                    "Image {} has {} tokens in the prompt; its layout has {}",
+                    image_idx, span_length, mm_tokens_per_image
+                ));
         }
         if (token_idx + mm_tokens_per_image > input_token_ids.size())
             throw std::runtime_error(
                 "Not enough of input tokens for image " + std::to_string(image_idx)
             );
 
-        // Fill the table for image tokens.
-        if (mrope_interleaved) {
-            assert(
-                mrope_sections[0] >= mrope_sections[1] && mrope_sections[0] >= mrope_sections[2]
-            );
-            size_t temporal_offset = 0;
-            size_t height_offset = mrope_sections[0];
-            size_t width_offset = height_offset + mrope_sections[1];
-            size_t curr_token_idx = token_idx;
-
-            for (size_t i = 0; i < num_grids_h; ++i) {
-                for (size_t j = 0; j < num_grids_w; ++j) {
-                    // Temporal.
-                    updated_re.row(curr_token_idx) = master_re.row(pos_idx);
-                    // Height.
-                    updated_re(curr_token_idx, Eigen::seqN(1, mrope_sections[1], Eigen::fix<3>)) =
-                        master_re(pos_idx + i, Eigen::seqN(1, mrope_sections[1], Eigen::fix<3>));
-                    // Width.
-                    updated_re(curr_token_idx, Eigen::seqN(2, mrope_sections[2], Eigen::fix<3>)) =
-                        master_re(pos_idx + j, Eigen::seqN(2, mrope_sections[2], Eigen::fix<3>));
-                    ++curr_token_idx;
-                }
-            }
-            curr_token_idx = token_idx;
-            for (size_t i = 0; i < num_grids_h; ++i) {
-                for (size_t j = 0; j < num_grids_w; ++j) {
-                    // Temporal.
-                    updated_im.row(curr_token_idx) = master_im.row(pos_idx);
-                    // Height.
-                    updated_im(curr_token_idx, Eigen::seqN(1, mrope_sections[1], Eigen::fix<3>)) =
-                        master_im(pos_idx + i, Eigen::seqN(1, mrope_sections[1], Eigen::fix<3>));
-                    // Width.
-                    updated_im(curr_token_idx, Eigen::seqN(2, mrope_sections[2], Eigen::fix<3>)) =
-                        master_im(pos_idx + j, Eigen::seqN(2, mrope_sections[2], Eigen::fix<3>));
-                    ++curr_token_idx;
-                }
-            }
-        } else {
-            size_t temporal_offset = 0;
-            size_t height_offset = mrope_sections[0];
-            size_t width_offset = height_offset + mrope_sections[1];
-            size_t curr_token_idx = token_idx;
-            for (size_t i = 0; i < num_grids_h; ++i) {
-                for (size_t j = 0; j < num_grids_w; ++j) {
-                    // Temporal.
-                    updated_re.block(curr_token_idx, temporal_offset, 1, mrope_sections[0]) = (
-                        master_re.block(pos_idx, temporal_offset, 1, mrope_sections[0])
-                    );
-                    // Height.
-                    updated_re.block(curr_token_idx, height_offset, 1, mrope_sections[1]) = (
-                        master_re.block(pos_idx + i, height_offset, 1, mrope_sections[1])
-                    );
-                    // Width.
-                    updated_re.block(curr_token_idx, width_offset, 1, mrope_sections[2]) = (
-                        master_re.block(pos_idx + j, width_offset, 1, mrope_sections[2])
-                    );
-                    ++curr_token_idx;
-                }
-            }
-            curr_token_idx = token_idx;
-            for (size_t i = 0; i < num_grids_h; ++i) {
-                for (size_t j = 0; j < num_grids_w; ++j) {
-                    // Temporal.
-                    updated_im.block(curr_token_idx, temporal_offset, 1, mrope_sections[0]) = (
-                        master_im.block(pos_idx, temporal_offset, 1, mrope_sections[0])
-                    );
-                    // Height.
-                    updated_im.block(curr_token_idx, height_offset, 1, mrope_sections[1]) = (
-                        master_im.block(pos_idx + i, height_offset, 1, mrope_sections[1])
-                    );
-                    // Width.
-                    updated_im.block(curr_token_idx, width_offset, 1, mrope_sections[2]) = (
-                        master_im.block(pos_idx + j, width_offset, 1, mrope_sections[2])
-                    );
-                    ++curr_token_idx;
-                }
-            }
+        // Fill the table for image tokens: each keeps its grid cell's position.
+        for (size_t k = 0; k < mm_tokens_per_image; ++k) {
+            const size_t cell = layout != nullptr && !layout->cells.empty() ? layout->cells[k] : k;
+            if (cell >= num_grids_h * num_grids_w)
+                throw std::runtime_error("Image token cell outside the image grid");
+            const size_t i = cell / num_grids_w, j = cell % num_grids_w;
+            fill_image_token(updated_re, master_re, token_idx + k, pos_idx, i, j);
+            fill_image_token(updated_im, master_im, token_idx + k, pos_idx, i, j);
         }
         ++image_idx;
         pos_idx += max_num_grids_hw;

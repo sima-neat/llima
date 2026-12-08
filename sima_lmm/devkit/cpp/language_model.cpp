@@ -295,10 +295,12 @@ const LinearAttentionConfig& LanguageModel::_linear_attn_cfg() const {
 
 
 std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffers(
-    std::span<const uint32_t> input_token_ids
+    std::span<const uint32_t> input_token_ids,
+    std::span<const ImageTokenLayout> image_layouts
 ) {
     // Log.
     _logger->info("Input token ids: [{}]", fmt::join(input_token_ids, ", "));
+    _image_layouts.assign(image_layouts.begin(), image_layouts.end());
 
     // Determine the shape of the buffer for input embeds.
     const uint16_t num_input_tokens = input_token_ids.size();
@@ -358,14 +360,31 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
 
             // Move the token_idx to the start of an image.
             token_idx = std::distance(input_token_ids.begin(), it);
-            if (_cfg.has_multiple_resolutions()) {
-                // Each image is one contiguous span whose length identifies its resolution.
+            const size_t image_idx = vision_ofm_maps.size();
+            if (!_image_layouts.empty() || _cfg.has_multiple_resolutions()) {
+                // Each image is one contiguous span whose length identifies its resolution, or
+                // matches its layout.
                 const auto span_end = std::find_if(
                     it, input_token_ids.end(),
                     [this](uint32_t id) { return id != _image_token_id; }
                 );
                 mm_tokens_per_image = static_cast<uint32_t>(std::distance(it, span_end));
-                _cfg.resolution_for_image_tokens(mm_tokens_per_image);
+                if (image_idx < _image_layouts.size()) {
+                    const auto& layout = _image_layouts[image_idx];
+                    const size_t expected = layout.cells.empty()
+                        ? _cfg.mm_tokens_per_image(layout.resolution_idx) : layout.cells.size();
+                    if (mm_tokens_per_image != expected)
+                        throw std::runtime_error(fmt::format(
+                            "Image {} spans {} tokens in the prompt; its layout has {}",
+                            image_idx, mm_tokens_per_image, expected
+                        ));
+                } else if (!_image_layouts.empty()) {
+                    throw std::runtime_error(fmt::format(
+                        "The prompt has more images than the {} image layouts", _image_layouts.size()
+                    ));
+                } else {
+                    _cfg.resolution_for_image_tokens(mm_tokens_per_image);
+                }
             }
 
             // Fill the ofm map.
@@ -406,6 +425,10 @@ std::vector<std::map<uint8_t, MLABufferSlice>> LanguageModel::create_input_buffe
             token_idx += mm_tokens_per_image;
         } while (token_idx < input_token_ids.size());
     }
+    if (!_image_layouts.empty() && vision_ofm_maps.size() != _image_layouts.size())
+        throw std::runtime_error(fmt::format(
+            "The prompt has {} images for {} image layouts", vision_ofm_maps.size(), _image_layouts.size()
+        ));
     return vision_ofm_maps;
 }
 
@@ -3461,7 +3484,7 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
         // Previous or current input has image.
         _logger->info("Update rope table");
         auto rope_table = calc_mrope_with_image(
-            _cfg, _master_rope_table, _image_token_id.value(), input_token_ids
+            _cfg, _master_rope_table, _image_token_id.value(), input_token_ids, _image_layouts
         );
         get_buffer("global_freq_real").upload(rope_table.re.data());
         get_buffer("global_freq_imag").upload(rope_table.im.data());

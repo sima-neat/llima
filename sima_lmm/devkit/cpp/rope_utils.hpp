@@ -2,9 +2,11 @@
 #define _SIMA_LLIMA_ROPE_UTILS_
 
 #include <cassert>
+#include <span>
 #include <vector>
 
 #include "eigen_types.hpp"
+#include "image_token_merge.hpp"
 #include "vlm_config.hpp"
 
 namespace simaai {
@@ -26,11 +28,14 @@ RopeTable calc_freq_real_imag(
 );
 
 
+// M-RoPE table for a prompt with images. image_layouts, when given, sets each image's resolution and,
+// after token merging, the grid cells of its tokens; positions stay those of the full grid.
 RopeTable calc_mrope_with_image(
     const VlmConfig& vlm_cfg,
     const RopeTable& master_rope_table,
     uint32_t image_token_id,
-    std::span<const uint32_t> input_token_ids
+    std::span<const uint32_t> input_token_ids,
+    std::span<const ImageTokenLayout> image_layouts = {}
 );
 
 

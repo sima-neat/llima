@@ -27,6 +27,8 @@ class ImageEmbeddingCache {
         struct Entry {
             size_t resolution_idx = 0;
             std::map<uint8_t, std::vector<uint8_t>> outputs;
+            // After image token merging, the grid cells of the kept tokens (ImageTokenLayout).
+            std::vector<uint16_t> cells = {};
         };
 
         // Identifies an image file by its path, size and modification time, so that a rewritten

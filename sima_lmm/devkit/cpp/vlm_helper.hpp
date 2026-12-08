@@ -17,6 +17,7 @@
 #include "chat.hpp"
 #include "file_provider.hpp"
 #include "image_processor.hpp"
+#include "image_token_merge.hpp"
 #include "tokenizer.hpp"
 #include "vlm_config.hpp"
 
@@ -91,6 +92,10 @@ class VlmHelper {
             _reasoning_effort = std::move(reasoning_effort);
         }
         const std::string& get_reasoning_effort() const { return _reasoning_effort; }
+        // Fraction of each image's tokens merged away after the vision encoder (see
+        // VisionLanguageModel::set_image_token_merge); the prompt keeps merged_token_count of them.
+        void set_image_token_merge(double fraction) { _image_token_merge = fraction; }
+        double get_image_token_merge() const { return _image_token_merge; }
         // Images are preprocessed in parallel; image files for which cached_resolution returns a
         // resolution are not (their tensors stay empty).
         PreprocessedChat preprocess(
@@ -136,6 +141,7 @@ class VlmHelper {
         std::optional<std::string> _system_prompt;
         bool _enable_thinking;
         std::string _reasoning_effort;
+        double _image_token_merge = 0.0;
         std::string _bos_token;
         std::set<uint32_t> _stop_token_ids;
         std::optional<uint32_t> _image_token_id;

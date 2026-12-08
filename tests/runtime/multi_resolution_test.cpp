@@ -1,9 +1,13 @@
 // Hermetic checks of multi-resolution vision support (Cosmos3-Edge): configuration parsing,
 // placeholder expansion, per-image resolution selection and patch order in ImageProcessor,
-// parallel image preprocessing, the image embedding cache, and M-RoPE tables for prompts that mix
-// image resolutions. No model files or MLA are needed.
+// parallel image preprocessing, the image embedding cache, M-RoPE tables for prompts that mix
+// image resolutions, and image token merging (ToMe) with the M-RoPE of the kept tokens. No model
+// files or MLA are needed.
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -17,6 +21,7 @@
 
 #include "image_embedding_cache.hpp"
 #include "image_processor.hpp"
+#include "image_token_merge.hpp"
 #include "rope_utils.hpp"
 #include "vlm_config.hpp"
 #include "vlm_helper.hpp"
@@ -273,6 +278,137 @@ void test_mrope_with_mixed_resolutions(const VlmConfig& cfg) {
     assert(static_cast<float>(table.re[ids.size() * freq_dim]) == static_cast<float>(next));
 }
 
+void test_image_token_merge() {
+    assert(merged_token_count(180, 0.25) == 135 && merged_token_count(91, 0.25) == 69);
+    assert(merged_token_count(91, 0.0) == 91);
+
+    // Against the study's ToMe (scripts/token_reduction_study.py, numpy port) on a fixed input:
+    // 14 tokens of 5 dims, 25 %: sources 6, 10 and 0 merge into 7, 11 and 1.
+    const size_t n = 14, dim = 5;
+    std::vector<float> x(n * dim);
+    for (size_t t = 0; t < n; ++t)
+        for (size_t c = 0; c < dim; ++c)
+            x[t * dim + c] = static_cast<float>(
+                std::sin(t * 0.37 + c * 1.3) + 0.1 * std::cos(t * t * 0.11 + c)
+            );
+    const auto merged = merge_image_tokens(x, n, dim, 0.25);
+    assert((merged.cells == std::vector<uint16_t>{1, 2, 3, 4, 5, 7, 8, 9, 11, 12, 13}));
+    assert((merged.sizes == std::vector<uint16_t>{2, 1, 1, 1, 1, 2, 1, 1, 2, 1, 1}));
+    const std::vector<float> expected = {
+        0.280506f, 1.028569f, 0.296647f, -0.895223f, -0.829863f, 0.764763f, 0.904971f, -0.273490f,
+        -1.092962f, -0.363392f, 0.950568f, 0.627352f, -0.637144f, -1.022158f, 0.054217f, 0.977073f,
+        0.260957f, -0.888098f, -0.780544f, 0.473106f, 0.868845f, -0.090463f, -0.962013f, -0.422160f,
+        0.783146f, 0.657482f, -0.462987f, -0.871369f, 0.034883f, 0.897366f, 0.253299f, -0.917900f,
+        -0.754464f, 0.463692f, 0.957982f, -0.274335f, -1.085065f, -0.354435f, 0.890780f, 0.874224f,
+        -0.628229f, -0.841596f, 0.196307f, 0.946226f, 0.291168f, -1.062261f, -0.559347f, 0.739833f,
+        0.984195f, -0.158732f, -0.898589f, -0.098504f, 0.886165f, 0.563388f, -0.634983f};
+    assert(merged.rows.size() == expected.size());
+    for (size_t i = 0; i < expected.size(); ++i)
+        assert(std::abs(merged.rows[i] - expected[i]) < 1e-5f);
+
+    // A destination takes the size-weighted mean of every source merged into it.
+    const std::vector<float> y = {1, 0, 1, 0.2f, 0, 1, -1, 0, 0, 2, 0.1f, 1};
+    const auto all = merge_image_tokens(y, 6, 2, 0.5);
+    assert((all.cells == std::vector<uint16_t>{1, 3, 5}) && (all.sizes == std::vector<uint16_t>{2, 1, 3}));
+    assert(std::abs(all.rows[0] - 1.0f) < 1e-6f && std::abs(all.rows[1] - 0.1f) < 1e-6f);
+    assert(std::abs(all.rows[4] - 0.1f / 3) < 1e-6f && std::abs(all.rows[5] - 4.0f / 3) < 1e-6f);
+    assert(merge_image_tokens(y, 6, 2, 0.0).cells.size() == 6);
+
+    // Quantized as the vision encoder writes them (absmax int8, BF16 scale in 16-byte rows): kept
+    // tokens nothing merged into keep their bytes; a merged one is the mean, quantized again.
+    const size_t stride = 16;
+    std::vector<uint8_t> values(n * dim), scales(n * stride, 0xab);
+    for (size_t t = 0; t < n; ++t)
+        quantize_token_row(x.data() + t * dim, dim, values.data() + t * dim, scales.data() + t * stride);
+    std::vector<uint8_t> merged_values, merged_scales;
+    const auto cells = merge_quantized_image_tokens(
+        values, scales, n, dim, stride, 0.25, merged_values, merged_scales
+    );
+    assert(cells == merged.cells);
+    assert(merged_values.size() == cells.size() * dim && merged_scales.size() == cells.size() * stride);
+    std::vector<float> row(dim), source(dim), destination(dim);
+    for (size_t k = 0; k < cells.size(); ++k) {
+        const size_t t = cells[k];
+        if (merged.sizes[k] == 1) {
+            assert(std::equal(values.begin() + t * dim, values.begin() + (t + 1) * dim,
+                              merged_values.begin() + k * dim));
+            assert(std::equal(scales.begin() + t * stride, scales.begin() + (t + 1) * stride,
+                              merged_scales.begin() + k * stride));
+            continue;
+        }
+        // The two dequantized tokens' mean, within half a quantization step.
+        const size_t s = t - 1;
+        dequantize_token_row(merged_values.data() + k * dim, merged_scales.data() + k * stride, dim, row.data());
+        dequantize_token_row(values.data() + s * dim, scales.data() + s * stride, dim, source.data());
+        dequantize_token_row(values.data() + t * dim, scales.data() + t * stride, dim, destination.data());
+        Eigen::bfloat16 scale;
+        std::memcpy(&scale, merged_scales.data() + k * stride, sizeof(scale));
+        for (size_t c = 0; c < dim; ++c)
+            assert(std::abs(row[c] - (source[c] + destination[c]) / 2)
+                   <= 0.5f * static_cast<float>(scale) / 127.0f + 1e-6f);
+    }
+}
+
+void test_mrope_with_merged_tokens(const VlmConfig& cfg) {
+    const size_t freq_dim = 64;
+    RopeTable master;
+    master.re.resize(kMaxTokens * freq_dim);
+    master.im.resize(kMaxTokens * freq_dim);
+    for (size_t pos = 0; pos < kMaxTokens; ++pos)
+        for (size_t k = 0; k < freq_dim; ++k) {
+            master.re[pos * freq_dim + k] = Eigen::bfloat16(static_cast<float>(pos));
+            master.im[pos * freq_dim + k] = Eigen::bfloat16(static_cast<float>(k));
+        }
+    // The prompt of test_mrope_with_mixed_resolutions, and the same with 25 % of each image's tokens
+    // merged away: the kept tokens take the rows of their cells, the text the same positions.
+    std::vector<uint32_t> full(3, 1);
+    full.insert(full.end(), 91, kImageToken);
+    full.insert(full.end(), 2, 1);
+    full.insert(full.end(), 180, kImageToken);
+    full.insert(full.end(), 4, 1);
+    const auto full_table = calc_mrope_with_image(cfg, master, kImageToken, full);
+    std::vector<ImageTokenLayout> layouts = {{1, {}}, {0, {}}};
+    std::vector<size_t> full_rows;   // The full prompt's row of each merged prompt row.
+    std::vector<uint32_t> ids(3, 1);
+    for (size_t i = 0; i < 3; ++i) full_rows.push_back(i);
+    auto add_image = [&](ImageTokenLayout& layout, size_t num_tokens, size_t first_row) {
+        for (size_t cell = 0; cell < num_tokens; ++cell)
+            if (cell % 4 != 0 || layout.cells.size() + (num_tokens - cell) <= merged_token_count(num_tokens, 0.25))
+                layout.cells.push_back(static_cast<uint16_t>(cell));
+        assert(layout.cells.size() == merged_token_count(num_tokens, 0.25));
+        for (const auto cell: layout.cells) full_rows.push_back(first_row + cell);
+        ids.insert(ids.end(), layout.cells.size(), kImageToken);
+    };
+    add_image(layouts[0], 91, 3);
+    for (size_t i = 0; i < 2; ++i) full_rows.push_back(94 + i);
+    ids.insert(ids.end(), 2, 1);
+    add_image(layouts[1], 180, 96);
+    for (size_t i = 0; i < 4; ++i) full_rows.push_back(276 + i);
+    ids.insert(ids.end(), 4, 1);
+    assert(full_rows.size() == ids.size() && ids.size() == 3 + 69 + 2 + 135 + 4);
+    const auto table = calc_mrope_with_image(cfg, master, kImageToken, ids, layouts);
+    for (size_t row = 0; row < ids.size(); ++row)
+        for (size_t k = 0; k < freq_dim; ++k) {
+            assert(table.re[row * freq_dim + k] == full_table.re[full_rows[row] * freq_dim + k]);
+            assert(table.im[row * freq_dim + k] == full_table.im[full_rows[row] * freq_dim + k]);
+        }
+    // Decoding continues from the same position as with the full prompt.
+    assert(table.re[ids.size() * freq_dim] == full_table.re[full.size() * freq_dim]);
+    assert(table.re[(ids.size() + 7) * freq_dim + 5] == full_table.re[(full.size() + 7) * freq_dim + 5]);
+
+    // Full-grid layouts give the table of the prompt without layouts; a span that does not match
+    // its layout is rejected.
+    const std::vector<ImageTokenLayout> full_layouts = {{1, {}}, {0, {}}};
+    assert(calc_mrope_with_image(cfg, master, kImageToken, full, full_layouts).re == full_table.re);
+    bool threw = false;
+    try {
+        calc_mrope_with_image(cfg, master, kImageToken, full, layouts);
+    } catch (const std::runtime_error&) {
+        threw = true;
+    }
+    assert(threw);
+}
+
 }  // namespace
 
 int main() {
@@ -283,6 +419,8 @@ int main() {
     test_parallel_preprocessing(cfg);
     test_image_embedding_cache();
     test_mrope_with_mixed_resolutions(cfg);
+    test_image_token_merge();
+    test_mrope_with_merged_tokens(cfg);
     std::cout << "multi_resolution_test passed" << std::endl;
     return 0;
 }
