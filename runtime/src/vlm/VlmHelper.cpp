@@ -274,12 +274,14 @@ namespace simaai::llima
         for (const auto& message : chat.get_messages())
         {
             const auto& content = message.at("content");
-            if (!content.is_array()) continue;
+            if (!content.is_array()) { continue; }
             for (const auto& item : content)
             {
-                if (item.at("type") != "audio") continue;
+                if (item.at("type") != "audio") { continue; }
                 if (!vlm_cfg_.supports_audio())
+                {
                     throw std::invalid_argument("This model has no compiled audio frontend");
+                }
                 const auto& source  = item.at("audio");
                 const size_t budget = audio_processor_ptr_->max_samples();
                 ArrayXf samples;
@@ -287,7 +289,9 @@ namespace simaai::llima
                 {
                     const auto path = source.get<std::string>();
                     if (!std::filesystem::is_regular_file(path))
+                    {
                         throw std::invalid_argument("Audio file does not exist");
+                    }
                     samples = load_audio(path, budget);
                 }
                 else if (source.is_object() && source.contains("data") && source["data"].is_string()
@@ -298,16 +302,21 @@ namespace simaai::llima
                         || encoded.find_first_not_of(
                                "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
                                != std::string::npos)
+                    {
                         throw std::invalid_argument("input_audio.data must contain valid base64 audio");
+                    }
                     const auto bytes = decode_base64(encoded);
                     samples          = load_audio(std::span<const uint8_t>(bytes), budget);
                 }
                 else { throw std::invalid_argument("Audio input requires a path or base64 data with wav/mp3 format"); }
                 auto features = audio_processor_ptr_->preprocess(samples);
                 const auto at = formatted_prompt.find(audio_token_, audio_cursor);
-                if (at == std::string::npos) throw std::invalid_argument("Audio attachment has no prompt placeholder");
+                if (at == std::string::npos)
+                {
+                    throw std::invalid_argument("Audio attachment has no prompt placeholder");
+                }
                 std::string expanded = audio_begin_token_;
-                for (uint32_t i = 0; i < features.num_tokens; ++i) expanded += audio_token_;
+                for (uint32_t i = 0; i < features.num_tokens; ++i) { expanded += audio_token_; }
                 expanded += audio_end_token_;
                 formatted_prompt.replace(at, audio_token_.size(), expanded);
                 audio_cursor = at + expanded.size();
@@ -315,7 +324,9 @@ namespace simaai::llima
             }
         }
         if (vlm_cfg_.supports_audio() && formatted_prompt.find(audio_token_, audio_cursor) != std::string::npos)
+        {
             throw std::invalid_argument("Audio placeholder has no matching attachment");
+        }
 
         // Encode the formatted prompt to token ids.
         auto add_special_tokens = !formatted_prompt.starts_with(bos_token_);

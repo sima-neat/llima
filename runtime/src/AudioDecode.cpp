@@ -30,12 +30,12 @@ namespace simaai::llima
             void operator()(AVPacket* p) { av_packet_free(&p); }
             void operator()(AVFrame* p) { av_frame_free(&p); }
         };
-        template <typename T>
-        using ScopedPtr = std::unique_ptr<T, FFmpegDeleter>;
+        template <typename T_Resource>
+        using ScopedPtr = std::unique_ptr<T_Resource, FFmpegDeleter>;
 
         void check_audio_input(int error, const std::string& message)
         {
-            if (error >= 0) return;
+            if (error >= 0) { return; }
             if (error == AVERROR_INVALIDDATA || error == AVERROR_EOF || error == AVERROR(EINVAL)
                 || error == AVERROR_DEMUXER_NOT_FOUND || error == AVERROR_STREAM_NOT_FOUND
                 || error == AVERROR_DECODER_NOT_FOUND)
@@ -48,7 +48,7 @@ namespace simaai::llima
 
     std::shared_ptr<FILE> open_audio_upload(std::span<const uint8_t> data)
     {
-        if (data.empty()) throw std::invalid_argument("Audio input is empty");
+        if (data.empty()) { throw std::invalid_argument("Audio input is empty"); }
         auto* handle = std::tmpfile();
         if (!handle) { throw std::runtime_error("Could not create temporary audio file"); }
         const std::shared_ptr<FILE> file(handle, &std::fclose);
@@ -74,7 +74,7 @@ namespace simaai::llima
 
     ArrayXf load_audio(const std::filesystem::path& audio_file_name, size_t max_samples, bool truncate)
     {
-        if (max_samples == 0) throw std::invalid_argument("Audio sample budget must be positive");
+        if (max_samples == 0) { throw std::invalid_argument("Audio sample budget must be positive"); }
         av_log_set_level(AV_LOG_ERROR);
 
         // 1. Open Input
@@ -91,11 +91,11 @@ namespace simaai::llima
 
         AVCodecParameters* params = fmt_ctx->streams[stream_idx]->codecpar;
         const AVCodec* codec      = avcodec_find_decoder(params->codec_id);
-        if (!codec) throw std::invalid_argument("LibAv: Audio codec is not supported");
+        if (!codec) { throw std::invalid_argument("LibAv: Audio codec is not supported"); }
 
         // 3. Setup Codec
         ScopedPtr<AVCodecContext> codec_ctx(avcodec_alloc_context3(codec));
-        if (!codec_ctx) throw std::runtime_error("LibAv: Codec alloc failed");
+        if (!codec_ctx) { throw std::runtime_error("LibAv: Codec alloc failed"); }
 
         check_audio_input(avcodec_parameters_to_context(codec_ctx.get(), params), "LibAv: Params copy failed");
         check_audio_input(avcodec_open2(codec_ctx.get(), codec, nullptr), "LibAv: Codec open failed");
@@ -107,20 +107,20 @@ namespace simaai::llima
                                       codec_ctx->sample_fmt, codec_ctx->sample_rate, 0, nullptr);
         ScopedPtr<SwrContext> swr_ctx(swr_raw);
         check_audio_input(ret, "LibAv: Swr setup failed");
-        if (!swr_ctx) throw std::runtime_error("LibAv: Swr allocation failed");
+        if (!swr_ctx) { throw std::runtime_error("LibAv: Swr allocation failed"); }
         check_audio_input(swr_init(swr_ctx.get()), "LibAv: Swr setup failed");
 
         // 5. Decoding Loop
         ScopedPtr<AVPacket> packet(av_packet_alloc());
         ScopedPtr<AVFrame> frame(av_frame_alloc());
-        if (!packet || !frame) throw std::runtime_error("LibAv: Allocation failed");
+        if (!packet || !frame) { throw std::runtime_error("LibAv: Allocation failed"); }
 
         std::vector<int16_t> samples(max_samples, 0);
         size_t total = 0;
         std::vector<int16_t> pcm_buf;
 
         auto process_data = [&](const uint8_t** in_data, int in_count) {
-            if (truncate && total >= max_samples) return;
+            if (truncate && total >= max_samples) { return; }
             int delay     = swr_get_delay(swr_ctx.get(), codec_ctx->sample_rate);
             int out_count = av_rescale_rnd(delay + in_count, 16000, codec_ctx->sample_rate, AV_ROUND_UP);
 
@@ -157,7 +157,7 @@ namespace simaai::llima
                 }
             }
             av_packet_unref(packet.get());
-            if (truncate && total >= max_samples) break;
+            if (truncate && total >= max_samples) { break; }
         }
 
         // Drain delayed decoder frames before flushing the resampler.
@@ -174,7 +174,7 @@ namespace simaai::llima
         }
 
         // 6. Return
-        if (total == 0 && !truncate) throw std::invalid_argument("Audio input is empty");
+        if (total == 0 && !truncate) { throw std::invalid_argument("Audio input is empty"); }
         Eigen::Map<ArrayXi16> map(samples.data(), total);
         return map.cast<float>() * (1.0f / 32768.0f);
     }

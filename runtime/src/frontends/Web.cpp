@@ -182,7 +182,7 @@ namespace simaai::llima
 
     static nlohmann::ordered_json parse_ollama_media(const nlohmann::json& attachment)
     {
-        if (!attachment.is_string()) throw std::invalid_argument("images must contain base64 strings");
+        if (!attachment.is_string()) { throw std::invalid_argument("images must contain base64 strings"); }
         const auto& encoded = attachment.get_ref<const std::string&>();
         const auto padding  = encoded.find('=');
         if (encoded.empty() || encoded.size() % 4
@@ -190,7 +190,9 @@ namespace simaai::llima
                    != std::string::npos
             || (padding != std::string::npos
                 && (encoded.size() - padding > 2 || encoded.find_first_not_of('=', padding) != std::string::npos)))
+        {
             throw std::invalid_argument("images must contain valid base64 media");
+        }
         auto bytes = decode_base64(encoded);
 
         AVProbeData probe {};
