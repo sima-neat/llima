@@ -21,7 +21,7 @@ import pytest
 DEFAULT_MODELS_PATH = Path("/media/nvme/llima/models")
 DEFAULT_TEXT_MODEL = "Qwen2.5-0.5B-Instruct-Autoround-a16w4"
 DEFAULT_REASONING_QWEN_MODEL = "Qwen3-0.6B-Autoround-a16w4"
-DEFAULT_REASONING_GEMMA_MODEL = "Gemma-4-E2B-it-TextOnly-GPTQ-a16w4"
+DEFAULT_GEMMA_MULTIMODAL_MODEL = "Gemma-4-E2B-it-GPTQ-Multimodal-a16w4"
 HOST = "127.0.0.1"
 PORT = 9998
 QUERY = "What is the capital of Germany? Answer in one sentence."
@@ -353,7 +353,7 @@ def test_stop_interrupts_nonstreaming_http_inference(tmp_path):
     ("model_env", "default_model"),
     (
         ("SIMA_TEST_LLIMA_REASONING_QWEN_MODEL", DEFAULT_REASONING_QWEN_MODEL),
-        ("SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL", DEFAULT_REASONING_GEMMA_MODEL),
+        ("SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL", DEFAULT_GEMMA_MULTIMODAL_MODEL),
     ),
     ids=("qwen3", "gemma4"),
 )
@@ -502,7 +502,7 @@ def _wav_clip(*, seconds=None, repeats=1):
 def test_audio_transcription_and_recovery(tmp_path, backend):
     assert platform.machine() == "aarch64", "runtime tests require an ARM64 DevKit"
     audio = _wav_clip()
-    model = _model_name("SIMA_TEST_LLIMA_AUDIO_MODEL", "Gemma-4-E2B-it-GPTQ-Multimodal-a16w4")
+    model = _model_name("SIMA_TEST_LLIMA_AUDIO_MODEL", DEFAULT_GEMMA_MULTIMODAL_MODEL)
     stt_model = None
     if backend == "whisper":
         # Even with an audio-capable primary model, explicitly configured
@@ -621,7 +621,7 @@ def test_audio_transcription_and_recovery(tmp_path, backend):
 
 def test_stop_interrupts_gemma_audio_transcription(tmp_path):
     assert platform.machine() == "aarch64", "runtime tests require an ARM64 DevKit"
-    model = _model_name("SIMA_TEST_LLIMA_AUDIO_MODEL", "Gemma-4-E2B-it-GPTQ-Multimodal-a16w4")
+    model = _model_name("SIMA_TEST_LLIMA_AUDIO_MODEL", DEFAULT_GEMMA_MULTIMODAL_MODEL)
     started, finished = threading.Event(), threading.Event()
     errors, chunks = [], []
 

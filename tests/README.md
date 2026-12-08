@@ -354,15 +354,14 @@ the installed runtime and use the image and audio assets installed by
 ### GenAI model preparation
 
 The dedicated `Prepare GenAI models` step keeps the shared text and VLM runtime
-fixtures aligned with Core. It adds a layered-encoder Whisper fixture and two
-LLiMa-specific reasoning fixtures:
+fixtures aligned with Core. It also prepares the LLiMa-specific audio and
+reasoning fixtures:
 
 - `Qwen2.5-0.5B-Instruct-Autoround-a16w4`
 - `LFM2.5-VL-450M-Autoround-a16w4`
 - `simaai/whisper-small-a16w8`
 - `Qwen3-0.6B-Autoround-a16w4`
-- `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`
-- `florianvoss/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4` (audio HTTP fixture)
+- `florianvoss/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4` (Python text protocols, Gemma reasoning, embedding offload, and audio)
 
 The shared environment contract is:
 
@@ -401,7 +400,7 @@ CTest executes serially with a dispatcher resource lock:
 | `runtime.gemma4_mtp_helpers` | Packed causal masks at compiled context widths, sliding-window offsets, ordered-embedding selection, shared-KV/query position alignment, and verification bonus-token handling without model inference |
 
 The embedding generation test requires raw embedding tables on accessible storage
-and defaults to `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`; override it with
+and defaults to `Gemma-4-E2B-it-GPTQ-Multimodal-a16w4`; override it with
 `SIMA_TEST_LLIMA_EMBEDDING_MODEL` under `LLIMA_MODELS_PATH`. It compares `off`
 and `auto`, verifies that automatic offloading saves DRAM, and checks allocation
 cleanup after teardown. The executable also accepts an explicit model directory
