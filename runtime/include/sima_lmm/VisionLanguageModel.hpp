@@ -27,6 +27,7 @@ namespace simaai::llima
     struct LanguageRuntime;
     class RequestScope;
     struct VlmConfig;
+    struct PreprocessedChat;
     class VisionModel;
 
     struct EncodedImageData;
@@ -164,13 +165,12 @@ namespace simaai::llima
         };
         [[nodiscard]] const VlmConfig& get_config() const;
         ChatResult generate_chat(const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark);
-        struct PreparedChatInputs;
-        PreparedChatInputs prepare_chat_inputs(const RequestScope& request,
-                                               const Chat& chat,
-                                               const GenerationOptions& options,
-                                               ChatBenchmark* benchmark);
+        PreprocessedChat prepare_chat_inputs(const RequestScope& request,
+                                             const Chat& chat,
+                                             const GenerationOptions& options,
+                                             ChatBenchmark* benchmark);
         void stage_chat_inputs(const RequestScope& request,
-                               const PreparedChatInputs& input,
+                               const PreprocessedChat& prompt,
                                std::span<const ImageInput> images);
     };
 

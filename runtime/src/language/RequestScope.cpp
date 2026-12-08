@@ -45,13 +45,6 @@ namespace simaai::llima
     {
         throw_if_cancelled();
         start();
-        set_image_identity({});
-    }
-
-    void RequestScope::set_image_identity(std::string identity)
-    {
-        if (draft_) { draft_->set_image_identity(identity); }
-        target_.set_image_identity(std::move(identity));
     }
 
     void RequestScope::invalidate_prompt_reuse()
