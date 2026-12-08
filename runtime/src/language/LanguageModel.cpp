@@ -724,15 +724,6 @@ namespace simaai::llima
         workspace_->reset_speculative_scratch();
     }
 
-    void LanguageModel::set_media_identity(std::string identity)
-    {
-        if (active_cache_->media_identity != identity)
-        {
-            invalidate_prompt_reuse();
-            active_cache_->media_identity = std::move(identity);
-        }
-    }
-
     uint32_t LanguageModel::calc_next_token_id(MlaBuffer* buf_ptr)
     {
         const auto* values        = reinterpret_cast<const Eigen::bfloat16*>(buf_ptr->get_virtual_addr());

@@ -24,7 +24,6 @@ namespace simaai::llima
         // Select the cache and start execution after validating inputs.
         void start();
         void start_token_request();
-        void set_media_identity(std::string identity);
         void invalidate_prompt_reuse();
         // Wait for callbacks before recording the final cancellation state.
         void finish(GenerationPerformanceResult* performance = nullptr);

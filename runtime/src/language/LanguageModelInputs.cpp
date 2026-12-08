@@ -216,6 +216,15 @@ namespace simaai::llima
                 token_idx = next_token_idx;
             }
         }
+        const auto& cached_ids = active_cache_->cached_token_ids;
+        if (num_cached_tokens == num_input_tokens && num_cached_tokens > 0 && (image_token_id_ || audio_token_id_)
+            && std::any_of(cached_ids.begin() + num_cached_tokens, cached_ids.end(),
+                           [this](uint32_t token) { return is_media_token(token); }))
+        {
+            // Recompute the last row if the new text prompt ends before old media.
+            // The next cached token came from the old prompt, not a prediction for this prefix.
+            --num_cached_tokens;
+        }
         // Update rope table if needed.
         if (cfg_.lm_cfg.rope_cfg.rope_scaling.rope_type == "mrope"
             && (workspace_->rope.has_image_positions || num_images > 0))

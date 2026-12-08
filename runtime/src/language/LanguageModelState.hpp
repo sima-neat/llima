@@ -113,7 +113,6 @@ namespace simaai::llima
         explicit SequenceCache(const CacheLayout& layout);
         void allocate();
         void invalidate_reuse();
-        void reset();
         bool allocated = false;
         std::map<std::string, MlaBuffer> buffers;
         std::vector<uint32_t> cached_token_ids;
@@ -125,7 +124,6 @@ namespace simaai::llima
         std::vector<RecurrentCheckpoints> cached_states;
         // Zero marks an unused checkpoint. Checkpoint index 0 stores a stable system/tool prefix.
         std::array<uint16_t, CheckpointSlotCount> state_checkpoint_positions {};
-        std::string media_identity;
     };
 
     // References one LM-head output buffer and records which vocabulary entries it covers.

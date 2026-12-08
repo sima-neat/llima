@@ -121,38 +121,26 @@ namespace simaai::llima
         if (index >= cache_slots_.size()) { return; }
         auto* cache = cache_slots_[index].get();
         if (!cache) { return; }
-        cache->reset();
+        cache->invalidate_reuse();
         if (cache == active_cache_) { workspace_->reset_speculative_scratch(); }
     }
 
-    void LanguageModel::invalidate_cache_slots(bool reset_slots)
+    void LanguageModel::invalidate_all_prompt_reuse()
     {
         workspace_->reset_speculative_scratch();
         workspace_->speculative_pair.reset();
         for (auto& cache : cache_slots_)
         {
             if (!cache) { continue; }
-            if (reset_slots) { cache->reset(); }
-            else { cache->invalidate_reuse(); }
+            cache->invalidate_reuse();
         }
-    }
-
-    void LanguageModel::invalidate_all_prompt_reuse()
-    {
-        invalidate_cache_slots(false);
     }
 
     void LanguageModel::clear_caches(LanguageModel* draft)
     {
         if (draft && is_paired_with(*draft)) { draft->clear_caches(); }
-        invalidate_cache_slots(true);
+        invalidate_all_prompt_reuse();
         if (cache_ids_) { cache_ids_->clear(); }
-    }
-
-    void SequenceCache::reset()
-    {
-        invalidate_reuse();
-        media_identity.clear();
     }
 
     void SequenceCache::invalidate_reuse()
