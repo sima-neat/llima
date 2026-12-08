@@ -133,13 +133,15 @@ namespace simaai::llima
     } // namespace
 
 
-    // layer_head_dim-wide cos and sin tables; mirrors calc_freq_real_imag in sima_lmm/utils.py.
+    // full_width: layer_head_dim-wide signed tables, mirroring calc_freq_real_imag in
+    // sima_lmm/utils.py. Otherwise half-width (cos, sin) tables, rope_dimension_count / 2 wide.
     RopeTable calc_freq_real_imag(uint16_t max_num_tokens,
                                   const std::string& rope_type,
                                   double theta,
                                   uint16_t rope_dimension_count,
                                   uint16_t layer_head_dim,
-                                  const RopeScalingConfig& rope_scaling_cfg)
+                                  const RopeScalingConfig& rope_scaling_cfg,
+                                  bool full_width)
     {
         assert(rope_dimension_count % 2 == 0);
         assert(layer_head_dim % 2 == 0);
@@ -190,22 +192,33 @@ namespace simaai::llima
             im_float *= yarn_attention_factor;
         }
 
-        // Each frequency fills both channels of its pair, with the real channel's sin negated;
-        // channels outside the rotation keep cos 1 and sin 0.
-        MatrixXXbf re = MatrixXXbf::Ones(max_num_tokens, layer_head_dim);
-        MatrixXXbf im = MatrixXXbf::Zero(max_num_tokens, layer_head_dim);
-        for (const uint16_t start : { uint16_t(0), imag_start })
+        // Channels outside the rotation keep cos 1 and sin 0. Full-width tables repeat each
+        // frequency on both channels of its pair, with the real channel's sin negated.
+        const uint16_t table_width                      = full_width ? layer_head_dim : half_rope_dim;
+        MatrixXXbf re                                   = MatrixXXbf::Ones(max_num_tokens, table_width);
+        MatrixXXbf im                                   = MatrixXXbf::Zero(max_num_tokens, table_width);
+        re.block(0, 0, max_num_tokens, num_scaled_freq) = re_float.cast<Eigen::bfloat16>();
+        if (full_width)
         {
-            const float sign                                    = start == 0 ? -1.0f : 1.0f;
-            re.block(0, start, max_num_tokens, num_scaled_freq) = re_float.cast<Eigen::bfloat16>();
-            im.block(0, start, max_num_tokens, num_scaled_freq) = (sign * im_float).cast<Eigen::bfloat16>();
+            im.block(0, 0, max_num_tokens, num_scaled_freq)          = (-im_float).cast<Eigen::bfloat16>();
+            re.block(0, imag_start, max_num_tokens, num_scaled_freq) = re_float.cast<Eigen::bfloat16>();
+            im.block(0, imag_start, max_num_tokens, num_scaled_freq) = im_float.cast<Eigen::bfloat16>();
         }
+        else { im.block(0, 0, max_num_tokens, num_scaled_freq) = im_float.cast<Eigen::bfloat16>(); }
 
-        std::vector<Eigen::bfloat16> re_vec(static_cast<size_t>(max_num_tokens) * layer_head_dim);
-        std::vector<Eigen::bfloat16> im_vec(static_cast<size_t>(max_num_tokens) * layer_head_dim);
+        std::vector<Eigen::bfloat16> re_vec(static_cast<size_t>(max_num_tokens) * table_width);
+        std::vector<Eigen::bfloat16> im_vec(static_cast<size_t>(max_num_tokens) * table_width);
         std::copy_n(re.data(), re_vec.size(), re_vec.data());
         std::copy_n(im.data(), im_vec.size(), im_vec.data());
         return { std::move(re_vec), std::move(im_vec) };
+    }
+
+
+    uint32_t rope_table_width(const VlmConfig& vlm_cfg, LayerType layer_type)
+    {
+        const auto& rope_cfg = vlm_cfg.lm_cfg.rope_cfg;
+        return rope_cfg.rope_full_width ? vlm_cfg.lm_cfg.attn_cfg.get_head_dim(layer_type) :
+                                          rope_cfg.get_rope_dimension_count(layer_type) / 2;
     }
 
 
@@ -215,7 +228,7 @@ namespace simaai::llima
                                     std::span<const uint32_t> input_token_ids)
     {
         // Map the pre-calculated rope table in std::vector back to Eigen array. Each mrope
-        // section appears in both halves of the layer_head_dim-wide table.
+        // section appears in both halves of a full-width table and once in a half-width one.
         const auto& max_num_tokens             = vlm_cfg.pipeline_cfg.max_num_tokens;
         const auto& rope_cfg                   = vlm_cfg.lm_cfg.rope_cfg;
         uint16_t table_width                   = master_rope_table.re.size() / max_num_tokens;
@@ -223,8 +236,10 @@ namespace simaai::llima
         const auto [half_rope_dim, imag_start] = rope_channel_layout(
             static_cast<uint16_t>(rope_cfg.get_rope_dimension_count(LayerType::FullAttention)),
             static_cast<uint16_t>(layer_head_dim), rope_cfg.rope_scaling.rope_type == "proportional");
-        assert(table_width == layer_head_dim);
-        const std::array<uint16_t, 2> halves { 0, imag_start };
+        const bool full_width = rope_cfg.rope_full_width;
+        assert(table_width == (full_width ? layer_head_dim : half_rope_dim));
+        const std::array<uint16_t, 2> section_starts { 0, imag_start };
+        const std::span<const uint16_t> halves(section_starts.data(), full_width ? 2 : 1);
         Eigen::Map<const ArrayXXbf> master_re(master_rope_table.re.data(), max_num_tokens, table_width);
         Eigen::Map<const ArrayXXbf> master_im(master_rope_table.im.data(), max_num_tokens, table_width);
 
