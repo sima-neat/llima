@@ -91,6 +91,10 @@ Useful narrower builds:
 ./build.sh --no-dist
 ```
 
+Build-cohort tags such as `v1.0.0_B3120` keep that Git and artifact identity.
+Their Debian and Python package version is `1.0.0+b3120`; CMake uses the numeric
+release version `1.0.0`. Plain release tags such as `v1.0.0` keep version `1.0.0`.
+
 Outputs are generated under `build-deb/` and staged under `dist/`. Modalix is
 required for MLA execution and real `llima run` validation.
 

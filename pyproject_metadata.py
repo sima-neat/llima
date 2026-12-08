@@ -1,5 +1,6 @@
 import os
 import json
+import re
 from pathlib import Path
 import subprocess
 import yaml
@@ -22,9 +23,15 @@ def _version_info_from_manifest():
     return _version_info(version), version
 
 
+def _tag_package_version(tag):
+    version = tag.removeprefix("v")
+    cohort = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)_B([0-9]+)", version)
+    return f"{cohort[1]}+b{cohort[2]}" if cohort else version
+
+
 def _tag_version_override():
     if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME"):
-        return os.environ["GITHUB_REF_NAME"].removeprefix("v")
+        return _tag_package_version(os.environ["GITHUB_REF_NAME"])
 
     proc = subprocess.Popen(
         ['git', 'describe', '--tags', '--exact-match'],
@@ -33,7 +40,7 @@ def _tag_version_override():
     )
     proc.wait()
     if proc.returncode == 0:
-        return proc.stdout.read().decode('utf-8').rstrip().removeprefix("v")
+        return _tag_package_version(proc.stdout.read().decode('utf-8').rstrip())
     return None
 
 
@@ -47,7 +54,7 @@ def get_version(pkg_dir):
         tag_version = _tag_version_override()
         if tag_version:
             version = tag_version
-            vinfo = _version_info(version)
+            vinfo = _version_info(version.split("+", 1)[0])
 
     if "GIT_HASH" in os.environ:
         # Allow isolated source builds without .git to inject the revision.
