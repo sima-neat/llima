@@ -214,7 +214,8 @@ namespace
         std::cout << "Validated N" << width << " as the active width with grouped prefill disabled\n";
     }
 
-    std::string generate(VisionLanguageModel& model)
+    // Token IDs, because different token sequences can decode to the same text.
+    std::vector<uint32_t> generate(VisionLanguageModel& model)
     {
         auto chat = model.create_chat();
         chat.clear_system_prompt();
@@ -224,8 +225,8 @@ namespace
                                             .callbacks      = { .text =
                                                                     [](const std::string&, bool, bool) {
                                                                } } })
-                          .text;
-        require(!result.empty(), "Expected generated text");
+                          .token_ids;
+        require(!result.empty(), "Expected generated tokens");
         return result;
     }
 
@@ -592,7 +593,7 @@ int main(int argc, char** argv)
                 reject(target, "wrong_count", "Relocation count");
                 require(generate(target) == a, "Rejected adapter displaced the selected adapter");
                 target.set_reloc("adapter_b");
-                require(generate(target) != a, "Adapters A and B generated identical text");
+                require(generate(target) != a, "Adapters A and B generated identical tokens");
                 target.set_reloc("adapter_a");
                 require(generate(target) == a, "Adapter A was not restored");
                 target.unset_reloc();

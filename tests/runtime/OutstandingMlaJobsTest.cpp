@@ -15,7 +15,6 @@
 #include "RuntimeTestUtils.hpp"
 #include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
-#include "mla/RuntimeContext.hpp"
 
 using namespace simaai::llima;
 
@@ -43,7 +42,8 @@ namespace
         s_max_outstanding_jobs = 0;
         const auto result      = model.generate(chat, { .max_new_tokens = 8, .performance_summary = false });
         require(result.finish != FinishReason::Cancelled && !result.token_ids.empty(), "LLiMa generated no tokens");
-        constexpr auto limit = RuntimeContext::MaxOutstandingJobs;
+        // The documented limit, not RuntimeContext::MaxOutstandingJobs: changing that constant must fail here.
+        constexpr std::size_t limit = 4;
         require(s_max_outstanding_jobs == limit, "LLiMa kept up to " + std::to_string(s_max_outstanding_jobs)
                                                      + " MLA jobs outstanding, not " + std::to_string(limit));
     }

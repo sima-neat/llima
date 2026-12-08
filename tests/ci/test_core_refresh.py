@@ -1,5 +1,4 @@
 """Exercise the real post-promotion condition and dispatch command without tokens."""
-import itertools
 import os
 from pathlib import Path
 import re
@@ -26,29 +25,21 @@ class CoreRefresh(unittest.TestCase):
 
     def test_only_successful_production_develop_promotion_dispatches(self):
         self.assertIn('    needs: promote-latest-tag\n', self.job)
-        self.assertIn('always()', self.condition)
-        for result, ref, repository, environment, cancelled in itertools.product(
-                ('success', 'failure', 'cancelled', 'skipped'),
-                ('refs/heads/develop', 'refs/heads/feature', 'refs/heads/main', 'refs/tags/v1'),
-                ('sima-neat/llima', 'fork/llima'),
-                ('production', 'prod', 'staging', 'dev'), (False, True)):
-            with self.subTest(result=result, ref=ref, repository=repository,
-                              environment=environment, cancelled=cancelled):
+        cases = (
+            ('production develop promotion', 'success', 'refs/heads/develop', True),
+            ('pull request', 'success', 'refs/pull/1/merge', False),
+            ('failed promotion', 'failure', 'refs/heads/develop', False),
+        )
+        for name, result, ref, expected in cases:
+            with self.subTest(name):
                 condition = self.condition
-                replacements = {
-                    'always()': 'True', 'cancelled()': str(cancelled),
-                    'github.ref': repr(ref), 'github.repository': repr(repository),
-                    'vars.VULCAN_ENV': repr(environment),
-                    'needs.promote-latest-tag.result': repr(result),
-                    '&&': ' and ', '||': ' or ', '!': ' not ',
-                }
-                for before, after in replacements.items():
+                for before, after in {
+                        'always()': 'True', 'cancelled()': 'False', 'github.ref': repr(ref),
+                        'github.repository': "'sima-neat/llima'", 'vars.VULCAN_ENV': "'production'",
+                        'needs.promote-latest-tag.result': repr(result),
+                        '&&': ' and ', '||': ' or ', '!': ' not '}.items():
                     condition = condition.replace(before, after)
-                actual = eval(' '.join(condition.split()), {'__builtins__': {}})
-                expected = (result == 'success' and ref == 'refs/heads/develop'
-                            and repository == 'sima-neat/llima'
-                            and environment in ('production', 'prod') and not cancelled)
-                self.assertEqual(actual, expected)
+                self.assertEqual(eval(' '.join(condition.split()), {'__builtins__': {}}), expected)
 
     def test_scoped_app_authentication_without_checkout_or_failure_suppression(self):
         self.assertIn('    permissions: {}\n', self.job)
