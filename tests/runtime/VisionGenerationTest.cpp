@@ -66,6 +66,23 @@ int main()
                 throw std::runtime_error("Reusable encoded image differs from fresh encoding");
             }
 
+            images[0]          = red;
+            const auto swapped = model.generate(chat, options);
+            if (reference_red.empty() || swapped.token_ids != reference_red)
+            {
+                throw std::runtime_error("Image swap changed the output from a cold run");
+            }
+            if (swapped.performance.cached_prompt_tokens == 0)
+            {
+                throw std::runtime_error("Image swap discarded the matching text prefix");
+            }
+            std::cout << "LLIMA_VLM image_swap_cached_tokens=" << swapped.performance.cached_prompt_tokens << '\n';
+            images[0] = encoded.front();
+            if (model.generate(chat, options).token_ids != result.token_ids)
+            {
+                throw std::runtime_error("Alternating images corrupted encoded-image reuse");
+            }
+
             auto pair_chat = model.create_chat();
             pair_chat.add_image(image);
             pair_chat.add_image(image);
@@ -101,23 +118,6 @@ int main()
             if (model.generate(pair_chat, pair_options).token_ids != pair_reference)
             {
                 throw std::runtime_error("Cached-before-fresh images differ from the encoded reference");
-            }
-
-            images[0]          = red;
-            const auto swapped = model.generate(chat, options);
-            if (reference_red.empty() || swapped.token_ids != reference_red)
-            {
-                throw std::runtime_error("Image swap changed the output from a cold run");
-            }
-            if (swapped.performance.cached_prompt_tokens == 0)
-            {
-                throw std::runtime_error("Image swap discarded the matching text prefix");
-            }
-            std::cout << "LLIMA_VLM image_swap_cached_tokens=" << swapped.performance.cached_prompt_tokens << '\n';
-            images[0] = encoded.front();
-            if (model.generate(chat, options).token_ids != result.token_ids)
-            {
-                throw std::runtime_error("Alternating images corrupted encoded-image reuse");
             }
 
             response = simaai::llima::test::trim(result.text);
