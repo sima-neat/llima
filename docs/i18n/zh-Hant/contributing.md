@@ -81,6 +81,8 @@ auto result = model.generate(chat, {
 ./build.sh --no-dist
 ```
 
+`v1.0.0_B3120` 這類建置批次標籤會保留原本的 Git 標籤與成品識別。Debian 與 Python 套件版本使用 `1.0.0+b3120`，CMake 則使用數字格式的發行版本 `1.0.0`。`v1.0.0` 這類一般發行標籤仍使用版本 `1.0.0`。
+
 輸出內容會在 `build-deb/` 中產生，並在 `dist/` 中進行分階段處理。Modalix 是執行 MLA 以及進行實際 `llima run` 驗證所必需的。
 
 ### 編譯器開發
