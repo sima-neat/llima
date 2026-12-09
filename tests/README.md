@@ -168,9 +168,13 @@ coverage of the other GGUF quantization formats.
 - Marker: `compiler_graph_regression`
 - Expected cases: 41
 
-The existing 37 cases are required. The 4 SmolVLM2 component checks use one
+The existing 28 cases are required. The 4 SmolVLM2 component checks use one
 representative checkpoint, SmolVLM2-256M, and are informative
-until the published develop compiler includes that architecture.
+until the published develop compiler includes that architecture. The 9 language
+`pre` cases are informative while the published develop wheel builds them with
+half-width `freq_real` / `freq_imag` inputs; they return to required once a
+develop wheel that computes RoPE as a channel permutation (#371) is published
+(`_ROPE_TABLE_TRANSITION` in `tests/compilation/cases.py`).
 
 Every case:
 
