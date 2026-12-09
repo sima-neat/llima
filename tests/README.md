@@ -399,6 +399,15 @@ synthetic ELFs whose relocatable sections need more than 4096-byte alignment
 are rejected, and that a failed relocation update is issued again on the next
 activation. It is also included in the runtime extras package.
 
+The `runtime.dflash2_selector` unit test checks the DFlash 2 candidate selector
+and the DFlash draft attention mask without a model. It compares the per-row
+top-k with a sort-based reference, including equal logits split across LM-head
+views, and the greedy path through the predecessor and successor codebooks with
+a brute-force reference under an output multiplier and a soft cap. It compares
+each draft mask row with the upstream DFlash mask for causal and bidirectional,
+full and sliding layers, including a nonzero sliding-cache start. It is also
+included in the runtime extras package.
+
 ### C++ runtime tests
 
 CTest executes serially with a dispatcher resource lock:
