@@ -295,14 +295,52 @@ foreach(_sima_lmm_license_index RANGE ${_sima_lmm_extra_license_last})
     )
 endforeach()
 
-find_library(
-    SIMA_LMM_MLART_LIBRARY
-    NAMES MLArt
-    PATHS
-        "${SYSROOT}/usr/lib/aarch64-linux-gnu"
-        "${SYSROOT}/usr/lib"
-    REQUIRED
-)
+set(SIMA_LMM_RUNNER_PACKAGE_VERSION "" CACHE STRING
+    "Exact simaai-runner Debian version that sima-lmm-core depends on (set by build.sh).")
+if(SIMA_LMM_RUNNER_PACKAGE_VERSION STREQUAL "")
+    message(FATAL_ERROR
+        "SIMA_LMM_RUNNER_PACKAGE_VERSION must name the exact simaai-runner package version; "
+        "build.sh sets it from the resolved Runner packages.")
+endif()
+find_package(SimaRunner CONFIG REQUIRED COMPONENTS mla)
+include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_LIBRARIES SimaRunner::mla)
+set(CMAKE_REQUIRED_QUIET ON)
+set(_sima_lmm_try_compile_target_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+# Re-check on every configure: the resolved Runner can change between builds.
+unset(SIMA_LMM_RUNNER_HAS_SHARED_MLA_CONTEXT CACHE)
+check_cxx_source_compiles([=[
+#include <simaai/runtime/backends/mla.h>
+namespace mla = simaai::neat::processmla;
+int probe(mla::DirectMlaModel& model, std::span<const std::string> paths, int fd) {
+    simaai::neat::internal::dmabuf::Error error;
+    auto lease = mla::DirectMlaContext::acquire(std::optional<int>(10), &error);
+    auto loaded = mla::DirectMlaModel::loadBatch(paths, &error);
+    auto import = mla::DirectMlaImport::create(fd, &error);
+    const mla::DirectMlaExtent extent{import ? &*import : nullptr, 0};
+    const std::span<const mla::DirectMlaExtent> extents(&extent, 1);
+    mla::DirectMlaJob job(mla::DirectMlaCollection::Caller);
+    mla::DirectMlaPreparedBinding binding;
+    const bool ok = job.prepareMemoryAccessV1(2, &error) &&
+                    model.prepareExtents(extents, extents, &binding, &error) &&
+                    model.submit(binding, &job, 1, &error) && job.wait(&error) &&
+                    model.updateRelocation(extents, &error) && !job.retirementUnknown();
+    return ok && lease && lease->appliedGroupPriority() == job.retirementError() && loaded.empty() &&
+           model.relocLengths().empty() && error.code == mla::kDirectMlaCapacityRejected;
+}
+]=] SIMA_LMM_RUNNER_HAS_SHARED_MLA_CONTEXT)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE "${_sima_lmm_try_compile_target_type}")
+cmake_pop_check_state()
+if(NOT SIMA_LMM_RUNNER_HAS_SHARED_MLA_CONTEXT)
+    message(FATAL_ERROR
+        "The Runner in ${SimaRunner_DIR} lacks the shared MLA context API that LLiMa uses "
+        "(DirectMlaContext, DirectMlaImport, DirectMlaModel::loadBatch/prepareExtents/updateRelocation, "
+        "DirectMlaJob with DirectMlaCollection::Caller). Build against a Runner that provides it, "
+        "for example with build.sh --runner <dir>.")
+endif()
 find_library(
     SIMA_LMM_HEAP_LIBRARY
     NAMES simaai_heap
@@ -323,9 +361,9 @@ set_target_properties(
     CXX_VISIBILITY_PRESET default
     VISIBILITY_INLINES_HIDDEN OFF
 )
-message(STATUS "Using MLA-RT library: ${SIMA_LMM_MLART_LIBRARY}")
+message(STATUS "Using Runner ${SimaRunner_VERSION}: ${SimaRunner_DIR}")
 message(STATUS "Using SiMa DMA heap library: ${SIMA_LMM_HEAP_LIBRARY}")
-set_target_properties(${TARGET_RUNTIME} PROPERTIES INSTALL_RPATH "\$ORIGIN")
+set_target_properties(${TARGET_RUNTIME} PROPERTIES INSTALL_RPATH "\$ORIGIN;\$ORIGIN/neat/runtime")
 target_compile_features(${TARGET_RUNTIME} PUBLIC cxx_std_20)
 target_compile_definitions(
     ${TARGET_RUNTIME}
@@ -373,7 +411,7 @@ target_link_libraries(
         PkgConfig::FFTW3
         cnpy-static
         ${SIMA_LMM_HEAP_LIBRARY}
-        ${SIMA_LMM_MLART_LIBRARY}
+        SimaRunner::mla
         opencv_imgproc
         opencv_imgcodecs
         ${AVCODEC_LIBRARIES}
@@ -553,7 +591,7 @@ set(CPACK_DEBIAN_DEV_PACKAGE_NAME "sima-lmm-dev")
 set(CPACK_DEBIAN_CLI_PACKAGE_NAME "sima-lmm-cli")
 
 string(CONCAT CPACK_DEBIAN_CORE_PACKAGE_DEPENDS
-    "simaai-mlart-modalix, "
+    "simaai-runner (= ${SIMA_LMM_RUNNER_PACKAGE_VERSION}), "
     "simaai-heap (>= 3.0~), "
     "libcpp-httplib0.18, libfftw3-double3, "
     "libopencv-core410, libopencv-imgproc410, libopencv-imgcodecs410, "
