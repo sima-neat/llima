@@ -386,9 +386,8 @@ class ModelGraph(SimaBuilder):
         proj = self._build_conv(name, data, pad_output=not lora_rank, **kwargs)
 
         if lora_rank and not merged_lora:
-            weight_shape = proj.ir._attrs.conv_attrs.weight_shape
-            # Weight shape is "hwigo"
-            output_channels, input_channels = weight_shape[-1], weight_shape[-3]
+            input_channels = tensor_type(data).shape[-1]
+            output_channels = tensor_type(proj).shape[-1]
             a_shape = (lora_rank, input_channels)
             b_shape = (output_channels, lora_rank)
 
@@ -1138,11 +1137,13 @@ class ModelGraph(SimaBuilder):
         """Create a zero-initialized projection with relocatable LoRA weights."""
         ifm_type = tensor_type(ifm)
 
-        # Convert all-zero LoRA weight to SiMa IR layout.
-        weight_tensor = np.zeros(lora_shape, dtype=np.float32)
+        # Convert all-zero LoRA weight to SiMa IR layout. Direct quantized graphs
+        # use the per-channel INT8 form that quantization gives floating bases,
+        # so adapters compile to the same filter and scale relocations.
+        weight_tensor = np.zeros(lora_shape, dtype=np.float32 if self.quantizable else np.int8)
         weight_tensor = _layout_array(weight_tensor, "oi", "hwigo")
 
-        scales = None
+        scales = None if self.quantizable else np.ones((1, lora_shape[0]), dtype=np.float32)
         bias_tensor = None
 
         # Construct name of LoRA weight in safetensors file.

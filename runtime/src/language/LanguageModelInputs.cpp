@@ -188,6 +188,15 @@ namespace simaai::llima
                 token_idx = next_token_idx;
             }
         }
+        const auto& cached_ids = active_cache_->cached_token_ids;
+        if (num_cached_tokens == num_input_tokens && num_cached_tokens > 0 && image_token_id_
+            && std::find(cached_ids.begin() + num_cached_tokens, cached_ids.end(), *image_token_id_)
+                   != cached_ids.end())
+        {
+            // Recompute the last row when the new text prompt ends before an old image.
+            // The token after this prefix came from the old prompt and may differ from the prediction.
+            --num_cached_tokens;
+        }
         // Update rope table if needed.
         if (cfg_.lm_cfg.rope_cfg.rope_scaling.rope_type == "mrope"
             && (workspace_->rope.has_image_positions || num_images > 0))
