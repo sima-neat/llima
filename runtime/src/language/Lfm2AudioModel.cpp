@@ -1,4 +1,4 @@
-#include "audio/Lfm2AudioModel.hpp"
+#include "language/Lfm2AudioModel.hpp"
 #include "MlaBuffer.hpp"
 #include "MlaModel.hpp"
 #include "Tokenizer.hpp"
@@ -586,7 +586,8 @@ namespace simaai::llima
         return result;
     }
 
-    std::vector<float> Lfm2AudioModel::make_prompt(std::span<const AudioPromptMessage> messages)
+    std::vector<float> Lfm2AudioModel::make_prompt(std::span<const AudioPromptMessage> messages,
+                                                   std::optional<size_t> max_tokens)
     {
         auto& self = *impl_;
         std::lock_guard lock(self.mutex);
@@ -607,8 +608,18 @@ namespace simaai::llima
         }
         auto rendered = self.chat_template->apply(inputs);
         std::vector<float> embeddings;
+        const size_t capacity = self.config.at("options").at("context_length");
+        const size_t budget   = std::min(max_tokens.value_or(capacity), capacity);
+        auto check_budget     = [&](size_t tokens) {
+            if (tokens > budget - embeddings.size() / hidden_size())
+            {
+                throw std::invalid_argument("Prompt and generation limit exceed the compiled context");
+            }
+        };
         auto append_text = [&](const std::string& text) {
-            for (auto token : self.tokenizer->encode(text, false))
+            const auto tokens = self.tokenizer->encode(text, false);
+            check_budget(tokens.size());
+            for (auto token : tokens)
             {
                 auto row = text_embedding(token);
                 embeddings.insert(embeddings.end(), row.begin(), row.end());
@@ -622,6 +633,7 @@ namespace simaai::llima
             append_text(rendered.substr(offset, found - offset));
             append_text(messages[index].text);
             const auto& audio = messages[index].audio_embeddings;
+            check_budget(audio.size() / hidden_size());
             embeddings.insert(embeddings.end(), audio.begin(), audio.end());
             offset = found + markers[index].size();
         }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "audio/AudioGeneration.hpp"
+#include "language/AudioGeneration.hpp"
 #include <filesystem>
 #include <memory>
 
@@ -39,7 +39,8 @@ namespace simaai::llima
         audio_codes(std::span<const float> hidden, const AudioSamplingOptions&, std::mt19937_64&) override;
         std::vector<float> text_embedding(uint32_t token) override;
         std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes) override;
-        std::vector<float> make_prompt(std::span<const AudioPromptMessage> messages);
+        std::vector<float> make_prompt(std::span<const AudioPromptMessage> messages,
+                                       std::optional<size_t> max_tokens = std::nullopt);
         std::string decode_text(const std::vector<uint32_t>& tokens);
 
         // Feature-major log-mel data must already use the saved preprocessing

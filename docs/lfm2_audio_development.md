@@ -2,7 +2,7 @@
 
 This experimental workflow compiles and runs `LiquidAI/LFM2.5-Audio-1.5B`
 with speech input and output. It provides an explicit component compiler,
-a private native runtime, and an optional browser microphone/speaker server.
+a native audio API, and an optional browser microphone/speaker server.
 The ordinary `llima-compile`, `llima run`, and Neat GenAIServer interfaces do
 not register this audio architecture.
 
@@ -83,16 +83,32 @@ The build resolves and pins Runner using the dependency contract in
 [the repository README](../README.md#build-llima). Runtime tests must use that
 same Runner build.
 
-The audio implementation is private under `runtime/src/audio/`. It does not
-add installed C++ audio headers or a new Neat GenAI task. Core contains the
-native implementation; test executables and the optional server/web assets are
-in the `extras` install component.
+The installed `<sima_lmm/AudioModel.hpp>` API owns prompt preparation, encoding,
+generation and PCM decoding. Use `AudioModel::get_info()` for the compiled input
+limit and sample rates, then `generate()` with an `AudioRequest` and synchronous
+text/PCM callbacks. Input PCM is mono float32 at 16 kHz with finite samples in
+[-1, 1]; output is mono float32 at 24 kHz. Text callbacks contain cumulative text.
+PCM spans remain valid only during each callback. A callback returning false
+ends generation; a request's `std::stop_token` also supports cancellation from
+another thread or a callback. Concurrent calls on one model are rejected.
+Requests reset session state and the sampling seed while retaining loaded weights.
+
+The facade is in `runtime/src/vlm/`; its private compute backend is in
+`runtime/src/language/`. The HTTP server consumes only the installed audio API.
+This does not add a Neat GenAI task or standard `llima run` support. Core contains
+the native implementation, dev installs its public header, and extras contains
+test executables and the optional server/web assets.
 
 For example, stage extras from the build tree:
 
 ```bash
 cmake --install build-deb --component extras --prefix /tmp/lfm-audio-extras
 ```
+
+With candidate core/dev packages, the public API can also be tested using
+`sima_lmm_audio_model_test BUNDLE INPUT_16K_F32` from extras. This model-backed
+check covers natural EOS, repeatable PCM, cancellation, callback failures and
+recovery on the same loaded model.
 
 Install or isolate the matching candidate core library and its resolved Runner
 dependency packages on Modalix. For isolation, extract them into the same prefix
