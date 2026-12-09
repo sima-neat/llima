@@ -151,6 +151,8 @@ fi
 declare -A seen_files=()
 declare -A llima_debs=()
 declare -A llima_versions=()
+declare -A runner_versions=()
+declare -A runner_debs=()
 debs=()
 
 while IFS= read -r line || [[ -n "${line}" ]]; do
@@ -190,6 +192,14 @@ while IFS= read -r line || [[ -n "${line}" ]]; do
       llima_debs["${package}"]="${deb_path}"
       llima_versions["${package}"]="${version}"
       ;;
+    simaai-*)
+      if [[ -n "${runner_versions["${package}"]+x}" ]]; then
+        echo "Install bundle contains more than one ${package} package." >&2
+        exit 1
+      fi
+      runner_versions["${package}"]="${version}"
+      runner_debs["${package}"]="${deb_path}"
+      ;;
     *)
       echo "Install bundle contains unexpected package ${package}." >&2
       exit 1
@@ -224,7 +234,79 @@ for package in sima-lmm-core sima-lmm-cli sima-lmm-dev; do
   fi
 done
 
-log "Validated ${#seen_files[@]} Debian package(s); LLiMa version ${expected_version}."
+# The bundle carries the exact Runner that sima-lmm-core depends on, and the
+# packages that Runner pins exactly. Every other bundled simaai package is unexpected.
+exact_pins() {
+  tr ',' '\n' |
+    sed -n 's/^[[:space:]]*\([a-z0-9][a-z0-9+.-]*\) (= \([^)[:space:]]*\))[[:space:]]*$/\1 \2/p'
+}
+exact_depends() {
+  dpkg-deb -f "$1" Depends | exact_pins
+}
+
+if [[ -z "${runner_debs[simaai-runner]:-}" ]]; then
+  echo "Install bundle is missing simaai-runner; rebuild the LLiMa bundle." >&2
+  exit 1
+fi
+declare -A required_runner_versions=()
+while read -r package version; do
+  if [[ "${package}" == simaai-runner ]]; then
+    required_runner_versions["${package}"]="${version}"
+  fi
+done < <(exact_depends "${llima_debs[sima-lmm-core]}")
+if [[ -z "${required_runner_versions[simaai-runner]:-}" ]]; then
+  echo "sima-lmm-core does not name an exact simaai-runner version; rebuild the LLiMa bundle." >&2
+  exit 1
+fi
+while read -r package version; do
+  required_runner_versions["${package}"]="${version}"
+done < <(exact_depends "${runner_debs[simaai-runner]}")
+for package in "${!required_runner_versions[@]}"; do
+  if [[ "${runner_versions["${package}"]:-}" != "${required_runner_versions["${package}"]}" ]]; then
+    echo "Install bundle is incomplete: it needs ${package} (= ${required_runner_versions["${package}"]})," \
+      "but contains ${runner_versions["${package}"]:-no such package}." >&2
+    exit 1
+  fi
+done
+for package in "${!runner_versions[@]}"; do
+  if [[ -z "${required_runner_versions["${package}"]+x}" ]]; then
+    echo "Install bundle contains unexpected package ${package}." >&2
+    exit 1
+  fi
+done
+
+log "Validated ${#seen_files[@]} Debian package(s); LLiMa version ${expected_version}, simaai-runner ${runner_versions[simaai-runner]}."
+
+# Core's NEAT packages that APT may remove when they need another Runner or Core
+# build. 'sima-cli neat install core' installs them again as a matching set.
+neat_removable=" sima-neat sima-neat-dev simaai-runtime simaai-scheduler simaai-scheduler-client-test-dev "
+neat_unavailable="Until NEAT is installed again, NEAT vision pipelines and the NEAT Python and C++ API are unavailable. \
+Restore NEAT with 'sima-cli neat install core'; that also replaces this LLiMa with the LLiMa of that NEAT release."
+
+# Any other installed package that pins another Runner build would block this
+# install. Stop before APT runs so that nothing on the board changes.
+pin_conflicts=()
+while IFS=$'\t' read -r status package version depends; do
+  [[ "${status}" == installed ]] || continue
+  [[ "${neat_removable}" != *" ${package} "* ]] || continue
+  case "${package}" in
+    sima-lmm-core|sima-lmm-cli|sima-lmm-dev) continue ;;
+  esac
+  [[ -z "${runner_versions["${package}"]+x}" ]] || continue
+  while read -r name pinned; do
+    bundled="${runner_versions["${name}"]:-}"
+    if [[ -n "${bundled}" && "${pinned}" != "${bundled}" ]]; then
+      pin_conflicts+=("${package} ${version} requires ${name} (= ${pinned}); this bundle contains ${name} ${bundled}")
+    fi
+  done < <(exact_pins <<< "${depends}")
+done < <(dpkg-query -W -f='${db:Status-Status}\t${Package}\t${Version}\t${Depends}\n')
+if (( ${#pin_conflicts[@]} )); then
+  echo "Refusing to install: installed packages need a different Runner build than this LLiMa bundle." >&2
+  printf '  %s\n' "${pin_conflicts[@]}" >&2
+  echo "Remove or update those packages, or install the NEAT release that contains this LLiMa" \
+    "with 'sima-cli neat install core' (or core@<version-or-ref>). Nothing was changed." >&2
+  exit 1
+fi
 
 # Skip APT refresh because the board must already have the required platform packages.
 # log "Refreshing APT package indexes."
@@ -240,19 +322,18 @@ fi
 mapfile -t removed_packages < <(awk '$1 == "Remv" || $1 == "Purg" {print $2}' "${apt_log}")
 allowed_removals=()
 for package in "${removed_packages[@]}"; do
-  case "${package%%:*}" in
-    sima-neat|sima-neat-dev) allowed_removals+=("${package%%:*}") ;;
-    *)
-      cat "${apt_log}" >&2
-      echo "Refusing to install because APT would remove ${package}." >&2
-      exit 1
-      ;;
-  esac
+  if [[ "${neat_removable}" != *" ${package%%:*} "* ]]; then
+    cat "${apt_log}" >&2
+    echo "Refusing to install because APT would remove ${package}." >&2
+    exit 1
+  fi
+  allowed_removals+=("${package%%:*}")
 done
 
 removal_options=(--no-remove)
 if (( ${#allowed_removals[@]} )); then
   log "APT plans to remove Core packages: ${allowed_removals[*]}."
+  log "${neat_unavailable}"
   # Check APT's locked transaction too. Its v2 hook supplies package, old version,
   # direction, new version and action. Package names here come from the allowlist above.
   guard='NR == 1 && $0 != "VERSION 2" {exit 1}
@@ -286,5 +367,6 @@ llima --help >/dev/null
 log "LLiMa ${expected_version} installed successfully."
 mapfile -t removed_core < <(sed -n 's/^\[install_llima\] Removing //p' "${apt_log}")
 if (( ${#removed_core[@]} )); then
-  log "Removed Core packages: ${removed_core[*]}. Install a matching Core before using NEAT GenAI (sima-cli neat install core)."
+  log "Removed Core packages: ${removed_core[*]}."
+  log "${neat_unavailable}"
 fi

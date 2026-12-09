@@ -33,3 +33,9 @@ target_include_directories(sima_lmm_cache_slots_test PRIVATE "${test_support_dir
     "${runtime_dir}/src" "${runtime_dir}/include/sima_lmm")
 add_test(NAME runtime.cache_slots COMMAND sima_lmm_cache_slots_test)
 set_tests_properties(runtime.cache_slots PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
+add_executable(sima_lmm_relocation_layout_test RelocationLayoutTest.cpp)
+target_compile_features(sima_lmm_relocation_layout_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_relocation_layout_test PRIVATE "${test_support_dir}" "${runtime_dir}/src")
+add_test(NAME runtime.relocation_layout COMMAND sima_lmm_relocation_layout_test)
+set_tests_properties(runtime.relocation_layout PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)

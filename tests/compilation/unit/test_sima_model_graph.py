@@ -322,6 +322,34 @@ def test_linear_preserves_quantized_weight_layout_and_metadata(block_size):
     np.testing.assert_array_equal(attrs.requant.sc_correction, scales.T)
 
 
+@pytest.mark.parametrize("weight_dtype,block_size", [(np.int8, None), (int4, 16)])
+def test_prequantized_linear_lora_branch_uses_int8_relocations(weight_dtype, block_size):
+    weights = np.full((16, 48), 2, dtype=weight_dtype)
+    scales = np.full((16, 48 // (block_size or 48)), 0.5, dtype=np.float32)
+    params = {"proj.weight": (scales, weights, block_size) if block_size else (scales, weights)}
+    graph = ModelGraph(_source(params), {"x": (1, 1, 2, 48)}, False)
+    output = graph.linear("proj", graph.inputs["x"], lora_rank=4)
+    reference = graph._build_conv("proj", graph.inputs["x"])
+    net = graph.finish([output, reference])
+    convs = [node.ir.quant_attrs for node in net.nodes["MLA_0"].ir.nodes.values()
+             if isinstance(node.ir.operation, ConvAddActivationOp)]
+    # A floating branch would compile to BF16 filters without scale sections.
+    assert None not in convs
+    lora = {attrs.conv_attrs.reloc_name: attrs for attrs in convs if attrs.conv_attrs.reloc_name}
+    shapes = {"lora_A": (1, 1, 48, 1, 4), "lora_B": (1, 1, 4, 1, 16)}
+    assert lora.keys() == {f"base_model.model.proj.{part}.weight" for part in shapes}
+    for part, shape in shapes.items():
+        attrs = lora[f"base_model.model.proj.{part}.weight"]
+        # Adapter compilation fills per-channel INT8 filter and scale sections.
+        assert attrs.weight_quant_data.dtype == np.int8
+        assert attrs.weight_quant_data.shape == shape
+        assert not attrs.weight_quant_data.any()
+        np.testing.assert_array_equal(attrs.requant.sc_correction, np.ones((1, shape[-1])))
+    x = np.linspace(-0.5, 0.5, 96).reshape(1, 1, 2, 48).astype(activation_dtype(False))
+    actual, expected = graph.run(x=x)
+    np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize(
     "dtype,tokens,channels,relocatable,clipped,padded",
     [
