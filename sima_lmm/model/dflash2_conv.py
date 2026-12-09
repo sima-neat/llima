@@ -6,11 +6,7 @@ from sima_lmm.model.model_graph import ModelGraph, NodeOrHandle, tensor_type
 
 class DFlash2Conv:
     """One DFlash 2 convolution: a prepare stage before a sublayer and a finish stage after it.
-
-    Stage ``s`` computes ``out[t] = sum_o (base[s, o] + dynamic[t, s, o, g]) * x[t - o]`` with
-    ``x[t - o] = 0`` before the block start. ``dynamic`` comes from ``kernel_projection`` applied to
-    the sublayer input and holds one weight per group of ``group_size`` adjacent channels.
-    """
+    Each stage sums ``(base + dynamic[t]) * x[t - o]`` over taps, with zeros before the block."""
 
     def __init__(self, graph: ModelGraph, prefix: str, kernel_size: int, group_size: int):
         self.graph = graph
