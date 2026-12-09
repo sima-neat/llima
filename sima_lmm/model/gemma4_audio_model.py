@@ -6,7 +6,7 @@ import math
 import numpy as np
 
 from sima_lmm.model.base import BaseModel, EvalMode, GenConfiguration, FileGenMode, LayerConfiguration
-from sima_lmm.model.model_graph import ModelGraph, Node
+from sima_lmm.model.model_graph import ModelGraph, Node, tensor_type
 
 
 _ATTENTION_MASK_VALUE = -1e9
@@ -140,57 +140,93 @@ class Gemma4AudioLayerModel(BaseModel):
         hidden = graph.rms_norm(f"{name}.post_layer_norm", hidden, epsilon=1e-6)
         return graph.add(residual, graph.mul(hidden, graph.constant([_FFN_RESIDUAL_SCALE])))
 
-    def _attention(self, graph: ModelGraph, name: str, hidden: Node, mask: Node) -> Node:
-        """Fold heads and local blocks into rank-four MLA batch matmuls."""
+    def _attention(self, graph: ModelGraph, name: str, hidden: Node, frame_mask: Node) -> Node:
+        """Local causal attention with Gemma's learned relative-position scores."""
         audio = self.cfg.audio_cfg
-        rows, chunk, heads = audio.padded_tokens, audio.attention_chunk_size, audio.num_attention_heads
-        blocks, dim = rows // chunk, audio.hidden_size // heads
-        q, k, v = [graph.split_heads(self._linear(graph, f"{name}.{proj}_proj", hidden), heads)
-                   for proj in ("q", "k", "v")]
-        scale = np.logaddexp(0, self.get_hf_param(f"{name}.per_dim_scale").astype(np.float32))
-        q = graph.mul(q, graph.constant((scale * (dim ** -0.5 / math.log(2)))[None, None, None]))
-        k = graph.mul(k, graph.constant([math.log1p(math.e) / math.log(2)]))
+        num_heads = audio.num_attention_heads
+        head_dim = audio.hidden_size // num_heads
+        chunk_size = audio.attention_chunk_size
+        num_chunks = audio.padded_tokens // chunk_size
 
-        def contexts(data: Node, count: int, width: int) -> Node:
-            data = graph.concat([graph.constant(np.zeros((1, count, chunk, width), np.float32)), data], axis=2)
-            parts = [graph.reshape(graph.slice(data, start=start, stop=start + rows, axis=2),
-                                   [1, count * blocks, chunk, width]) for start in (0, chunk)]
-            return graph.concat(parts, axis=2)
+        query, key, value = [
+            graph.split_heads(self._linear(graph, f"{name}.{proj}_proj", hidden), num_heads)
+            for proj in ("q", "k", "v")
+        ]
+        per_dim_scale = np.logaddexp(0, self.get_hf_param(f"{name}.per_dim_scale").astype(np.float32))
+        query_scale = per_dim_scale * (head_dim ** -0.5 / math.log(2))
+        query = graph.mul(query, graph.constant(query_scale[None, None, None]))
+        key = graph.mul(key, graph.constant([math.log1p(math.e) / math.log(2)]))
 
-        keys, values = contexts(k, heads, dim), contexts(v, heads, dim)
-        queries = graph.reshape(q, [1, heads * blocks, chunk, dim])
-        scores = graph.matmul(queries, keys, transpose_b=True)
+        # Fold heads and chunks into one batch axis for the MLA matmuls.
+        key_windows = _previous_and_current_chunks(graph, key, chunk_size)
+        value_windows = _previous_and_current_chunks(graph, value, chunk_size)
+        query_chunks = graph.reshape(query, [1, num_heads * num_chunks, chunk_size, head_dim])
+        content_scores = graph.matmul(query_chunks, key_windows, transpose_b=True)
+        relative_keys = self._precompute_relative_keys(graph, f"{name}.relative_k_proj")
+        distance_scores = graph.matmul(query, relative_keys, transpose_b=True)
+        position_scores = _relative_shift(graph, distance_scores, chunk_size)
+        scores = graph.softcap(graph.add(content_scores, position_scores), audio.attention_logit_cap)
 
-        inv = np.exp(np.arange(audio.hidden_size // 2, dtype=np.float32)
-                     * -(math.log(10000) / max(audio.hidden_size // 2 - 1, 1)))
-        times = np.arange(chunk, -1, -1, dtype=np.float32)[:, None] * inv
-        positions = np.concatenate([np.sin(times), np.cos(times)], axis=-1)[None, None].astype(graph.dtype)
-        # This projection depends only on source weights and fixed positions.
-        # Evaluate through ModelGraph to preserve packed-weight/scaling semantics;
-        # a constant-only convolution has no runtime input for the MLA planner.
-        relative_graph = ModelGraph(self, {"positions": positions.shape}, graph.quantizable)
-        relative_keys = relative_graph.split_heads(
-            relative_graph.linear(f"{name}.relative_k_proj", relative_graph.inputs["positions"]), heads)
-        relative_graph.finish([relative_keys])
-        relative_keys = graph.constant(relative_graph.run(positions=positions)[0])
-        relative = graph.matmul(q, relative_keys, transpose_b=True)
-        relative = graph.concat([relative, graph.constant(np.zeros((1, heads, rows, chunk), np.float32))], axis=3)
-        relative = graph.reshape(relative, [1, heads * blocks, 1, chunk * (2 * chunk + 1)])
-        relative = graph.slice(relative, start=0, stop=chunk * 2 * chunk, axis=3)
-        relative = graph.reshape(relative, [1, heads * blocks, chunk, 2 * chunk])
-        scores = graph.softcap(graph.add(scores, relative), audio.attention_logit_cap)
+        # The two stride-2 frontend convolutions produce one encoder token per four frames.
+        valid_tokens = graph.slice(frame_mask, begin=[0], end=[audio.num_frames], stride=[4], axis=[2])
+        padding = audio.padded_tokens - audio.max_tokens
+        if padding:
+            pad_tokens = graph.constant(np.zeros((1, 1, padding, 1), np.float32))
+            valid_tokens = graph.concat([valid_tokens, pad_tokens], axis=2)
+        valid_keys = _previous_and_current_chunks(graph, valid_tokens, chunk_size)
+        valid_keys = graph.transpose(valid_keys, [0, 1, 3, 2])
+        valid_keys = graph.concat([valid_keys] * num_heads, axis=1)
+        query_column = chunk_size + np.arange(chunk_size)[:, None]
+        lookback = query_column - np.arange(2 * chunk_size)[None, :]
+        causal = ((lookback >= 0) & (lookback <= chunk_size)).astype(np.float32)
+        allowed = graph.mul(valid_keys, graph.constant(causal[None, None]))
+        masked = graph.sub(graph.constant(np.ones((1, 1, 1, 1), np.float32)), allowed)
+        penalty = graph.mul(masked, graph.constant([_ATTENTION_MASK_VALUE]))
 
-        valid = graph.slice(mask, begin=[0], end=[audio.num_frames], stride=[4], axis=[2])
-        if rows > audio.max_tokens:
-            valid = graph.concat([valid, graph.constant(np.zeros((1, 1, rows - audio.max_tokens, 1), np.float32))], axis=2)
-        valid = graph.transpose(contexts(valid, 1, 1), [0, 1, 3, 2])
-        valid = graph.concat([valid] * heads, axis=1)
-        qpos, kpos = np.arange(chunk)[:, None], np.arange(2 * chunk)[None]
-        causal = graph.constant(((kpos >= qpos) & (kpos <= qpos + chunk)).astype(np.float32)[None, None])
-        valid = graph.mul(valid, causal)
-        penalty = graph.mul(graph.sub(graph.constant(np.ones((1, 1, 1, 1), np.float32)), valid),
-                            graph.constant([_ATTENTION_MASK_VALUE]))
         probabilities = graph.softmax(graph.add(scores, penalty))
-        output = graph.matmul(probabilities, values)
-        output = graph.reshape(output, [1, heads, rows, dim])
+        output = graph.matmul(probabilities, value_windows)
+        output = graph.reshape(output, [1, num_heads, audio.padded_tokens, head_dim])
         return self._linear(graph, f"{name}.post", graph.merge_heads(output))
+
+    def _precompute_relative_keys(self, graph: ModelGraph, projection_name: str) -> Node:
+        """Project the fixed distance table on the host and embed it in the audio ELF."""
+        audio = self.cfg.audio_cfg
+        num_timescales = audio.hidden_size // 2
+        frequency_step = math.log(10000) / max(num_timescales - 1, 1)
+        inverse_timescales = np.exp(np.arange(num_timescales, dtype=np.float32) * -frequency_step)
+        distances = np.arange(audio.attention_chunk_size, -1, -1, dtype=np.float32)
+        angles = distances[:, None] * inverse_timescales
+        positions = np.concatenate([np.sin(angles), np.cos(angles)], axis=-1)[None, None].astype(graph.dtype)
+
+        # Running the normal linear path here preserves packed weights and scales and avoids
+        # sending a constant-only projection to the MLA planner.
+        projection = ModelGraph(self, {"positions": positions.shape}, graph.quantizable)
+        keys = projection.linear(projection_name, projection.inputs["positions"])
+        projection.finish([projection.split_heads(keys, audio.num_attention_heads)])
+        return graph.constant(projection.run(positions=positions)[0])
+
+
+def _previous_and_current_chunks(graph: ModelGraph, data: Node, chunk_size: int) -> Node:
+    """Pair each chunk with its predecessor, using zeros for the first chunk's history."""
+    _, heads, tokens, width = tensor_type(data).shape
+    history = graph.constant(np.zeros((1, heads, chunk_size, width), np.float32))
+    padded = graph.concat([history, data], axis=2)
+    chunk_shape = [1, heads * (tokens // chunk_size), chunk_size, width]
+    chunks = []
+    for offset in (0, chunk_size):
+        window = graph.slice(padded, start=offset, stop=offset + tokens, axis=2)
+        chunks.append(graph.reshape(window, chunk_shape))
+    return graph.concat(chunks, axis=2)
+
+
+def _relative_shift(graph: ModelGraph, distance_scores: Node, chunk_size: int) -> Node:
+    """Align scores indexed by relative distance with the key columns for each query."""
+    _, heads, tokens, _ = tensor_type(distance_scores).shape
+    head_chunks = heads * (tokens // chunk_size)
+    window_size = 2 * chunk_size
+    padding = graph.constant(np.zeros((1, heads, tokens, chunk_size), np.float32))
+    padded = graph.concat([distance_scores, padding], axis=3)
+    # The extra column shifts each successive query's scores one key column to the right.
+    flat = graph.reshape(padded, [1, head_chunks, 1, chunk_size * (window_size + 1)])
+    flat = graph.slice(flat, start=0, stop=chunk_size * window_size, axis=3)
+    return graph.reshape(flat, [1, head_chunks, chunk_size, window_size])
