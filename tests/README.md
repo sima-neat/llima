@@ -399,6 +399,12 @@ synthetic ELFs whose relocatable sections need more than 4096-byte alignment
 are rejected, and that a failed relocation update is issued again on the next
 activation. It is also included in the runtime extras package.
 
+The `runtime.rope_tables` unit test checks the RoPE frequency tables without a
+model: a `vlm_config.json` without `rope_full_width` selects the half-width
+tables, and the full-width tables are the signed expansion of the half-width
+ones for full, partial, proportional, LongRoPE and mRoPE rotation. It also runs
+on a development host with the host tests above.
+
 ### C++ runtime tests
 
 CTest executes serially with a dispatcher resource lock:
