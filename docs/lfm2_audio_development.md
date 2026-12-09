@@ -79,6 +79,10 @@ Use the Palette SDK and repository build workflow:
 ./build.sh --all --no-dist -- -DSIMA_LMM_BUILD_AUDIO_SERVER=ON
 ```
 
+The build resolves and pins Runner using the dependency contract in
+[the repository README](../README.md#build-llima). Runtime tests must use that
+same Runner build.
+
 The audio implementation is private under `runtime/src/audio/`. It does not
 add installed C++ audio headers or a new Neat GenAI task. Core contains the
 native implementation; test executables and the optional server/web assets are
@@ -90,9 +94,11 @@ For example, stage extras from the build tree:
 cmake --install build-deb --component extras --prefix /tmp/lfm-audio-extras
 ```
 
-Install or isolate the matching candidate core library on Modalix. Do not run
-compiler Python or install compiler dependencies on the DevKit. With a library
-staged in `/path/to/candidate-lib`, run:
+Install or isolate the matching candidate core library and its resolved Runner
+dependency packages on Modalix. For isolation, extract them into the same prefix
+and preserve Runner's `neat/runtime/` subdirectory beside the core library.
+Do not run compiler Python or install compiler dependencies on the DevKit.
+With the libraries staged in `/path/to/candidate-lib`, run:
 
 ```bash
 LD_LIBRARY_PATH=/path/to/candidate-lib:$LD_LIBRARY_PATH \
