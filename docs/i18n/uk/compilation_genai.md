@@ -125,6 +125,8 @@ llima-compile <target-model-path> --draft_model_path <dflash-draft-path> \
     --speculative_block_size 16
 ```
 
+Чернеткові моделі DFlash 2 (`DFlash2DraftModel`, наприклад `z-lab/Qwen3.8-27B-DFlash2`) використовують ту саму команду. Їхні динамічні згортки компілюються в шари чернеткової моделі, а дві кодові книги селектора кандидатів записуються в каталог `devkit/` чернеткової моделі як `<model>_dflash2_predecessor_codebook.bin` і `<model>_dflash2_successor_codebook.bin` (кожна `vocab_size x selector_rank` у форматі BF16). Середовище виконання зберігає `selector_top_k` логітів кожного рядка пропозицій і простежує через них один шлях, тому жадібний вивід і далі збігається з виводом цільової моделі.
+
 ## Системні підказки.
 
 Використовуйте `--system_prompt` або `--system_prompt_file` для збереження системного запиту в скомпільованій конфігурації моделі. Ці параметри є взаємовиключними.

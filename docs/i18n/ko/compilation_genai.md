@@ -121,6 +121,8 @@ llima-compile <target-model-path> --draft_model_path <dflash-draft-path> \
     --speculative_block_size 16
 ```
 
+DFlash 2 초안(`DFlash2DraftModel`, 예: `z-lab/Qwen3.8-27B-DFlash2`)도 같은 명령을 사용합니다. 동적 합성곱은 초안 레이어에 컴파일되며, 후보 선택기의 두 코드북은 초안의 `devkit/` 디렉터리에 `<model>_dflash2_predecessor_codebook.bin` 및 `<model>_dflash2_successor_codebook.bin`(각각 `vocab_size x selector_rank` BF16)으로 기록됩니다. 런타임은 각 제안 행의 `selector_top_k`개 로짓을 유지하고 그 안에서 하나의 경로를 추적하므로, 탐욕적 출력은 여전히 타깃 모델과 일치합니다.
+
 ## 시스템 프롬프트
 
 컴파일된 모델 구성에 시스템 프롬프트를 저장하려면 `--system_prompt` 또는 `--system_prompt_file`을 사용하세요. 인수는 서로 배타적입니다.

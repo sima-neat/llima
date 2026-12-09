@@ -122,6 +122,8 @@ llima-compile <target-model-path> --draft_model_path <dflash-draft-path> \
     --speculative_block_size 16
 ```
 
+DFlash 2 草稿模型（`DFlash2DraftModel`，例如 `z-lab/Qwen3.8-27B-DFlash2`）使用相同的指令。其動態卷積會編譯進草稿層，候選選擇器的兩個碼本會以 `<model>_dflash2_predecessor_codebook.bin` 和 `<model>_dflash2_successor_codebook.bin`（各為 `vocab_size x selector_rank` 的 BF16）寫入草稿模型的 `devkit/` 目錄。執行階段會保留每個提議列的 `selector_top_k` 個 logits，並沿其中一條路徑追蹤，因此貪婪解碼的輸出仍與目標模型一致。
+
 ## 系統提示
 
 使用 `--system_prompt` 或 `--system_prompt_file` 將系統提示儲存在已編譯的模型設定中。這些參數是互斥的。
