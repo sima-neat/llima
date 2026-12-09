@@ -119,6 +119,34 @@ def rope_channel_layout(
     return half_rope_dim, imag_start
 
 
+def expand_rope_tables(
+    cos: np.ndarray, sin: np.ndarray, head_dim: int, rope_dimension_count: int | None = None,
+    proportional: bool = False
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Lay out (..., n) cos and sin tables as the head_dim-wide tables of ModelGraph.rope.
+
+    Each of the n frequencies fills both channels of its pair, with the real channel's sin negated;
+    every other channel holds cos 1 and sin 0. rope_dimension_count defaults to 2 * n.
+    """
+    num_freq = cos.shape[-1]
+    if rope_dimension_count is None:
+        rope_dimension_count = 2 * num_freq
+    half_rope_dim, imag_start = rope_channel_layout(rope_dimension_count, head_dim, proportional)
+    if sin.shape != cos.shape or num_freq > half_rope_dim:
+        raise ValueError(
+            f"RoPE tables must share a shape with at most {half_rope_dim} frequencies; "
+            f"got {cos.shape} and {sin.shape}"
+        )
+    shape = (*cos.shape[:-1], head_dim)
+    full_cos = np.ones(shape, dtype=cos.dtype)
+    full_sin = np.zeros(shape, dtype=sin.dtype)
+    for start, sign in ((0, -1), (imag_start, 1)):
+        full_cos[..., start:start + num_freq] = cos
+        full_sin[..., start:start + num_freq] = sign * sin
+    return full_cos, full_sin
+
+
 def _rope_scaling_yarn(inv_freq, factor, beta_fast, beta_slow,
                        original_max_position_embeddings, base, dim, truncate,
                        attention_factor=None):
@@ -207,9 +235,7 @@ def calc_freq_real_imag(
         case _:
             raise ValueError(f"{rope_type} rope type is not supported.")
 
-    half_rope_dim, imag_start = rope_channel_layout(
-        rope_dimension_count, head_dim, proportional
-    )
+    half_rope_dim, _ = rope_channel_layout(rope_dimension_count, head_dim, proportional)
     n_scaled_freq = min(len(inv_freq), half_rope_dim)
     t = np.arange(idx_base, max_num_tokens + idx_base, dtype=np.float32)
     angles = np.outer(inv_freq[:n_scaled_freq], t).reshape(n_scaled_freq, max_num_tokens)
@@ -220,12 +246,4 @@ def calc_freq_real_imag(
     # float32, as in the runtime. The attention factor scales only the rotated channels.
     cos = np.cos(angles) * np.float32(attention_factor)
     sin = np.sin(angles) * np.float32(attention_factor)
-
-    # Each frequency fills both channels of its pair, with the real channel's sin negated;
-    # channels outside the rotation keep cos 1 and sin 0.
-    re = np.ones((1, 1, max_num_tokens, head_dim), dtype=np.float32)
-    im = np.zeros((1, 1, max_num_tokens, head_dim), dtype=np.float32)
-    for start, sign in ((0, -1), (imag_start, 1)):
-        re[..., start:start + n_scaled_freq] = cos
-        im[..., start:start + n_scaled_freq] = sign * sin
-    return re, im
+    return expand_rope_tables(cos, sin, head_dim, rope_dimension_count, proportional)

@@ -7,7 +7,6 @@ from sima_lmm.model.base import TensorTessellateParameters, LoraGenMode, LayerCo
 from sima_lmm.model.model_graph import ModelGraph, Node
 from sima_lmm.model.language_part_base import LanguagePartBaseModel
 from sima_lmm.config.vlm_config import LlmArchType, VlmArchType
-from sima_lmm.utils import rope_channel_layout
 
 
 @dataclass
@@ -59,31 +58,6 @@ class LanguagePreModel(LanguagePartBaseModel):
     @property
     def _kv_size(self) -> int:
         return self.cfg.lm_cfg.attn_cfg.get_kv_size(self.layer_type)
-
-    @property
-    def _rope_channel_layout(self) -> tuple[int, int, int]:
-        """
-        This layer's rotation: (head_dim, half_rope_dim, imag_start); see rope_channel_layout.
-        freq_real / freq_imag are the head_dim-wide tables of sima_lmm.utils.calc_freq_real_imag.
-        """
-        head_dim = self._head_dim
-        half_rope_dim, imag_start = rope_channel_layout(
-            self.cfg.lm_cfg.rope_cfg.get_rope_dimension_count(self.layer_type),
-            head_dim,
-            self._is_proportional_rope_layer
-        )
-        return head_dim, half_rope_dim, imag_start
-
-    def _rope_rotate_half_perm(self) -> list[int]:
-        """
-        rotate_half without its sign, which the sin table carries: swaps channels
-        [0, half_rope_dim) with [imag_start, imag_start + half_rope_dim).
-        """
-        head_dim, half_rope_dim, imag_start = self._rope_channel_layout
-        perm = list(range(head_dim))
-        perm[:half_rope_dim] = range(imag_start, imag_start + half_rope_dim)
-        perm[imag_start:imag_start + half_rope_dim] = range(half_rope_dim)
-        return perm
 
     def generate_graph(
         self,
@@ -175,8 +149,13 @@ class LanguagePreModel(LanguagePartBaseModel):
         """
         Create nodes that compute rotary embedding as data * cos + rotate_half(data) * sin.
         """
-        rotate_half = graph.channel_permute(data, self._rope_rotate_half_perm())
-        return graph.add(graph.mul(data, rope_cos), graph.mul(rotate_half, rope_sin))
+        return graph.rope(
+            data,
+            rope_cos,
+            rope_sin,
+            self.cfg.lm_cfg.rope_cfg.get_rope_dimension_count(self.layer_type),
+            proportional=self._is_proportional_rope_layer,
+        )
 
     def _build_attn_query(
         self,

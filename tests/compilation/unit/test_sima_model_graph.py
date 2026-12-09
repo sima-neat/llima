@@ -13,7 +13,7 @@ from afe.ir.serializer import load_awesomenet
 from afe.ir.sima_builder import SimaBuilder
 from afe.ir.tensor_type import ScalarType, TensorType
 from sima_lmm.model.model_graph import ModelGraph, tensor_type, activation_dtype, activation_type
-from sima_lmm.utils import rope_channel_layout
+from sima_lmm.utils import expand_rope_tables, rope_channel_layout
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
@@ -440,22 +440,31 @@ def test_rope_channel_layout_rejects_invalid_widths(rope_dimension_count, head_d
         rope_channel_layout(rope_dimension_count, head_dim, proportional)
 
 
-@pytest.mark.parametrize("proportional", [False, True])
-def test_rope_preserves_nonrotary_channels(proportional):
-    specs = {"x": (1, 2, 3, 64), "cos": (1, 1, 3, 16), "sin": (1, 1, 3, 16)}
+@pytest.mark.parametrize(
+    ("rope_dim", "proportional"),
+    [(64, False), (32, False), (32, True)],
+    ids=["full", "partial", "proportional"],
+)
+def test_rope_rotates_channel_pairs(rope_dim, proportional):
+    shape = (1, 2, 3, 64)
+    half = rope_dim // 2
+    specs = {"x": shape, "cos": (1, 1, 3, 64), "sin": (1, 1, 3, 64)}
     graph = ModelGraph(_source(), specs, True)
     output = graph.rope(
-        graph.inputs["x"], graph.inputs["cos"], graph.inputs["sin"], 32, proportional=proportional
+        graph.inputs["x"], graph.inputs["cos"], graph.inputs["sin"], rope_dim,
+        proportional=proportional,
     )
     net = graph.finish([output])
     rng = np.random.default_rng(3)
-    inputs = {name: rng.normal(size=shape).astype(np.float32) for name, shape in specs.items()}
-    expected = inputs["x"].copy()
-    start = 32 if proportional else 16
-    real, imag = inputs["x"][..., :16], inputs["x"][..., start : start + 16]
-    expected[..., :16] = real * inputs["cos"] - imag * inputs["sin"]
-    expected[..., start : start + 16] = real * inputs["sin"] + imag * inputs["cos"]
-    np.testing.assert_array_equal(_run(net, inputs), expected)
+    x = rng.normal(size=shape).astype(np.float32)
+    cos, sin = (rng.normal(size=(1, 1, 3, half)).astype(np.float32) for _ in range(2))
+    full_cos, full_sin = expand_rope_tables(cos, sin, 64, rope_dim, proportional)
+    expected = x.copy()
+    start = 32 if proportional else half
+    real, imag = x[..., :half], x[..., start : start + half]
+    expected[..., :half] = real * cos - imag * sin
+    expected[..., start : start + half] = real * sin + imag * cos
+    np.testing.assert_array_equal(_run(net, {"x": x, "cos": full_cos, "sin": full_sin}), expected)
 
 
 @pytest.mark.parametrize("quantizable", [True, False])
