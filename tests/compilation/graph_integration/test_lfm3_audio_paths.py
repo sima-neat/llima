@@ -14,11 +14,12 @@ from sima_lmm.hf.lfm3_audio import Lfm3AudioCheckpoint, lfm3_configuration
 from sima_lmm.model.language_cache_model import LanguageCacheModel
 from sima_lmm.model.language_conv_model import LanguageConvModel
 from sima_lmm.model.language_post_model import LanguagePostModel
-from sima_lmm.model.lfm2_audio_model import AudioFinalConvModel
+from sima_lmm.model.lfm2_audio_model import AudioFinalConvModel, AudioLanguagePostModel
+from sima_lmm.model.lfm3_audio_compiler import plan_lfm3_audio_components
 from sima_lmm.model.lfm3_audio_model import (
     Lfm3AudioPreModel, Lfm3AudioDepthModel, Lfm3AudioSubsamplingModel, Lfm3CodecInputModel,
 )
-from sima_lmm.model.model_graph import ModelGraph
+from sima_lmm.model.model_graph import ModelGraph, tensor_type
 from sima_lmm.host.prepare_lfm3_audio_runtime import CHAT_TEMPLATE
 from tests.compilation.cases import LFM3_AUDIO_CASE
 from tests.compilation.helpers.paths import require_readable_path
@@ -58,6 +59,28 @@ def _graph(model):
 
 def _reference(checkpoint, name):
     return get_class_from_dynamic_module(name, str(checkpoint.directory), local_files_only=True)
+
+
+@pytest.mark.parametrize("role,index,unblocked_type", [
+    ("conv", 0, LanguageConvModel),
+    ("post", 2, AudioLanguagePostModel),
+    ("final", 23, AudioFinalConvModel),
+], ids=["conv-sandwich", "gated-post-sandwich", "final-ffn"])
+def test_lfm3_audio_prefill_activation_regions_preserve_math(model_inputs_path, tmp_path, role, index, unblocked_type):
+    path = require_readable_path(model_inputs_path / LFM3_AUDIO_CASE.model_folder, "LFM3 Audio checkpoint")
+    checkpoint = Lfm3AudioCheckpoint.from_directory(path)
+    plan = plan_lfm3_audio_components(checkpoint, tmp_path)
+    model = next(unit.model for unit in plan if unit.model.model_name == f"backbone_n64_layer{index}_{role}")
+    blocked = _graph(model)
+    original = _graph(unblocked_type(model.cfg, "unblocked", hf_model=model.hf_model, sima_path=tmp_path,
+                                     num_tokens=64, layer_idx=index, final_softcapping=None))
+    rng = np.random.default_rng(301)
+    inputs = {name: rng.normal(0, .1, tensor_type(node).shape).astype(np.float32)
+              for name, node in blocked.inputs.items()}
+    actual, expected = blocked.run(**inputs), original.run(**inputs)
+    for value, reference in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(value, reference)
+    np.savez(tmp_path / f"lfm3_activation_regions_{role}.npz", actual=actual[0], expected=expected[0])
 
 
 @pytest.mark.parametrize("index", [0, 2, 4, 23], ids=["conv7-sandwich", "global-gate-rope", "sliding-gate-rope", "final-conv"])

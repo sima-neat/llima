@@ -134,8 +134,16 @@ python3 examples/lfm2_audio/validate_server.py http://localhost:8096 \
 
 The private `sima_lmm_lfm2_audio_prefill_test BUNDLE OUTPUT_F32 --long-window`
 also works with LFM3. It captures prefix/continuation states across the
-256-token local-attention boundary and near context capacity. Add `--serial`
-to evaluate those prefixes one token at a time for comparison.
+256-token local-attention boundary and through the 1,024-token context edge.
+Add `--serial` to evaluate those prefixes one token at a time, or
+`--check-serial` to require identical grouped and serial hidden states.
+
+LFM3 backbone prefill keeps full 64-token projections while evaluating MLP
+activations in 32-token regions, using the same safeguard as LFM2.5. The
+unblocked 64-token MLA feed-forward path diverged from its quantized SDK
+reference and serial execution. Convolution, gated attention post-block and
+final-FFN component checks reproduce the discrepancy and verify the rewrite.
+Encoder, depth and codec graph policies retain their original behavior.
 
 Measure first visible text, first audio codes, first PCM and completion
 separately. Server timings exclude recording, upload, networking and playback.

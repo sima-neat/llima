@@ -214,7 +214,7 @@ are not stored in the repository or artifact cache.
 
 - Location: `tests/compilation/graph_integration/`
 - Marker: `compiler_graph_integration`
-- Expected cases: 51 standard and 6 high-memory
+- Expected cases: 54 standard and 6 high-memory
 
 This group validates:
 

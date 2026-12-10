@@ -9,7 +9,8 @@ from sima_lmm.model.language_conv_model import LanguageConvModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
 from sima_lmm.model.lfm2_audio_compiler import AudioCompileUnit
 from sima_lmm.model.lfm2_audio_model import (
-    AudioAdapterModel, AudioCacheModel, AudioFinalConvModel, AudioLanguagePostModel, AudioProjectionModel,
+    AudioAdapterModel, AudioBackboneConvModel, AudioBackboneFinalConvModel, AudioBackbonePostModel,
+    AudioCacheModel, AudioFinalConvModel, AudioLanguagePostModel, AudioProjectionModel,
 )
 from sima_lmm.model.lfm3_audio_model import (
     Lfm3AudioPreModel, Lfm3AudioDepthModel, Lfm3AudioSubsamplingModel, Lfm3CodecInputModel,
@@ -35,17 +36,20 @@ def plan_lfm3_audio_components(checkpoint: Lfm3AudioCheckpoint, output: Path, *,
         cfg.pipeline_cfg.future_token_mask_size = capacity
         cfg.pipeline_cfg.quantize_embeddings = cfg.pipeline_cfg.quantize_kv_cache = False
         pre = Lfm3AudioPreModel if source.config["model_type"] == "lfm3" else LanguagePreModel
+        conv = AudioBackboneConvModel if component == "backbone" else LanguageConvModel
+        post = AudioBackbonePostModel if component == "backbone" else AudioLanguagePostModel
+        final = AudioBackboneFinalConvModel if component == "backbone" else AudioFinalConvModel
         for length in sorted(set(lengths)):
             for index, kind in enumerate(cfg.lm_cfg.layer_types):
                 prefix = f"{component}_n{length}_layer{index}"
                 common = dict(sima_path=output, hf_model=source, num_tokens=length, layer_idx=index)
                 if kind == "conv":
-                    add(component, "conv", LanguageConvModel(cfg, prefix + "_conv", final_softcapping=None, **common))
+                    add(component, "conv", conv(cfg, prefix + "_conv", final_softcapping=None, **common))
                     if index == cfg.lm_cfg.num_hidden_layers - 1:
-                        add(component, "final", AudioFinalConvModel(cfg, prefix + "_final", final_softcapping=None, **common))
+                        add(component, "final", final(cfg, prefix + "_final", final_softcapping=None, **common))
                 else:
                     add(component, "pre", pre(cfg, prefix + "_pre", **common))
-                    add(component, "post", AudioLanguagePostModel(cfg, prefix + "_post", final_softcapping=None, **common))
+                    add(component, "post", post(cfg, prefix + "_post", final_softcapping=None, **common))
             add(component, "cache", AudioCacheModel(cfg, f"{component}_n{length}_cache{capacity}", sima_path=output,
                                                     hf_model=source, num_tokens=length, token_idx=capacity - length,
                                                     logit_softcapping=None))

@@ -515,7 +515,7 @@ jobs:
         run: |
           set -euo pipefail
           junit_report="${RUNNER_TEMP}/compiler-graph-integration-junit.xml"
-          expected_test_count=51
+          expected_test_count=54
 
           (
             cd "${LLIMA_TEST_STAGE}"
