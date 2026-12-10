@@ -377,7 +377,7 @@ STANDARD_GRAPH_CASES = (
     GraphPathCase(
         "pre",
         2,
-        ((1, 1, 1, 1152), (1, 1, 1, 128), (1, 1, 1, 128)),
+        ((1, 1, 1, 1152), (1, 1, 1, 256), (1, 1, 1, 256)),
     ),
     GraphPathCase(
         "cache",

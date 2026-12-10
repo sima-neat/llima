@@ -17,7 +17,7 @@ from tests.compilation.helpers.output_comparison import assert_outputs_close
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_graph_integration]
 
 INPUT_SHAPES = {
-    "pre": ((1, 1, 1, 1152), (1, 1, 1, 128), (1, 1, 1, 128)),
+    "pre": ((1, 1, 1, 1152), (1, 1, 1, 256), (1, 1, 1, 256)),
     "cache": ((1, 4, 1, 256), (1, 1, 3, 256), (1, 1, 3, 256)),
     "post": ((1, 1, 1, 1152), (1, 1, 1, 1024)),
 }
