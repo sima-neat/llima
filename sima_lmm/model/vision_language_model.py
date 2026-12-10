@@ -82,7 +82,7 @@ class VisionLanguageModel(BaseModel):
             target_model: Target VisionLanguageModel when constructing a draft model.
                 Reuses its tokenizer when the draft has none. None for non-draft models.
             speculative_block_size: DFlash verification width (4, 8 or 16); defaults to 8.
-            max_audio_duration: Maximum audio clip duration in seconds (1–30); defaults to 30.
+            max_audio_duration: Maximum audio clip duration in seconds (1–30). Omit or use 0 to skip audio.
         Returns:
             A VisionLanguageModel object for file generation or evaluation.
         """
@@ -101,9 +101,11 @@ class VisionLanguageModel(BaseModel):
         vlm_cfg = VlmConfig.from_hf_config(
             model_format, hf_cache_path, model_config, image_resolution=image_resolution
         )
-        if max_audio_duration is not None:
+        if max_audio_duration is None or max_audio_duration == 0:
+            vlm_cfg.audio_cfg = None
+        else:
             if not 1 <= max_audio_duration <= 30:
-                raise ValueError("max_audio_duration must be between 1 and 30 seconds")
+                raise ValueError("max_audio_duration must be between 0 and 30 seconds")
             if vlm_cfg.audio_cfg is None:
                 raise ValueError("max_audio_duration requires a model with an audio encoder")
             vlm_cfg.audio_cfg.max_tokens = max_audio_duration * 25

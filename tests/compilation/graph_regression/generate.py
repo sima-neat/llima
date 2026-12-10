@@ -237,6 +237,7 @@ def _generate_standard_cases(
                 model_output,
                 model_inputs_path,
                 image_resolution=image_resolution,
+                max_audio_duration=30 if any(case.component == "audio" for case in group_cases) else None,
             )
         except Exception as error:
             if not allow_informative_unavailable or any(

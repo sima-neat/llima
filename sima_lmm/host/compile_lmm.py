@@ -288,8 +288,8 @@ def main():
         help="The width of the input image (for Siglip2 based models)"
     )
     group.add_argument(
-        "--max_audio_duration", type=int, choices=range(1, 31), metavar="SECONDS",
-        help="Maximum audio duration per clip for audio-capable models (1–30 seconds; default: 30)."
+        "--max_audio_duration", type=int, choices=range(31), metavar="SECONDS",
+        help="Set the maximum clip length (1–30 seconds) to compile the audio encoder. Omit or use 0 to skip it."
     )
     group.add_argument(
         "--draft_model_path", type=Path,

@@ -21,7 +21,8 @@ from sima_lmm.preproc.audio_preprocessing import load_audio
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
 
-def test_audio_duration_controls_compiled_encoder_capacity(monkeypatch, tmp_path):
+@pytest.fixture
+def gemma_audio_source(monkeypatch):
     reference = Path(__file__).parents[1] / "configuration/references/gemma4_e2b_it_vlm_config.json"
     raw_config = json.loads(reference.read_text())
     raw_config["audio_cfg"].update({"output_proj_dims": 1536,
@@ -35,6 +36,21 @@ def test_audio_duration_controls_compiled_encoder_capacity(monkeypatch, tmp_path
                         lambda **_: SimpleNamespace(config={}))
     monkeypatch.setattr(VlmConfig, "from_hf_config", lambda *args, **kwargs: config)
     monkeypatch.setattr(vision_language_model, "VlmHelper", lambda *args, **kwargs: None)
+    return reference
+
+
+@pytest.mark.parametrize("options", [{}, {"max_audio_duration": 0}], ids=["omitted", "zero"])
+def test_audio_encoder_is_opt_in(gemma_audio_source, tmp_path, options):
+    model = vision_language_model.VisionLanguageModel.from_hf_cache(
+        "gemma", tmp_path, tmp_path, 2048, override_language_group_size=128, **options,
+    )
+    parts = {layer.part for layer in model.cfg.get_layer_ids()}
+    assert model.cfg.audio_cfg is None
+    assert "audio" not in parts
+    assert "vision" in parts
+
+
+def test_audio_duration_controls_compiled_encoder_capacity(gemma_audio_source, tmp_path):
     model = vision_language_model.VisionLanguageModel.from_hf_cache(
         "audio", tmp_path, tmp_path, 2048, max_audio_duration=10,
     )
@@ -51,7 +67,7 @@ def test_audio_duration_controls_compiled_encoder_capacity(monkeypatch, tmp_path
 
     config_path = model.sima_devkit_path / "vlm_config.json"
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    config_path.write_text(reference.read_text())
+    config_path.write_text(gemma_audio_source.read_text())
     for mode, resume in ((vision_language_model.FileGenMode.MODEL_SDK_COMPILE, False),
                          (vision_language_model.FileGenMode.DEVKIT, True)):
         with pytest.raises(ValueError, match="Audio capacity differs"):
