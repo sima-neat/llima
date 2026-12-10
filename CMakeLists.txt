@@ -294,14 +294,52 @@ foreach(_sima_lmm_license_index RANGE ${_sima_lmm_extra_license_last})
     )
 endforeach()
 
-find_library(
-    SIMA_LMM_MLART_LIBRARY
-    NAMES MLArt
-    PATHS
-        "${SYSROOT}/usr/lib/aarch64-linux-gnu"
-        "${SYSROOT}/usr/lib"
-    REQUIRED
-)
+set(SIMA_LMM_RUNNER_PACKAGE_VERSION "" CACHE STRING
+    "Exact simaai-runner Debian version that sima-lmm-core depends on (set by build.sh).")
+if(SIMA_LMM_RUNNER_PACKAGE_VERSION STREQUAL "")
+    message(FATAL_ERROR
+        "SIMA_LMM_RUNNER_PACKAGE_VERSION must name the exact simaai-runner package version; "
+        "build.sh sets it from the resolved Runner packages.")
+endif()
+find_package(SimaRunner CONFIG REQUIRED COMPONENTS mla)
+include(CheckCXXSourceCompiles)
+include(CMakePushCheckState)
+cmake_push_check_state(RESET)
+set(CMAKE_REQUIRED_LIBRARIES SimaRunner::mla)
+set(CMAKE_REQUIRED_QUIET ON)
+set(_sima_lmm_try_compile_target_type "${CMAKE_TRY_COMPILE_TARGET_TYPE}")
+set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+# Re-check on every configure: the resolved Runner can change between builds.
+unset(SIMA_LMM_RUNNER_HAS_SHARED_MLA_CONTEXT CACHE)
+check_cxx_source_compiles([=[
+#include <simaai/runtime/backends/mla.h>
+namespace mla = simaai::neat::processmla;
+int probe(mla::DirectMlaModel& model, std::span<const std::string> paths, int fd) {
+    simaai::neat::internal::dmabuf::Error error;
+    auto lease = mla::DirectMlaContext::acquire(std::optional<int>(10), &error);
+    auto loaded = mla::DirectMlaModel::loadBatch(paths, &error);
+    auto import = mla::DirectMlaImport::create(fd, &error);
+    const mla::DirectMlaExtent extent{import ? &*import : nullptr, 0};
+    const std::span<const mla::DirectMlaExtent> extents(&extent, 1);
+    mla::DirectMlaJob job(mla::DirectMlaCollection::Caller);
+    mla::DirectMlaPreparedBinding binding;
+    const bool ok = job.prepareMemoryAccessV1(2, &error) &&
+                    model.prepareExtents(extents, extents, &binding, &error) &&
+                    model.submit(binding, &job, 1, &error) && job.wait(&error) &&
+                    model.updateRelocation(extents, &error) && !job.retirementUnknown();
+    return ok && lease && lease->appliedGroupPriority() == job.retirementError() && loaded.empty() &&
+           model.relocLengths().empty() && error.code == mla::kDirectMlaCapacityRejected;
+}
+]=] SIMA_LMM_RUNNER_HAS_SHARED_MLA_CONTEXT)
+set(CMAKE_TRY_COMPILE_TARGET_TYPE "${_sima_lmm_try_compile_target_type}")
+cmake_pop_check_state()
+if(NOT SIMA_LMM_RUNNER_HAS_SHARED_MLA_CONTEXT)
+    message(FATAL_ERROR
+        "The Runner in ${SimaRunner_DIR} lacks the shared MLA context API that LLiMa uses "
+        "(DirectMlaContext, DirectMlaImport, DirectMlaModel::loadBatch/prepareExtents/updateRelocation, "
+        "DirectMlaJob with DirectMlaCollection::Caller). Build against a Runner that provides it, "
+        "for example with build.sh --runner <dir>.")
+endif()
 find_library(
     SIMA_LMM_HEAP_LIBRARY
     NAMES simaai_heap
@@ -312,10 +350,7 @@ find_library(
 )
 
 # Build the core library.
-file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS
-    "sima_lmm/devkit/cpp/*.cpp"
-)
-list(FILTER SOURCES EXCLUDE REGEX "sima_lmm/devkit/cpp/binding.cpp")
+file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "runtime/src/*.cpp")
 
 add_library(${TARGET_RUNTIME} SHARED ${SOURCES})
 set_target_properties(
@@ -325,9 +360,9 @@ set_target_properties(
     CXX_VISIBILITY_PRESET default
     VISIBILITY_INLINES_HIDDEN OFF
 )
-message(STATUS "Using MLA-RT library: ${SIMA_LMM_MLART_LIBRARY}")
+message(STATUS "Using Runner ${SimaRunner_VERSION}: ${SimaRunner_DIR}")
 message(STATUS "Using SiMa DMA heap library: ${SIMA_LMM_HEAP_LIBRARY}")
-set_target_properties(${TARGET_RUNTIME} PROPERTIES INSTALL_RPATH "\$ORIGIN")
+set_target_properties(${TARGET_RUNTIME} PROPERTIES INSTALL_RPATH "\$ORIGIN;\$ORIGIN/neat/runtime")
 target_compile_features(${TARGET_RUNTIME} PUBLIC cxx_std_20)
 target_compile_definitions(
     ${TARGET_RUNTIME}
@@ -346,21 +381,26 @@ target_compile_options(
     -ffunction-sections
     -fdata-sections
 )
-target_compile_options(${TARGET_RUNTIME} PUBLIC ${HTTPLIB_CFLAGS_OTHER})
+target_compile_options(${TARGET_RUNTIME} PRIVATE ${HTTPLIB_CFLAGS_OTHER})
 
 target_include_directories(
     ${TARGET_RUNTIME}
     PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/sima_lmm/devkit/cpp>
-    $<BUILD_INTERFACE:${MSGPACK_CXX_SOURCE_DIR}/include>
-    # cnpy include directory is not automatically added when library is linked.
-    $<BUILD_INTERFACE:${cnpy_SOURCE_DIR}>
-    $<BUILD_INTERFACE:${llama_SOURCE_DIR}/ggml/include>
-    # tokenizers_cpp include directory is not added to tokenizers_c target.
-    $<BUILD_INTERFACE:${tokenizers_cpp_SOURCE_DIR}/include>
-    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime/include>
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/runtime/include/sima_lmm>
+        $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
+    PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/runtime/src"
+        "${MSGPACK_CXX_SOURCE_DIR}/include"
+        "${cnpy_SOURCE_DIR}"
+        "${llama_SOURCE_DIR}/ggml/include"
+        "${tokenizers_cpp_SOURCE_DIR}/include"
 )
-target_include_directories(${TARGET_RUNTIME} SYSTEM PUBLIC ${HTTPLIB_INCLUDE_DIRS})
+target_include_directories(${TARGET_RUNTIME} SYSTEM PRIVATE
+    ${HTTPLIB_INCLUDE_DIRS} ${CPPZMQ_INCLUDE_DIRS}
+    ${AVCODEC_INCLUDE_DIRS} ${AVFORMAT_INCLUDE_DIRS}
+    ${AVUTIL_INCLUDE_DIRS} ${SWRESAMPLE_INCLUDE_DIRS}
+)
 
 target_link_libraries(
     ${TARGET_RUNTIME}
@@ -370,27 +410,27 @@ target_link_libraries(
         PkgConfig::FFTW3
         cnpy-static
         ${SIMA_LMM_HEAP_LIBRARY}
-        ${SIMA_LMM_MLART_LIBRARY}
+        SimaRunner::mla
+        opencv_imgproc
+        opencv_imgcodecs
+        ${AVCODEC_LIBRARIES}
+        ${AVFORMAT_LIBRARIES}
+        ${AVUTIL_LIBRARIES}
+        ${SWRESAMPLE_LIBRARIES}
+        ${SIMA_LMM_CPPZMQ_LIBRARIES}
+        PkgConfig::JSONCPP
+        msgpack-cxx
+        minja
+        tokenizers_c
+        ${HTTPLIB_LIBRARY}
+        llama
+        PkgConfig::Readline
     PUBLIC
-    opencv_core
-    opencv_imgproc
-    opencv_imgcodecs
-    ${AVCODEC_LIBRARIES}
-    ${AVFORMAT_LIBRARIES}
-    ${AVUTIL_LIBRARIES}
-    ${SWRESAMPLE_LIBRARIES}
-    ${SIMA_LMM_CPPZMQ_LIBRARIES}
-    PkgConfig::JSONCPP
-    msgpack-cxx
-    fmt::fmt
-    spdlog::spdlog
-    Eigen3::Eigen
-    nlohmann_json::nlohmann_json
-    minja
-    tokenizers_c
-    ${HTTPLIB_LIBRARY}
-    llama
-    PkgConfig::Readline
+        opencv_core
+        fmt::fmt
+        spdlog::spdlog
+        Eigen3::Eigen
+        nlohmann_json::nlohmann_json
 )
 # Search project headers before the platform sysroot.
 target_include_directories(${TARGET_RUNTIME} SYSTEM AFTER PRIVATE
@@ -403,46 +443,23 @@ if(SIMA_LMM_BUILD_PYTHON)
         ${TARGET_BIND}
         NOMINSIZE
         LTO
-        sima_lmm/devkit/cpp/binding.cpp
+        runtime/devkit/Binding.cpp
     )
-
+    target_include_directories(${TARGET_BIND} PRIVATE runtime/src)
+    # The binding exposes frontend classes; these headers remain private to it.
+    target_include_directories(${TARGET_BIND} SYSTEM PRIVATE ${HTTPLIB_INCLUDE_DIRS} ${CPPZMQ_INCLUDE_DIRS})
+    target_compile_options(${TARGET_BIND} PRIVATE ${HTTPLIB_CFLAGS_OTHER})
     target_link_libraries(
         ${TARGET_BIND}
         PRIVATE
         ${TARGET_RUNTIME}
+        msgpack-cxx
     )
     set_target_properties(
         ${TARGET_BIND} PROPERTIES
         INSTALL_RPATH "\$ORIGIN;${CMAKE_INSTALL_FULL_LIBDIR}"
     )
 endif()
-
-set(SIMA_LMM_PUBLIC_HEADERS
-    sima_lmm/devkit/cpp/base_model.hpp
-    sima_lmm/devkit/cpp/file_provider.hpp
-    sima_lmm/devkit/cpp/chat.hpp
-    sima_lmm/devkit/cpp/eagle_helpers.hpp
-    sima_lmm/devkit/cpp/eigen_types.hpp
-    sima_lmm/devkit/cpp/image_processor.hpp
-    sima_lmm/devkit/cpp/language_model.hpp
-    sima_lmm/devkit/cpp/media_span.hpp
-    sima_lmm/devkit/cpp/mla_buffer.hpp
-    sima_lmm/devkit/cpp/mla_model.hpp
-    sima_lmm/devkit/cpp/nlohmann_optional.hpp
-    sima_lmm/devkit/cpp/reasoning_parser.hpp
-    sima_lmm/devkit/cpp/rope_utils.hpp
-    sima_lmm/devkit/cpp/setup.hpp
-    sima_lmm/devkit/cpp/text_streamer.hpp
-    sima_lmm/devkit/cpp/tokenizer.hpp
-    sima_lmm/devkit/cpp/tool_call_parser.hpp
-    sima_lmm/devkit/cpp/utils.hpp
-    sima_lmm/devkit/cpp/vision_language_model.hpp
-    sima_lmm/devkit/cpp/vision_model.hpp
-    sima_lmm/devkit/cpp/vlm_config.hpp
-    sima_lmm/devkit/cpp/vlm_helper.hpp
-    sima_lmm/devkit/cpp/whisper_config.hpp
-    sima_lmm/devkit/cpp/whisper_model.hpp
-)
 
 if(SIMA_LMM_BUILD_PYTHON)
     install(
@@ -465,19 +482,11 @@ install(
     PATTERN "__pycache__" EXCLUDE
 )
 install(
-    FILES ${SIMA_LMM_PUBLIC_HEADERS}
-    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/sima_lmm
+    DIRECTORY runtime/include/
+    DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
     COMPONENT dev
+    FILES_MATCHING PATTERN "*.hpp"
 )
-
-# Header-only/public-header dependencies used by the installed LLiMa headers.
-# Do not install headers that are owned by Debian -dev packages into /usr/include:
-# doing so conflicts with normal package ownership (for example nlohmann-json3-dev).
-# Dependencies without a reliable SDK package are still vendored for now.
-install(DIRECTORY "${minja_SOURCE_DIR}/include/minja" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT dev)
-install(DIRECTORY "${tokenizers_cpp_SOURCE_DIR}/include/" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT dev)
-install(DIRECTORY "${llama_SOURCE_DIR}/include/" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT dev)
-install(DIRECTORY "${llama_SOURCE_DIR}/ggml/include/" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT dev)
 
 configure_package_config_file(
     "${CMAKE_CURRENT_SOURCE_DIR}/cmake/SimaLMMConfig.cmake.in"
@@ -529,12 +538,11 @@ patch: ${PROJECT_VERSION_PATCH}
         COMPONENT cli
     )
     install(
-        DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/sima_lmm/devkit"
+        DIRECTORY runtime/devkit
         DESTINATION ${SIMA_LMM_PYTHON_PACKAGE_INSTALL_DIR}
         COMPONENT cli
-        PATTERN "cpp" EXCLUDE
+        FILES_MATCHING PATTERN "*.py"
         PATTERN "__pycache__" EXCLUDE
-        PATTERN "*.pyc" EXCLUDE
     )
 
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/llima"
@@ -578,7 +586,7 @@ set(CPACK_DEBIAN_DEV_PACKAGE_NAME "sima-lmm-dev")
 set(CPACK_DEBIAN_CLI_PACKAGE_NAME "sima-lmm-cli")
 
 string(CONCAT CPACK_DEBIAN_CORE_PACKAGE_DEPENDS
-    "simaai-mlart-modalix, "
+    "simaai-runner (= ${SIMA_LMM_RUNNER_PACKAGE_VERSION}), "
     "simaai-heap (>= 3.0~), "
     "libcpp-httplib0.18, libfftw3-double3, "
     "libopencv-core410, libopencv-imgproc410, libopencv-imgcodecs410, "
@@ -588,9 +596,7 @@ string(CONCAT CPACK_DEBIAN_CORE_PACKAGE_DEPENDS
 string(CONCAT CPACK_DEBIAN_DEV_PACKAGE_DEPENDS
     "sima-lmm-core (= ${CPACK_PACKAGE_VERSION}), "
     "nlohmann-json3-dev (>= 3.11.2), libeigen3-dev, libfmt-dev, libspdlog-dev, "
-    "libcpp-httplib-dev, libjsoncpp-dev, libopencv-dev, libfftw3-dev, "
-    "libavcodec-dev, libavformat-dev, libavutil-dev, libswresample-dev, "
-    "libssl-dev, cppzmq-dev, libzmq3-dev")
+    "libopencv-dev, libfftw3-dev")
 set(CPACK_DEBIAN_CLI_PACKAGE_DEPENDS
     "sima-lmm-core (= ${CPACK_PACKAGE_VERSION}), python3")
 

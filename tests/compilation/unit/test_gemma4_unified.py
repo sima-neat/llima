@@ -3,6 +3,7 @@ from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+import json
 import wave
 
 import numpy as np
@@ -10,9 +11,10 @@ import pytest
 import torch
 from transformers import Gemma4UnifiedConfig, Gemma4UnifiedForConditionalGeneration
 
-from sima_lmm.config.vlm_config import AudioModelConfig, ModelFormat, VlmConfig
+from sima_lmm.config.vlm_config import UnifiedAudioConfig, ModelFormat, VlmConfig
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.model.base import BaseModel, EvalMode
+from sima_lmm.model.vision_language_model import VisionLanguageModel
 from sima_lmm.model.language_model import LanguageModel
 from sima_lmm.model.model_graph import ModelGraph, tensor_type
 from sima_lmm.preproc.gemma4_unified import cache_view, image_windows
@@ -189,6 +191,37 @@ def test_n128_image_windows_match_full_decoder(unified, length, spans):
     np.testing.assert_allclose(actual.reshape(1, 64), expected, atol=3e-5, rtol=2e-4)
 
 
+@pytest.mark.parametrize("duration", [None, 2])
+def test_unified_audio_package(unified, tmp_path, monkeypatch, duration):
+    _, language, _ = unified
+    source = language.hf_model
+    source.config["vision_config"]["max_soft_tokens"] = 16
+    source.config["audio_config"] = {"audio_embed_dim": 640}
+    source.config.update(boa_token_id=62, eoa_token_id=63)
+    source.hf_cache = tmp_path / "source"
+    source.hf_cache.mkdir()
+    processor = {"audio_seq_length": 750, "feature_extractor": {
+        "sampling_rate": 16000, "audio_samples_per_token": 640,
+    }}
+    (source.hf_cache / "processor_config.json").write_text(json.dumps(processor))
+    monkeypatch.setattr(LocalHuggingFaceModel, "create_from_directory", lambda **_: source)
+    monkeypatch.setattr("sima_lmm.model.vision_language_model.VlmHelper", lambda *_: language.vlm_helper)
+    model = VisionLanguageModel.from_hf_cache(
+        "tiny", source.hf_cache, tmp_path / "out", 1024, max_audio_duration=duration
+    )
+    model.gen_devkit_files(precision={})
+    saved = json.loads((model.sima_devkit_path / "vlm_config.json").read_text())
+    parts = [layer.part_idx for layer in model.cfg.get_layer_ids() if layer.part == "audio"]
+    assert model.cfg.pipeline_cfg.input_token_group_size == 128
+    assert not (model.sima_devkit_path / "audio_preprocessor_config.json").exists()
+    if duration is None:
+        assert parts == [] and saved["audio_cfg"] is None and "audio_model_name" not in saved
+    else:
+        assert parts == [0] and saved["audio_model_name"] == ["tiny_audio"]
+        assert saved["audio_cfg"]["max_tokens"] == duration * 25
+        assert VlmConfig.load(asdict(model.cfg)).audio_cfg == model.cfg.audio_cfg
+
+
 @pytest.mark.parametrize("samples", [639, 640, 641])
 def test_audio_framing_and_graph_match_transformers(unified, tmp_path, samples):
     from transformers.models.gemma4_unified.configuration_gemma4_unified import Gemma4UnifiedAudioConfig
@@ -197,7 +230,7 @@ def test_audio_framing_and_graph_match_transformers(unified, tmp_path, samples):
     from sima_lmm.model.gemma4_unified_model import Gemma4UnifiedAudioModel
 
     reference, language, params = unified
-    language.cfg.audio_cfg = AudioModelConfig(token_id=61, begin_token_id=62, end_token_id=63)
+    language.cfg.audio_cfg = UnifiedAudioConfig(token_id=61, begin_token_id=62, end_token_id=63)
     module = Gemma4UnifiedMultimodalEmbedder(Gemma4UnifiedAudioConfig(), reference.config.text_config).eval()
     weight_name = "model.embed_audio.embedding_projection.weight"
     params[weight_name] = module.embedding_projection.weight.detach().numpy()

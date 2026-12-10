@@ -42,9 +42,9 @@ modalix:~$ llima rm Qwen3-VL-4B-Instruct-GPTQ-a16w4
 Use `llima run` as a simple runtime for initial model validation on Modalix.
 
 In CLI mode, chat history is enabled by default. Each prompt and response is
-kept as context for the next turn until you clear it with `clear history`. Image
-and audio attachments are also retained as part of that history. `clear history`
-removes the submitted prompts, responses, and all attachments. The configured system
+kept as context for the next turn until you clear it with `clear history`. Images
+and audio submitted with a prompt are retained as part of that history. `clear history`
+removes the submitted prompts, responses, and attachments. The configured system
 prompt remains active until you use `clear system` or replace it with `set system`.
 
 ``` console
@@ -78,7 +78,7 @@ Once `llima run` starts in CLI mode, use these commands at the prompt:
 | Command | Description |
 |----|----|
 | `add image <file>` | Add an image to the current prompt context. |
-| `add audio <file>` | Attach audio to the next prompt for a model with a compiled audio frontend. |
+| `add audio <file>` | Attach audio to an audio-capable chat model. |
 | `set system <prompt>` | Set the system prompt. |
 | `clear system` | Clear the system prompt, chat history, and attachments. |
 | `clear history` | Clear submitted prompts, responses, and attachments while preserving the system prompt. |
@@ -92,39 +92,13 @@ Once `llima run` starts in CLI mode, use these commands at the prompt:
 | `quit` | Quit. |
 | `help` | Print available commands. |
 
-Gemma 4 Unified uses a default ceiling of 384 image tokens. Images are
-downscaled only when needed and resized to dimensions divisible by 48, without
-enlarging smaller images. An axis shorter than 48 pixels is padded to one patch.
+Gemma 4 12B Unified uses up to 384 image tokens by default. It resizes images
+to multiples of 48 pixels and pads dimensions shorter than one patch.
 
-## Audio in Web Mode
-
-Start `llima run <model> --mode web` to serve `/v1/chat/completions` on port
-9998. For models with a compiled audio frontend, include audio alongside text
-or images in the message's `content` array:
-
-```json
-{
-  "model": "gemma-4-12b",
-  "messages": [{
-    "role": "user",
-    "content": [
-      {"type": "text", "text": "Summarize what the speaker says."},
-      {
-        "type": "input_audio",
-        "input_audio": {"data": "<base64 audio bytes>", "format": "wav"}
-      }
-    ]
-  }]
-}
-```
-
-`format` accepts `wav` or `mp3`. Attachment order is preserved, and audio is
-decoded/resampled to mono 16 kHz before entering the model. Gemma 4 Unified
-accepts up to 30 seconds per attachment with the default compiled audio budget.
-Streaming uses the same `stream: true` option as text chat.
-
-The separate `/v1/audio/transcriptions` endpoint continues to accept multipart
-file uploads and uses the configured Whisper model.
+Audio-capable chat models accept `add audio <file>` followed by a question or
+transcription request. `clear history` removes attachments. Clips must fit the
+compiled audio duration (`--max_audio_duration`) and context limits. `set audio`
+uses the separately configured speech-to-text model instead.
 
 
 ## Build an Application with Neat
@@ -133,3 +107,61 @@ After validating your model with `llima run`, see
 [GenAI Model](/develop-apps/development-workflow/genai-model/) to serve it
 through common API endpoints or use it directly from a C++ or Python
 application.
+
+## C++ API names since LLiMa 0.7
+
+LLiMa 0.7 follows the [C++ naming conventions](contributing.md). Headers,
+types, and enum values use `PascalCase`. Functions and fields use `snake_case`,
+for example `model.generate(chat, options)` and `ModelOptions::max_cache_slots`.
+Include `<sima_lmm/VisionLanguageModel.hpp>` and use `FinishReason` for the
+result's finish reason. The CLI, Python API, and compiled model formats are unchanged.
+
+## Reuse independent prompt contexts
+
+Standalone LLiMa CLI, web mode, and ZMQ use the unnamed context.
+
+C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
+(default one) and select a context with `GenerationOptions.cache_id`:
+
+```cpp
+#include <sima_lmm/VisionLanguageModel.hpp>
+
+simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
+auto chat = model.create_chat();
+chat.add_query("Hello");
+simaai::llima::GenerationOptions options;
+options.cache_id = "assistant";
+auto result = model.generate(chat, options);
+model.remove_cache("assistant");
+```
+
+Send the complete prompt/history every time. IDs select reusable prefix state;
+they do not store application messages. The unnamed context also consumes
+a slot. Device cache storage is allocated on first use; weights and execution
+workspace are shared. `get_cache_bytes_per_slot()` reports device bytes per slot
+and `get_cache_count()` counts assigned IDs, including the unnamed context.
+`remove_cache()` releases a named association, and `clear_caches()` releases
+all associations while retaining physical allocations. New IDs at capacity raise
+`CacheCapacityError`; there is no automatic eviction. `get_cache_count()` is available
+during generation. Removing or clearing caches requires an idle model. Cancellation invalidates
+the selected context; changing LoRA invalidates all contexts. Only the speculative
+target needs a slot limit. A draft allocates its corresponding slots on demand
+and retains them for reuse, including when it is shared by targets with different
+limits. The draft's allocated slots add to the target's cache memory. Rebuild consumers against matching
+LLiMa headers and library; the added options and metrics change value-type layouts.
+
+Chat and raw-token generation accept a cache ID. Scoring and timing use the
+unnamed context, discard its reusable state, and need a slot available to it.
+Chat and Whisper report cancellation as `FinishReason::Cancelled`. Raw-token
+generation, scoring, and timing throw `RequestCancelledError`. Chat output and
+performance summaries are opt-in. Pass fresh and encoded images in placeholder
+order through `GenerationOptions.images`.
+
+To validate and preprocess chat media before opening a response stream, call
+`auto prepared = model.prepare_chat(chat, images)`. Omit `images` for media
+embedded in the chat. Call `model.generate(*prepared, options)` once on the same
+model, with callbacks in `options`.
+
+A stop requested from the final callback still cancels the request. Cancelled
+chat results have empty text and token IDs. Text already sent to callbacks
+stays delivered. Whisper can return the transcript produced so far.

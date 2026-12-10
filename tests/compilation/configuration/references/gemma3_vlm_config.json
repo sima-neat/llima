@@ -3,7 +3,6 @@
     "model_type": "llm-gemma3",
     "vm_cfg": null,
     "mm_cfg": null,
-    "audio_cfg": null,
     "lm_cfg": {
         "model_type": "gemma3_text",
         "data_type": "bfloat16",
@@ -27,7 +26,8 @@
                 "rope_type": "default",
                 "mrope_section": null,
                 "mrope_interleaved": false
-            }
+            },
+            "rope_full_width": true
         },
         "attn_cfg": {
             "num_attention_heads": 4,

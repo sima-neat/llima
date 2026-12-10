@@ -3,7 +3,6 @@
     "model_type": "llm-phi3",
     "vm_cfg": null,
     "mm_cfg": null,
-    "audio_cfg": null,
     "lm_cfg": {
         "model_type": "phi3",
         "data_type": "bfloat16",
@@ -125,7 +124,8 @@
                 "rope_type": "longrope",
                 "mrope_section": null,
                 "mrope_interleaved": false
-            }
+            },
+            "rope_full_width": true
         },
         "attn_cfg": {
             "num_attention_heads": 32,

@@ -68,12 +68,7 @@ class LanguagePreModel(LanguagePartBaseModel):
         merged_lora = layer_cfg.get("lora", LoraGenMode.LORA_DISABLED) == LoraGenMode.LORA_MERGED
         input_shape = (1, 1, self.num_tokens, self._input_hidden_size)
         scale_shape = (1, 1, self.num_tokens, 1)
-        freq_shape = (
-            1,
-            1,
-            self.num_tokens,
-            self.cfg.lm_cfg.rope_cfg.get_rope_dimension_count(self.layer_type) // 2,
-        )
+        freq_shape = (1, 1, self.num_tokens, self._head_dim)
         input_specs = {"input": input_shape}
         input_dtypes = {}
         if self.uses_quantized_input_embeddings and self.layer_idx == 0:
@@ -109,12 +104,13 @@ class LanguagePreModel(LanguagePartBaseModel):
             attn_input = graph.concat([rms_norm, hidden_states_norm], 3)
         else:
             attn_input = rms_norm
+        rope_cos, rope_sin = mla_input_freq_real, mla_input_freq_imag
         mla_q_result = self._build_attn_query(
             graph,
             f"{base_name}.self_attn",
             attn_input,
-            mla_input_freq_real,
-            mla_input_freq_imag,
+            rope_cos,
+            rope_sin,
             merged_lora,
         )
         gate_out = None
@@ -128,8 +124,8 @@ class LanguagePreModel(LanguagePartBaseModel):
                 graph,
                 f"{base_name}.self_attn",
                 attn_input,
-                mla_input_freq_real,
-                mla_input_freq_imag,
+                rope_cos,
+                rope_sin,
                 merged_lora,
             )
             if self.cfg.pipeline_cfg.quantize_kv_cache:
@@ -144,15 +140,15 @@ class LanguagePreModel(LanguagePartBaseModel):
         graph.save(output_nodes)
 
     def _build_rotary_emb(
-        self, graph: ModelGraph, data: Node, freq_real: Node, freq_imag: Node
-    ):
+        self, graph: ModelGraph, data: Node, rope_cos: Node, rope_sin: Node
+    ) -> Node:
         """
-        Create nodes that compute rotary embedding.
+        Create nodes that compute rotary embedding as data * cos + rotate_half(data) * sin.
         """
         return graph.rope(
             data,
-            freq_real,
-            freq_imag,
+            rope_cos,
+            rope_sin,
             self.cfg.lm_cfg.rope_cfg.get_rope_dimension_count(self.layer_type),
             proportional=self._is_proportional_rope_layer,
         )
@@ -162,8 +158,8 @@ class LanguagePreModel(LanguagePartBaseModel):
         graph: ModelGraph,
         base_name: str,
         rms_norm: Node,
-        freq_real: Node,
-        freq_imag: Node,
+        rope_cos: Node,
+        rope_sin: Node,
         merged_lora: bool = False,
     ) -> Node | tuple[Node, Node]:
         lora_rank = None
@@ -203,7 +199,7 @@ class LanguagePreModel(LanguagePartBaseModel):
         if q_norm_name and self.cfg.lm_cfg.arch != LlmArchType.OLMOE:
             reshape1 = graph.rms_norm(q_norm_name, reshape1)
 
-        rotary_emb = self._build_rotary_emb(graph, reshape1, freq_real, freq_imag)
+        rotary_emb = self._build_rotary_emb(graph, reshape1, rope_cos, rope_sin)
 
         if self.cfg.model_type not in (VlmArchType.VLM_GEMMA4, VlmArchType.VLM_GEMMA4_UNIFIED):
             rotary_emb = graph.mul(
@@ -219,8 +215,8 @@ class LanguagePreModel(LanguagePartBaseModel):
         graph: ModelGraph,
         base_name: str,
         rms_norm: Node,
-        freq_real: Node,
-        freq_imag: Node,
+        rope_cos: Node,
+        rope_sin: Node,
         merged_lora: bool = False,
     ) -> tuple[Node, Node]:
         """Build keys and values, reusing Unified's full-attention projection."""
@@ -253,7 +249,7 @@ class LanguagePreModel(LanguagePartBaseModel):
         if k_norm_name and self.cfg.lm_cfg.arch != LlmArchType.OLMOE:
             reshape1 = graph.rms_norm(k_norm_name, reshape1)
 
-        rotary_emb = self._build_rotary_emb(graph, reshape1, freq_real, freq_imag)
+        rotary_emb = self._build_rotary_emb(graph, reshape1, rope_cos, rope_sin)
         if value is None:
             lora_rank = None
             if self.cfg.lm_cfg.lora_cfg is not None:

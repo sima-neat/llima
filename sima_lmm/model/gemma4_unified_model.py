@@ -1,4 +1,4 @@
-"""Gemma 4 Unified's encoder-free image projection."""
+"""Gemma 4 Unified's image and waveform projectors."""
 from dataclasses import dataclass
 
 import numpy as np
@@ -10,6 +10,7 @@ from sima_lmm.model.model_graph import ModelGraph
 
 @dataclass
 class Gemma4UnifiedImageModel(BaseModel):
+    enable_filter_sharing = False
     layer_idx: int = 0
 
     def generate_graph(self, layer_cfg: LayerConfiguration, quantizable: bool):
@@ -54,6 +55,7 @@ class Gemma4UnifiedImageModel(BaseModel):
 @dataclass
 class Gemma4UnifiedAudioModel(BaseModel):
     """Project fixed waveform frames into the shared language decoder."""
+    enable_filter_sharing = False
     layer_idx: int = 0
 
     def generate_graph(self, layer_cfg: LayerConfiguration, quantizable: bool):

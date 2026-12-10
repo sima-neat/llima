@@ -44,9 +44,20 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m unittest -v \
+            tests.ci.test_core_refresh \
             tests.ci.test_resolve_test_scope \
+            tests.ci.test_compute_package_version \
+            tests.ci.test_resolve_dependencies \
+            tests.ci.test_runtime_includes \
             tests.test_ci_sysroot \
             tests.test_platform_package_boundary
+          python3 -m venv "${RUNNER_TEMP}/installer-test-venv"
+          "${RUNNER_TEMP}/installer-test-venv/bin/python" -m pip install --no-cache-dir 'pytest>=8,<9'
+          "${RUNNER_TEMP}/installer-test-venv/bin/python" -m pytest -o addopts='' -p no:cacheprovider \
+            -q tests/test_install_llima_safety.py
+
+      - name: Check runtime include boundaries
+        run: python3 tools/ci/check_runtime_includes.py
 
       - name: Resolve test scope
         id: scope
@@ -243,6 +254,8 @@ jobs:
             echo "::group::Build Debian packages"
             ./build.sh --install-deps-only
             ./build.sh --all --clean
+            SIMA_LMM_RUNTIME_LIBRARY=build-deb/libsima_lmm_runtime.so \
+              python3 -m unittest -v tests.ci.test_runtime_symbols
             echo "::endgroup::"
 
             echo "::group::Build wheel packages"
@@ -277,7 +290,7 @@ jobs:
           cd dist/debs
           sha256sum -c <(awk -v file="$(basename "${primary_archive}")" '{print $1 "  " file}' "$(basename "${primary_archive}").sha256")
         )
-        llima_version="$(bash tools/compute_package_version.sh)"
+        llima_version="$(bash tools/compute_package_version.sh dist/resolved-dependencies.lock.json)"
         if [[ -z "${llima_version}" ]]; then
           echo "Unable to compute LLiMa package version." >&2
           exit 1
@@ -307,6 +320,8 @@ jobs:
         tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
           "./lib/sima-lmm/tests/sima_lmm_reasoning_parser_test" >/dev/null
         tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
+          "./lib/sima-lmm/tests/sima_lmm_gemma4_audio_preprocessing_test" >/dev/null
+        tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
           "./lib/sima-lmm/tests/sima_lmm_gemma4_mtp_helpers_test" >/dev/null
         tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
           "./share/sima-lmm/tests/runtime/pytest.ini" >/dev/null
@@ -328,9 +343,18 @@ jobs:
 
         dist = Path("dist")
         llima_debs = sorted(path.name for path in dist.glob("sima-lmm-*.deb"))
+        runner_lock = json.loads(
+            (dist / "resolved-dependencies.lock.json").read_text(encoding="utf-8")
+        )
+        runner_debs = sorted(item["file"] for item in runner_lock["packages"].values())
+        if "simaai-runner.deb" not in runner_debs:
+            raise SystemExit(f"Runner lock does not bundle simaai-runner: {runner_debs!r}")
+        for item in runner_lock["packages"].values():
+            if hashlib.sha256((dist / item["file"]).read_bytes()).hexdigest() != item["sha256"]:
+                raise SystemExit(f"bundled {item['file']} differs from the Runner lock")
         unexpected_debs = sorted(
             path.name for path in dist.glob("*.deb")
-            if not path.name.startswith("sima-lmm-")
+            if not path.name.startswith("sima-lmm-") and path.name not in runner_debs
         )
         if len(llima_debs) != 3:
             raise SystemExit(f"expected three root LLiMa DEBs, got {llima_debs!r}")
@@ -342,7 +366,7 @@ jobs:
             for line in (dist / "llima-install-manifest.txt").read_text(encoding="utf-8").splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         ]
-        expected_debs = llima_debs
+        expected_debs = sorted(llima_debs + runner_debs)
         if sorted(manifest_entries) != expected_debs:
             raise SystemExit(
                 "install manifest does not match root DEBs:\n"
@@ -405,7 +429,7 @@ jobs:
                 if actual != checksum:
                     raise SystemExit(f"checksum mismatch: {label}/{resource}")
 
-        print("Verified standalone three-package LLiMa root bundle")
+        print(f"Verified standalone LLiMa root bundle with Runner {runner_lock['runner']['selector']}")
         PY
 
         python3 - <<'PY'
@@ -503,11 +527,98 @@ jobs:
 
         find dist -type f -printf '%p\n' | sort
 
+  code-hygiene:
+    name: Code Hygiene
+    needs: [resolve-vulcan-config, resolve-sysroot]
+    uses: sima-neat/.github/.github/workflows/vulcan-build.yml@main
+    with:
+      vulcan_env: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
+      sdk_cache: ${{ needs.resolve-vulcan-config.outputs.sdk_cache }}
+      capacity: ${{ needs.resolve-vulcan-config.outputs.capacity }}
+      fetch_depth: 0
+      checkout_submodules: recursive
+      ensure_sdk_container: false
+      pre_build_command: |
+        set -euo pipefail
+
+        mapfile -t sdk_images < <(
+          docker images --format '{{.Repository}}:{{.Tag}}' |
+            awk '/^ghcr[.]io\/sima-neat\/sdk/ && $0 !~ /:<none>$/ { print }'
+        )
+        if [[ "${#sdk_images[@]}" -ne 1 ]]; then
+          printf 'Expected exactly one tagged SDK image; found %d:\n' "${#sdk_images[@]}" >&2
+          printf '  %s\n' "${sdk_images[@]}" >&2
+          exit 1
+        fi
+        /mnt/vulcan/bin/sima-cli sdk setup -y -n --minimal \
+          --workspace /mnt/vulcan/workspace --no-model-sdk --no-insight \
+          --image "${sdk_images[0]}"
+
+      build_command: |
+        set -euo pipefail
+
+        sdk_container="$(docker ps --filter 'ancestor=ghcr.io/sima-neat/sdk:latest' --format '{{.Names}}' | head -n 1)"
+        if [[ -z "${sdk_container}" ]]; then
+          sdk_container="$(docker ps --filter 'name=sdk' --format '{{.Names}}' | head -n 1)"
+        fi
+        if [[ -z "${sdk_container}" ]]; then
+          docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}'
+          echo "Could not find running SDK container." >&2
+          exit 1
+        fi
+
+        # Configure only the selected disposable SDK, never its target sysroot.
+        "${SDK_PACKAGE_HELPER:?Shared SDK package helper required}" "${sdk_container}" configure
+        "${SDK_PACKAGE_HELPER}" "${sdk_container}" update
+        "${SDK_PACKAGE_HELPER}" "${sdk_container}" install -y --no-install-recommends \
+          clang-format-18 clang-tidy-18 libomp-18-dev
+
+        # The SDK container's /workspace has no .git, so the changed files are listed here.
+        # Feature branches check the files changed since develop; other refs check all files.
+        hygiene_args=(--all)
+        if [[ "${GITHUB_REF_TYPE}" == "branch" &&
+              "${GITHUB_REF_NAME}" != "develop" &&
+              "${GITHUB_REF_NAME}" != "main" &&
+              "${GITHUB_REF_NAME}" != release* ]] &&
+           merge_base="$(git -C "${GITHUB_WORKSPACE}" merge-base HEAD refs/remotes/origin/develop)"; then
+          git -C "${GITHUB_WORKSPACE}" diff --name-only "${merge_base}" HEAD > code-hygiene-files.txt
+          hygiene_args=(--files code-hygiene-files.txt)
+        fi
+
+        docker exec \
+          -e SYSROOT_VERSION="${{ needs.resolve-sysroot.outputs.sysroot_version }}" \
+          -e LLIMA_DISPOSABLE_CI=1 \
+          -e SIMA_CLI_CHECK_FOR_UPDATE=0 \
+          -e GITHUB_HEAD_REF="${{ github.head_ref }}" \
+          -e GITHUB_REF_NAME="${{ github.ref_name }}" \
+          -e NEAT_VULCAN_ENV="${{ needs.resolve-vulcan-config.outputs.vulcan_env }}" \
+          "${sdk_container}" \
+          bash -lc '
+            set -euo pipefail
+
+            export SIMA_CLI_CHECK_FOR_UPDATE=0
+            /workspace/scripts/ci/install_sima_cli_main.sh
+            export PATH="${HOME}/.sima-cli/.venv/bin:${PATH}"
+            cd /workspace
+
+            sysroot_version="${SYSROOT_VERSION:?Shared sysroot resolver output is required}"
+            /workspace/scripts/ci/prepare_sysroot.sh "${sysroot_version}"
+
+            echo "::group::Configure for the compile database"
+            ./build.sh --install-deps-only
+            ./build.sh --configure-only -- -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+            echo "::endgroup::"
+
+            python3 -m unittest -v tests.ci.test_code_hygiene
+            tools/ci/run_code_hygiene.sh "$@"
+          ' code-hygiene "${hygiene_args[@]}"
+
   publish-vulcan-artifacts:
     name: Publish to Vulcan
     needs:
       - resolve-vulcan-config
       - build
+      - code-hygiene
     uses: sima-neat/.github/.github/workflows/vulcan-publish-artifacts.yml@main
     with:
       aws_region: ${{ needs.resolve-vulcan-config.outputs.aws_region }}
@@ -571,6 +682,7 @@ jobs:
       - name: Install exact root artifact
         env:
           DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+          LLIMA_INSTALLER_RUNTIME_ONLY: "ON"
         run: |
           set -euo pipefail
           if ! command -v sima-cli >/dev/null 2>&1; then
@@ -611,9 +723,9 @@ jobs:
           set -euo pipefail
           test -f _work/llima-install/llima-package-manifest.json
           python3 -m json.tool _work/llima-install/llima-package-manifest.json >/dev/null
-          dpkg-query -W sima-lmm-core sima-lmm-cli sima-lmm-dev
+          dpkg-query -W sima-lmm-core sima-lmm-cli
           llima --help >/dev/null
-          python3 -c 'import sima_lmm'
+          /usr/bin/python3 -I -c 'from sima_lmm.devkit.model_manager import resolve_target_and_draft_paths'
 
       - name: Extract packaged runtime tests
         run: |
@@ -678,11 +790,11 @@ jobs:
         run: |
           set -euo pipefail
           export LLIMA_MODELS_PATH="${LLIMA_MODELS_PATH:-/media/nvme/llima/models}"
-          export SIMA_TEST_LLIMA_TEXT_MODEL="${SIMA_TEST_LLIMA_TEXT_MODEL:-Qwen2.5-0.5B-Instruct-Autoround-a16w4}"
           export SIMA_TEST_LLIMA_VLM_MODEL="${SIMA_TEST_LLIMA_VLM_MODEL:-LFM2.5-VL-450M-Autoround-a16w4}"
           export SIMA_TEST_LLIMA_ASR_MODEL="${SIMA_TEST_LLIMA_ASR_MODEL:-whisper-small-a16w8}"
           export SIMA_TEST_LLIMA_REASONING_QWEN_MODEL="${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL:-Qwen3-0.6B-Autoround-a16w4}"
-          export SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL="${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-Gemma-4-E2B-it-TextOnly-GPTQ-a16w4}"
+          export SIMA_TEST_LLIMA_AUDIO_MODEL="${SIMA_TEST_LLIMA_AUDIO_MODEL:-Gemma-4-E2B-it-GPTQ-Multimodal-a16w4}"
+          export SIMA_TEST_LLIMA_LORA_MODEL="${SIMA_TEST_LLIMA_LORA_MODEL:-Qwen2.5-0.5B-Instruct-LoRA-CI-a16w4}"
           prepare_models="_work/runtime-tests/share/sima-lmm/tests/runtime/prepare_genai_models.sh"
           test -x "${prepare_models}"
 
@@ -695,11 +807,13 @@ jobs:
 
           {
             printf 'LLIMA_MODELS_PATH=%s\n' "${LLIMA_MODELS_PATH}"
-            printf 'SIMA_TEST_LLIMA_TEXT_MODEL=%s\n' "${SIMA_TEST_LLIMA_TEXT_MODEL}"
             printf 'SIMA_TEST_LLIMA_VLM_MODEL=%s\n' "${SIMA_TEST_LLIMA_VLM_MODEL}"
             printf 'SIMA_TEST_LLIMA_ASR_MODEL=%s\n' "${SIMA_TEST_LLIMA_ASR_MODEL}"
             printf 'SIMA_TEST_LLIMA_REASONING_QWEN_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_QWEN_MODEL}"
-            printf 'SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL}"
+            printf 'SIMA_TEST_LLIMA_AUDIO_MODEL=%s\n' "${SIMA_TEST_LLIMA_AUDIO_MODEL}"
+            printf 'SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL=%s\n' "${SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL:-${SIMA_TEST_LLIMA_AUDIO_MODEL}}"
+            printf 'SIMA_TEST_LLIMA_EMBEDDING_MODEL=%s\n' "${SIMA_TEST_LLIMA_EMBEDDING_MODEL:-${SIMA_TEST_LLIMA_AUDIO_MODEL}}"
+            printf 'SIMA_TEST_LLIMA_LORA_MODEL=%s\n' "${SIMA_TEST_LLIMA_LORA_MODEL}"
           } >> "${GITHUB_ENV}"
 
       - name: Run packaged C++ runtime tests
@@ -721,6 +835,7 @@ jobs:
       - name: Run packaged Python runtime tests
         run: |
           set -euo pipefail
+          export SIMA_TEST_LLIMA_TEXT_MODEL="${SIMA_TEST_LLIMA_TEXT_MODEL:-${SIMA_TEST_LLIMA_AUDIO_MODEL}}"
           test_dir="_work/runtime-tests/share/sima-lmm/tests/runtime"
           test -f "${test_dir}/test_python_runtime_lifecycle.py"
           test -f "${test_dir}/pytest.ini"
@@ -795,3 +910,34 @@ jobs:
       role_to_assume: ${{ needs.resolve-vulcan-config.outputs.artifact_publisher_role_arn }}
       sse_kms_key_id: ${{ needs.resolve-vulcan-config.outputs.artifact_kms_key_id }}
       artifact_folder: "."
+
+  refresh-core:
+    name: Rebuild Core after LLiMa develop passes
+    needs: promote-latest-tag
+    if: >-
+      always() && !cancelled() &&
+      needs.promote-latest-tag.result == 'success' &&
+      github.repository == 'sima-neat/llima' &&
+      github.ref == 'refs/heads/develop' &&
+      (vars.VULCAN_ENV == 'production' || vars.VULCAN_ENV == 'prod')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint Core-scoped Actions token
+        id: token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3
+        with:
+          app-id: ${{ secrets.NEAT_RELEASES_APP_ID }}
+          private-key: ${{ secrets.NEAT_RELEASES_APP_PRIVATE_KEY }}
+          owner: sima-neat
+          repositories: core
+          permission-actions: write
+      - name: Dispatch Core and finish
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh workflow run vulcan-ci.yml --repo sima-neat/core --ref develop
+          echo 'Core develop CI requested; Core tests and promotion remain separate.' >> "$GITHUB_STEP_SUMMARY"

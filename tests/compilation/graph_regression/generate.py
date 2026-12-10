@@ -20,7 +20,6 @@ from sima_lmm.model.language_per_layer_model import LanguagePerLayerModel
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
 from sima_lmm.model.vision_model import VisionModel
-from sima_lmm.config.vlm_config import VlmArchType
 from tests.compilation.cases import GRAPH_REGRESSION_CASES, GraphRegressionCase
 from tests.compilation.helpers.model_factory import (
     load_hf_model,
@@ -95,6 +94,13 @@ def _standard_models(
             layer_idx=LAYER_IDX,
             final_softcapping=cfg.lm_cfg.final_logit_softcapping,
         )
+    elif case.component == "audio":
+        from sima_lmm.model.gemma4_audio_model import AudioModel
+
+        audio = AudioModel(cfg, vlm_model.model_name, sima_path=vlm_model.sima_path, hf_model=vlm_model.hf_model)
+        num_parts = len(cfg.get_audio_model_names(vlm_model.model_name))
+        indices = (0,) if num_parts == 1 else (0, num_parts // 2, num_parts - 1)
+        return [audio._get_part_model(i) for i in indices], FileGenPrecision.BF16
     elif case.component == "vision":
         vision_model = VisionModel(
             cfg,
@@ -103,7 +109,7 @@ def _standard_models(
             hf_model=vlm_model.hf_model,
         )
         num_layers = vision_model.cfg.num_vision_layers
-        if num_layers == 1 and cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED:
+        if num_layers == 1:
             return [vision_model._get_part_model(0)], FileGenPrecision.BF16
         if num_layers < 3:
             raise ValueError(f"{case.id}: vision regression needs at least three layers")
@@ -115,11 +121,6 @@ def _standard_models(
             indices += (num_layers - 1,)
         models = [vision_model._get_part_model(index) for index in indices]
         return models, FileGenPrecision.BF16
-    elif case.component == "audio":
-        from sima_lmm.model.gemma4_unified_model import Gemma4UnifiedAudioModel
-        model = Gemma4UnifiedAudioModel(
-            cfg, f"{vlm_model.model_name}_audio", sima_path=vlm_model.sima_path, hf_model=vlm_model.hf_model
-        )
     else:
         raise ValueError(f"Unsupported standard native graph component: {case.component}")
 
@@ -194,7 +195,7 @@ def _record_models(
             str(path.relative_to(output_dir.resolve())) for path in graph_paths
         ],
     }
-    if case.component == "vision":
+    if case.component in ("vision", "audio"):
         manifest["cases"][case.id]["layer_indices"] = [model.layer_idx for model in models]
     print(f"Generated {case.id}: {len(graph_paths)} native graphs", flush=True)
 
@@ -239,6 +240,7 @@ def _generate_standard_cases(
                 model_output,
                 model_inputs_path,
                 image_resolution=image_resolution,
+                max_audio_duration=30 if any(case.component == "audio" for case in group_cases) else None,
             )
         except Exception as error:
             if not allow_informative_unavailable or any(

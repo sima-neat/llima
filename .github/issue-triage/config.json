@@ -1,0 +1,36 @@
+{
+  "labels": {
+    "allowed": [
+      "bug",
+      "feature",
+      "enhancement",
+      "documentation",
+      "ci"
+    ]
+  },
+  "automation": {
+    "apply_labels": true,
+    "post_comment": true,
+    "apply_priority": true
+  },
+  "priority_field_id": 39559438,
+  "cross_reference_repos": [
+    {
+      "repository": "sima-neat/model-compiler",
+      "ref": "develop",
+      "path": "model-compiler"
+    },
+    {
+      "repository": "sima-neat/sdk",
+      "ref": "develop",
+      "path": "sdk"
+    },
+    {
+      "repository": "sima-neat/core",
+      "ref": "develop",
+      "path": "core"
+    }
+  ],
+  "max_extended_repos": 2,
+  "max_comment_chars": 2400
+}

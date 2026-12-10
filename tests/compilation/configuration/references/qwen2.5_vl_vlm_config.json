@@ -38,7 +38,6 @@
         "downsample_factor": 1,
         "projector_use_layernorm": true
     },
-    "audio_cfg": null,
     "lm_cfg": {
         "model_type": "qwen2_5_vl_text",
         "data_type": "bfloat16",
@@ -66,7 +65,8 @@
                     24
                 ],
                 "mrope_interleaved": false
-            }
+            },
+            "rope_full_width": true
         },
         "attn_cfg": {
             "num_attention_heads": 16,

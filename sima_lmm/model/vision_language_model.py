@@ -1,5 +1,5 @@
-import logging
 import json
+import logging
 import numpy as np
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -7,13 +7,14 @@ from pathlib import Path
 from sima_lmm.config.layer_id import LayerID
 from sima_lmm.config.vlm_config import (
     GEMMA4_ASSISTANT_TARGETS, ModelFormat, SPECULATIVE_BUDGET, SpeculativeDecodingMethod, VisionArchType,
-    VlmArchType, VlmConfig, model_file_type,
+    UnifiedAudioConfig, VlmArchType, VlmConfig, model_file_type,
 )
 from sima_lmm.gguf.gguf_conversion import GgufModel
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.model.base import BaseModel, EvalMode, FileGenMode, GenConfiguration
 from sima_lmm.model.language_model import LanguageModel
 from sima_lmm.model.vision_model import VisionModel
+from sima_lmm.model.gemma4_audio_model import AudioModel
 from sima_lmm.preproc.vlm_helper import Chat, VlmHelper
 from sima_lmm.logging import sima_log_info
 
@@ -65,6 +66,7 @@ class VisionLanguageModel(BaseModel):
         image_resolution: list[int] | None = None,
         target_model: "VisionLanguageModel | None" = None,
         speculative_block_size: int | None = None,
+        max_audio_duration: int | None = None,
     ) -> "VisionLanguageModel":
         """Creates a VisionLanguageModel object from cached Hugging Face model.
 
@@ -80,6 +82,7 @@ class VisionLanguageModel(BaseModel):
             target_model: Target VisionLanguageModel when constructing a draft model.
                 Reuses its tokenizer when the draft has none. None for non-draft models.
             speculative_block_size: DFlash verification width (4, 8 or 16); defaults to 8.
+            max_audio_duration: Maximum audio clip duration in seconds (1–30). Omit or use 0 to skip audio.
         Returns:
             A VisionLanguageModel object for file generation or evaluation.
         """
@@ -98,17 +101,20 @@ class VisionLanguageModel(BaseModel):
         vlm_cfg = VlmConfig.from_hf_config(
             model_format, hf_cache_path, model_config, image_resolution=image_resolution
         )
-        if vlm_cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED:
-            processor_config = Path(hf_cache_path) / "processor_config.json"
-            processor_cfg = json.loads(processor_config.read_text())
-            if vlm_cfg.audio_cfg is not None:
-                feature = processor_cfg["feature_extractor"]
-                vlm_cfg.audio_cfg.max_tokens = processor_cfg["audio_seq_length"]
-                vlm_cfg.audio_cfg.sampling_rate = feature["sampling_rate"]
-                if feature["audio_samples_per_token"] != vlm_cfg.audio_cfg.samples_per_token:
-                    raise ValueError("Audio processor and model disagree on samples per token")
-            if override_language_group_size is None:
-                override_language_group_size = 128
+        if vlm_cfg.lm_cfg.is_gemma4_unified_target and override_language_group_size is None:
+            override_language_group_size = 128
+        if max_audio_duration is None or max_audio_duration == 0:
+            vlm_cfg.audio_cfg = None
+        else:
+            if not 1 <= max_audio_duration <= 30:
+                raise ValueError("max_audio_duration must be between 0 and 30 seconds")
+            if vlm_cfg.audio_cfg is None:
+                raise ValueError("max_audio_duration requires a model with an audio encoder")
+            if isinstance(vlm_cfg.audio_cfg, UnifiedAudioConfig):
+                processor = json.loads((Path(hf_cache_path) / "processor_config.json").read_text())
+                vlm_cfg.audio_cfg.set_duration(max_audio_duration, processor)
+            else:
+                vlm_cfg.audio_cfg.max_tokens = max_audio_duration * 25
         # Set the token size and offsets for group processing.
         vlm_cfg.config_pipeline(
             system_prompt, chat_template, max_num_tokens, override_language_group_size,
@@ -278,9 +284,19 @@ class VisionLanguageModel(BaseModel):
 
         precision = gen_config["precision"]
 
+        config_path = self.sima_devkit_path / "vlm_config.json"
+        if config_path.is_file():
+            saved_audio = json.loads(config_path.read_text()).get("audio_cfg") or {}
+            requested = self.cfg.audio_cfg.max_tokens if self.cfg.audio_cfg else None
+            if saved_audio.get("max_tokens") != requested:
+                raise ValueError(
+                    f"Audio capacity differs from {config_path}. Use the original --max_audio_duration "
+                    "or build in a fresh output directory."
+                )
+
         if gen_mode == FileGenMode.DEVKIT:
             return self.gen_devkit_files(precision=precision, resume=resume)
-        elif not (self.sima_devkit_path / "vlm_config.json").is_file():
+        if not config_path.is_file():
             self.gen_devkit_files(precision=precision, resume=False)
 
         if self.cfg.vm_cfg is not None and self.cfg.is_supported_multimodal:
@@ -295,14 +311,10 @@ class VisionLanguageModel(BaseModel):
             )
 
         if self.cfg.audio_cfg is not None:
-            from sima_lmm.model.gemma4_unified_model import Gemma4UnifiedAudioModel
-            audio_id = LayerID("audio", 0)
-            if audio_id in precision:
-                audio_model = Gemma4UnifiedAudioModel(
-                    self.cfg, f"{self.model_name}_audio", sima_path=self.sima_path, hf_model=self.hf_model
-                )
-                audio_model.gen_files(gen_mode, layer_cfg={"precision": precision[audio_id]},
-                                      log_level=log_level, resume=resume)
+            AudioModel(self.cfg, self.model_name, sima_path=self.sima_path, hf_model=self.hf_model).gen_files(
+                gen_mode, gen_config=gen_config, log_level=log_level,
+                num_processes=num_processes, resume=resume,
+            )
 
         self.language_model.gen_files(
             gen_mode, gen_config=gen_config, log_level=log_level,
@@ -323,6 +335,8 @@ class VisionLanguageModel(BaseModel):
         if chat.audios:
             if self.cfg.audio_cfg is None:
                 raise ValueError("This model has no audio frontend")
+            if not isinstance(self.cfg.audio_cfg, UnifiedAudioConfig):
+                raise ValueError("Host audio evaluation requires a Gemma 4 Unified waveform projector")
             from sima_lmm.preproc.gemma4_unified import audio_frames
             audio_inputs = [audio_frames(path, self.cfg.audio_cfg) for path in chat.audios]
         audio_kwargs = {"audio_inputs": audio_inputs} if audio_inputs else {}
@@ -378,9 +392,7 @@ class VisionLanguageModel(BaseModel):
                     vision.run_model(eval_mode, ifms[i:i + 2]) for i in range(1, len(ifms), 2)
                 ]
             if audio_inputs:
-                from sima_lmm.model.gemma4_unified_model import Gemma4UnifiedAudioModel
-                audio_model = Gemma4UnifiedAudioModel(self.cfg, f"{self.model_name}_audio",
-                                                    sima_path=self.sima_path, hf_model=self.hf_model)
+                audio_model = AudioModel(self.cfg, self.model_name, sima_path=self.sima_path, hf_model=self.hf_model)
                 projected[self.cfg.audio_cfg.token_id] = [
                     audio_model.run_model(eval_mode, [frames]) for frames in audio_inputs
                 ]

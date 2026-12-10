@@ -1,0 +1,169 @@
+#include "TestSupport.hpp"
+#include "language/RopeUtils.hpp"
+
+#include <bit>
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include <nlohmann/json.hpp>
+
+using namespace simaai::llima;
+using simaai::llima::test::require;
+
+namespace
+{
+    struct Case
+    {
+        std::string rope_type;
+        uint16_t rope_dimension_count;
+        uint16_t head_dim;
+        RopeScalingConfig scaling;
+    };
+
+    RopeScalingConfig scaling_of(const std::string& rope_type)
+    {
+        RopeScalingConfig scaling {};
+        scaling.factor    = 1.0;
+        scaling.rope_type = rope_type;
+        return scaling;
+    }
+
+    uint16_t bits(Eigen::bfloat16 value)
+    {
+        return std::bit_cast<uint16_t>(value);
+    }
+
+    // A full-width table is the half-width one expanded: each (cos, sin) pair fills channel i and
+    // imag_start + i with the real channel's sin negated, and the other channels hold cos 1, sin 0.
+    void require_expansion(const RopeTable& half,
+                           const RopeTable& full,
+                           size_t tokens,
+                           size_t half_width,
+                           size_t imag_start,
+                           size_t head_dim,
+                           const std::string& name)
+    {
+        require(half.re.size() == tokens * half_width && half.im.size() == half.re.size(),
+                name + ": half-width table is not rope_dimension_count / 2 wide");
+        require(full.re.size() == tokens * head_dim && full.im.size() == full.re.size(),
+                name + ": full-width table is not head_dim wide");
+        for (size_t t = 0; t < tokens; ++t)
+        {
+            std::vector<bool> rotated(head_dim, false);
+            for (size_t i = 0; i < half_width; ++i)
+            {
+                const auto re = half.re[t * half_width + i];
+                const auto im = half.im[t * half_width + i];
+                require(bits(full.re[t * head_dim + i]) == bits(re)
+                            && bits(full.re[t * head_dim + imag_start + i]) == bits(re),
+                        name + ": cos is not repeated on both channels of its pair");
+                // Compared as values: a dropped frequency's sin 0 may be stored as +0 or -0.
+                require(static_cast<float>(full.im[t * head_dim + i]) == -static_cast<float>(im)
+                            && bits(full.im[t * head_dim + imag_start + i]) == bits(im),
+                        name + ": sin is not negated on the real channel");
+                rotated[i] = rotated[imag_start + i] = true;
+            }
+            for (size_t c = 0; c < head_dim; ++c)
+            {
+                if (rotated[c]) { continue; }
+                require(static_cast<float>(full.re[t * head_dim + c]) == 1.0f
+                            && static_cast<float>(full.im[t * head_dim + c]) == 0.0f,
+                        name + ": an unrotated channel is not cos 1, sin 0");
+            }
+        }
+    }
+
+    VlmConfig mrope_config(bool interleaved, bool full_width)
+    {
+        VlmConfig cfg {};
+        cfg.pipeline_cfg.max_num_tokens          = 16;
+        cfg.lm_cfg.attn_cfg.head_dim             = 32;
+        cfg.lm_cfg.rope_cfg.rope_theta           = 10000.0;
+        cfg.lm_cfg.rope_cfg.rope_dimension_count = 32;
+        cfg.lm_cfg.rope_cfg.rope_full_width      = full_width;
+        cfg.lm_cfg.rope_cfg.rope_scaling         = scaling_of("mrope");
+        cfg.lm_cfg.rope_cfg.rope_scaling.mrope_section =
+            interleaved ? std::vector<size_t> { 6, 5, 5 } : std::vector<size_t> { 4, 6, 6 };
+        cfg.lm_cfg.rope_cfg.rope_scaling.mrope_interleaved = interleaved;
+        VisionModelConfig vision {};
+        vision.num_spatial_patches = { 4, 4 };
+        vision.spatial_merge_size  = 2;
+        cfg.vm_cfg                 = vision;
+        MmConnectionConfig mm {};
+        mm.mm_tokens_per_image = 4;
+        cfg.mm_cfg             = mm;
+        return cfg;
+    }
+} // namespace
+
+int main()
+{
+    try
+    {
+        // Models compiled before full-width tables have no rope_full_width field.
+        const auto legacy = nlohmann::json::parse(R"({"rope_theta": 10000.0, "rope_local_base_freq": 10000.0})");
+        require(!legacy.get<RopeConfig>().rope_full_width, "A config without rope_full_width selected full width");
+        auto current               = legacy;
+        current["rope_full_width"] = true;
+        require(current.get<RopeConfig>().rope_full_width, "rope_full_width: true was not read");
+
+        RopeScalingConfig longrope                = scaling_of("longrope");
+        longrope.original_max_position_embeddings = 4096;
+        longrope.short_factor                     = std::vector<double>(12, 1.5); // 4 of 16 frequencies dropped
+        longrope.long_factor                      = longrope.short_factor;
+        const std::vector<Case> cases             = {
+            { "default", 32, 32, scaling_of("default") },
+            { "default", 16, 32, scaling_of("default") },
+            { "proportional", 16, 64, scaling_of("proportional") },
+            { "longrope", 32, 32, longrope },
+        };
+        constexpr uint16_t tokens = 8;
+        for (const auto& c : cases)
+        {
+            const std::string name =
+                c.rope_type + " " + std::to_string(c.rope_dimension_count) + "/" + std::to_string(c.head_dim);
+            const auto half =
+                calc_freq_real_imag(tokens, c.rope_type, 10000.0, c.rope_dimension_count, c.head_dim, c.scaling, false);
+            const auto full =
+                calc_freq_real_imag(tokens, c.rope_type, 10000.0, c.rope_dimension_count, c.head_dim, c.scaling, true);
+            const size_t half_width = c.rope_dimension_count / 2;
+            const size_t imag_start = c.rope_type == "proportional" ? c.head_dim / 2 : half_width;
+            require_expansion(half, full, tokens, half_width, imag_start, c.head_dim, name);
+        }
+        for (const size_t t : { 0, 1, 7 })
+        {
+            require(static_cast<float>(
+                        calc_freq_real_imag(tokens, "longrope", 10000.0, 32, 32, longrope, false).re[t * 16 + 15])
+                        == 1.0f,
+                    "A frequency dropped by the scaling is not cos 1 in the half-width table");
+        }
+
+        // 3 text tokens, one 2x2-grid image, then text: mRoPE positions in both layouts.
+        const std::vector<uint32_t> ids = { 1, 2, 3, 9, 9, 9, 9, 4, 5 };
+        for (const bool interleaved : { false, true })
+        {
+            const auto half_cfg = mrope_config(interleaved, false);
+            const auto full_cfg = mrope_config(interleaved, true);
+            require(rope_table_width(half_cfg, LayerType::FullAttention) == 16
+                        && rope_table_width(full_cfg, LayerType::FullAttention) == 32,
+                    "rope_table_width does not follow rope_full_width");
+            const auto& rope = half_cfg.lm_cfg.rope_cfg;
+            const auto half  = calc_mrope_with_image(
+                half_cfg, calc_freq_real_imag(16, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, false), 9, ids);
+            const auto full = calc_mrope_with_image(
+                full_cfg, calc_freq_real_imag(16, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, true), 9, ids);
+            require_expansion(half, full, 16, 16, 16, 32, interleaved ? "interleaved mrope" : "mrope");
+        }
+
+        std::cout << "PASS rope_tables\n";
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "FAIL rope_tables: " << error.what() << '\n';
+        return 1;
+    }
+}

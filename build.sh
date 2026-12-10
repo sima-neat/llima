@@ -8,6 +8,8 @@ LLIMA_PACKAGE_MANIFEST="${ROOT_DIR}/deps/manifest.json"
 LLIMA_INSTALL_SCRIPT="install_llima.sh"
 LLIMA_INSTALL_MANIFEST="llima-install-manifest.txt"
 LLIMA_DIST_PACKAGE_MANIFEST="llima-package-manifest.json"
+RUNNER_LOCK="resolved-dependencies.lock.json"
+RUNNER_ARTIFACT_DIR="${LLIMA_RUNNER_ARTIFACT_DIR:-}"
 ELXR_SDK_RELEASE_FILE="${ELXR_SDK_RELEASE_FILE:-/etc/sdk-release}"
 ARCH=arm64
 ELXR_SDK=OFF
@@ -21,6 +23,7 @@ Usage: $(basename "$0") [options] [--] [extra cmake configure args...]
 Options:
   --install-deps-only
                       Install host build dependencies, then exit
+  --configure-only    Configure the CMake build directory, then exit
   --build-dir <dir>   CMake build directory (default: llima/build-deb)
   --jobs <count>      Parallel build jobs (default: nproc; env: LLIMA_DEB_BUILD_JOBS)
   --clean             Remove the build directory and stale sima-lmm*.deb outputs
@@ -31,6 +34,8 @@ Options:
   --cli               Package only sima-lmm-cli
   --package <name>    Package one component; repeatable. Accepts core, dev, cli,
                       or the full Debian package name.
+  --runner <dir>      Use the Runner Debian packages in <dir> instead of the published
+                      Runner artifact (env: LLIMA_RUNNER_ARTIFACT_DIR)
   -h, --help          Show this help
 
 Extra arguments after -- are passed to cmake configure.
@@ -39,6 +44,7 @@ EOF
 
 DO_CLEAN=0
 INSTALL_DEPS_ONLY=0
+CONFIGURE_ONLY=0
 SKIP_DIST=0
 BUILD_RUNTIME_TESTS=ON
 EXTRA_CMAKE_ARGS=()
@@ -106,7 +112,7 @@ compute_package_version() {
     printf '%s\n' "${LLIMA_PACKAGE_VERSION}"
     return 0
   fi
-  bash "${ROOT_DIR}/tools/compute_package_version.sh"
+  bash "${ROOT_DIR}/tools/compute_package_version.sh" "${BUILD_DIR}/runner/${RUNNER_LOCK}"
 }
 
 add_component() {
@@ -249,9 +255,6 @@ ensure_sdk_sysroot_packages() {
   ensure_sdk_sysroot_header_package "${sysroot}" "simaai-heap-dev:arm64" "SiMa DMA heap" \
     "${sysroot}/usr/include/simaai/simaai_heap.h" \
     "${sysroot}/usr/lib/aarch64-linux-gnu/libsimaai_heap.so"
-  ensure_sdk_sysroot_header_package "${sysroot}" "simaai-mlart-modalix-dev:arm64" "MLA-RT" \
-    "${sysroot}/usr/include/simaai/gst-api.h" \
-    "${sysroot}/usr/lib/aarch64-linux-gnu/libMLArt.so"
 
   local libdir="${sysroot}/usr/lib/aarch64-linux-gnu"
   local packages=()
@@ -370,6 +373,36 @@ install_sdk_sysroot_package_payloads() {
   rm -rf "${tmp_dir}"
 }
 
+resolve_runner_packages() {
+  RUNNER_ROOT="$(realpath -m "${BUILD_DIR}/runner-root")"
+  local branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}"
+  local -a args=(--output "${BUILD_DIR}/runner")
+
+  if [[ -z "${branch}" ]]; then
+    branch="$(git -C "${ROOT_DIR}" branch --show-current 2>/dev/null || true)"
+  fi
+  args+=(--branch "${branch:-develop}")
+  if [[ -n "${RUNNER_ARTIFACT_DIR}" ]]; then
+    args+=(--runner-dir "${RUNNER_ARTIFACT_DIR}")
+  elif ! command -v sima-cli >/dev/null 2>&1; then
+    echo "ERROR: sima-cli is required to download the published Runner artifact." >&2
+    echo "       Install sima-cli, or pass --runner <dir> with Runner Debian packages." >&2
+    exit 1
+  fi
+
+  python3 "${ROOT_DIR}/tools/resolve_dependencies.py" "${args[@]}"
+  RUNNER_PACKAGE_VERSION="$(python3 -c \
+    'import json, sys; print(json.load(open(sys.argv[1]))["packages"]["simaai-runner"]["version"])' \
+    "${BUILD_DIR}/runner/${RUNNER_LOCK}")"
+
+  # Build against the resolved Runner from the build directory; the SDK sysroot stays unchanged.
+  rm -rf "${RUNNER_ROOT}"
+  mkdir -p "${RUNNER_ROOT}"
+  dpkg-deb -x "${BUILD_DIR}/runner/debs/simaai-runner.deb" "${RUNNER_ROOT}"
+  RUNNER_CMAKE_DIR="${RUNNER_ROOT}/usr/lib/aarch64-linux-gnu/cmake/SimaRunner"
+  echo "[build] Using simaai-runner ${RUNNER_PACKAGE_VERSION} from ${RUNNER_ROOT}"
+}
+
 ensure_sdk_sysroot_header_package() {
   local sysroot="$1"
   local package="$2"
@@ -396,35 +429,33 @@ path_exists_any() {
 
 validate_platform_development_files() {
   local sysroot=""
-  local mlart_header mlart_library heap_header heap_library
+  local runner_header runner_config heap_header heap_library
   local missing=()
 
+  runner_header="${RUNNER_ROOT}/usr/include/simaai/runtime/backends/mla.h"
+  runner_config="${RUNNER_CMAKE_DIR}/SimaRunnerConfig.cmake"
   if [[ "${ELXR_SDK}" == "ON" ]]; then
     sysroot="${SYSROOT:-/opt/toolchain/aarch64/modalix}"
-    mlart_header="${sysroot}/usr/include/simaai/gst-api.h"
-    mlart_library="${sysroot}/usr/lib/aarch64-linux-gnu/libMLArt.so"
     heap_header="${sysroot}/usr/include/simaai/simaai_heap.h"
     heap_library="${sysroot}/usr/lib/aarch64-linux-gnu/libsimaai_heap.so"
   else
-    mlart_header="/usr/include/simaai/gst-api.h"
-    mlart_library="/usr/lib/aarch64-linux-gnu/libMLArt.so"
     heap_header="/usr/include/simaai/simaai_heap.h"
     heap_library="/usr/lib/aarch64-linux-gnu/libsimaai_heap.so"
   fi
 
-  [[ -f "${mlart_header}" ]] || missing+=("${mlart_header}")
-  [[ -e "${mlart_library}" ]] || missing+=("${mlart_library}")
+  [[ -f "${runner_header}" ]] || missing+=("${runner_header}")
+  [[ -f "${runner_config}" ]] || missing+=("${runner_config}")
   [[ -f "${heap_header}" ]] || missing+=("${heap_header}")
   [[ -e "${heap_library}" ]] || missing+=("${heap_library}")
 
   if [[ "${#missing[@]}" -gt 0 ]]; then
-    echo "ERROR: The MLA-RT and SiMa DMA heap development files are incomplete." >&2
+    echo "ERROR: The Runner MLA and SiMa DMA heap development files are incomplete." >&2
     echo "Missing:" >&2
     printf '  %s\n' "${missing[@]}" >&2
     exit 1
   fi
 
-  echo "[build] MLA-RT and SiMa DMA heap development files are ready."
+  echo "[build] Runner MLA and SiMa DMA heap development files are ready."
 }
 
 detect_build_jobs() {
@@ -516,11 +547,14 @@ stage_package_artifacts() {
     "${ROOT_DIR}/dist/${LLIMA_INSTALL_SCRIPT}" \
     "${ROOT_DIR}/dist/${LLIMA_INSTALL_MANIFEST}" \
     "${ROOT_DIR}/dist/${LLIMA_DIST_PACKAGE_MANIFEST}" \
+    "${ROOT_DIR}/dist/${RUNNER_LOCK}" \
     "${ROOT_DIR}/dist/metadata.json"
   rm -rf "${ROOT_DIR}/dist/debs"
 
   install -m 0755 "${ROOT_DIR}/tools/${LLIMA_INSTALL_SCRIPT}" "${ROOT_DIR}/dist/${LLIMA_INSTALL_SCRIPT}"
   install -m 0644 "${LLIMA_PACKAGE_MANIFEST}" "${ROOT_DIR}/dist/${LLIMA_DIST_PACKAGE_MANIFEST}"
+  # Bundle the exact Runner packages that sima-lmm-core depends on.
+  install -m 0644 "${BUILD_DIR}/runner/debs/"*.deb "${BUILD_DIR}/runner/${RUNNER_LOCK}" "${ROOT_DIR}/dist/"
   write_install_manifest
 
   mkdir -p "${ROOT_DIR}/dist/debs"
@@ -528,7 +562,7 @@ stage_package_artifacts() {
     cp -f "${ROOT_DIR}/dist/${deb}" "${ROOT_DIR}/dist/debs/${deb}"
   done < <(required_llima_debs "${version}")
 
-  echo "[build] Staged installable root bundle with three LLiMa packages."
+  echo "[build] Staged installable root bundle with three LLiMa packages and their Runner packages."
   echo "[build] Staged download-only Debian profile: dist/debs/"
 }
 
@@ -738,6 +772,10 @@ while [ "$#" -gt 0 ]; do
       INSTALL_DEPS_ONLY=1
       shift
       ;;
+    --configure-only)
+      CONFIGURE_ONLY=1
+      shift
+      ;;
     --build-dir)
       BUILD_DIR="${2:-}"
       shift 2
@@ -777,6 +815,14 @@ while [ "$#" -gt 0 ]; do
     --package)
       add_component "${2:-}"
       BUILD_RUNTIME_TESTS=OFF
+      shift 2
+      ;;
+    --runner)
+      RUNNER_ARTIFACT_DIR="${2:-}"
+      if [[ ! -d "${RUNNER_ARTIFACT_DIR}" ]]; then
+        echo "ERROR: --runner needs an existing directory: ${RUNNER_ARTIFACT_DIR}" >&2
+        exit 2
+      fi
       shift 2
       ;;
     --)
@@ -824,6 +870,7 @@ check_local_build_tools
 ensure_git_submodules
 detect_elxr_sdk
 apply_default_sdk_toolchain
+resolve_runner_packages
 ensure_sdk_sysroot_packages
 validate_platform_development_files
 
@@ -889,10 +936,16 @@ cmake -S "$ROOT_DIR" -B "$BUILD_DIR" \
   -DSIMA_LMM_PYTHON_PACKAGE_INSTALL_DIR="lib/python3/dist-packages/sima_lmm" \
   -DSKBUILD_PROJECT_VERSION="$LLIMA_PROJECT_VERSION" \
   -DSIMA_LMM_PACKAGE_VERSION="$LLIMA_VERSION" \
+  -DSIMA_LMM_RUNNER_PACKAGE_VERSION="$RUNNER_PACKAGE_VERSION" \
+  -DSimaRunner_DIR="$RUNNER_CMAKE_DIR" \
   -DCPACK_DEBIAN_PACKAGE_ARCHITECTURE="$ARCH" \
   "${CMAKE_SOABI_ARGS[@]}" \
   "${CMAKE_PYTHON_ARGS[@]}" \
   "${EXTRA_CMAKE_ARGS[@]}"
+
+if [ "$CONFIGURE_ONLY" -eq 1 ]; then
+  exit 0
+fi
 
 echo "[build] Building sima-lmm targets with $BUILD_JOBS parallel job(s)"
 cmake --build "$BUILD_DIR" --parallel "$BUILD_JOBS"

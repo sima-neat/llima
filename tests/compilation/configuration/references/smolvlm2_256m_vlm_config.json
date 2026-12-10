@@ -30,7 +30,6 @@
         "downsample_factor": 4,
         "projector_use_layernorm": true
     },
-    "audio_cfg": null,
     "lm_cfg": {
         "model_type": "llama",
         "data_type": "float32",
@@ -57,7 +56,8 @@
                 "rope_type": "default",
                 "mrope_section": null,
                 "mrope_interleaved": false
-            }
+            },
+            "rope_full_width": true
         },
         "attn_cfg": {
             "num_attention_heads": 9,

@@ -325,8 +325,9 @@ class VisionModelConfig(BaseConfig):
 
 
 @dataclass
-class AudioModelConfig(BaseConfig):
-    """Encoder-free Unified audio framing and prompt tokens."""
+class UnifiedAudioConfig(BaseConfig):
+    """Waveform framing and prompt tokens for the Unified audio projector."""
+
     samples_per_token: int = 640
     sampling_rate: int = 16000
     max_tokens: int = 750
@@ -334,6 +335,76 @@ class AudioModelConfig(BaseConfig):
     token_id: int = 0
     begin_token_id: int = 0
     end_token_id: int = 0
+
+    def set_duration(self, seconds: int, processor: dict):
+        feature = processor["feature_extractor"]
+        self.sampling_rate = feature["sampling_rate"]
+        if (self.sampling_rate != 16000 or self.samples_per_token <= 0
+                or feature["audio_samples_per_token"] != self.samples_per_token):
+            raise ValueError("Unified audio requires matching waveform frames and 16-kHz samples")
+        self.max_tokens = ceil_div(seconds * self.sampling_rate, self.samples_per_token)
+        if self.max_tokens > processor["audio_seq_length"]:
+            raise ValueError("Requested audio duration exceeds the model's audio sequence length")
+
+
+@dataclass
+class AudioModelConfig(BaseConfig):
+    """Gemma 4 audio encoder dimensions and compiled capacity."""
+
+    hidden_size: int = 1024
+    num_hidden_layers: int = 12
+    num_attention_heads: int = 8
+    subsampling_conv_channels: list[int] = field(default_factory=lambda: [128, 32])
+    conv_kernel_size: int = 5
+    attention_chunk_size: int = 12
+    attention_logit_cap: float = 50.0
+    hidden_act: str = "silu"
+    rms_norm_eps: float = 1e-6
+    max_tokens: int = 750
+
+    @property
+    def num_frames(self) -> int:
+        return 4 * self.max_tokens
+
+    @property
+    def padded_tokens(self) -> int:
+        return round_up_to(self.max_tokens, self.attention_chunk_size)
+
+
+@dataclass
+class AudioPreprocessorConfig(BaseConfig):
+    """Resolved audio frontend settings and coefficients exported to the runtime."""
+
+    feature_extractor_type: str = ""
+    sampling_rate: int = 0
+    num_mel_bins: int = 0
+    frame_length: int = 0
+    hop_length: int = 0
+    fft_length: int = 0
+    window: list[float] = field(default_factory=list)
+    mel_filters: list[list[float]] = field(default_factory=list)
+    mel_floor: float = 0.0
+    per_bin_mean: list[float] | None = None
+    per_bin_stddev: list[float] | None = None
+
+    def set_config(self, feature_extractor, audio: AudioModelConfig):
+        if feature_extractor.dither or feature_extractor.preemphasis or feature_extractor.input_scale_factor != 1:
+            raise ValueError("Gemma audio currently requires zero dither/preemphasis and unit input scale")
+        if (feature_extractor.sampling_rate, feature_extractor.hop_length) != (16000, 160):
+            raise ValueError("Gemma audio requires 16-kHz sampling and a 160-sample hop")
+        if feature_extractor.feature_size != audio.subsampling_conv_channels[0]:
+            raise ValueError("Gemma audio mel bins must match the first subsampling convolution width")
+        self.feature_extractor_type = type(feature_extractor).__name__
+        self.sampling_rate = feature_extractor.sampling_rate
+        self.num_mel_bins = feature_extractor.feature_size
+        self.frame_length = feature_extractor.frame_length
+        self.hop_length = feature_extractor.hop_length
+        self.fft_length = feature_extractor.fft_length
+        self.window = feature_extractor.window.tolist()
+        self.mel_filters = feature_extractor.mel_filters.tolist()
+        self.mel_floor = float(feature_extractor.mel_floor)
+        self.per_bin_mean = None if feature_extractor.per_bin_mean is None else feature_extractor.per_bin_mean.reshape(-1).tolist()
+        self.per_bin_stddev = None if feature_extractor.per_bin_stddev is None else feature_extractor.per_bin_stddev.reshape(-1).tolist()
 
 
 @dataclass
@@ -438,12 +509,15 @@ class RoPEConfig(BaseConfig):
         rope_dimension_count: The number of head dimensions rotated by RoPE.
         sliding_rope_dimension_count: Optional sliding-attention RoPE width override.
         rope_scaling: The settings for RoPE scaling.
+        rope_full_width: The language pre models take head_dim-wide signed cos and sin tables.
+            The runtime builds half-width tables when the field is false or missing.
     """
     rope_theta: float = 10000
     rope_local_base_freq: float = 10000
     rope_dimension_count: int = 0
     sliding_rope_dimension_count: int | None = None
     rope_scaling: RopeScalingConfig = field(default_factory=RopeScalingConfig)
+    rope_full_width: bool = True
 
     def set_config(self, text_cfg: dict):
         sliding_head_dim = text_cfg.get("head_dim") or (
@@ -1180,14 +1254,16 @@ class VlmConfig(BaseConfig):
     model_type: VlmArchType | None = None
     vm_cfg: VisionModelConfig | None = None
     mm_cfg: MMConnectionConfig | None = None
-    audio_cfg: AudioModelConfig | None = None
     lm_cfg: LanguageModelConfig = field(default_factory=LanguageModelConfig)
     pipeline_cfg: PipelineConfig = field(default_factory=PipelineConfig)
+    audio_cfg: AudioModelConfig | UnifiedAudioConfig | None = None
 
     @staticmethod
     def load(vlm_cfg: dict) -> "VlmConfig":
         if vlm_cfg.get("audio_cfg") is not None:
-            vlm_cfg["audio_cfg"] = AudioModelConfig(**vlm_cfg["audio_cfg"])
+            audio = UnifiedAudioConfig() if vlm_cfg["model_type"] == VlmArchType.VLM_GEMMA4_UNIFIED else AudioModelConfig()
+            audio.set_config(vlm_cfg["audio_cfg"])
+            vlm_cfg["audio_cfg"] = audio
         if vlm_cfg.get("vm_cfg") is not None:
             vlm_cfg["vm_cfg"]["arch"] = VisionArchType(vlm_cfg["vm_cfg"]["arch"])
             vlm_cfg["vm_cfg"] = VisionModelConfig(**vlm_cfg["vm_cfg"])
@@ -1369,13 +1445,16 @@ class VlmConfig(BaseConfig):
 
         if vlm_cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED and model_cfg.get("audio_config"):
             audio = model_cfg["audio_config"]
-            vlm_cfg.audio_cfg = AudioModelConfig(
+            vlm_cfg.audio_cfg = UnifiedAudioConfig(
                 samples_per_token=audio.get("audio_samples_per_token", audio.get("audio_embed_dim", 640)),
                 rms_norm_eps=audio.get("rms_norm_eps", 1e-6),
                 token_id=model_cfg["audio_token_id"],
                 begin_token_id=model_cfg["boa_token_id"],
                 end_token_id=model_cfg.get("eoa_token_id", model_cfg.get("eoa_token_index")),
             )
+        elif model_format == ModelFormat.FORMAT_HF and model_type == "gemma4" and model_cfg.get("audio_config"):
+            vlm_cfg.audio_cfg = AudioModelConfig()
+            vlm_cfg.audio_cfg.set_config(model_cfg["audio_config"])
         return vlm_cfg
 
     @property
@@ -1414,6 +1493,13 @@ class VlmConfig(BaseConfig):
             + self.vm_cfg.max_soft_tokens - 2,
             self.pipeline_cfg.input_token_group_size,
         ))
+
+    def get_audio_model_names(self, model_name: str) -> list[str]:
+        if self.audio_cfg is None:
+            return []
+        if isinstance(self.audio_cfg, UnifiedAudioConfig):
+            return [f"{model_name}_audio"]
+        return [f"{model_name}_audio_layer{i}" for i in range(self.audio_cfg.num_hidden_layers)]
 
     def config_pipeline(
         self,
@@ -1632,8 +1718,7 @@ class VlmConfig(BaseConfig):
             layers.append(LayerID("group_per_layer", 0))
             layers.append(LayerID("single_per_layer", 0))
 
-        if self.audio_cfg is not None:
-            layers.append(LayerID("audio", 0))
+        layers.extend(LayerID("audio", i) for i, _ in enumerate(self.get_audio_model_names(self.model_name)))
         return layers
 
 

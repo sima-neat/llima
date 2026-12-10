@@ -33,7 +33,6 @@
         "downsample_factor": 1,
         "projector_use_layernorm": true
     },
-    "audio_cfg": null,
     "lm_cfg": {
         "model_type": "gemma4_text",
         "data_type": "bfloat16",
@@ -57,7 +56,8 @@
                 "rope_type": "proportional",
                 "mrope_section": null,
                 "mrope_interleaved": false
-            }
+            },
+            "rope_full_width": true
         },
         "attn_cfg": {
             "num_attention_heads": 8,
@@ -133,6 +133,18 @@
         "conv_bias": false,
         "lora_cfg": null,
         "speculative_decoding_cfg": null
+    },
+    "audio_cfg": {
+        "hidden_size": 1024,
+        "num_hidden_layers": 12,
+        "num_attention_heads": 8,
+        "subsampling_conv_channels": [128, 32],
+        "conv_kernel_size": 5,
+        "attention_chunk_size": 12,
+        "attention_logit_cap": 50.0,
+        "hidden_act": "silu",
+        "rms_norm_eps": 0.000001,
+        "max_tokens": 750
     },
     "pipeline_cfg": {
         "system_prompt": null,
