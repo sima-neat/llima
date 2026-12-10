@@ -41,7 +41,19 @@ class _CompilerBackbone(BackboneParts):
         )
 
     def _graph(self, part, inputs, *, fp32=False, input_dtypes=None):
+        if "bank" in inputs:
+            inputs = dict(inputs)
+            _, rows, depth, width = inputs.pop("bank")
+            inputs.update({f"bank_{i}": (1, 1, rows, width) for i in range(depth)})
         return ModelGraph(self.part, inputs, not self.bf16, input_dtypes=input_dtypes)
+
+    def _bank_input(self, graph):
+        slots = [
+            graph.inputs[f"bank_{i}"]
+            for i in range(sum(name.startswith("bank_") for name in graph.inputs))
+        ]
+        bank = graph.concat(slots, 1) if len(slots) > 1 else slots[0]
+        return graph.transpose(bank, [0, 2, 1, 3])
 
 
 def zonos_attention_parts(model, precision, quantizable):
@@ -110,8 +122,22 @@ class ZonosNativePart(BaseModel):
             elif self.kind == "moe_weightedsum":
                 width = self.source.config["lm"]["moe_routed_dim"]
                 shape = (1, 1, self.rows, width)
-                graph = ModelGraph(self, {"first": shape, "second": shape}, quantizable)
-                y = graph.add(graph.inputs["first"], graph.inputs["second"])
+                slots = 2 if self.rows == 1 else self.source.config["lm"]["n_experts"]
+                inputs = {f"expert_{i}": shape for i in range(slots)}
+                # Each of the two routes selects one output per row. Three BF16
+                # limbs preserve the FP32 softmax weight until product rounding.
+                inputs["weights"] = (1, self.rows, 2, 3 * slots)
+                graph = ModelGraph(self, inputs, quantizable)
+                experts = graph.concat(
+                    [graph.inputs[f"expert_{i}"] for i in range(slots)], 1
+                )
+                experts = graph.transpose(experts, [0, 2, 1, 3])
+                products = graph.matmul(
+                    graph.inputs["weights"], graph.concat([experts] * 3, 2)
+                )
+                first = graph.slice(products, axis=2, start=0, stop=1)
+                second = graph.slice(products, axis=2, start=1, stop=2)
+                y = graph.reshape(graph.add(first, second), list(shape))
                 graph.finish([graph.linear(part.base + ".feed_forward.latent_up", y)])
             elif self.kind == "linear_fused":
                 graph = part.linear_mixer()
@@ -191,6 +217,7 @@ def write_runtime_assets(model, resume):
             model.cfg.pipeline_cfg
         )
         metadata = dict(
+            backbone_abi=2,
             pipeline=pipeline,
             semantic_history=source.tensor("codec.semantic_head.0.dwconv.weight").shape[
                 -1

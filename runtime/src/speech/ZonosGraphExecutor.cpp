@@ -68,6 +68,7 @@ namespace simaai::llima
             const ZonosLayout& layout;
             const ZonosExecute& exec;
             const ZonosWeights& weights;
+            const ZonosResidentCalls& resident;
             int width, latent, valid = 0;
             Vec prompt, bank, first, second;
             std::vector<Vec> histories, deltas;
@@ -94,10 +95,11 @@ namespace simaai::llima
                      const ZonosLayout& layout,
                      const ZonosWeights& weights,
                      const ZonosExecute& exec,
+                     const ZonosResidentCalls& resident,
                      const std::vector<ZonosRow>& rows,
                      View speaker,
                      const ZonosRow& controls) :
-                c(cfg), layout(layout), exec(exec), weights(weights), width(c.at("dim")),
+                c(cfg), layout(layout), exec(exec), weights(weights), resident(resident), width(c.at("dim")),
                 latent(c.at("moe_routed_dim")), histories(layout.mixers.size()), deltas(histories.size()),
                 caches(histories.size()), mask_width(pipeline.at("future_token_mask_size"))
             {
@@ -133,6 +135,7 @@ namespace simaai::llima
             void begin(int rows, int count, int pos, const ZonosRow& input)
             {
                 valid = count;
+                if (resident.begin) resident.begin(rows, count, pos);
                 Vec x;
                 if (input.empty())
                 {
@@ -152,7 +155,7 @@ namespace simaai::llima
                     int channels  = 3 * h * d;
                     auto& history = histories[i];
                     auto& delta   = deltas[i];
-                    if (history.empty())
+                    if (!resident.begin && history.empty())
                     {
                         history.resize((k - 1) * channels);
                         delta.resize(h * d * d);
@@ -165,7 +168,8 @@ namespace simaai::llima
                         std::fill_n(mask.begin(), count, 1);
                         inputs["valid"] = mask;
                     }
-                    auto out  = exec(part(rows, "linear_fused", i), inputs);
+                    auto out = exec(part(rows, "linear_fused", i), inputs);
+                    if (resident.begin) return;
                     auto tail = slice(out.at(1), (count - 1) * channels, history.size());
                     std::copy(tail.begin(), tail.end(), history.begin());
                     delta = std::move(out.at(2));
@@ -176,7 +180,7 @@ namespace simaai::llima
                 Rope rope(rows, pos, d, c.at("rope_theta"));
                 auto pre = exec(part(rows, "pre", i), { { "bank", bank }, { "cos", rope.cos }, { "sin", rope.sin } });
                 auto& state = caches[i];
-                if (state.k.empty())
+                if (!resident.begin && state.k.empty())
                 {
                     state.k.resize(h * layout.capacity * d);
                     state.v.resize(state.k.size());
@@ -185,8 +189,8 @@ namespace simaai::llima
                 auto idx            = std::lower_bound(indices.begin(), indices.end(), pos);
                 if (idx == indices.end()) throw std::out_of_range("No compiled cache for position");
                 int context = *idx + rows;
-                Vec k(h * context * d), v(k.size());
-                for (int head = 0; head < h; ++head)
+                Vec k(resident.begin ? 0 : h * context * d), v(k.size());
+                for (int head = 0; !resident.begin && head < h; ++head)
                 {
                     auto dst = (head * layout.capacity + pos) * d;
                     std::copy_n(pre.at(1).begin() + head * rows * d, count * d, state.k.begin() + dst);
@@ -208,24 +212,27 @@ namespace simaai::llima
                 }
                 auto attention = exec("n" + std::to_string(rows) + "_cache_token" + std::to_string(*idx), args);
                 auto post      = exec(part(rows, "post", i), { { "out", attention.at(0) }, { "gate", pre.at(3) } });
-                append_bank(bank, post.at(0), rows, width);
+                if (!resident.begin) append_bank(bank, post.at(0), rows, width);
             }
             void dense(int i, int rows)
             {
                 auto out = exec(part(rows, "dense", i), { { "bank", bank } });
-                append_bank(bank, out.at(0), rows, width);
+                if (!resident.begin) append_bank(bank, out.at(0), rows, width);
             }
             ZonosRoutes route(int i, int rows, int count)
             {
                 size_t per = size_t(2 * i + 2) * width;
-                if (rows == 1 && bank.size() != per)
+                if (!resident.begin && rows == 1 && bank.size() != per)
                 {
                     auto t = slice(bank, (valid - 1) * per, per);
                     bank   = Vec(t.begin(), t.end());
                 }
                 auto out = exec(part(rows, "router", i), { { "bank", bank } });
-                first.assign(rows * latent, 0);
-                second.assign(rows * latent, 0);
+                if (!resident.begin)
+                {
+                    first.assign(rows * latent, 0);
+                    second.assign(rows * latent, 0);
+                }
                 auto bias = weights("lm.layers." + std::to_string(i) + ".feed_forward.router.balancing_biases");
                 return zonos_routes(out.at(0), bias, count);
             }
@@ -235,7 +242,13 @@ namespace simaai::llima
                          const ZonosRoutes& routes,
                          const ZonosExperts& execute)
             {
-                execute(part(rows, "post", i) + "_expert", selected, [&](int e, std::span<const uint16_t> out) {
+                auto prefix = part(rows, "post", i) + "_expert";
+                if (resident.begin)
+                {
+                    resident.experts(prefix, selected, routes);
+                    return;
+                }
+                execute(prefix, selected, [&](int e, std::span<const uint16_t> out) {
                     if (out.size() != size_t(rows * latent)) throw std::runtime_error("Invalid expert output shape");
                     weight_expert(e, routes, out);
                 });
@@ -255,7 +268,7 @@ namespace simaai::llima
             void combine(int i, int rows)
             {
                 auto out = exec(part(rows, "moe_weightedsum", i), { { "first", first }, { "second", second } });
-                append_bank(bank, out.at(0), rows, width);
+                if (!resident.begin) append_bank(bank, out.at(0), rows, width);
             }
             Vec head()
             {
@@ -388,9 +401,10 @@ namespace simaai::llima
                                            Json pipeline,
                                            ZonosWeights weights,
                                            ZonosExecute exec,
-                                           ZonosExperts experts) :
+                                           ZonosExperts experts,
+                                           ZonosResidentCalls resident) :
         config_(std::move(cfg)), pipeline_(std::move(pipeline)), weights_(std::move(weights)),
-        execute_(std::move(exec)), experts_(std::move(experts))
+        execute_(std::move(exec)), experts_(std::move(experts)), resident_(std::move(resident))
     {}
 
     std::vector<ZonosRow> ZonosGraphExecutor::speak(const ZonosRow& tokens,
@@ -423,7 +437,7 @@ namespace simaai::llima
             || speaker.size() != lm.at("speaker_embedding_dim").get<size_t>())
             throw std::invalid_argument("Invalid voice, condition count or silence prefix");
         auto prompt = zonos_prompt(c, tokens, controls.size(), silence, gen.at("silence_frame"));
-        Backbone net(lm, pipeline_, c, weights_, execute_, prompt, speaker, controls);
+        Backbone net(lm, pipeline_, c, weights_, execute_, resident_, prompt, speaker, controls);
         auto gain = std::pow(10.f, -gen.at("headroom_db").get<float>() / 20);
         auto knee = std::pow(10.f, gen.at("output_limit_dbfs").get<float>() / 20);
         Codec codec(config_.at("codec"), execute_, weights_, [&](View raw) {

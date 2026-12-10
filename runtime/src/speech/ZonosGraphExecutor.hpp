@@ -18,6 +18,12 @@ namespace simaai::llima
     using ZonosExpertResult = std::function<void(int expert, std::span<const uint16_t> bf16_output)>;
     using ZonosExperts =
         std::function<void(const std::string& prefix, std::span<const int> selected, const ZonosExpertResult& consume)>;
+    // Device-backed blocks keep the bank and recurrent state between graph calls.
+    struct ZonosResidentCalls
+    {
+        std::function<void(int rows, int valid, int position)> begin;
+        std::function<void(const std::string&, std::span<const int>, const ZonosRoutes&)> experts;
+    };
     using ZonosWeights = std::function<std::span<const float>(const std::string&)>;
 
     ZonosRow zonos_condition_buckets(const nlohmann::json& lm, const std::map<std::string, double>& values);
@@ -28,7 +34,12 @@ namespace simaai::llima
     {
     public:
 
-        ZonosGraphExecutor(nlohmann::json config, nlohmann::json pipeline, ZonosWeights, ZonosExecute, ZonosExperts);
+        ZonosGraphExecutor(nlohmann::json config,
+                           nlohmann::json pipeline,
+                           ZonosWeights,
+                           ZonosExecute,
+                           ZonosExperts,
+                           ZonosResidentCalls resident = {});
         std::vector<ZonosRow> speak(
             const ZonosRow& tokens,
             std::span<const float> speaker,
@@ -47,5 +58,6 @@ namespace simaai::llima
         ZonosWeights weights_;
         ZonosExecute execute_;
         ZonosExperts experts_;
+        ZonosResidentCalls resident_;
     };
 } // namespace simaai::llima

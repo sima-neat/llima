@@ -67,9 +67,12 @@ class ZonosLayerParts:
             source, inputs, fp32 or not self.bf16, input_dtypes=input_dtypes
         )
 
+    def _bank_input(self, graph):
+        return graph.inputs["bank"]
+
     def _bank_read(self, graph: ModelGraph, site: int) -> Node:
         # The bank's depth is a spatial axis. The softmax spans sources for one row.
-        bank = graph.inputs["bank"]
+        bank = self._bank_input(graph)
         query = graph.parameter("lm.block_attnres_queries")[site]
         eps = self.config["norm_eps"]
         keys = graph.rms_norm(None, bank, epsilon=eps)

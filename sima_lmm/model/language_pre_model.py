@@ -290,11 +290,6 @@ class LanguagePreModel(LanguagePartBaseModel):
         """
         Get the DRAM layouts to use for this model's outputs on the MLA.
         """
-        if self.cfg.lm_cfg.arch == LlmArchType.ZONOS:
-            # The speech runner consumes compact K/V updates and stages valid rows
-            # into its full-stride cache. Preserve the deployed pre-graph ABI.
-            return super().get_mla_output_tessellate_params()
-
         # Define DRAM shape to enable strided KV cache access for kv cache outputs.
         dram_shape = (
             1,

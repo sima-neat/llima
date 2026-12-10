@@ -167,12 +167,17 @@ The output is mono PCM at 44.1 kHz. C++ applications can retain a
 The first request loads programs as it encounters them. Each utterance starts
 with fresh speech, attention and codec state.
 
-After routing, the runtime queues all distinct selected experts for that
-layer and waits once before weighting their outputs on the host. Each expert
-reads the router's resident latent and writes a separate output slot. In
-full attention, the cache and post programs share an on-device intermediate
-and run in one queue. Runner also supports immediate execution through
-`SIMA_LLIMA_RUN_DISABLE_QUEUE=1`.
+For packages with `backbone_abi=2`, the CPU reads each router's scores and
+selects two experts per valid row. N128 prefill runs the union of those experts
+once each over the block. N1 decode binds the two selected experts to compact
+slots. Expert outputs, the Full AttnRes bank, GDN state and attention KV cache
+stay in device memory. The runtime queues the weighted combine and subsequent
+mixer with the next router, then flushes to read its scores. The final prefill
+router and audio head consume only the last valid row. The head flushes for
+sampling. ZAC retains its per-program waits.
+
+Earlier WP8 packages use host expert weighting and the original compact KV
+updates. Runner supports immediate execution through `SIMA_LLIMA_RUN_DISABLE_QUEUE=1`.
 
 To compare queue modes on the devkit, set `SIMA_TEST_ZONOS_MODEL` to the
 deployed model directory and run

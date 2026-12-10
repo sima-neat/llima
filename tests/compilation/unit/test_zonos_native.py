@@ -57,7 +57,7 @@ def test_zonos_router_stays_bf16_in_every_compile_stage():
 
 
 @pytest.mark.parametrize("rows", [1, 128])
-def test_zonos_attention_uses_language_parts_with_compact_kv(tmp_path, rows):
+def test_zonos_attention_uses_language_parts_with_resident_kv(tmp_path, rows):
     from sima_lmm.config.vlm_config import LlmArchType
     from sima_lmm.model.language_model import LanguageModel
     from sima_lmm.model.language_post_model import LanguagePostModel
@@ -65,17 +65,88 @@ def test_zonos_attention_uses_language_parts_with_compact_kv(tmp_path, rows):
     from sima_lmm.model.zonos_native import ZonosNativePart
 
     language = SimpleNamespace(
-        cfg=SimpleNamespace(lm_cfg=SimpleNamespace(
-            arch=LlmArchType.ZONOS, num_hidden_layers=11, final_logit_softcapping=None
-        )),
-        model_name="zonos_language", sima_path=tmp_path, hf_model=None,
+        cfg=SimpleNamespace(
+            lm_cfg=SimpleNamespace(
+                arch=LlmArchType.ZONOS,
+                num_hidden_layers=11,
+                final_logit_softcapping=None,
+                layer_types=["full_attention"] * 11,
+                attn_cfg=SimpleNamespace(
+                    num_key_value_heads=4, get_head_dim=lambda _: 32
+                ),
+            ),
+            pipeline_cfg=SimpleNamespace(max_num_tokens=512, quantize_kv_cache=False),
+        ),
+        model_name="zonos_language",
+        sima_path=tmp_path,
+        hf_model=None,
         dflash_target_hf_model=None,
     )
     pre = LanguageModel._get_part_model(language, "pre", rows, layer_idx=3)
     post = LanguageModel._get_part_model(language, "post", rows, layer_idx=3)
-    expert = LanguageModel._get_part_model(language, "post", rows, layer_idx=3, expert_idx=1)
+    expert = LanguageModel._get_part_model(
+        language, "post", rows, layer_idx=3, expert_idx=1
+    )
     assert isinstance(pre, LanguagePreModel)
     assert isinstance(post, LanguagePostModel)
     assert isinstance(expert, ZonosNativePart)
-    assert pre.get_mla_output_tessellate_params() == {}
+    layouts = pre.get_mla_output_tessellate_params()
+    assert set(layouts) == {1, 2}
+    assert all(layout.dram_shape == (1, 4, 512, 32) for layout in layouts.values())
     assert len({pre.model_name, post.model_name, expert.model_name}) == 3
+
+
+@pytest.mark.parametrize("rows", [1, 128])
+def test_resident_combine_weights_only_selected_rows(monkeypatch, rows):
+    import numpy as np
+    from ml_dtypes import bfloat16
+    from sima_lmm.model.model_graph import ModelGraph
+    from sima_lmm.model.zonos_native import ZonosNativePart
+
+    width, experts = 16, 4
+    source = SimpleNamespace(
+        layers=[None, None],
+        config={"lm": {"moe_routed_dim": width, "n_experts": experts}},
+    )
+    params = {
+        "lm.layers.1.feed_forward.latent_up.weight": np.eye(width, dtype=np.float32)
+    }
+    part = SimpleNamespace(
+        kind="moe_weightedsum",
+        model_name="combine",
+        expert_idx=-1,
+        layer_idx=1,
+        rows=rows,
+        source=source,
+        get_hf_param=params.__getitem__,
+        check_hf_param=params.__contains__,
+    )
+    graphs = []
+    monkeypatch.setattr(ModelGraph, "save", lambda graph: graphs.append(graph))
+    ZonosNativePart.generate_graph(part, {"precision": FileGenPrecision.BF16}, False)
+    slots = 2 if rows == 1 else experts
+    rng = np.random.default_rng(17)
+    raw = rng.normal(size=(slots, rows, width)).astype(bfloat16)
+    inputs = {f"expert_{i}": raw[i].reshape(1, 1, rows, width) for i in range(slots)}
+    weights = np.zeros((1, rows, 2, 3 * slots), dtype=bfloat16)
+    expected = np.zeros((rows, width), dtype=bfloat16)
+    valid = 1 if rows == 1 else 93
+    for row in range(valid):
+        ids = rng.choice(slots, 2, replace=False)
+        score = np.float32(rng.uniform(0.1, 0.9))
+        products = []
+        for rank, (expert, weight) in enumerate(
+            zip(ids, (score, np.float32(1) - score))
+        ):
+            products.append(
+                (raw[expert, row].astype(np.float32) * weight).astype(bfloat16)
+            )
+            for limb in range(3):
+                bits = weight.view(np.uint32) & np.uint32(0xFFFF0000)
+                value = bits.view(np.float32)
+                weights[0, row, rank, limb * slots + expert] = value
+                weight -= value
+        expected[row] = products[0] + products[1]
+    (graph,) = graphs
+    (output,) = graph.run(**inputs, weights=weights)
+    np.testing.assert_array_equal(output.reshape(rows, width), expected)
