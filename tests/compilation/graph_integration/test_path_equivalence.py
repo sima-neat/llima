@@ -1,7 +1,6 @@
 import logging
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from sima_lmm.config.layer_id import LayerID
@@ -14,6 +13,7 @@ from tests.compilation.cases import (
     STANDARD_GRAPH_MODEL,
     GraphPathCase,
 )
+from tests.compilation.helpers.graph_inputs import make_language_graph_inputs
 from tests.compilation.helpers.model_factory import load_hf_model
 from tests.compilation.helpers.output_comparison import assert_outputs_close
 
@@ -73,11 +73,7 @@ def test_staged_and_direct_generation_are_equivalent(
         model_inputs_path,
     )
     model, gen_config = _build_component(case, vlm_model)
-    rng = np.random.default_rng(1)
-    inputs = [
-        rng.uniform(-1.0, 1.0, shape).astype(np.float32)
-        for shape in case.input_shapes
-    ]
+    inputs = make_language_graph_inputs(case.component, case.sample_shapes)
 
     vlm_model.gen_files(
         FileGenMode.SOURCE_TO_FP,

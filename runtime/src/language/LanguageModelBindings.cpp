@@ -9,6 +9,7 @@
 
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
+#include "language/RopeUtils.hpp"
 
 
 namespace simaai::llima
@@ -611,7 +612,7 @@ namespace simaai::llima
             for (uint8_t layer_idx = 0; layer_idx < cfg_.lm_cfg.num_hidden_layers; ++layer_idx)
             {
                 const auto& layer_type = cfg_.lm_cfg.layer_types[layer_idx];
-                const auto freq_dim    = cfg_.lm_cfg.rope_cfg.get_rope_dimension_count(layer_type) / 2;
+                const auto freq_dim    = rope_table_width(cfg_, layer_type);
                 std::vector<MlaBufferSlice> outputs;
                 auto& key                            = get_buffer(fmt::format("cache_key_l{}", layer_idx));
                 auto& value                          = get_buffer(fmt::format("cache_val_l{}", layer_idx));

@@ -6,6 +6,7 @@ from afe.apis.defines import TensorDRAMLayout
 from sima_lmm.model.base import BaseModel, TensorTessellateParameters, LayerConfiguration
 from sima_lmm.model.model_graph import ModelGraph, Node
 from sima_lmm.config.vlm_config import VlmArchType
+from sima_lmm.utils import expand_rope_tables
 
 @dataclass
 class QwenVisionLayerModel(BaseModel):
@@ -452,8 +453,12 @@ class QwenVisionLayerModel(BaseModel):
         self, graph: ModelGraph, base_name: str
     ) -> tuple[Node, Node]:
         cos_np, sin_np = self._calc_qwen3_rotary_tables()
-        cos_node = graph.constant(cos_np.transpose(0, 2, 3, 1))
-        sin_node = graph.constant(sin_np.transpose(0, 2, 3, 1))
+        head_dim = self.cfg.vm_cfg.hidden_size // self.cfg.vm_cfg.num_attention_heads
+        cos_w, sin_w = expand_rope_tables(
+            cos_np.transpose(0, 2, 3, 1), sin_np.transpose(0, 2, 3, 1), head_dim
+        )
+        cos_node = graph.constant(cos_w)
+        sin_node = graph.constant(sin_w)
         return cos_node, sin_node
 
     def _prepare_qwen3_position_embedding(
@@ -470,12 +475,13 @@ class QwenVisionLayerModel(BaseModel):
         dtype = graph.dtype
         cos_np, sin_np = self._calc_qwen2_vision_rope_tables()
         half_dim = cos_np.shape[0]
-        cos_node = graph.constant(
-            cos_np.reshape(1, half_dim, 1, seq_len).transpose(0, 2, 3, 1)
+        cos_w, sin_w = expand_rope_tables(
+            cos_np.reshape(1, half_dim, 1, seq_len).transpose(0, 2, 3, 1),
+            sin_np.reshape(1, half_dim, 1, seq_len).transpose(0, 2, 3, 1),
+            2 * half_dim,
         )
-        sin_node = graph.constant(
-            sin_np.reshape(1, half_dim, 1, seq_len).transpose(0, 2, 3, 1)
-        )
+        cos_node = graph.constant(cos_w)
+        sin_node = graph.constant(sin_w)
 
         window_size_llm = (
             self.cfg.vm_cfg.window_size
