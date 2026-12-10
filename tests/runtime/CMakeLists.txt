@@ -42,6 +42,11 @@ add_executable(
     sima_lmm_reasoning_parser_test
     ReasoningParserTest.cpp
 )
+add_executable(sima_lmm_gemma4_audio_preprocessing_test Gemma4AudioPreprocessingTest.cpp)
+target_link_libraries(sima_lmm_gemma4_audio_preprocessing_test PRIVATE sima_lmm_runtime)
+add_test(NAME runtime.gemma4_audio_preprocessing COMMAND sima_lmm_gemma4_audio_preprocessing_test)
+set_tests_properties(runtime.gemma4_audio_preprocessing PROPERTIES LABELS "devkit;runtime;gemma4" TIMEOUT 30)
+
 add_executable(
     sima_lmm_gemma4_mtp_helpers_test
     Gemma4MtpHelpersTest.cpp
@@ -101,6 +106,7 @@ set_target_properties(
     sima_lmm_asr_transcription_test
     sima_lmm_tool_call_parser_test
     sima_lmm_reasoning_parser_test
+    sima_lmm_gemma4_audio_preprocessing_test
     sima_lmm_gemma4_mtp_helpers_test
     sima_lmm_gemma4_mtp_cache_test
     PROPERTIES
@@ -196,6 +202,7 @@ install(
         sima_lmm_asr_transcription_test
         sima_lmm_tool_call_parser_test
         sima_lmm_reasoning_parser_test
+        sima_lmm_gemma4_audio_preprocessing_test
         sima_lmm_gemma4_mtp_helpers_test
         sima_lmm_gemma4_mtp_cache_test
     RUNTIME DESTINATION lib/sima-lmm/tests
@@ -217,6 +224,7 @@ install(
         "${PROJECT_SOURCE_DIR}/runtime/src/language/EmbeddingOffload.cpp"
         AsrTranscriptionTest.cpp
         MlaRtLifecycleTest.cpp
+        Gemma4AudioPreprocessingTest.cpp
         Gemma4MtpHelpersTest.cpp
         Gemma4MtpCacheTest.cpp
         LanguageModelTestAccess.hpp

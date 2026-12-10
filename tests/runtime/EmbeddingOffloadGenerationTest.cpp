@@ -12,6 +12,8 @@
 
 namespace
 {
+    constexpr const char* DefaultModelName = "Gemma-4-E2B-it-GPTQ-Multimodal-a16w4";
+
     uint64_t get_allocated_bytes()
     {
         uint64_t total = 0;
@@ -42,10 +44,9 @@ int main(int argc, char** argv)
     using namespace simaai::llima;
     try
     {
-        const auto dir =
-            argc > 1 ? std::filesystem::path(argv[1]) :
-                       test::resolve_model_dir("SIMA_TEST_LLIMA_EMBEDDING_MODEL", "Gemma-4-E2B-it-TextOnly-GPTQ-a16w4",
-                                               "embedding offload", "devkit/vlm_config.json");
+        const auto dir       = argc > 1 ? std::filesystem::path(argv[1]) :
+                                          test::resolve_model_dir("SIMA_TEST_LLIMA_EMBEDDING_MODEL", DefaultModelName,
+                                                                  "embedding offload", "devkit/vlm_config.json");
         const auto cfg       = nlohmann::json::parse(std::ifstream(dir / "devkit/vlm_config.json"));
         uint64_t table_bytes = 0;
         for (const auto& entry : std::filesystem::directory_iterator(dir / "devkit"))

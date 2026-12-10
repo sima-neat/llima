@@ -486,6 +486,25 @@ namespace simaai::llima
 
     // Runtime configuration for a compiled text or vision/language package, including
     // its model components, program names and pipeline settings.
+    struct AudioModelConfig
+    {
+        uint32_t hidden_size          = 1024;
+        uint32_t num_hidden_layers    = 12;
+        uint32_t max_tokens           = 750;
+        uint32_t attention_chunk_size = 12;
+
+        uint32_t num_frames() const { return 4 * max_tokens; }
+        uint32_t padded_tokens() const
+        {
+            return (max_tokens + attention_chunk_size - 1) / attention_chunk_size * attention_chunk_size;
+        }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(AudioModelConfig,
+                                                    hidden_size,
+                                                    num_hidden_layers,
+                                                    max_tokens,
+                                                    attention_chunk_size)
+
     struct VlmConfig
     {
         std::string model_name;                   // NOLINT(readability-identifier-naming): JSON key
@@ -498,6 +517,10 @@ namespace simaai::llima
         std::string language_model_name;          // NOLINT(readability-identifier-naming): JSON key
         std::string gguf_file_name;               // NOLINT(readability-identifier-naming): JSON key
 
+        std::optional<AudioModelConfig> audio_cfg;
+        std::vector<std::string> audio_model_name;
+
+        [[nodiscard]] bool supports_audio() const { return audio_cfg.has_value() && !audio_model_name.empty(); }
         [[nodiscard]] bool is_multimodal() const { return vm_cfg.has_value(); }
         [[nodiscard]] bool supports_image() const
         {
@@ -515,6 +538,8 @@ namespace simaai::llima
                                                     pipeline_cfg,
                                                     vision_model_name,
                                                     language_model_name,
-                                                    gguf_file_name)
+                                                    gguf_file_name,
+                                                    audio_cfg,
+                                                    audio_model_name)
 
 } // namespace simaai::llima

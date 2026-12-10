@@ -9,15 +9,14 @@
 namespace simaai::llima
 {
 
-    std::vector<std::map<uint8_t, MlaBufferSlice>>
-    LanguageModel::create_input_buffers(std::span<const uint32_t> input_token_ids)
+    LanguageModel::MediaOutputMaps LanguageModel::create_input_buffers(std::span<const uint32_t> input_token_ids)
     {
         // Log.
         logger_->info("Input token ids: [{}]", fmt::join(input_token_ids, ", "));
 
         // Determine the shape of the buffer for input embeds.
-        const uint16_t num_input_tokens  = input_token_ids.size();
-        uint16_t num_padded_input_tokens = num_input_tokens;
+        const auto num_input_tokens    = input_token_ids.size();
+        size_t num_padded_input_tokens = num_input_tokens;
         if (use_group_token_models_)
         {
             for (const auto& offset : cfg_.pipeline_cfg.input_token_group_offsets.value())
@@ -30,12 +29,29 @@ namespace simaai::llima
             }
         }
 
+        std::vector<uint32_t> audio_starts;
+        if (audio_token_id_)
+        {
+            for (uint32_t i = 0; i < num_input_tokens; ++i)
+            {
+                if (input_token_ids[i] == *audio_token_id_ && (i == 0 || input_token_ids[i - 1] != *audio_token_id_))
+                {
+                    audio_starts.push_back(i);
+                    // The audio ELF writes the compiled extent, including padded rows.
+                    num_padded_input_tokens =
+                        std::max(num_padded_input_tokens, size_t { i } + cfg_.audio_cfg->max_tokens);
+                }
+            }
+        }
+
         // Allocate the input embeds with padding to the buffer.
         if (assets_->offloaded_embeddings)
         {
             workspace_->offload_chunk_staging =
-                !image_token_id_.has_value()
-                || std::find(input_token_ids.begin(), input_token_ids.end(), *image_token_id_) == input_token_ids.end();
+                audio_starts.empty()
+                && (!image_token_id_
+                    || std::find(input_token_ids.begin(), input_token_ids.end(), *image_token_id_)
+                           == input_token_ids.end());
             if (workspace_->offload_chunk_staging)
             {
                 num_padded_input_tokens =
@@ -56,7 +72,21 @@ namespace simaai::llima
             scale_buf.clear();
         }
 
-        std::vector<std::map<uint8_t, MlaBufferSlice>> vision_ofm_maps;
+        const auto embedding_outputs = [&](uint32_t begin, uint32_t rows) {
+            std::map<uint8_t, MlaBufferSlice> outputs {
+                { 0, { &input_embeds_buf, { begin, 0 }, { rows, cfg_.lm_cfg.hidden_size } } }
+            };
+            if (cfg_.pipeline_cfg.quantize_embeddings)
+            {
+                outputs.emplace(1, MlaBufferSlice { &get_buffer("input_embedding_scales"), { begin, 0 }, { rows, 1 } });
+            }
+            return outputs;
+        };
+        MediaOutputMaps outputs;
+        for (const auto start : audio_starts)
+        {
+            outputs.audio.push_back(embedding_outputs(start, cfg_.audio_cfg->max_tokens));
+        }
         if (cfg_.vm_cfg.has_value())
         {
             // Allocate the deepstack feature caches for qwen3 with the same size as input embeds.
@@ -77,19 +107,8 @@ namespace simaai::llima
                 token_idx = std::distance(input_token_ids.begin(), it);
 
                 // Fill the ofm map.
-                std::map<uint8_t, MlaBufferSlice> ofm_map;
-                ofm_map.emplace(
-                    std::piecewise_construct, std::forward_as_tuple(0),
-                    std::forward_as_tuple(&get_buffer("input_embeds"), std::vector<uint32_t> { token_idx, 0 },
-                                          std::vector<uint32_t> { mm_tokens_per_image, cfg_.lm_cfg.hidden_size }));
+                auto ofm_map                      = embedding_outputs(token_idx, mm_tokens_per_image);
                 const uint8_t deepstack_ofm_begin = cfg_.pipeline_cfg.quantize_embeddings ? 2 : 1;
-                if (cfg_.pipeline_cfg.quantize_embeddings)
-                {
-                    ofm_map.emplace(std::piecewise_construct, std::forward_as_tuple(1),
-                                    std::forward_as_tuple(&get_buffer("input_embedding_scales"),
-                                                          std::vector<uint32_t> { token_idx, 0 },
-                                                          std::vector<uint32_t> { mm_tokens_per_image, 1 }));
-                }
                 for (size_t i = 0; i < cfg_.vm_cfg.value().deepstack_visual_indexes.size(); ++i)
                 {
                     ofm_map.emplace(
@@ -98,12 +117,12 @@ namespace simaai::llima
                                               std::vector<uint32_t> { token_idx, 0 },
                                               std::vector<uint32_t> { mm_tokens_per_image, cfg_.lm_cfg.hidden_size }));
                 }
-                vision_ofm_maps.emplace_back(ofm_map);
+                outputs.images.emplace_back(std::move(ofm_map));
                 token_idx += cfg_.mm_cfg.value().mm_tokens_per_image;
             } while (token_idx < input_token_ids.size());
         }
         workspace_->publish_buffer_bytes();
-        return vision_ofm_maps;
+        return outputs;
     }
 
     void LanguageModel::prepare_offloaded_prompt(uint16_t num_tokens, uint16_t token_idx)
@@ -121,13 +140,13 @@ namespace simaai::llima
         size_t begin = token_idx;
         while (begin < end)
         {
-            if (image_token_id_ && state.offload_prompt_ids[begin] == *image_token_id_)
+            if (is_media_token(state.offload_prompt_ids[begin]))
             {
                 ++begin; // Vision has already written this position.
                 continue;
             }
             size_t next = begin + 1;
-            while (next < end && (!image_token_id_ || state.offload_prompt_ids[next] != *image_token_id_)) { ++next; }
+            while (next < end && !is_media_token(state.offload_prompt_ids[next])) { ++next; }
             gather_embedding_rows(std::span<const uint32_t>(state.offload_prompt_ids).subspan(begin, next - begin),
                                   destination, scales, state.offload_chunk_staging ? begin - token_idx : begin);
             begin = next;
@@ -154,21 +173,30 @@ namespace simaai::llima
         MlaBuffer* scales_buf = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
         uint32_t token_idx    = 0;
         uint32_t num_images   = 0;
+        bool seen_media       = false;
         uint16_t num_cached_tokens = 0;
         while (token_idx < num_input_tokens)
         {
             const auto& token_id = input_token_ids[token_idx];
-            if (image_token_id_.has_value() && token_id == image_token_id_.value())
+            if (is_media_token(token_id))
             {
-                auto next_token_idx = token_idx + cfg_.mm_cfg.value().mm_tokens_per_image;
-                ++num_images;
-                token_idx = next_token_idx;
+                seen_media = true;
+                if (token_id == audio_token_id_)
+                {
+                    do {
+                        ++token_idx;
+                    } while (token_idx < num_input_tokens && input_token_ids[token_idx] == token_id);
+                }
+                else
+                {
+                    ++num_images;
+                    token_idx += cfg_.mm_cfg.value().mm_tokens_per_image;
+                }
             }
             else
             {
                 auto next_token_idx = token_idx + 1;
-                while (next_token_idx < num_input_tokens
-                       && (!image_token_id_ || input_token_ids[next_token_idx] != *image_token_id_))
+                while (next_token_idx < num_input_tokens && !is_media_token(input_token_ids[next_token_idx]))
                 {
                     ++next_token_idx;
                 }
@@ -179,7 +207,7 @@ namespace simaai::llima
                 }
                 for (auto idx = token_idx; idx < next_token_idx; ++idx)
                 {
-                    if (num_images == 0 && idx == num_cached_tokens && idx < active_cache_->cached_token_ids.size()
+                    if (!seen_media && idx == num_cached_tokens && idx < active_cache_->cached_token_ids.size()
                         && input_token_ids[idx] == active_cache_->cached_token_ids[idx])
                     {
                         ++num_cached_tokens;
@@ -189,12 +217,12 @@ namespace simaai::llima
             }
         }
         const auto& cached_ids = active_cache_->cached_token_ids;
-        if (num_cached_tokens == num_input_tokens && num_cached_tokens > 0 && image_token_id_
-            && std::find(cached_ids.begin() + num_cached_tokens, cached_ids.end(), *image_token_id_)
-                   != cached_ids.end())
+        if (num_cached_tokens == num_input_tokens && num_cached_tokens > 0 && (image_token_id_ || audio_token_id_)
+            && std::any_of(cached_ids.begin() + num_cached_tokens, cached_ids.end(),
+                           [this](uint32_t token) { return is_media_token(token); }))
         {
-            // Recompute the last row when the new text prompt ends before an old image.
-            // The token after this prefix came from the old prompt and may differ from the prediction.
+            // Recompute the last row if the new text prompt ends before old media.
+            // The next cached token came from the old prompt, not a prediction for this prefix.
             --num_cached_tokens;
         }
         // Update rope table if needed.
@@ -216,22 +244,10 @@ namespace simaai::llima
 
     std::vector<uint32_t> LanguageModel::get_per_layer_token_ids(std::span<const uint32_t> input_token_ids) const
     {
-        // Text-only Gemma4 uses per-layer inputs without defining an image token.
-        if (!image_token_id_.has_value())
-        {
-            return std::vector<uint32_t>(input_token_ids.begin(), input_token_ids.end());
-        }
-
-        const uint32_t img_id = image_token_id_.value();
-        if (std::find(input_token_ids.begin(), input_token_ids.end(), img_id) == input_token_ids.end())
-        {
-            return std::vector<uint32_t>(input_token_ids.begin(), input_token_ids.end());
-        }
         std::vector<uint32_t> token_ids(input_token_ids.begin(), input_token_ids.end());
-        const uint32_t pad_id = pad_token_id_.value();
         for (auto& token_id : token_ids)
         {
-            if (token_id == img_id) { token_id = pad_id; }
+            if (is_media_token(token_id)) { token_id = pad_token_id_.value(); }
         }
         return token_ids;
     }
