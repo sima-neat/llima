@@ -12,7 +12,7 @@ namespace simaai::llima
     namespace
     {
         using Signal = std::vector<float>;
-        std::mutex fftw_planner_mutex;
+        std::mutex s_fftw_planner_mutex;
         class Istft
         {
             int size_, hop_, skip_;
@@ -26,22 +26,22 @@ namespace simaai::llima
                 size_(size), hop_(hop), skip_(size / 2), window_(size), signal_(size), power_(size),
                 spectrum_(size + 2), frame_(size)
             {
-                if (size % 2 || hop <= 0 || size / 2 < hop) throw std::invalid_argument("Invalid iSTFT size");
-                for (int i = 0; i < size; ++i) window_[i] = 0.5 * (1 - std::cos(2 * std::numbers::pi * i / size));
-                std::lock_guard lock(fftw_planner_mutex);
+                if (size % 2 || hop <= 0 || size / 2 < hop) { throw std::invalid_argument("Invalid iSTFT size"); }
+                for (int i = 0; i < size; ++i) { window_[i] = 0.5 * (1 - std::cos(2 * std::numbers::pi * i / size)); }
+                std::lock_guard lock(s_fftw_planner_mutex);
                 plan_ = fftw_plan_dft_c2r_1d(size, reinterpret_cast<fftw_complex*>(spectrum_.data()), frame_.data(),
                                              FFTW_ESTIMATE);
-                if (!plan_) throw std::runtime_error("Cannot allocate ZAC FFT plan");
+                if (!plan_) { throw std::runtime_error("Cannot allocate ZAC FFT plan"); }
             }
             ~Istft()
             {
-                std::lock_guard lock(fftw_planner_mutex);
+                std::lock_guard lock(s_fftw_planner_mutex);
                 fftw_destroy_plan(plan_);
             }
             Istft(const Istft&) = delete;
             Signal push(std::span<const float> data)
             {
-                if (data.size() % (size_ + 2)) throw std::invalid_argument("Invalid spectral projection");
+                if (data.size() % (size_ + 2)) { throw std::invalid_argument("Invalid spectral projection"); }
                 Signal finalized;
                 int bins = size_ / 2 + 1;
                 while (!data.empty())
@@ -58,7 +58,7 @@ namespace simaai::llima
                         signal_[i] += static_cast<float>(frame_[i] / size_) * window_[i];
                         power_[i] += window_[i] * window_[i];
                     }
-                    for (int i = std::min(hop_, skip_); i < hop_; ++i) finalized.push_back(signal_[i] / power_[i]);
+                    for (int i = std::min(hop_, skip_); i < hop_; ++i) { finalized.push_back(signal_[i] / power_[i]); }
                     skip_ = std::max(0, skip_ - hop_);
                     for (auto* v : { &signal_, &power_ })
                     {
@@ -72,7 +72,7 @@ namespace simaai::llima
             Signal finish() const
             {
                 Signal y;
-                for (int i = skip_; i < size_ / 2; ++i) y.push_back(signal_[i] / power_[i]);
+                for (int i = skip_; i < size_ / 2; ++i) { y.push_back(signal_[i] / power_[i]); }
                 return y;
             }
         };
@@ -92,15 +92,19 @@ namespace simaai::llima
         {
             if (s <= 0 || p <= 0 || w < 0 || mix.size() != size_t(2 * taps) || taps % 2 != 1
                 || k.size() != size_t(p) * (s + 2 * w))
+            {
                 throw std::invalid_argument("Invalid ZAC filters");
-            for (auto& v : pending) v.resize(taps / 2);
+            }
+            for (auto& v : pending) { v.resize(taps / 2); }
         }
         Signal mix(Signal a, Signal b, bool final)
         {
             pending[0].insert(pending[0].end(), a.begin(), a.end());
             pending[1].insert(pending[1].end(), b.begin(), b.end());
             if (final)
-                for (auto& v : pending) v.resize(v.size() + taps / 2);
+            {
+                for (auto& v : pending) { v.resize(v.size() + taps / 2); }
+            }
             size_t n = std::min(pending[0].size(), pending[1].size());
             n        = n >= size_t(taps) ? n - taps + 1 : 0;
             for (size_t t = 0; t < n; ++t)
@@ -109,12 +113,12 @@ namespace simaai::llima
                 for (int j = 0; j < 2; ++j)
                 {
                     float branch = 0;
-                    for (int k = 0; k < taps; ++k) branch += pending[j][t + k] * mixer[j * taps + k];
+                    for (int k = 0; k < taps; ++k) { branch += pending[j][t + k] * mixer[j * taps + k]; }
                     y += branch;
                 }
                 buffer.push_back(y);
             }
-            for (auto& v : pending) v.erase(v.begin(), v.begin() + n);
+            for (auto& v : pending) { v.erase(v.begin(), v.begin() + n); }
             input_count += n;
             size_t remaining = (input_count * phases + stride - 1) / stride - output_count;
             size_t window    = stride + 2 * width;
@@ -126,14 +130,16 @@ namespace simaai::llima
             Signal output;
             size_t start = 0;
             for (; start + window <= buffer.size(); start += stride)
+            {
                 for (int p = 0; p < phases; ++p)
                 {
                     float y = 0;
-                    for (size_t j = 0; j < window; ++j) y += buffer[start + j] * kernel[p * window + j];
+                    for (size_t j = 0; j < window; ++j) { y += buffer[start + j] * kernel[p * window + j]; }
                     output.push_back(y);
                 }
+            }
             buffer.erase(buffer.begin(), buffer.begin() + start);
-            if (final && output.size() > remaining) output.resize(remaining);
+            if (final && output.size() > remaining) { output.resize(remaining); }
             output_count += output.size();
             return output;
         }
@@ -151,12 +157,12 @@ namespace simaai::llima
     ZacWaveform::~ZacWaveform() = default;
     std::vector<float> ZacWaveform::push(std::span<const float> a, std::span<const float> b)
     {
-        if (impl_->done) throw std::logic_error("Codec stream already flushed");
+        if (impl_->done) { throw std::logic_error("Codec stream already flushed"); }
         return impl_->mix(impl_->first.push(a), impl_->second.push(b), false);
     }
     std::vector<float> ZacWaveform::flush()
     {
-        if (impl_->done) return {};
+        if (impl_->done) { return {}; }
         impl_->done = true;
         return impl_->mix(impl_->first.finish(), impl_->second.finish(), true);
     }

@@ -28,7 +28,9 @@ namespace simaai::llima
             using Json      = nlohmann::json;
             const auto json = Json::parse(body);
             if (json.at("model").get<std::string>() != "zonos3-mini")
+            {
                 throw std::invalid_argument("Expected model zonos3-mini");
+            }
             SpeechRequest request { json.at("input").get<std::string>(),
                                     json.at("voice").get<std::string>(),
                                     json.value("language", "en_us"),
@@ -36,36 +38,49 @@ namespace simaai::llima
                                     0,
                                     {} };
             if (request.text.find_first_not_of(" \t\r\n") == std::string::npos || request.voice.empty())
+            {
                 throw std::invalid_argument("input and voice must be nonempty");
+            }
             if (request.format != "wav" && request.format != "pcm")
+            {
                 throw std::invalid_argument("Supported response formats are wav and pcm");
+            }
             if (json.contains("seed"))
             {
                 const auto& seed = json.at("seed");
                 if (!seed.is_number_unsigned() || seed.get<uint64_t>() > UINT32_MAX)
+                {
                     throw std::invalid_argument("seed must be an unsigned 32-bit integer");
+                }
                 request.seed = seed.get<uint32_t>();
             }
             if (json.contains("zonos"))
             {
                 const auto& options = json.at("zonos");
-                if (!options.is_object()) throw std::invalid_argument("zonos must be an object");
+                if (!options.is_object()) { throw std::invalid_argument("zonos must be an object"); }
                 for (const auto& [name, value] : options.items())
                 {
-                    if (!value.is_number()) throw std::invalid_argument("Expected a numeric ZONOS control: " + name);
+                    if (!value.is_number())
+                    {
+                        throw std::invalid_argument("Expected a numeric ZONOS control: " + name);
+                    }
                     request.conditioning.values.emplace(name, value.get<double>());
                 }
             }
             for (const auto& [key, value] : json.items())
+            {
                 if (key != "model" && key != "input" && key != "voice" && key != "language" && key != "seed"
                     && key != "response_format" && key != "zonos")
+                {
                     throw std::invalid_argument("Unsupported speech field: " + key);
+                }
+            }
             return request;
         }
 
         void append_le(std::string& bytes, uint32_t value, unsigned count)
         {
-            for (unsigned i = 0; i < count; ++i) bytes.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+            for (unsigned i = 0; i < count; ++i) { bytes.push_back(static_cast<char>((value >> (8 * i)) & 0xff)); }
         }
 
         std::string wav_header(uint32_t size)
@@ -111,12 +126,12 @@ namespace simaai::llima
             std::string convert(std::span<const float> samples)
             {
                 int capacity = swr_get_out_samples(ctx_, static_cast<int>(samples.size()));
-                if (capacity < 0) throw std::runtime_error("Cannot size speech resampler output");
+                if (capacity < 0) { throw std::runtime_error("Cannot size speech resampler output"); }
                 std::string result(2 * capacity, '\0');
                 auto* out = reinterpret_cast<uint8_t*>(result.data());
                 auto* in  = reinterpret_cast<const uint8_t*>(samples.data());
                 int n     = swr_convert(ctx_, &out, capacity, samples.empty() ? nullptr : &in, samples.size());
-                if (n < 0) throw std::runtime_error("Cannot resample speech");
+                if (n < 0) { throw std::runtime_error("Cannot resample speech"); }
                 result.resize(2 * n);
                 return result;
             }
@@ -135,15 +150,15 @@ namespace simaai::llima
 
         public:
 
-            template <class Render>
-            explicit SpeechStream(Render render) :
+            template <class T_Render>
+            explicit SpeechStream(T_Render render) :
                 worker_([this, run = std::move(render)](std::stop_token stop) {
                     std::exception_ptr error;
                     try
                     {
                         Pcm24k resampler;
                         auto publish = [&](std::string bytes) {
-                            if (bytes.empty()) return;
+                            if (bytes.empty()) { return; }
                             std::lock_guard lock(mutex_);
                             pending_.append(bytes);
                             ready_.notify_one();
@@ -167,7 +182,7 @@ namespace simaai::llima
             {
                 std::unique_lock lock(mutex_);
                 ready_.wait(lock, [&] { return finished_ || !pending_.empty(); });
-                if (error_) std::rethrow_exception(error_);
+                if (error_) { std::rethrow_exception(error_); }
                 return std::exchange(pending_, {});
             }
         };
@@ -180,7 +195,7 @@ namespace simaai::llima
             res.status = status;
             res.set_content(nlohmann::json({ { "error", { { "message", message } } } }).dump(), "application/json");
         };
-        if (!speech_) return fail(503, "Speech model not loaded");
+        if (!speech_) { return fail(503, "Speech model not loaded"); }
         try
         {
             auto request     = parse_speech(req.body);
@@ -198,13 +213,15 @@ namespace simaai::llima
                 render(
                     [&](std::span<const float> chunk) {
                         for (auto sample : chunk)
+                        {
                             append_le(wav,
                                       static_cast<uint16_t>(static_cast<int16_t>(
                                           std::clamp(std::nearbyint(sample * 32768.f), -32768.f, 32767.f))),
                                       2);
+                        }
                     },
                     [&] { return !req.is_connection_closed(); });
-                if (interrupted()) return fail(409, "Speech request interrupted");
+                if (interrupted()) { return fail(409, "Speech request interrupted"); }
                 wav.replace(0, 44, wav_header(wav.size() - 44));
                 res.set_content(std::move(wav), "audio/wav");
                 return;
@@ -212,15 +229,18 @@ namespace simaai::llima
 
             auto stream = std::make_shared<SpeechStream>(std::move(render));
             auto first  = stream->read();
-            if (interrupted()) return fail(409, "Speech request interrupted");
+            if (interrupted()) { return fail(409, "Speech request interrupted"); }
             res.set_chunked_content_provider("application/octet-stream",
                                              [stream, first = std::move(first), interrupted,
                                               logger = logger_](size_t offset, httplib::DataSink& sink) {
                                                  try
                                                  {
-                                                     if (interrupted()) return false;
+                                                     if (interrupted()) { return false; }
                                                      auto chunk = offset == 0 ? first : stream->read();
-                                                     if (!chunk.empty()) return sink.write(chunk.data(), chunk.size());
+                                                     if (!chunk.empty())
+                                                     {
+                                                         return sink.write(chunk.data(), chunk.size());
+                                                     }
                                                      sink.done();
                                                      return true;
                                                  }

@@ -14,7 +14,7 @@ namespace simaai::llima
     {
         if (draft)
         {
-            if (!target) throw std::invalid_argument("A draft requires a target language model");
+            if (!target) { throw std::invalid_argument("A draft requires a target language model"); }
             // With a draft, the target's generation calls dispatch to speculative decoding.
             target->set_draft_vlm(draft.get());
         }

@@ -89,9 +89,8 @@ namespace simaai::llima
         http_server_.Post("/api/chat", ollama_chat_handler);
         http_server_.Post("/api/generate", ollama_generate_handler);
 
-        http_server_.Post("/v1/audio/speech", [this](const httplib::Request& req, httplib::Response& res) {
-            handle_speech(req, res);
-        });
+        http_server_.Post("/v1/audio/speech",
+                          [this](const httplib::Request& req, httplib::Response& res) { handle_speech(req, res); });
 
         // Audio transcription endpoints (OpenAI compatible)
         auto audio_handler = [this](const httplib::Request& req, httplib::Response& res) {
@@ -176,7 +175,7 @@ namespace simaai::llima
 
     bool Web::require_chat_model(httplib::Response& res)
     {
-        if (models_.target) return true;
+        if (models_.target) { return true; }
         res.status = 503;
         res.set_content(R"({"error":"Chat model not loaded"})", "application/json");
         return false;
@@ -446,7 +445,7 @@ namespace simaai::llima
     {
         const bool is_openai = protocol == ChatProtocol::OpenAI;
         set_cors_headers(res);
-        if (!require_chat_model(res)) return;
+        if (!require_chat_model(res)) { return; }
         try
         {
             std::string model;
@@ -1141,7 +1140,7 @@ namespace simaai::llima
     void Web::handle_set_lora(const httplib::Request& req, httplib::Response& res)
     {
         set_cors_headers(res);
-        if (!require_chat_model(res)) return;
+        if (!require_chat_model(res)) { return; }
 
         auto json_data = nlohmann::json::parse(req.body);
         if (!json_data.contains("name"))
@@ -1173,7 +1172,7 @@ namespace simaai::llima
     void Web::handle_unset_lora(const httplib::Request& req, httplib::Response& res)
     {
         set_cors_headers(res);
-        if (!require_chat_model(res)) return;
+        if (!require_chat_model(res)) { return; }
 
         stop_chat();
         std::lock_guard lock(generation_mutex_);

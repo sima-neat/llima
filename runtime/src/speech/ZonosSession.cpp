@@ -14,7 +14,9 @@ namespace simaai::llima
     {
         const int experts = static_cast<int>(bias.size());
         if (experts < 2 || valid <= 0 || scores.size() < size_t(valid) * experts)
+        {
             throw std::invalid_argument("Invalid ZONOS router buffers");
+        }
         ZonosRoutes out;
         for (int row = 0; row < valid; ++row)
         {
@@ -23,7 +25,7 @@ namespace simaai::llima
             for (int e = 0; e < experts; ++e)
             {
                 float adjusted = values[e] - bias[e];
-                if (!std::isfinite(adjusted)) throw std::runtime_error("Nonfinite router score");
+                if (!std::isfinite(adjusted)) { throw std::runtime_error("Nonfinite router score"); }
                 if (first < 0 || adjusted > values[first] - bias[first])
                 {
                     second = first;
@@ -44,14 +46,18 @@ namespace simaai::llima
     {
         if (controls < 0 || silence < 0 || c.books <= 0 || frame.size() != size_t(c.books)
             || tokens.size() + controls + silence + 1 >= size_t(c.capacity))
+        {
             throw std::invalid_argument("Invalid ZONOS prompt or context");
+        }
         const size_t first_text = 1 + controls, first_silence = first_text + tokens.size();
         ZonosRow empty(c.books, c.pad);
         empty.push_back(c.text_pad);
         std::vector<ZonosRow> rows(first_silence + silence, empty);
-        for (size_t i = 0; i < tokens.size(); ++i) rows[first_text + i].back() = tokens[i];
+        for (size_t i = 0; i < tokens.size(); ++i) { rows[first_text + i].back() = tokens[i]; }
         for (int i = 0; i < silence; ++i)
-            for (int j = 0; j <= i && j < c.books; ++j) rows[first_silence + i][j] = frame[j];
+        {
+            for (int j = 0; j <= i && j < c.books; ++j) { rows[first_silence + i][j] = frame[j]; }
+        }
         return rows;
     }
 
@@ -60,7 +66,9 @@ namespace simaai::llima
         const auto& c = layout_;
         if (c.group <= 1 || c.capacity < c.group || c.experts < 2 || c.books < 1 || c.codebook_size < 1
             || c.stop != c.codebook_size || c.pad != c.stop + 1 || c.overlap < 0 || c.mixers.empty())
+        {
             throw std::invalid_argument("Invalid ZONOS session layout");
+        }
     }
 
     static ZonosRow sample(const std::vector<float>& logits,
@@ -70,7 +78,7 @@ namespace simaai::llima
                            const std::function<float()>& draw)
     {
         const int vocab = c.pad + 1;
-        if (logits.size() != size_t(vocab * c.books)) throw std::runtime_error("Invalid audio logits");
+        if (logits.size() != size_t(vocab * c.books)) { throw std::runtime_error("Invalid audio logits"); }
         ZonosRow row;
         std::vector<float> scores(vocab);
         std::vector<int> order(vocab);
@@ -83,13 +91,13 @@ namespace simaai::llima
                 for (int i = std::max(0, int(generated.size()) - s.repetition_window); i < int(generated.size()); ++i)
                 {
                     int id = generated[i][book];
-                    if (id >= c.codebook_size || seen[id]) continue;
+                    if (id >= c.codebook_size || seen[id]) { continue; }
                     seen[id] = true;
                     scores[id] *= scores[id] > 0 ? 1 / s.repetition_penalty : s.repetition_penalty;
                 }
             }
             scores[c.pad] = -std::numeric_limits<float>::infinity();
-            for (float& v : scores) v /= std::max(s.temperature, 1e-8f);
+            for (float& v : scores) { v /= std::max(s.temperature, 1e-8f); }
             std::iota(order.begin(), order.end(), 0);
             std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return scores[a] > scores[b]; });
             float max_score = scores[order.front()];
@@ -105,7 +113,7 @@ namespace simaai::llima
             for (int id : order)
             {
                 float prob = scores[id];
-                if ((s.top_p > 0 && s.top_p < 1 && mass > s.top_p * sum) || prob < s.min_p) scores[id] = 0;
+                if ((s.top_p > 0 && s.top_p < 1 && mass > s.top_p * sum) || prob < s.min_p) { scores[id] = 0; }
                 mass += prob;
             }
             float best = -1;
@@ -137,9 +145,13 @@ namespace simaai::llima
         const auto& c = layout_;
         int n         = static_cast<int>(prompt.size());
         if (n < 1 || n >= c.capacity || silence_count < 0 || silence_count > n || budget < 1)
+        {
             throw std::invalid_argument("Invalid generation length");
+        }
         for (const auto& row : prompt)
-            if (row.size() != size_t(c.books + 1)) throw std::invalid_argument("Invalid prompt row");
+        {
+            if (row.size() != size_t(c.books + 1)) { throw std::invalid_argument("Invalid prompt row"); }
+        }
         auto block = [&](int rows, int valid, int pos, const ZonosRow& input, bool project) {
             run.begin(rows, valid, pos, input);
             for (int i = 0; i < int(c.mixers.size()); ++i)
@@ -153,24 +165,28 @@ namespace simaai::llima
                 int width = rows, count = valid;
                 if (i + 1 == int(c.mixers.size()))
                 {
-                    if (!project) break;
+                    if (!project) { break; }
                     width = count = 1;
                 }
                 auto routes = run.router(i, width, count);
                 if (routes.ids.size() != size_t(2 * count) || routes.weights.size() != routes.ids.size())
+                {
                     throw std::runtime_error("Invalid route count");
+                }
                 std::vector<bool> used(c.experts);
-                for (int e : routes.ids) used.at(e) = true;
+                for (int e : routes.ids) { used.at(e) = true; }
                 std::vector<int> selected;
                 for (int e = 0; e < c.experts; ++e)
-                    if (used[e]) selected.push_back(e);
+                {
+                    if (used[e]) { selected.push_back(e); }
+                }
                 run.experts(i, width, selected, routes);
                 run.combine(i, width);
             }
         };
         for (int pos = 0; pos < n; pos += c.group)
         {
-            if (!keep_running()) return {};
+            if (!keep_running()) { return {}; }
             int valid = std::min(n - pos, c.group);
             block(c.group, valid, pos, {}, pos + valid == n);
         }
@@ -178,9 +194,11 @@ namespace simaai::llima
         std::exponential_distribution<float> exponential(1);
         std::function<float()> draw = exponential_draw;
         if (!draw)
+        {
             draw = [&] {
                 return exponential(rng);
             };
+        }
         std::vector<ZonosRow> generated, pending;
         int start = std::max(0, silence_count - c.overlap), bound = c.capacity + c.books;
         int last      = std::min(budget, c.capacity - n) - 1;
@@ -195,12 +213,13 @@ namespace simaai::llima
         };
         for (int i = 0; i <= last; ++i)
         {
-            if (!keep_running()) return generated;
-            if (i) block(1, 1, n + i - 1, generated.back(), true);
+            if (!keep_running()) { return generated; }
+            if (i) { block(1, 1, n + i - 1, generated.back(), true); }
             auto row = sample(run.logits(), c, s, generated, draw);
-            if (!prefixed && i + 1 < c.books) std::fill(row.begin() + i + 1, row.end() - 1, c.pad);
+            if (!prefixed && i + 1 < c.books) { std::fill(row.begin() + i + 1, row.end() - 1, c.pad); }
             int pos = silence_count + i;
             for (int j = 0; j < c.books; ++j)
+            {
                 if (row[j] == c.stop)
                 {
                     bound = std::min(bound, pos - j);
@@ -210,10 +229,12 @@ namespace simaai::llima
                         saw_eos = true;
                     }
                 }
+            }
             generated.push_back(row);
             history.push_back(std::move(row));
             int end = std::min(pos - c.books + 2, bound);
             if (end > silence_count)
+            {
                 while (start < end)
                 {
                     ZonosRow frame(c.books);
@@ -221,12 +242,15 @@ namespace simaai::llima
                     {
                         frame[j] = history.at(j)[j];
                         if (frame[j] < 0 || frame[j] >= c.codebook_size)
+                        {
                             throw std::runtime_error("Invalid completed codec frame");
+                        }
                     }
                     pending.push_back(std::move(frame));
                     history.pop_front();
                     ++start;
                 }
+            }
             int width = chunks == 0 ? 1 : chunks == 1 ? 2 : 4;
             while (int(pending.size()) >= width)
             {
@@ -234,8 +258,8 @@ namespace simaai::llima
                 width = chunks == 1 ? 2 : 4;
             }
         }
-        if (pending.size() >= 2) emit(2);
-        if (!pending.empty()) emit(1);
+        if (pending.size() >= 2) { emit(2); }
+        if (!pending.empty()) { emit(1); }
         run.flush();
         return generated;
     }
