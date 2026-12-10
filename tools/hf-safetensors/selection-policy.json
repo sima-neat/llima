@@ -12,6 +12,7 @@
     "processor_config.json",
     "image_processor_config.json"
   ],
+  "repo_assets": {"Zyphra/ZONOS3-Mini-hf": ["voices.json"]},
   "safetensors": [
     "model.safetensors",
     "model-*.safetensors",

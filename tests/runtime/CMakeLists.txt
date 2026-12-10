@@ -227,6 +227,7 @@ install(
         test_model_manager.py
         test_python_runtime_lifecycle.py
         test_zmq_black_box.py
+        test_zonos_queue.py
         TextGenerationTest.cpp
         "${PROJECT_SOURCE_DIR}/runtime/include/sima_lmm/ReasoningParser.hpp"
         "${PROJECT_SOURCE_DIR}/runtime/src/language/speculative/Gemma4MtpHelpers.hpp"

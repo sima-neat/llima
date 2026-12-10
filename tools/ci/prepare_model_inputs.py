@@ -464,6 +464,7 @@ def resolve_model_plan(
         source.payload_format, ()
     )
     if source.payload_format == "safetensors":
+        expected_patterns = (*expected_patterns, *SELECTION_POLICY["repo_assets"].get(source.repo_id, ()))
         expected_patterns = (
             *expected_patterns,
             *sorted(

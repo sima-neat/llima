@@ -109,6 +109,7 @@ class VlmArchType(str, ExtensibleEnum):
     LLM_PHI3 = "llm-phi3"
     LLM_QWEN2 = "llm-qwen2"
     LLM_QWEN3 = "llm-qwen3"
+    TTS_ZONOS3 = "tts-zonos3"
     VLM_CUSTOM = "vlm-custom"
     VLM_GEMMA3 = "vlm-gemma3"
     VLM_GEMMA4 = "vlm-gemma4"
@@ -143,6 +144,7 @@ class LlmArchType(str, ExtensibleEnum):
     QWEN = "qwen"
     MISTRAL = "mistral"
     OLMOE = "olmoe"
+    ZONOS = "zonos"
 
 
 class LlmDataType(str, ExtensibleEnum):
@@ -1173,6 +1175,24 @@ class VlmConfig(BaseConfig):
         Returns:
             VlmConfig for the model.
         """
+        if model_cfg.get("model_type") == "zonos3_mini":
+            c = model_cfg["lm"]
+            if model_format != ModelFormat.FORMAT_HF or c["moe_topk"] != 2 or c["gdn_period"] <= 0:
+                raise ValueError("Unsupported ZONOS source or routing configuration")
+            lm = LanguageModelConfig(
+                arch=LlmArchType.ZONOS, model_type="zonos3_mini", hidden_size=c["dim"],
+                num_hidden_layers=c["n_layers"], rms_norm_eps=c["norm_eps"],
+                token_cfg=TokenEmbedConfig(vocab_size=c["text_rows"]),
+                rope_cfg=RoPEConfig(rope_theta=c["rope_theta"]),
+                attn_cfg=AttentionBlockConfig(num_attention_heads=c["n_heads"],
+                    num_key_value_heads=c["n_kv_heads"], head_dim=c["head_dim"]),
+                linear_attn_cfg=LinearAttentionConfig(c["gdn_kernel"], c["gdn_head_dim"],
+                    c["gdn_head_dim"], c["gdn_heads"], c["gdn_heads"]),
+                moe_cfg=MixtureOfExpertsConfig(num_experts=c["n_experts"], num_experts_per_tok=2),
+                layer_types=["full_attention" if (i + 1) % c["gdn_period"] == 0 else "linear_attention"
+                             for i in range(c["n_layers"])],
+            )
+            return VlmConfig(model_name=model_path.name, model_type=VlmArchType.TTS_ZONOS3, lm_cfg=lm)
         source_model_name = model_path.name
         is_vlm = _is_vlm_model(model_cfg)
         is_gemma4_assistant = model_cfg.get("model_type") == "gemma4_assistant"
@@ -1340,7 +1360,12 @@ class VlmConfig(BaseConfig):
     ):
         self.pipeline_cfg.set_system_prompt(system_prompt)
         self.pipeline_cfg.set_chat_template(chat_template)
-        self.pipeline_cfg.set_max_num_tokens(max_num_tokens)
+        if self.model_type == VlmArchType.TTS_ZONOS3 and max_num_tokens < 1024:
+            if language_group_size != 128 or max_num_tokens <= 0 or max_num_tokens % 128:
+                raise ValueError("ZONOS requires complete 128-row prefill blocks")
+            self.pipeline_cfg.max_num_tokens = max_num_tokens
+        else:
+            self.pipeline_cfg.set_max_num_tokens(max_num_tokens)
         self.pipeline_cfg.set_group_size(language_group_size)
         self.pipeline_cfg.set_future_token_mask_size(future_token_mask_size)
 
@@ -1361,6 +1386,10 @@ class VlmConfig(BaseConfig):
         """
         lm_cfg = self.lm_cfg
         pipeline_cfg = self.pipeline_cfg
+
+        if self.model_type == VlmArchType.TTS_ZONOS3:
+            from sima_lmm.config.zonos import zonos_layer_ids
+            return zonos_layer_ids(self)
 
         layers = []
         layer_types = getattr(lm_cfg, "layer_types", [])
@@ -1594,13 +1623,15 @@ def get_model_arch_gen(
     Returns:
         Tuple of vision architecture, LLM architecture and version.
     """
+    if not is_vlm and model_type == text_type == "zonos3_mini":
+        return None, LlmArchType.ZONOS, "3"
     lm_arch = None
     t_reg = re.fullmatch(
         r"(?P<arch>[a-zA-Z]+(?:_[a-zA-Z]+)*?)(?P<gen>\d+(?:_\d+)*)?(?:_vl|_vision)?(?:_text)?",
         text_type,
     )
     for arch in LlmArchType.values():
-        if arch == t_reg.group("arch"):
+        if t_reg and arch != LlmArchType.ZONOS and arch == t_reg.group("arch"):
             lm_arch = LlmArchType(arch)
             break
 

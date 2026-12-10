@@ -6,6 +6,7 @@ from typing import Any
 
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.config.vlm_config import VlmArchType
 from sima_lmm.model import (
     FileGenPrecision, VisionLanguageModel, LoraGenMode, GenConfiguration, LayerConfiguration
 )
@@ -13,6 +14,11 @@ from sima_lmm.model import (
 
 # Layer part encoding.  Map from internal names to configuration file bool and enum values.
 _ENCODE_LAYER_PART: dict[str, tuple[bool, str]] = {
+    **{f"{mode}_{kind}": (mode == "group", kind.upper())
+       for mode in ("group", "single") for kind in ("norm", "dense")},
+    "single_audio_head": (False, "AUDIO_HEAD"),
+    **{f"zac_{kind}_n{n}": (n > 1, f"ZAC_{kind.upper()}_N{n}")
+       for kind in ("latent", "stage", "head") for n in (1, 2, 4)},
     "group_pre": (True, "PRE"),
     "single_pre": (False, "PRE"),
     "group_cache": (True, "CACHE"),
@@ -193,7 +199,12 @@ def default_configuration(
     model: VisionLanguageModel
 ) -> GenConfiguration:
     layer_ids = model.cfg.get_layer_ids()
-    precision_dict = {l: FileGenPrecision.BF16 for l in layer_ids}
+    precision_dict = {
+        layer: FileGenPrecision.A_BF16_W_INT8
+        if getattr(model.cfg, "model_type", None) == VlmArchType.TTS_ZONOS3 and layer.expert_idx >= 0
+        else FileGenPrecision.BF16
+        for layer in layer_ids
+    }
     lora_dict = {l: LoraGenMode.LORA_DISABLED for l in layer_ids}
     return {"precision": precision_dict, "lora": lora_dict}
 

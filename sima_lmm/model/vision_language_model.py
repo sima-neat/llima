@@ -59,8 +59,8 @@ class VisionLanguageModel(BaseModel):
         override_language_group_size: int | None = None,
         override_language_future_token_mask_size: int = 1,
         return_logits: bool = False,
-        quantize_embeddings: bool = False,
-        quantize_kv_cache: bool = False,
+        quantize_embeddings: bool | None = False,
+        quantize_kv_cache: bool | None = False,
         image_resolution: list[int] | None = None,
         target_model: "VisionLanguageModel | None" = None,
         speculative_block_size: int | None = None,
@@ -103,8 +103,17 @@ class VisionLanguageModel(BaseModel):
             override_language_future_token_mask_size
         )
 
+        if vlm_cfg.model_type == VlmArchType.TTS_ZONOS3 and max_num_tokens > model_config["lm"]["max_seqlen"]:
+            raise ValueError("ZONOS compilation exceeds the checkpoint context length")
         vlm_cfg.pipeline_cfg.set_return_logits(return_logits)
 
+        zonos = vlm_cfg.model_type == VlmArchType.TTS_ZONOS3
+        if quantize_embeddings is None:
+            quantize_embeddings = not zonos
+        if quantize_kv_cache is None:
+            quantize_kv_cache = not zonos
+        if zonos and (quantize_embeddings or quantize_kv_cache):
+            raise ValueError("ZONOS uses BF16 embedding tables and KV caches")
         vlm_cfg.pipeline_cfg.set_quantize_embeddings(quantize_embeddings)
         vlm_cfg.pipeline_cfg.set_quantize_kv_cache(quantize_kv_cache)
 
@@ -200,6 +209,8 @@ class VisionLanguageModel(BaseModel):
                          speculative_budget=SPECULATIVE_BUDGET[budget_key])
                 )
 
+        elif vlm_cfg.model_type == VlmArchType.TTS_ZONOS3:
+            vlm_helper = None
         else:
             vlm_helper = VlmHelper(vlm_cfg, hf_cache_path)
 
@@ -213,6 +224,12 @@ class VisionLanguageModel(BaseModel):
         if target_model is not None and speculative_method == SpeculativeDecodingMethod.DFLASH:
             model.language_model.dflash_target_hf_model = target_model.hf_model
         return model
+
+    def gen_devkit_files(self, precision, resume=False):
+        if self.cfg.model_type == VlmArchType.TTS_ZONOS3:
+            from sima_lmm.model.zonos_native import write_runtime_assets
+            return write_runtime_assets(self, resume)
+        return super().gen_devkit_files(precision, resume)
 
     def set_lora_adapter(self, lora_path: Path):
         lora_config = LocalHuggingFaceModel.load_lora_adapter(lora_path)
@@ -258,6 +275,10 @@ class VisionLanguageModel(BaseModel):
         sima_log_info("Generating %s files...", gen_mode)
 
         precision = gen_config["precision"]
+        if self.cfg.model_type == VlmArchType.TTS_ZONOS3:
+            from sima_lmm.model.zonos_native import validate_precision
+            for unit, value in precision.items():
+                validate_precision(unit.expert_idx, value, unit)
 
         if gen_mode == FileGenMode.DEVKIT:
             return self.gen_devkit_files(precision=precision, resume=resume)

@@ -5,7 +5,7 @@ import numpy as np
 from sima_lmm.model.base import LoraGenMode, LayerConfiguration
 from sima_lmm.model.language_part_base import LanguagePostBaseModel
 from sima_lmm.model.model_graph import ModelGraph, Node
-from sima_lmm.config.vlm_config import VlmArchType
+from sima_lmm.config.vlm_config import LlmArchType, VlmArchType
 from sima_lmm.gguf.gguf_conversion import GgufModel
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.utils import ceil_div
@@ -93,6 +93,13 @@ class LanguagePostModel(LanguagePostBaseModel):
         layer_cfg: LayerConfiguration,
         quantizable: bool,
     ):
+        if self.cfg.lm_cfg.arch == LlmArchType.ZONOS:
+            from sima_lmm.model.zonos_native import zonos_attention_parts
+
+            parts = zonos_attention_parts(self, layer_cfg["precision"], quantizable)
+            parts.attention_post(merged=True).save()
+            return
+
         base_name = self._layer_base_name
         merged_lora = layer_cfg.get("lora", LoraGenMode.LORA_DISABLED) == LoraGenMode.LORA_MERGED
         input_shape = (1, 1, self.num_tokens, self._input_hidden_size)

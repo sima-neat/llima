@@ -64,6 +64,13 @@ class LanguagePreModel(LanguagePartBaseModel):
         layer_cfg: LayerConfiguration,
         quantizable: bool
     ):
+        if self.cfg.lm_cfg.arch == LlmArchType.ZONOS:
+            from sima_lmm.model.zonos_native import zonos_attention_parts
+
+            parts = zonos_attention_parts(self, layer_cfg["precision"], quantizable)
+            parts.attention_pre(native=True).save()
+            return
+
         base_name = self._layer_base_name
         merged_lora = layer_cfg.get("lora", LoraGenMode.LORA_DISABLED) == LoraGenMode.LORA_MERGED
         input_shape = (1, 1, self.num_tokens, self._input_hidden_size)
@@ -283,6 +290,11 @@ class LanguagePreModel(LanguagePartBaseModel):
         """
         Get the DRAM layouts to use for this model's outputs on the MLA.
         """
+        if self.cfg.lm_cfg.arch == LlmArchType.ZONOS:
+            # The speech runner consumes compact K/V updates and stages valid rows
+            # into its full-stride cache. Preserve the deployed pre-graph ABI.
+            return super().get_mla_output_tessellate_params()
+
         # Define DRAM shape to enable strided KV cache access for kv cache outputs.
         dram_shape = (
             1,

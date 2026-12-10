@@ -5,6 +5,7 @@ from typing import Literal
 
 
 SourceFormat = Literal["hf", "gguf"]
+ZONOS_HF_MODEL = "models--Zyphra--ZONOS3-Mini-hf"
 
 
 @dataclass(frozen=True)

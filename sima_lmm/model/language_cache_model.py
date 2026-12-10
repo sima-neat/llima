@@ -6,7 +6,7 @@ from afe.ir.defines import get_expected_tensor_value
 
 from sima_lmm.model.base import TensorTessellateParameters, LayerConfiguration
 from sima_lmm.model.language_part_base import LanguagePartBaseModel
-from sima_lmm.model.model_graph import ModelGraph
+from sima_lmm.model.model_graph import ModelGraph, Node, tensor_type
 from sima_lmm.config.vlm_config import LlmArchType, VlmArchType
 
 
@@ -23,6 +23,60 @@ def _get_bmm2_reduction_ranges(context_length: int) -> list[tuple[int, int]]:
         (start, min(start + _BMM2_REDUCTION_CHUNK_SIZE, context_length))
         for start in range(0, context_length, _BMM2_REDUCTION_CHUNK_SIZE)
     ]
+
+
+def cached_attention(
+    graph: ModelGraph, query: Node, key: Node, value: Node, *,
+    mask: Node | np.ndarray | None = None, score_scale: float | None = None,
+    softcap: float | None = None, sinks: Node | None = None,
+) -> Node:
+    """Attend to cached keys and values, returning one output per query head."""
+    batch, heads, rows, _ = tensor_type(query).shape
+    context = tensor_type(key).shape[2]
+    scores = graph.matmul(query, key, transpose_b=True)
+    assert tensor_type(scores).shape == (batch, heads, rows, context)
+    if score_scale is not None:
+        scores = graph.mul(scores, graph.constant([score_scale]))
+    if softcap is not None:
+        scores = graph.softcap(scores, softcap)
+    if mask is not None:
+        scores = graph.add(scores, graph.constant(mask) if isinstance(mask, np.ndarray) else mask)
+
+    if sinks is not None:
+        sinks = graph.split_concat(
+            sinks, axis=1, split_axis=3,
+            split_block=heads, split_repeat=1,
+        )
+        probabilities = graph.softmax(graph.concat([scores, sinks], axis=3))
+        softmax = graph.slice(probabilities, start=0, stop=context, axis=3)
+    else:
+        softmax = graph.softmax(scores, 3)
+
+    # Second multiply ((input * key) * value)
+    reduction_ranges = _get_bmm2_reduction_ranges(context)
+    if len(reduction_ranges) == 1:
+        bmm2 = graph.matmul(softmax, value)
+    else:
+        partial_bmm2 = []
+        for start, end in reduction_ranges:
+            softmax_slice = graph.slice(softmax, start=start, stop=end, axis=3)
+            values_slice = graph.slice(
+                value, start=start, stop=end, axis=2
+            )
+            partial_bmm2.append(
+                graph.matmul(softmax_slice, values_slice)
+            )
+
+        while len(partial_bmm2) > 1:
+            next_level = [
+                graph.add(lhs, rhs)
+                for lhs, rhs in zip(partial_bmm2[::2], partial_bmm2[1::2])
+            ]
+            if len(partial_bmm2) % 2:
+                next_level.append(partial_bmm2[-1])
+            partial_bmm2 = next_level
+        bmm2 = partial_bmm2[0]
+    return bmm2
 
 
 @dataclass
@@ -119,14 +173,6 @@ class LanguageCacheModel(LanguagePartBaseModel):
         input_shape = (1, self.cfg.lm_cfg.attn_cfg.num_attention_heads, self.num_tokens, self._head_dim)
         output_shape = (1, 1, self.num_tokens, self._q_size)
 
-        # Shape of the result of the first matrix multiply (input * key)
-        key_shape = (
-            1,
-            self.cfg.lm_cfg.attn_cfg.num_attention_heads,
-            self.num_tokens,
-            self.context_length,
-        )
-
         # Shape of the result of the second matrix multiply ((input * key) * value)
         value_shape = (1, self.cfg.lm_cfg.attn_cfg.num_attention_heads, self.num_tokens, self._head_dim)
 
@@ -181,17 +227,12 @@ class LanguageCacheModel(LanguagePartBaseModel):
                 mla_input_cached_values, inputs["cached_values_scale"]
             )
 
-        # First multiply (input * key)
-        # BatchMatMul repeats the smaller H dimension for GQA.
-        bmm1 = graph.matmul(
-            mla_input_input, mla_input_cached_keys, transpose_b=True
-        )
-        assert get_expected_tensor_value(bmm1.get_type().output).shape == key_shape
-
+        softcap = None
         if self.logit_softcapping is not None:
             assert self.cfg.lm_cfg.arch == LlmArchType.GEMMA and self.cfg.lm_cfg.model_type == "gemma2"
-            bmm1 = graph.softcap(bmm1, self.cfg.lm_cfg.attn_logit_softcapping)
+            softcap = self.cfg.lm_cfg.attn_logit_softcapping
 
+        mask = None
         if self.num_tokens > 1:
             if (
                 self.cfg.model_type == VlmArchType.VLM_PALIGEMMA
@@ -201,7 +242,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
                 # For paligemma, the attention mask is dynamically determined.
                 # Speculative decoding uses num_tokens > 1 during decode time.
                 assert mla_input_attn_mask is not None
-                bmm1 = graph.add(bmm1, mla_input_attn_mask)
+                mask = mla_input_attn_mask
             else:
                 # Attention mask is a static constant.
                 mask = np.zeros((1, 1, self.num_tokens, self.context_length), dtype=np.float32)
@@ -211,46 +252,15 @@ class LanguageCacheModel(LanguagePartBaseModel):
                         mask[0, 0, i, :begin] = np.finfo(np.float32).min
                     for j in range(self.token_idx + i + 1, self.context_length):
                         mask[0, 0, i, j] = np.finfo(np.float32).min
-                mask_const = graph.constant(mask)
-                bmm1 = graph.add(bmm1, mask_const)
         elif self._cache_mask_size > 1:
             assert mla_input_attn_mask is not None
-            bmm1 = graph.add(bmm1, mla_input_attn_mask)
+            mask = mla_input_attn_mask
 
-        if self.cfg.lm_cfg.arch == LlmArchType.GPT_OSS:
-            sinks = graph.split_concat(
-                inputs["sinks"], axis=1, split_axis=3,
-                split_block=self.cfg.lm_cfg.attn_cfg.num_attention_heads, split_repeat=1,
-            )
-            probabilities = graph.softmax(graph.concat([bmm1, sinks], axis=3))
-            softmax = graph.slice(probabilities, start=0, stop=self.context_length, axis=3)
-        else:
-            softmax = graph.softmax(bmm1, 3)
-
-        # Second multiply ((input * key) * value)
-        reduction_ranges = _get_bmm2_reduction_ranges(self.context_length)
-        if len(reduction_ranges) == 1:
-            bmm2 = graph.matmul(softmax, mla_input_cached_values)
-        else:
-            partial_bmm2 = []
-            for start, end in reduction_ranges:
-                softmax_slice = graph.slice(softmax, start=start, stop=end, axis=3)
-                values_slice = graph.slice(
-                    mla_input_cached_values, start=start, stop=end, axis=2
-                )
-                partial_bmm2.append(
-                    graph.matmul(softmax_slice, values_slice)
-                )
-
-            while len(partial_bmm2) > 1:
-                next_level = [
-                    graph.add(lhs, rhs)
-                    for lhs, rhs in zip(partial_bmm2[::2], partial_bmm2[1::2])
-                ]
-                if len(partial_bmm2) % 2:
-                    next_level.append(partial_bmm2[-1])
-                partial_bmm2 = next_level
-            bmm2 = partial_bmm2[0]
+        bmm2 = cached_attention(
+            graph, mla_input_input, mla_input_cached_keys, mla_input_cached_values,
+            mask=mask, softcap=softcap, sinks=inputs.get("sinks"),
+            score_scale=self._head_dim ** -0.5 if self.cfg.lm_cfg.arch == LlmArchType.ZONOS else None,
+        )
         assert get_expected_tensor_value(bmm2.get_type().output).shape == value_shape
         output = graph.merge_heads(bmm2)
         assert get_expected_tensor_value(output.get_type().output).shape == output_shape

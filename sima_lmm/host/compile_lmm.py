@@ -14,6 +14,7 @@ import psutil
 from time import monotonic
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.config.vlm_config import VlmArchType
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.host.configuration_helper import (
     _abort, default_configuration, read_configuration_file
@@ -50,7 +51,7 @@ def gen_files(
     output_path: Path, file_gen_mode: FileGenMode, configuration_path: Path | None,
     system_prompt: str | None, chat_template: str | None, max_num_tokens: int,
     language_group_size: int, future_token_mask_size: int,
-    quantize_embeddings: bool, quantize_kv_cache: bool, return_logits: bool,
+    quantize_embeddings: bool | None, quantize_kv_cache: bool | None, return_logits: bool,
     log_level: int, image_resolution: list[int] | None, draft_model_path: Path | None,
     draft_output_path: Path | None, speculative_block_size: int | None = None,
 ):
@@ -114,6 +115,7 @@ def gen_files(
             if (
                 isinstance(model.hf_model, LocalHuggingFaceModel)
                 and not model.hf_model.is_compressed_tensors_model()
+                and model.cfg.model_type != VlmArchType.TTS_ZONOS3
             ):
                 modes.extend([FileGenMode.SOURCE_TO_FP, FileGenMode.FP_TO_QUANT])
             else:
@@ -245,7 +247,7 @@ def main():
         action="store_true", help=argparse.SUPPRESS,
     )
     group.add_argument(
-        "--quantize_embeddings", action=argparse.BooleanOptionalAction, default=True,
+        "--quantize_embeddings", action=argparse.BooleanOptionalAction, default=None,
         help=(
             "Quantizes embedding tables for LLMs and VLMs to reduce memory "
             "consumption. This may result in a loss of accuracy. Enabled by default; disable with "
@@ -253,7 +255,7 @@ def main():
         )
     )
     group.add_argument(
-        "--quantize_kv_cache", action=argparse.BooleanOptionalAction, default=True,
+        "--quantize_kv_cache", action=argparse.BooleanOptionalAction, default=None,
         help=(
             "Enables kv_cache quantization to reduce memory consumption. This may result in a loss"
             " of accuracy. Enabled by default; disable with --no-quantize_kv_cache."

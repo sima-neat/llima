@@ -326,8 +326,8 @@ def has_safetensors(files: list[Path]) -> bool:
     return any(path.name.lower().endswith(".safetensors") for path in files)
 
 
-def safetensors_allow_patterns(info: object) -> list[str]:
-    patterns = list(SAFETENSORS_ALLOW_PATTERNS)
+def safetensors_allow_patterns(info: object, repo_id: str) -> list[str]:
+    patterns = [*SAFETENSORS_ALLOW_PATTERNS, *SELECTION_POLICY["repo_assets"].get(repo_id, [])]
     patterns.extend(
         sorted(
             filename
@@ -515,7 +515,7 @@ def process_model(api: HfApi, args: argparse.Namespace, spec: ModelSpec) -> str:
     elif spec.payload_format == "config":
         allow_patterns = CONFIG_ALLOW_PATTERNS
     else:
-        allow_patterns = safetensors_allow_patterns(info)
+        allow_patterns = safetensors_allow_patterns(info, spec.repo_id)
     desired_selection_sha256 = selection_fingerprint(
         spec.payload_format, allow_patterns
     )

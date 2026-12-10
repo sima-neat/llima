@@ -110,6 +110,11 @@ class LanguageModel(BaseModel):
         for layer_id, curr_precision in precision.items():
             part_model = None
             match layer_id.part:
+                case name if name in ("group_norm", "single_norm", "group_dense", "single_dense",
+                                      "single_audio_head") or name.startswith("zac_"):
+                    from sima_lmm.config.zonos import zonos_part_width
+                    width, kind = zonos_part_width(layer_id)
+                    part_model = self._get_part_model(kind, width, layer_idx=layer_id.part_idx)
                 case "group_pre":
                     part_model = self._get_part_model(
                         "pre", num_tokens, layer_idx=layer_id.part_idx
@@ -630,6 +635,11 @@ class LanguageModel(BaseModel):
         self, part: str, num_tokens: int, layer_idx: int | None = None,
         token_idx: int | None = None, expert_idx: int = -1,
     ) -> BaseModel:
+        if self.cfg.lm_cfg.arch == LlmArchType.ZONOS and (
+            expert_idx >= 0 or part not in ("pre", "cache", "post")
+        ):
+            from sima_lmm.model.zonos_native import ZonosNativePart
+            return ZonosNativePart.from_language_model(self, part, num_tokens, layer_idx, expert_idx)
         match part:
             case "pre":
                 model_name = f"{self.model_name}_n{num_tokens}_pre_layer{layer_idx}"

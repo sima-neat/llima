@@ -87,6 +87,10 @@ def _deploy_sima_files(src_sima_dir: Path, dst_dir: Path | str, rsh: str | None 
     src_devkit_dir = src_sima_dir / "devkit"
     src_mpk_dir = src_sima_dir / "mpk"
 
+    if (src_devkit_dir / "zonos_runtime.json").is_file():
+        from sima_lmm.host.zonos_package import write_zonos_parts
+        write_zonos_parts(src_sima_dir)
+
     # Extract the elf_files.
     src_elf_dir = src_sima_dir / "elf_files"
     src_elf_dir.mkdir(parents=True, exist_ok=True)

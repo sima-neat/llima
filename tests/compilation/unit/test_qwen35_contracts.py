@@ -93,7 +93,8 @@ def test_linear_attention_selects_supported_delta_block_sizes():
         model = _linear_model(quantize_embeddings=False)
         model.num_tokens = num_tokens
         model.__post_init__()
-        assert model._delta_block_size == block_size
+        if num_tokens > 1:
+            assert model.grouped_delta.block_size == block_size
 
     for num_tokens in (2, 12, 24, 48):
         model = _linear_model(quantize_embeddings=False)
@@ -109,7 +110,7 @@ def test_linear_attention_single_block_inverse(num_tokens):
     model.model_name = "single_block_inverse"
     shape = (1, 1, num_tokens, num_tokens)
     graph = ModelGraph(model, {"attn": shape}, quantizable=True)
-    inverse = model._build_block_chunk_inverse(graph, graph.inputs["attn"], block_size=num_tokens)
+    inverse = model.grouped_delta._build_block_chunk_inverse(graph, graph.inputs["attn"], block_size=num_tokens)
     rng = np.random.default_rng(19)
     attn = np.tril(rng.uniform(-0.1, 0.1, shape).astype(np.float32), k=-1)
     expected = np.linalg.inv(np.eye(num_tokens, dtype=np.float32) - attn)

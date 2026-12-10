@@ -366,3 +366,23 @@ LoRA branches are always compiled in INT8 even if INT4 is specified, for better 
     | `lora_path` | Path to the LoRA adapter directory to compile. |
     | `-w, --weight_map_path` | **Required.** Path to the `mpk/` folder from the base model compilation. Contains the weight maps needed to compile the adapter. |
     | `-o, --output` | Output directory for the compiled adapter `.npy` files. Defaults to the adapter directory name. |
+
+## ZONOS3-Mini speech synthesis
+
+Use the bundled Zyphra checkpoint containing the language model, ZAC decoder,
+tokenizer and preset voices. The following host commands build the 512-row
+GEN2 profile and assemble a runtime model directory.
+
+```bash
+llima-compile /path/to/models--Zyphra--ZONOS3-Mini-hf -o build/zonos \
+  --max_num_tokens 512 --language_group_size 128 --future_token_mask_size 128
+llima-deploy build/zonos models/zonos
+```
+
+The standard precision profile uses per-output-channel INT8 expert weights and
+dynamic activation quantization. The router, other learned projections, codec
+and KV caches use BF16. The package contains N128 prefill and N1 decode expert
+parts, the final-row audio head, and ZAC parts for one, two and four frames.
+Prompt and generation rows share the 512-row context. Each codec frame represents
+one fifteenth of a second. ModelGraph host verification and Modalix execution
+are separate validation stages.

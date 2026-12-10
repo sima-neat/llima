@@ -39,14 +39,14 @@ def test_detect_speculative_method_rejects_unknown_draft():
 @pytest.mark.parametrize(
     ("options", "expected"),
     [
-        ([], (True, True, False)),
+        ([], (None, None, False)),
         (
             ["--source_to_fp", "--no-quantize_embeddings", "--no-quantize_kv_cache"],
             (False, False, False),
         ),
         (
             ["--draft_model_path", "draft"],
-            (True, True, True),
+            (None, None, True),
         ),
         (
             [
@@ -61,7 +61,7 @@ def test_memory_optimization_cli_defaults_and_overrides(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path,
     options: list[str],
-    expected: tuple[bool, bool, bool],
+    expected: tuple[bool | None, bool | None, bool],
 ):
     (tmp_path / "model").mkdir()
     (tmp_path / "draft").mkdir()

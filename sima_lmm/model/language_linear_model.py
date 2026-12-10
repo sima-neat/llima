@@ -4,7 +4,47 @@ from dataclasses import dataclass
 
 from sima_lmm.model.base import LayerConfiguration, LoraGenMode
 from sima_lmm.model.language_part_base import LanguagePartBaseModel
-from sima_lmm.model.model_graph import ModelGraph, Node
+from sima_lmm.model.model_graph import ModelGraph, Node, tensor_type
+
+
+def gated_delta_conv(graph: ModelGraph, name: str, history: Node, qkv: Node) -> tuple[Node, Node]:
+    """Apply the causal depthwise convolution and retain all candidate history rows."""
+    sequence = graph.concat([history, qkv], 2)
+    tail = graph.slice(sequence, start=1, stop=tensor_type(sequence).shape[2], axis=2)
+    features = graph.activation(graph.conv(name, sequence, is_depthwise=True), "silu")
+    return features, tail
+
+
+def normalize_delta_qk(
+    graph: ModelGraph, query: Node, key: Node, head_dim: int,
+) -> tuple[Node, Node, Node, Node]:
+    """Return scaled Q/K and their normalized values used by grouped prefill."""
+    epsilon = 1e-6 / head_dim
+    q = graph.rms_norm(None, query, epsilon=epsilon)
+    k = graph.rms_norm(None, key, epsilon=epsilon)
+    scaled_q = graph.mul(q, graph.constant(1.0 / head_dim))
+    scaled_k = graph.mul(k, graph.constant(1.0 / math.sqrt(head_dim)))
+    return scaled_q, scaled_k, q, k
+
+
+def recurrent_delta_step(
+    graph: ModelGraph,
+    query: Node,
+    key: Node,
+    value: Node,
+    beta: Node,
+    decay: Node,
+    state: Node,
+) -> tuple[Node, Node]:
+    """Build the NHWC single-token recurrent Gated DeltaNet update."""
+    state = graph.mul(state, decay)
+    kv_mem = graph.matmul(key, state)
+    delta = graph.sub(value, kv_mem)
+    delta = graph.mul(delta, beta)
+    state_add = graph.matmul(key, delta, transpose_a=True)
+    state = graph.add(state, state_add)
+    out = graph.matmul(query, state)
+    return out, state
 
 
 @dataclass
@@ -61,8 +101,9 @@ class LanguageLinearModel(LanguagePartBaseModel):
         return self.cfg.pipeline_cfg.split_mlp
 
     @property
-    def _delta_block_size(self) -> int:
-        return min(self.num_tokens, 32)
+    def grouped_delta(self) -> "GroupedDeltaNet":
+        cfg = self.cfg.lm_cfg.linear_attn_cfg
+        return GroupedDeltaNet(self.num_tokens, cfg.num_value_heads, cfg.key_head_dim)
 
     def generate_graph(
         self,
@@ -132,15 +173,9 @@ class LanguageLinearModel(LanguagePartBaseModel):
         )
         a, b = self._build_ab_projections(graph, linear_base, norm_input, merged_lora)
 
-        conv_tail = graph.concat([mla_conv_state, mixed_qkv], 2)
-        linear_conv_state_out = graph.slice(
-            conv_tail,
-            start=1,
-            stop=self.num_tokens + self.cfg.lm_cfg.linear_attn_cfg.conv_kernel_dim - 1,
-            axis=2,
+        conv_out, linear_conv_state_out = gated_delta_conv(
+            graph, f"{linear_base}.conv1d", mla_conv_state, mixed_qkv
         )
-        conv_out = graph.conv(f"{linear_base}.conv1d", conv_tail, is_depthwise=True)
-        conv_out = graph.activation(conv_out, "silu")
         if mla_valid_mask is not None:
             conv_out = graph.mul(conv_out, mla_valid_mask)
 
@@ -168,15 +203,8 @@ class LanguageLinearModel(LanguagePartBaseModel):
         )
         value = graph.split_heads(v_flat, self.cfg.lm_cfg.linear_attn_cfg.num_value_heads)
 
-        query_unscaled = self._build_l2norm(graph, query, 1.0)
-        key_unscaled = self._build_l2norm(graph, key, 1.0)
-        query = graph.mul(
-            query_unscaled,
-            graph.constant(1.0 / self.cfg.lm_cfg.linear_attn_cfg.key_head_dim),
-        )
-        key = graph.mul(
-            key_unscaled,
-            graph.constant(1.0 / math.sqrt(self.cfg.lm_cfg.linear_attn_cfg.key_head_dim)),
+        query, key, query_unscaled, key_unscaled = normalize_delta_qk(
+            graph, query, key, self.cfg.lm_cfg.linear_attn_cfg.key_head_dim
         )
 
         beta = graph.sigmoid(b)
@@ -199,7 +227,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
 
         if self.num_tokens == 1:
             decay = graph.exp(g)
-            core_attn_out, linear_delta_state_out = self._build_decode_delta(
+            core_attn_out, linear_delta_state_out = recurrent_delta_step(
                 graph,
                 query,
                 key,
@@ -212,7 +240,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
             (
                 core_attn_out, linear_delta_state_out, resolver_key,
                 resolver_value, resolver_decay_mask,
-            ) = self._build_group_delta(
+            ) = self.grouped_delta.build(
                 graph,
                 query,
                 key,
@@ -331,6 +359,23 @@ class LanguageLinearModel(LanguagePartBaseModel):
             graph.slice(ab, start=heads, stop=2 * heads, axis=3),
         )
 
+
+@dataclass(frozen=True)
+class GroupedDeltaNet:
+    """Qwen3.5 grouped delta-rule prefill with head-major inputs and explicit state."""
+
+    num_tokens: int
+    num_value_heads: int
+    key_head_dim: int
+
+    def __post_init__(self):
+        if self.num_tokens not in (4, 8, 16) and (self.num_tokens < 32 or self.num_tokens % 32):
+            raise ValueError("Grouped delta requires 4, 8, 16 or a positive multiple of 32 rows")
+
+    @property
+    def block_size(self) -> int:
+        return min(self.num_tokens, 32)
+
     def _build_static_triangular_sums(
         self, graph: ModelGraph, g: Node, upper: bool
     ) -> Node:
@@ -342,7 +387,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
             mask.reshape(1, 1, self.num_tokens, self.num_tokens),
             (
                 1,
-                self.cfg.lm_cfg.linear_attn_cfg.num_value_heads,
+                self.num_value_heads,
                 self.num_tokens,
                 self.num_tokens,
             ),
@@ -361,7 +406,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
             interval_start_mask.reshape(1, 1, self.num_tokens, self.num_tokens),
             (
                 1,
-                self.cfg.lm_cfg.linear_attn_cfg.num_value_heads,
+                self.num_value_heads,
                 self.num_tokens,
                 self.num_tokens,
             ),
@@ -370,7 +415,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
             interval_end_mask.reshape(1, 1, self.num_tokens, self.num_tokens),
             (
                 1,
-                self.cfg.lm_cfg.linear_attn_cfg.num_value_heads,
+                self.num_value_heads,
                 self.num_tokens,
                 self.num_tokens,
             ),
@@ -384,21 +429,6 @@ class LanguageLinearModel(LanguagePartBaseModel):
         interval_sum = graph.matmul(interval_end, masked_g)
         decay = graph.exp(interval_sum)
         return graph.mul(decay, interval_end)
-
-    def _build_l2norm(
-        self, graph: ModelGraph, input_node: Node, scale: float
-    ) -> Node:
-        """Normalize NHWC Q/K heads over the last dimension."""
-        norm = graph.rms_norm(
-            None,
-            input_node,
-            epsilon=1e-6 / self.cfg.lm_cfg.linear_attn_cfg.key_head_dim,
-        )
-        if scale == 1.0:
-            return norm
-        return graph.mul(
-            norm, graph.constant(np.array(scale, dtype=np.float32), dtype=np.float32)
-        )
 
     def _folded_matrix_mul(
         self, graph: ModelGraph, left_blocks: list[Node], right_blocks: list[Node]
@@ -416,7 +446,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
             return [folded_out]
 
         blocks = []
-        num_heads = self.cfg.lm_cfg.linear_attn_cfg.num_value_heads
+        num_heads = self.num_value_heads
         for block_idx in range(len(left_blocks)):
             blocks.append(
                 graph.slice(
@@ -456,8 +486,8 @@ class LanguageLinearModel(LanguagePartBaseModel):
             np.zeros(
                 (
                     1,
-                    (self.num_tokens // self._delta_block_size)
-                    * self.cfg.lm_cfg.linear_attn_cfg.num_value_heads,
+                    (self.num_tokens // self.block_size)
+                    * self.num_value_heads,
                     half,
                     half,
                 ),
@@ -493,7 +523,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
         )
         if num_blocks == 1:
             return folded_diag_inv
-        num_heads = self.cfg.lm_cfg.linear_attn_cfg.num_value_heads
+        num_heads = self.num_value_heads
         for block_idx in range(num_blocks):
             inverse_blocks[(block_idx, block_idx)] = graph.slice(
                 folded_diag_inv, start=block_idx * num_heads, stop=(block_idx + 1) * num_heads, axis=1
@@ -546,27 +576,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
             )
         return graph.concat(row_nodes, 2)
 
-    def _build_decode_delta(
-        self,
-        graph: ModelGraph,
-        query: Node,
-        key: Node,
-        value: Node,
-        beta: Node,
-        decay: Node,
-        state: Node,
-    ) -> tuple[Node, Node]:
-        """Build the NHWC single-token recurrent Gated DeltaNet update."""
-        state = graph.mul(state, decay)
-        kv_mem = graph.matmul(key, state)
-        delta = graph.sub(value, kv_mem)
-        delta = graph.mul(delta, beta)
-        state_add = graph.matmul(key, delta, transpose_a=True)
-        state = graph.add(state, state_add)
-        out = graph.matmul(query, state)
-        return out, state
-
-    def _build_group_delta(
+    def build(
         self,
         graph: ModelGraph,
         query: Node,
@@ -588,7 +598,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
                 ),
                 (
                     1,
-                    self.cfg.lm_cfg.linear_attn_cfg.num_value_heads,
+                    self.num_value_heads,
                     self.num_tokens,
                     self.num_tokens,
                 ),
@@ -601,7 +611,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
         raw_kk = graph.matmul(key_unscaled, key_unscaled, transpose_b=True)
         beta_scaled = graph.mul(
             beta,
-            graph.constant(-1.0 / self.cfg.lm_cfg.linear_attn_cfg.key_head_dim),
+            graph.constant(-1.0 / self.key_head_dim),
         )
         kk = graph.mul(raw_kk, beta_scaled)
         init_attn = graph.mul(kk, decay_mask)
@@ -609,7 +619,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
         attn = self._build_block_chunk_inverse(
             graph,
             init_attn,
-            block_size=self._delta_block_size,
+            block_size=self.block_size,
         )
 
         value_i = graph.matmul(attn, v_beta)
@@ -625,8 +635,8 @@ class LanguageLinearModel(LanguagePartBaseModel):
             graph.constant(
                 1.0
                 / (
-                    self.cfg.lm_cfg.linear_attn_cfg.key_head_dim
-                    * math.sqrt(self.cfg.lm_cfg.linear_attn_cfg.key_head_dim)
+                    self.key_head_dim
+                    * math.sqrt(self.key_head_dim)
                 ),
             ),
         )
@@ -651,7 +661,7 @@ class LanguageLinearModel(LanguagePartBaseModel):
             final_g_exp = graph.slice(suffix_g_exp, start=0, stop=1, axis=2)
             final_decay_mask = graph.slice(suffix_g_exp, start=1, stop=self.num_tokens, axis=2)
             final_decay_mask_tail = graph.constant(
-                np.ones((1, self.cfg.lm_cfg.linear_attn_cfg.num_value_heads, 1, 1), dtype=np.float32),
+                np.ones((1, self.num_value_heads, 1, 1), dtype=np.float32),
             )
             final_decay_mask = graph.concat([final_decay_mask, final_decay_mask_tail], 2)
             v_new_weighted = graph.mul(v_new, final_decay_mask)

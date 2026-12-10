@@ -112,7 +112,7 @@ representative; cover configuration variants with small hermetic tests.
 
 - Location: `tests/compilation/unit/`
 - Marker: `compiler_unit`
-- Expected cases: 449
+- Expected cases: 473
 
 Fast, hermetic tests that run before model inputs are downloaded:
 
@@ -147,7 +147,7 @@ This protects:
 
 - Location: `tests/compilation/source_ingestion/`
 - Marker: `compiler_source`
-- Expected cases: 5
+- Expected cases: 6
 
 This group validates:
 
@@ -156,6 +156,7 @@ This group validates:
 - Numerical comparison with the BF16 GGUF reference and GGUF library.
 - Resolution of Hugging Face weight names to GGUF weights.
 - Shape agreement between Hugging Face and BF16 GGUF weights.
+- ZONOS3-Mini expert weight mapping, preset conditioning and prompt layout.
 
 The two numerical comparisons are exhaustive across model tensors and share
 the BF16 reference weights. Weight-name and shape checks use BF16 once because

@@ -277,15 +277,17 @@ class LocalHuggingFaceModel:
         config_file = find_file(directory=directory, filename="config.json", resolve=False)
         if config_file is None or not config_file.is_file():
             raise FileNotFoundError(f"Model config.json not found in {directory}")
-        hf_config = AutoConfig.from_pretrained(config_file.parent)
-        config = hf_config.to_dict()
-
-        # HF has head_dim to be None for Mistral model
-        if (
-            isinstance(hf_config, MistralConfig)
-            and config["head_dim"] is None
-        ):
-            config["head_dim"] = config["hidden_size"] // config["num_attention_heads"]
+        with config_file.open() as fp:
+            raw_config = json.load(fp)
+        if raw_config.get("model_type") == "zonos3_mini" and "lm" in raw_config:
+            # The bundled TTS layout is described directly by its nested JSON.
+            # Its custom Transformers model is only needed by the reference runner.
+            config = raw_config
+        else:
+            hf_config = AutoConfig.from_pretrained(config_file.parent)
+            config = hf_config.to_dict()
+            if isinstance(hf_config, MistralConfig) and config["head_dim"] is None:
+                config["head_dim"] = config["hidden_size"] // config["num_attention_heads"]
 
         # Load and verify HF Index File
         # Some small models do not have an index file, so we need to build one here.

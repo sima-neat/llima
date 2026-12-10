@@ -100,7 +100,7 @@ def test_dflash_group_and_resolver_accepted_prefixes(tmp_path, tokens, quantizab
     shapes.update(beta=(1, 2, tokens, 1), g=(1, 2, tokens, 1), state=(1, 2, 16, 16))
     graph = ModelGraph(model, shapes, quantizable)
     query, key, value, beta, g, state = graph.inputs.values()
-    outputs = model._build_group_delta(
+    outputs = model.grouped_delta.build(
         graph, query, key, query, key, value, beta, g, state, emit_resolver_inputs=True,
     )
     rng = np.random.default_rng(19)
