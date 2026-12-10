@@ -113,10 +113,10 @@ $ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
 
 A request prompt, including an empty one, replaces the `--stt_prompt` default.
 The runtime keeps the last 223 prompt tokens, and each one adds a decoder step
-before the first transcribed token. Prompts must not contain Whisper special
-tokens such as `<|en|>`; an invalid `--stt_prompt` stops `llima run` at startup
-and an invalid request prompt returns HTTP 400. Options that cannot be honored
-also return HTTP 400:
+before the first transcribed token. Prompts must be valid UTF-8 and must not
+contain Whisper special tokens such as `<|en|>`; an invalid `--stt_prompt` stops
+`llima run` at startup and an invalid request prompt returns HTTP 400. Options
+that cannot be honored also return HTTP 400:
 `response_format` other than `json`, nonzero `temperature`,
 `timestamp_granularities[]`, `chunking_strategy` and `include[]`.
 

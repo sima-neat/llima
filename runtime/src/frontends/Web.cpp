@@ -498,10 +498,6 @@ namespace simaai::llima
             {
                 if (get_form_value(req, name)) { return std::string { "Unsupported option '" } + name + "'"; }
             }
-            if (get_form_value(req, "prompt") && get_form_value(req, "initial_prompt"))
-            {
-                return "Use either prompt or initial_prompt, not both";
-            }
             return std::nullopt;
         }
     } // namespace
@@ -531,15 +527,21 @@ namespace simaai::llima
                 return;
             }
 
-            // A request prompt, even an empty one, replaces the default prompt.
-            TranscriptionOptions options { .language = "auto", .task = task, .prompt = default_stt_prompt_ };
+            // initial_prompt is the openai-whisper name for prompt. Omitting both keeps the default
+            // prompt, and sending an empty field clears it.
+            const auto prompt         = get_form_value(req, "prompt");
+            const auto initial_prompt = get_form_value(req, "initial_prompt");
+            if (prompt && initial_prompt)
+            {
+                throw std::invalid_argument("Use either prompt or initial_prompt, not both");
+            }
+            TranscriptionOptions options { .language = "auto",
+                                           .task     = task,
+                                           .prompt   = prompt.value_or(initial_prompt.value_or(default_stt_prompt_)) };
             if (auto language = get_form_value(req, "language"); language && !language->empty())
             {
                 options.language = *language;
             }
-            auto prompt = get_form_value(req, "prompt");
-            if (!prompt) { prompt = get_form_value(req, "initial_prompt"); }
-            if (prompt) { options.prompt = *prompt; }
             // Reject an invalid prompt before barge-in and before a stream commits to HTTP 200.
             models_.whisper->validate_prompt(options.prompt);
 

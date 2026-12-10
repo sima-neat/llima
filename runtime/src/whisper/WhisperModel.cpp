@@ -55,6 +55,8 @@ namespace simaai::llima
         WhisperDecoderModelMap decoder_cache_model_map;
         WhisperDecoderModelMap decoder_post_model_map;
         std::vector<uint32_t> input_token_ids;
+        // Decoder input of the last transcription: optional <|startofprev|> context, then the start tokens.
+        std::vector<uint32_t> decoder_prefix;
         uint32_t stop_token_id;
     };
 
@@ -64,6 +66,89 @@ namespace simaai::llima
         {
             static std::mutex s_mutex;
             return s_mutex;
+        }
+
+        // Serializes access to one tokenizer handle. The Hugging Face backend mutates its handle on every
+        // call, and prompt validation for one request can run while another request streams text.
+        class SynchronizedTokenizer final : public Tokenizer
+        {
+        public:
+
+            explicit SynchronizedTokenizer(std::unique_ptr<Tokenizer> tokenizer) : tokenizer_(std::move(tokenizer)) {}
+
+            [[nodiscard]] std::vector<uint32_t> encode(const std::string& text, bool add_special_tokens) const override
+            {
+                std::lock_guard lock(mutex_);
+                return tokenizer_->encode(text, add_special_tokens);
+            }
+            [[nodiscard]] std::string decode(const std::vector<uint32_t>& ids, bool skip_special_tokens) const override
+            {
+                std::lock_guard lock(mutex_);
+                return tokenizer_->decode(ids, skip_special_tokens);
+            }
+            [[nodiscard]] std::string id_to_token(uint32_t id) const override
+            {
+                std::lock_guard lock(mutex_);
+                return tokenizer_->id_to_token(id);
+            }
+            [[nodiscard]] uint32_t token_to_id(const std::string& token) const override
+            {
+                std::lock_guard lock(mutex_);
+                return tokenizer_->token_to_id(token);
+            }
+
+        private:
+
+            std::unique_ptr<Tokenizer> tokenizer_;
+            mutable std::mutex mutex_;
+        };
+
+        // Same acceptance as Rust's str::from_utf8: no overlong forms, surrogates or code points above U+10FFFF.
+        bool is_valid_utf8(std::string_view text)
+        {
+            for (size_t i = 0; i < text.size();)
+            {
+                const auto lead = static_cast<unsigned char>(text[i]);
+                if (lead < 0x80)
+                {
+                    ++i;
+                    continue;
+                }
+                // Sequence length from the lead byte, and the smallest code point that needs it.
+                size_t length;
+                uint32_t min_code_point;
+                if ((lead & 0xE0) == 0xC0)
+                {
+                    length         = 2;
+                    min_code_point = 0x80;
+                }
+                else if ((lead & 0xF0) == 0xE0)
+                {
+                    length         = 3;
+                    min_code_point = 0x800;
+                }
+                else if ((lead & 0xF8) == 0xF0)
+                {
+                    length         = 4;
+                    min_code_point = 0x10000;
+                }
+                else { return false; }
+                if (text.size() - i < length) { return false; }
+                uint32_t code_point = lead & (0x7F >> length);
+                for (size_t offset = 1; offset < length; ++offset)
+                {
+                    const auto continuation = static_cast<unsigned char>(text[i + offset]);
+                    if ((continuation & 0xC0) != 0x80) { return false; }
+                    code_point = (code_point << 6) | (continuation & 0x3F);
+                }
+                if (code_point < min_code_point || code_point > 0x10FFFF
+                    || (code_point >= 0xD800 && code_point <= 0xDFFF))
+                {
+                    return false;
+                }
+                i += length;
+            }
+            return true;
         }
     } // namespace
 
@@ -390,7 +475,8 @@ namespace simaai::llima
         elf_dir_(resources_->elf_dir), devkit_dir_(resources_->devkit_dir), files_(resources_->files),
         logger_(resources_->logger), workspace_(std::make_unique<WhisperWorkspace>(files_, model_path))
     {
-        workspace_->tokenizer_ptr = Tokenizer::from_hf_json(files_->get_path("devkit/tokenizer.json"));
+        workspace_->tokenizer_ptr =
+            std::make_unique<SynchronizedTokenizer>(Tokenizer::from_hf_json(files_->get_path("devkit/tokenizer.json")));
         files_->release("devkit/tokenizer.json");
         workspace_->streamer = std::make_unique<TextStreamer>(
             workspace_->tokenizer_ptr.get(), [](const std::string&, double) {}, [](const std::string&, bool, bool) {});
@@ -560,26 +646,27 @@ namespace simaai::llima
         else { resolved_language = update_language(language); }
         auto resolved_task = update_task(task);
 
-        // A prompt precedes the start sequence as <|startofprev|> context, as in OpenAI Whisper.
-        const auto& input_token_ids = workspace_->input_token_ids;
-        std::vector<uint32_t> decoder_input_ids;
+        // A prompt precedes the start tokens as <|startofprev|> context, as in OpenAI Whisper.
+        const auto& start_tokens = workspace_->input_token_ids;
+        auto& decoder_prefix     = workspace_->decoder_prefix;
+        decoder_prefix.clear();
         if (!prompt_ids.empty())
         {
-            decoder_input_ids.reserve(1 + prompt_ids.size() + input_token_ids.size());
             logger_->info("Whisper prompt tokens: {}", prompt_ids.size());
-            decoder_input_ids.emplace_back(workspace_->tokenizer_ptr->token_to_id("<|startofprev|>"));
-            decoder_input_ids.insert(decoder_input_ids.end(), prompt_ids.begin(), prompt_ids.end());
+            decoder_prefix.emplace_back(workspace_->tokenizer_ptr->token_to_id("<|startofprev|>"));
+            decoder_prefix.insert(decoder_prefix.end(), prompt_ids.begin(), prompt_ids.end());
         }
-        decoder_input_ids.insert(decoder_input_ids.end(), input_token_ids.begin(), input_token_ids.end());
+        decoder_prefix.insert(decoder_prefix.end(), start_tokens.begin(), start_tokens.end());
 
-        // Upload the decoder input embeds.
+        // The init graph is compiled for as many tokens as the start sequence and consumes the first
+        // entries of the prefix, which are the prompt context when there is one.
         const uint8_t* token_embeddings_ptr =
             reinterpret_cast<const uint8_t*>(get_buffer("token_embeddings").get_virtual_addr());
         auto token_embed_size  = cfg_.d_model * 2;
         auto& decoder_init_buf = get_buffer("decoder_init");
-        for (uint32_t i = 0; i < input_token_ids.size(); ++i)
+        for (uint32_t i = 0; i < start_tokens.size(); ++i)
         {
-            decoder_init_buf.upload_raw(token_embeddings_ptr + decoder_input_ids[i] * token_embed_size,
+            decoder_init_buf.upload_raw(token_embeddings_ptr + decoder_prefix[i] * token_embed_size,
                                         i * token_embed_size, token_embed_size);
         }
 
@@ -601,18 +688,17 @@ namespace simaai::llima
             }
         };
 
-        // The init model consumes the first input tokens and single-token steps consume the rest
-        // of a prompted input. Only the prediction after the last one is kept. Prompt tokens run in
-        // bounded chunks so that a stop request takes effect between them.
+        // Single-token steps consume the rest of the prefix in chunks, checking for a stop between them.
+        // The queue always runs once, with the init model alone when there is no prompt.
         constexpr uint32_t prefix_chunk_tokens = 32;
         for (uint8_t layer_idx = 0; layer_idx < cfg_.decoder_layers; ++layer_idx)
         {
             workspace_->decoder_init_model_map.at(layer_idx).add_to_queue();
         }
-        for (uint32_t token_idx = input_token_ids.size();;)
-        {
-            const uint32_t chunk_end = std::min<uint32_t>(token_idx + prefix_chunk_tokens, decoder_input_ids.size());
-            for (; token_idx < chunk_end; ++token_idx) { queue_decoder_step(token_idx, decoder_input_ids[token_idx]); }
+        uint32_t token_idx = start_tokens.size();
+        do {
+            const uint32_t chunk_end = std::min<uint32_t>(token_idx + prefix_chunk_tokens, decoder_prefix.size());
+            for (; token_idx < chunk_end; ++token_idx) { queue_decoder_step(token_idx, decoder_prefix[token_idx]); }
             MlaModelWithBuffer::run_queue();
             if (cancelled())
             {
@@ -622,16 +708,14 @@ namespace simaai::llima
                          language_detect_result.no_speech_prob,
                          std::nullopt };
             }
-            if (token_idx == decoder_input_ids.size()) { break; }
-        }
+        } while (token_idx < decoder_prefix.size());
         read_token();
         const double ttft = timer_ttft.stop();
         logger_->info("Time to the first token: {:d} in {:.5f}s", new_tokens.back(), ttft);
         workspace_->streamer->push(DecodeCallbackType::Ttft, new_tokens.back(), ttft);
         // Run decoder pre/cache/post models to generate other tokens.
         ChronoTimer timer_tps(true);
-        for (uint32_t token_idx = decoder_input_ids.size();
-             new_tokens.back() != workspace_->stop_token_id && token_idx < cfg_.max_target_positions; ++token_idx)
+        for (; new_tokens.back() != workspace_->stop_token_id && token_idx < cfg_.max_target_positions; ++token_idx)
         {
             if (cancelled()) { break; }
 
@@ -943,8 +1027,16 @@ namespace simaai::llima
     }
 
 
+    const std::vector<uint32_t>& WhisperModel::get_decoder_prefix() const
+    {
+        return workspace_->decoder_prefix;
+    }
+
+
     std::vector<uint32_t> WhisperModel::encode_prompt(const std::string& prompt) const
     {
+        // The tokenizer aborts the process on invalid UTF-8, so report it as a bad argument first.
+        if (!is_valid_utf8(prompt)) { throw std::invalid_argument("Whisper prompt must be valid UTF-8"); }
         constexpr const char* whitespace = " \t\n\v\f\r";
         const auto begin                 = prompt.find_first_not_of(whitespace);
         if (begin == std::string::npos) { return {}; }

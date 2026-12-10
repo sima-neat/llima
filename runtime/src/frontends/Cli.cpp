@@ -161,7 +161,17 @@ help               : print this page.
             else if (command.starts_with("set prompt "))
             {
                 constexpr auto pos = std::string("set prompt ").length();
-                stt_prompt         = command.substr(pos);
+                auto prompt        = command.substr(pos);
+                try
+                {
+                    if (models_.whisper) { models_.whisper->validate_prompt(prompt); }
+                }
+                catch (const std::invalid_argument& ex)
+                {
+                    std::cout << "Invalid prompt: " << ex.what() << '\n';
+                    continue;
+                }
+                stt_prompt = std::move(prompt);
                 continue;
             }
             else if (command.starts_with("add image "))

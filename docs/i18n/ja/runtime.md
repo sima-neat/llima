@@ -42,6 +42,7 @@ modalix:~$ llima run <model> [options]
 |----|----|
 | `model` | モデルIDまたはパス（例：`Qwen3-VL-8B-Instruct-a16w4`）。 |
 | `--stt_model_path` | 音声認識モデルで使用するELFファイルのパス（オプション）。 |
+| `--stt_prompt`, `--stt_prompt_file` | 専門用語など、文字起こしのデフォルトのコンテキストをテキストまたはファイルで指定します（オプション。`--stt_model_path` が必要です）。 |
 
 利用可能なすべてのオプションについては、`llima run -h` を実行してください。
 
@@ -71,12 +72,40 @@ CLIモードで`llima run`が起動したら、プロンプトで次のコマン
 | `print history` | チャットの履歴を印刷します。 |
 | `set audio <file>` | 文字起こしする音声ファイルをクエリとして設定します。 |
 | `set language <lang>` | 文字起こしに使用する言語を設定します。 |
+| `set prompt <text>` | 文字起こしのコンテキストを設定します。`<text>` を省略するとクリアされます。 |
 | `set lora <name>` | `npy_files` フォルダにある LoRA の重みを使用してください。 |
 | `unset lora` | LoRAモデルをベースラインモデルに戻します。 |
 | `enable-thinking` | 思考モードを有効にし、チャット履歴をクリアします。 |
 | `disable-thinking` | 思考モードをオフにし、チャット履歴をクリアします。 |
 | `quit` | やめる。 |
 | `help` | 利用可能なコマンドを表示します。 |
+
+## 文字起こしのコンテキスト
+
+Whisper は、OpenAI Whisper の `prompt`（オープンソースのパッケージでは
+`initial_prompt`）と同様に、先行するテキストをコンテキストとして受け付けます。
+製品名や略語など、綴りや語彙を誘導するために使用します。コンテキストはこれらの
+単語が出力される可能性を高めますが、保証はしません。重要な用語だけに絞ってください。
+アップストリームの Whisper と同様に、長いコンテキストや繰り返しの多いコンテキストは、
+Whisper がその内容を繰り返したり音声をスキップしたりする原因になります。
+
+Web モードでは、`/v1/audio/transcriptions` と `/v1/audio/translations` が
+`prompt` または `initial_prompt` を受け付けます。
+
+``` console
+$ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
+    -F "file=@meeting.wav" \
+    -F "prompt=Modalix, SiMa.ai, PCIe, CSI-2, NPU"
+```
+
+リクエストのプロンプトは、空の場合も含めて `--stt_prompt` のデフォルトを置き換えます。
+ランタイムはプロンプトの最後の 223 トークンを保持し、各トークンは最初に文字起こしされる
+トークンの前にデコーダーのステップを 1 つ追加します。プロンプトは有効な UTF-8 である
+必要があり、`<|en|>` などの Whisper の特殊トークンを含めることはできません。無効な
+`--stt_prompt` を指定すると `llima run` は起動時に停止し、無効なリクエストのプロンプトは
+HTTP 400 を返します。対応できないオプションも HTTP 400 を返します：
+`response_format`（`json` 以外）、0 以外の `temperature`、
+`timestamp_granularities[]`、`chunking_strategy`、`include[]`。
 
 
 ## Neat を使ってアプリケーションを構築しましょう。

@@ -42,6 +42,7 @@ modalix:~$ llima run <model> [options]
 |----|----|
 | `model` | 模型 ID 或路徑（例如：`Qwen3-VL-8B-Instruct-a16w4`）。 |
 | `--stt_model_path` | 語音轉文字模型的 ELF 檔案路徑（選用）。 |
+| `--stt_prompt`, `--stt_prompt_file` | 以文字或檔案提供的預設轉錄上下文，例如領域術語（選用；需要 `--stt_model_path`）。 |
 
 若要查看所有可用的選項，請執行 `llima run -h`。
 
@@ -71,12 +72,37 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 | `print history` | 列印聊天記錄。 |
 | `set audio <file>` | 將音訊檔案設定為要進行轉錄的查詢內容。 |
 | `set language <lang>` | 設定用於轉錄的語言字串。 |
+| `set prompt <text>` | 設定轉錄上下文；省略 `<text>` 即可清除。 |
 | `set lora <name>` | 使用來自 `npy_files` 資料夾的 LoRA 權重。 |
 | `unset lora` | 將 LoRA 模型還原至基準模型。 |
 | `enable-thinking` | 啟用思考模式，並清除聊天記錄。 |
 | `disable-thinking` | 關閉思考模式並清除聊天記錄。 |
 | `quit` | 退出。 |
 | `help` | 列印可用的指令。 |
+
+## 轉錄上下文
+
+Whisper 接受前文作為上下文，與 OpenAI Whisper 的 `prompt`（開源套件中為
+`initial_prompt`）相同。可用來引導拼寫與詞彙，例如產品名稱與縮寫。上下文會提高
+這些詞出現的機率，但無法保證。請只放入重要的詞彙：與上游 Whisper 相同，過長或
+重複的上下文可能讓 Whisper 重複這些內容或略過語音。
+
+在 Web 模式下，`/v1/audio/transcriptions` 與 `/v1/audio/translations` 接受
+`prompt` 或 `initial_prompt`：
+
+``` console
+$ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
+    -F "file=@meeting.wav" \
+    -F "prompt=Modalix, SiMa.ai, PCIe, CSI-2, NPU"
+```
+
+請求中的提示詞（即使為空）會取代 `--stt_prompt` 預設值。執行階段會保留最後
+223 個提示詞權杖，每個權杖都會在第一個轉錄權杖之前增加一個解碼器步驟。提示詞
+必須是有效的 UTF-8，且不得包含 `<|en|>` 等 Whisper 特殊權杖；無效的 `--stt_prompt`
+會讓 `llima run` 在啟動時停止，無效的請求提示詞則會傳回 HTTP 400。無法支援的選項
+也會傳回 HTTP 400：
+`response_format`（`json` 以外的值）、非零的 `temperature`、
+`timestamp_granularities[]`、`chunking_strategy` 與 `include[]`。
 
 
 ## 使用 Neat 建立應用程式
