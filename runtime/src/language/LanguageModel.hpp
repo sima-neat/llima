@@ -331,7 +331,7 @@ namespace simaai::llima
                                               GenerationPerformanceResult* performance_result);
         void initialize();
         void finalize();
-        void define_buffer_freq_table(const std::string& name, uint32_t rope_dimension_count);
+        void define_buffer_freq_table(const std::string& name, LayerType layer_type);
         [[nodiscard]] bool has_linear_attention_layers() const;
         [[nodiscard]] const LinearAttentionConfig& get_linear_attn_cfg() const;
         void define_buffers();

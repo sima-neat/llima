@@ -187,7 +187,8 @@ namespace simaai::llima
                                                     truncate)
 
 
-    // Rotary frequencies and dimensions for full and sliding attention layers.
+    // Rotary frequencies and dimensions for full and sliding attention layers. rope_full_width selects
+    // head_dim-wide signed cos and sin tables; false or missing selects half-width tables.
     struct RopeConfig
     {
         double rope_theta;                                    // NOLINT(readability-identifier-naming): JSON key
@@ -195,6 +196,7 @@ namespace simaai::llima
         uint32_t rope_dimension_count = 0;                    // NOLINT(readability-identifier-naming): JSON key
         std::optional<uint32_t> sliding_rope_dimension_count; // NOLINT(readability-identifier-naming): JSON key
         RopeScalingConfig rope_scaling;                       // NOLINT(readability-identifier-naming): JSON key
+        bool rope_full_width = false;                         // NOLINT(readability-identifier-naming): JSON key
 
         [[nodiscard]] uint32_t get_rope_dimension_count(LayerType layer_type) const
         {
@@ -210,7 +212,8 @@ namespace simaai::llima
                                                     rope_local_base_freq,
                                                     rope_dimension_count,
                                                     sliding_rope_dimension_count,
-                                                    rope_scaling)
+                                                    rope_scaling,
+                                                    rope_full_width)
 
 
     // Attention head dimensions, KV layout and sliding-window settings.

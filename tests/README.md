@@ -112,7 +112,7 @@ representative; cover configuration variants with small hermetic tests.
 
 - Location: `tests/compilation/unit/`
 - Marker: `compiler_unit`
-- Expected cases: 457
+- Expected cases: 468
 
 Fast, hermetic tests that run before model inputs are downloaded:
 
@@ -168,11 +168,16 @@ coverage of the other GGUF quantization formats.
 - Marker: `compiler_graph_regression`
 - Expected cases: 42
 
-The existing 37 cases are required. The 4 SmolVLM2 component checks use one
-representative checkpoint, SmolVLM2-256M, and are informative until the published
-develop compiler includes that architecture. Gemma 4 audio is also informative
-until its first compiler publication; it checks the first, middle and final
-encoder layers using the same E2B checkpoint as the other Gemma 4 cases.
+28 cases are required. The 4 SmolVLM2 component checks use one
+representative checkpoint, SmolVLM2-256M, and are informative
+until the published develop compiler includes that architecture. The 9 language
+`pre` cases are informative while the published develop wheel builds them with
+half-width `freq_real` / `freq_imag` inputs; they return to required once a
+develop wheel that computes RoPE as a channel permutation (#371) is published
+(`_ROPE_TABLE_TRANSITION` in `tests/compilation/cases.py`).
+The Gemma 4 audio case checks the first, middle and final encoder layers on
+the E2B checkpoint. It is informative until a develop compiler with audio
+support is published.
 
 Every case:
 
@@ -400,6 +405,12 @@ smaller slabs are tried, down to one section per slab. It also checks that
 synthetic ELFs whose relocatable sections need more than 4096-byte alignment
 are rejected, and that a failed relocation update is issued again on the next
 activation. It is also included in the runtime extras package.
+
+The `runtime.rope_tables` unit test checks the RoPE frequency tables without a
+model: a `vlm_config.json` without `rope_full_width` selects the half-width
+tables, and the full-width tables are the signed expansion of the half-width
+ones for full, partial, proportional, LongRoPE and mRoPE rotation. It also runs
+on a development host with the host tests above.
 
 ### C++ runtime tests
 

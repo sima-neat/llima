@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cassert>
+#include <cstdint>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "EigenTypes.hpp"
@@ -23,7 +26,12 @@ namespace simaai::llima
                                   double theta,
                                   uint16_t rope_dimension_count,
                                   uint16_t layer_head_dim,
-                                  const RopeScalingConfig& rope_scaling_cfg);
+                                  const RopeScalingConfig& rope_scaling_cfg,
+                                  bool full_width);
+
+
+    // Channels per token of the freq_real / freq_imag tables of a layer type.
+    uint32_t rope_table_width(const VlmConfig& vlm_cfg, LayerType layer_type);
 
 
     RopeTable calc_mrope_with_image(const VlmConfig& vlm_cfg,
