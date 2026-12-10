@@ -20,7 +20,9 @@ namespace
         std::vector<uint32_t> text;
         std::vector<uint32_t> semantic;
         std::vector<char> trace;
-        std::vector<std::array<uint32_t, 8>> embeddings;
+        std::vector<AudioCodeFrame> embeddings;
+        std::vector<AudioCodeFrame> frames;
+        std::vector<uint32_t> extra_logits;
         size_t text_index  = 0;
         size_t audio_index = 0;
         size_t hidden_size() const override { return 2; }
@@ -36,24 +38,67 @@ namespace
             trace.push_back('T');
             std::vector<float> logits(131, -10.f);
             logits.at(text.at(text_index++)) = 10.f;
+            for (auto token : extra_logits) { logits.at(token) = 20.f; }
             return logits;
         }
-        std::array<uint32_t, 8>
-        audio_codes(std::span<const float>, const AudioSamplingOptions&, std::mt19937_64&) override
+        AudioCodeFrame audio_codes(std::span<const float>, const AudioSamplingOptions&, std::mt19937_64&) override
         {
             trace.push_back('A');
-            std::array<uint32_t, 8> codes { 0, 1, 2, 3, 4, 5, 6, 7 };
+            if (!frames.empty()) { return frames.at(audio_index++); }
+            AudioCodeFrame codes { 0, 1, 2, 3, 4, 5, 6, 7 };
             codes[0] = audio_index < semantic.size() ? semantic[audio_index] : 17;
             ++audio_index;
             return codes;
         }
         std::vector<float> text_embedding(uint32_t) override { return { 1.f, 2.f }; }
-        std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes) override
+        std::vector<float> audio_embedding(const AudioCodeFrame& codes) override
         {
             embeddings.push_back(codes);
             return { 1.f, 2.f };
         }
     };
+
+    void lfm3_generation_modes()
+    {
+        Backend backend;
+        AudioGenerationConfig config { .version      = 3,
+                                       .codebooks    = 12,
+                                       .text_eos     = 7,
+                                       .text_end     = 130,
+                                       .audio_start  = 128,
+                                       .mixed_start  = 126,
+                                       .audio_input  = 129,
+                                       .audio_output = 127,
+                                       .audio_eos    = 2016 };
+        AudioGenerationEngine engine(backend, 2, 3, 0, config);
+        const std::array prompt { 1.f, 2.f };
+        backend.frames            = std::vector<AudioCodeFrame>(5, AudioCodeFrame(12, 17));
+        backend.frames.back()[11] = 2016;
+        backend.text              = { 12, 13, 14, 130, 7 };
+        std::vector<AudioGeneratedToken> output;
+        auto collect = [&](const auto& token) {
+            output.push_back(token);
+            return true;
+        };
+        auto reason = engine.generate(AudioGenerationEngine::Mode::Interleaved, prompt, 20, {}, {}, collect);
+        assert(reason == AudioGenerationEngine::StopReason::EndOfSequence);
+        assert(std::string(backend.trace.begin(), backend.trace.end()) == "TTAAATTAAT");
+        assert(backend.embeddings.size() == 5 && backend.embeddings.back() == AudioCodeFrame(12, 2016));
+        assert(output.back().text == 7);
+
+        backend.frames = { AudioCodeFrame(12, 2016) };
+        backend.text   = { 7 };
+        reason         = engine.generate(AudioGenerationEngine::Mode::Audio, prompt, 5, {}, {}, collect);
+        assert(reason == AudioGenerationEngine::StopReason::EndOfSequence);
+        assert(std::string(backend.trace.begin(), backend.trace.end()) == "AT");
+
+        backend.text         = { 12, 7 };
+        backend.extra_logits = { config.audio_input, config.audio_output, config.audio_start, config.mixed_start };
+        output.clear();
+        reason = engine.generate(AudioGenerationEngine::Mode::Sequential, prompt, 5, {}, {}, collect);
+        assert(reason == AudioGenerationEngine::StopReason::EndOfSequence);
+        assert(output.size() == 2 && output.front().text == 12);
+    }
 
     void generation_modes()
     {
@@ -230,9 +275,10 @@ std::vector<float> read_floats(const char* path)
 
 int main(int argc, char** argv)
 {
-    if (argc == 6 && std::string(argv[1]) == "--frontend")
+    if (argc == 6 && (std::string(argv[1]) == "--frontend" || std::string(argv[1]) == "--frontend-lfm3"))
     {
-        AudioFeatureExtractor extractor(read_floats(argv[3]), read_floats(argv[4]));
+        AudioFeatureExtractor extractor(read_floats(argv[3]), read_floats(argv[4]),
+                                        std::string(argv[1]) == "--frontend-lfm3");
         auto output = extractor.process(read_floats(argv[2]));
         std::ofstream file(argv[5], std::ios::binary);
         file.write(reinterpret_cast<const char*>(output.values.data()), output.values.size() * sizeof(float));
@@ -251,6 +297,7 @@ int main(int argc, char** argv)
     }
     if (argc != 1) { throw std::invalid_argument("Unknown audio test invocation"); }
     generation_modes();
+    lfm3_generation_modes();
     sampling();
     waveform();
     frontend();

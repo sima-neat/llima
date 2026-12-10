@@ -93,6 +93,8 @@ class LanguageConvModel(LanguagePartBaseModel):
             f"{base_name}.out_proj", gated, lora_rank=lora_rank, merged_lora=merged_lora
         )
 
+        if self.check_hf_param(f"{base_layer}.post_operator_norm.weight"):
+            out_proj = graph.rms_norm(f"{base_layer}.post_operator_norm", out_proj)
         add1 = graph.add(residual, out_proj)
 
         if self.layer_idx == self.cfg.lm_cfg.num_hidden_layers - 1:
@@ -102,6 +104,8 @@ class LanguageConvModel(LanguagePartBaseModel):
             mlp = self._build_mlp(
                 graph, f"{base_layer}.feed_forward", [rms_norm2], merged_lora
             )
+            if self.check_hf_param(f"{base_layer}.post_ffn_norm.weight"):
+                mlp = graph.rms_norm(f"{base_layer}.post_ffn_norm", mlp)
             add2 = graph.add(add1, mlp)
             outputs = [add2, conv_cache_out]
 

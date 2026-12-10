@@ -15,6 +15,7 @@
 # Active regression set:
 
 LiquidAI/LFM2.5-Audio-1.5B 95d7e5a0ca706151aa7b7989275a902007a04cbe
+LiquidAI/LFM3-Audio-2B 58b8831d765fdb2e68e67595b0ff638616c7f8ce
 
 meta-llama/Llama-3.2-1B-Instruct
 meta-llama/Llama-3.1-8B-Instruct

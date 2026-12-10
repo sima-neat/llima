@@ -1,4 +1,4 @@
-#include "language/Lfm2AudioModel.hpp"
+#include "language/LfmAudioModel.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,8 +15,20 @@ int main(int argc, char** argv)
 {
     try
     {
-        if (argc != 3) { throw std::invalid_argument("Usage: sima_lmm_lfm2_audio_prefill_test BUNDLE OUTPUT_F32"); }
-        Lfm2AudioModel model(argv[1]);
+        if (argc < 3 || argc > 5)
+        {
+            throw std::invalid_argument(
+                "Usage: sima_lmm_lfm2_audio_prefill_test BUNDLE OUTPUT_F32 [--serial] [--long-window]");
+        }
+        bool serial = false, long_window = false;
+        for (int index = 3; index < argc; ++index)
+        {
+            const std::string_view option(argv[index]);
+            if (option == "--serial") { serial = true; }
+            else if (option == "--long-window") { long_window = true; }
+            else { throw std::invalid_argument("Unknown prefill comparison option"); }
+        }
+        LfmAudioModel model(argv[1]);
         std::ofstream output(argv[2], std::ios::binary);
         auto save = [&](const std::vector<float>& hidden) {
             if (hidden.size() != model.hidden_size()
@@ -26,8 +38,9 @@ int main(int argc, char** argv)
             }
             output.write(reinterpret_cast<const char*>(hidden.data()), hidden.size() * sizeof(float));
         };
-        constexpr std::array<size_t, 22> lengths { 2,  7,  15, 16, 17,  31,  32,  33,  43,  63,  64,
-                                                   65, 95, 96, 97, 127, 128, 129, 191, 192, 193, 212 };
+        std::vector<size_t> lengths { 2,  7,  15, 16, 17,  31,  32,  33,  43,  63,  64,
+                                      65, 95, 96, 97, 127, 128, 129, 191, 192, 193, 212 };
+        if (long_window) { lengths.insert(lengths.end(), { 255, 256, 257, 961 }); }
         for (size_t length : lengths)
         {
             model.reset();
@@ -37,7 +50,17 @@ int main(int argc, char** argv)
                 auto row = model.text_embedding(100 + 37 * token);
                 input.insert(input.end(), row.begin(), row.end());
             }
-            save(model.forward(input));
+            if (serial)
+            {
+                std::vector<float> hidden;
+                for (size_t token = 0; token < length; ++token)
+                {
+                    hidden = model.forward(
+                        std::span<const float>(input).subspan(token * model.hidden_size(), model.hidden_size()));
+                }
+                save(hidden);
+            }
+            else { save(model.forward(input)); }
             for (size_t next = 0; next < 3; ++next)
             {
                 save(model.forward(model.text_embedding(100 + 37 * (length + next))));

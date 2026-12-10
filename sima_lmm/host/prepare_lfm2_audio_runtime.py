@@ -69,17 +69,21 @@ def export_host_tables(checkpoint: Lfm2AudioCheckpoint, output: Path) -> dict:
     return assets
 
 
-def prepare_runtime(checkpoint_path: Path, build_path: Path) -> Path:
+def prepare_runtime(checkpoint_path: Path, build_path: Path, *, checkpoint_loader=None, planner=None,
+                    table_exporter=None, model_type="lfm2_audio", chat_template=None) -> Path:
+    checkpoint_loader = checkpoint_loader or Lfm2AudioCheckpoint.from_directory
+    planner = planner or plan_audio_components
+    table_exporter = table_exporter or export_host_tables
     build_path = build_path.resolve()
     manifest_path = build_path / "audio_compile_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not manifest["complete_compute_build"]:
         raise ValueError("Runtime packaging requires every planned compiler unit")
-    checkpoint = Lfm2AudioCheckpoint.from_directory(checkpoint_path)
+    checkpoint = checkpoint_loader(checkpoint_path)
     for name, expected in manifest["identity"]["files"].items():
         if _sha256(checkpoint.directory / name) != expected:
             raise ValueError(f"Checkpoint changed since compilation: {name}")
-    plan = plan_audio_components(checkpoint, build_path, **manifest["identity"]["options"])
+    plan = planner(checkpoint, build_path, **manifest["identity"]["options"])
     runtime = build_path / "runtime"
     (runtime / "elf").mkdir(parents=True, exist_ok=True)
     descriptions = {}
@@ -114,17 +118,22 @@ def prepare_runtime(checkpoint_path: Path, build_path: Path) -> Path:
             "elf": str(target.relative_to(runtime)), "component": unit.component, "role": unit.role,
             "interfaces": current, "native_config": current_config,
         }
-    assets = export_host_tables(checkpoint, runtime / "tables")
+    assets = table_exporter(checkpoint, runtime / "tables")
     for name in ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json", "chat_template.jinja"):
-        shutil.copyfile(checkpoint.directory / name, runtime / name)
+        if name == "chat_template.jinja" and chat_template is not None:
+            (runtime / name).write_text(chat_template, encoding="utf-8")
+        else:
+            shutil.copyfile(checkpoint.directory / name, runtime / name)
     description = {
-        "schema_version": 1, "model_type": "lfm2_audio", "precision": manifest["identity"]["precision"],
+        "schema_version": 1, "model_type": model_type, "precision": manifest["identity"]["precision"],
         "options": manifest["identity"]["options"], "source_config": checkpoint.config,
         "detokenizer_config": checkpoint.detokenizer_source().config,
         "units": descriptions, "tables": assets,
         "lookup_precision": "original checkpoint dtype", "kv_precision": "bfloat16",
         "hardware_validated": False,
     }
+    if model_type == "lfm3_audio":
+        description["generation_config"] = json.loads((checkpoint.directory / "generation_config.json").read_text())
     path = runtime / "audio_runtime.json"
     _write_manifest(path, description)
     manifest["runtime_bundle"] = str(path.relative_to(build_path))

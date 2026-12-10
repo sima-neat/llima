@@ -77,8 +77,9 @@ namespace simaai::llima
     AudioGenerationEngine::AudioGenerationEngine(AudioGenerationBackend& backend,
                                                  uint32_t text_run,
                                                  uint32_t audio_run,
-                                                 uint64_t seed) :
-        backend_(backend), text_run_(text_run), audio_run_(audio_run), random_(seed)
+                                                 uint64_t seed,
+                                                 AudioGenerationConfig config) :
+        backend_(backend), config_(config), text_run_(text_run), audio_run_(audio_run), random_(seed)
     {
         if (!text_run || !audio_run) { throw std::invalid_argument("Audio generation runs must be positive"); }
     }
@@ -98,6 +99,11 @@ namespace simaai::llima
         }
         stopped_.store(false);
         backend_.reset();
+        if (config_.version == 3)
+        {
+            return generate_lfm3(mode, prompt_embeddings, max_new_tokens, text_options, audio_options, callback);
+        }
+        if (config_.version != 2) { throw std::invalid_argument("Unsupported audio generation version"); }
         std::vector<float> input(prompt_embeddings.begin(), prompt_embeddings.end());
         bool audio     = false;
         bool text_done = false;
@@ -137,6 +143,10 @@ namespace simaai::llima
                 // The backend executes every depth step, including steps following an
                 // end-of-audio semantic token. Overwrite the frame only after sampling.
                 token.codes = backend_.audio_codes(hidden, audio_options, random_);
+                if (token.codes.size() != config_.codebooks)
+                {
+                    throw std::runtime_error("Invalid audio codebook count");
+                }
                 if (mode == Mode::Interleaved && left == 0 && !text_done)
                 {
                     audio = false;
@@ -144,7 +154,7 @@ namespace simaai::llima
                 }
                 if (token.codes[0] == 2048)
                 {
-                    token.codes.fill(2048);
+                    std::fill(token.codes.begin(), token.codes.end(), 2048);
                     audio = false;
                 }
                 if (!callback(token)) { return stopped_.load() ? StopReason::Cancelled : StopReason::CallbackStopped; }
@@ -152,6 +162,93 @@ namespace simaai::llima
                 input = backend_.audio_embedding(token.codes);
             }
             if (input.size() != width) { throw std::runtime_error("Audio embedding has the wrong width"); }
+        }
+        return stopped_.load() ? StopReason::Cancelled : StopReason::TokenLimit;
+    }
+
+    AudioGenerationEngine::StopReason AudioGenerationEngine::generate_lfm3(Mode mode,
+                                                                           std::span<const float> prompt,
+                                                                           uint32_t max_new_tokens,
+                                                                           const AudioSamplingOptions& text_options,
+                                                                           const AudioSamplingOptions& audio_options,
+                                                                           const Callback& callback)
+    {
+        const bool text_only = mode == Mode::Sequential;
+        bool speaking = false, text_done = false;
+        uint32_t left = text_run_;
+        std::vector<float> input(prompt.begin(), prompt.end());
+        for (uint32_t index = 0; index < max_new_tokens && !stopped_.load(); ++index)
+        {
+            auto hidden = backend_.forward(input);
+            if (hidden.size() != backend_.hidden_size())
+            {
+                throw std::runtime_error("Invalid audio backbone hidden state");
+            }
+            const bool interleaving = mode == Mode::Interleaved;
+            AudioGeneratedToken token;
+            token.is_audio = mode == Mode::Audio || (interleaving && speaking);
+            bool finished  = false;
+            if (token.is_audio)
+            {
+                token.codes = backend_.audio_codes(hidden, audio_options, random_);
+                if (token.codes.size() != config_.codebooks)
+                {
+                    throw std::runtime_error("Invalid audio codebook count");
+                }
+                const bool end = std::any_of(token.codes.begin(), token.codes.end(),
+                                             [&](auto code) { return code == config_.audio_eos; });
+                if (end)
+                {
+                    std::fill(token.codes.begin(), token.codes.end(), config_.audio_eos);
+                    mode = Mode::Sequential;
+                }
+                if (!callback(token)) { return stopped_.load() ? StopReason::Cancelled : StopReason::CallbackStopped; }
+                input = backend_.audio_embedding(token.codes);
+            }
+            else
+            {
+                auto logits = backend_.text_logits(hidden);
+                for (const auto id : { config_.audio_input, config_.audio_output })
+                {
+                    if (id >= logits.size()) { throw std::runtime_error("Audio placeholder exceeds vocabulary"); }
+                    logits[id] = -std::numeric_limits<float>::infinity();
+                }
+                if (text_only)
+                {
+                    for (const auto id : { config_.audio_start, config_.mixed_start })
+                    {
+                        if (id >= logits.size()) { throw std::runtime_error("Audio mode marker exceeds vocabulary"); }
+                        logits[id] = -std::numeric_limits<float>::infinity();
+                    }
+                }
+                token.text = sample_audio_model_token(logits, text_options, random_);
+                if (!callback(token)) { return stopped_.load() ? StopReason::Cancelled : StopReason::CallbackStopped; }
+                if (token.text == config_.text_end)
+                {
+                    if (interleaving) { text_done = speaking = true; }
+                    else { finished = true; }
+                }
+                else if (token.text == config_.text_eos) { finished = true; }
+                else if (!interleaving && token.text == config_.audio_start) { mode = Mode::Audio; }
+                else if (!interleaving && token.text == config_.mixed_start)
+                {
+                    mode     = Mode::Interleaved;
+                    left     = text_run_;
+                    speaking = text_done = false;
+                }
+                input = backend_.text_embedding(token.text);
+            }
+            if (stopped_.load()) { return StopReason::Cancelled; }
+            if (finished) { return StopReason::EndOfSequence; }
+            if (interleaving && !text_done && --left == 0)
+            {
+                speaking = !speaking;
+                left     = speaking ? audio_run_ : text_run_;
+            }
+            if (input.size() != backend_.hidden_size())
+            {
+                throw std::runtime_error("Invalid audio feedback embedding");
+            }
         }
         return stopped_.load() ? StopReason::Cancelled : StopReason::TokenLimit;
     }
@@ -281,41 +378,44 @@ namespace simaai::llima
     struct AudioFeatureExtractor::Impl
     {
         std::vector<float> window, filters;
+        bool lfm3;
+        size_t fft_size, bins;
         std::array<size_t, 128> filter_begin {}, filter_end {};
         double* time            = nullptr;
         fftw_complex* frequency = nullptr;
         fftw_plan plan          = nullptr;
-        Impl(std::span<const float> source_window, std::span<const float> source_filters) :
-            window(source_window.begin(), source_window.end()), filters(source_filters.begin(), source_filters.end())
+        Impl(std::span<const float> source_window, std::span<const float> source_filters, bool use_lfm3) :
+            window(source_window.begin(), source_window.end()), filters(source_filters.begin(), source_filters.end()),
+            lfm3(use_lfm3), fft_size(use_lfm3 ? 400 : 512), bins(fft_size / 2 + 1)
         {
-            if (window.size() != 400 || filters.size() != 128 * 257)
+            if (window.size() != 400 || filters.size() != 128 * bins)
             {
                 throw std::invalid_argument("Invalid log-mel assets");
             }
             for (size_t feature = 0; feature < filter_begin.size(); ++feature)
             {
-                size_t begin = 0, end = 257;
-                while (begin < end && filters[feature * 257 + begin] == 0.f) { ++begin; }
-                while (end > begin && filters[feature * 257 + end - 1] == 0.f) { --end; }
+                size_t begin = 0, end = bins;
+                while (begin < end && filters[feature * bins + begin] == 0.f) { ++begin; }
+                while (end > begin && filters[feature * bins + end - 1] == 0.f) { --end; }
                 // Retain complete four-float groups so the Modalix compiler uses
                 // the same multiply/add rounding as the original dense loop.
                 if (begin < end)
                 {
                     begin = begin / 4 * 4;
-                    end   = std::min(size_t { 257 }, (end + 3) / 4 * 4);
+                    end   = std::min(bins, (end + 3) / 4 * 4);
                 }
                 filter_begin[feature] = begin;
                 filter_end[feature]   = end;
             }
-            time      = fftw_alloc_real(512);
-            frequency = fftw_alloc_complex(257);
+            time      = fftw_alloc_real(fft_size);
+            frequency = fftw_alloc_complex(bins);
             if (!time || !frequency)
             {
                 fftw_free(time);
                 fftw_free(frequency);
                 throw std::bad_alloc();
             }
-            plan = fftw_plan_dft_r2c_1d(512, time, frequency, FFTW_ESTIMATE);
+            plan = fftw_plan_dft_r2c_1d(fft_size, time, frequency, FFTW_ESTIMATE);
             if (!plan)
             {
                 fftw_free(time);
@@ -331,8 +431,9 @@ namespace simaai::llima
         }
     };
 
-    AudioFeatureExtractor::AudioFeatureExtractor(std::span<const float> window, std::span<const float> filters) :
-        impl_(new Impl(window, filters))
+    AudioFeatureExtractor::AudioFeatureExtractor(std::span<const float> window,
+                                                 std::span<const float> filters,
+                                                 bool lfm3) : impl_(new Impl(window, filters, lfm3))
     {}
     AudioFeatureExtractor::~AudioFeatureExtractor()
     {
@@ -345,7 +446,39 @@ namespace simaai::llima
         {
             throw std::invalid_argument("Expected nonempty finite mono PCM at 16 kHz");
         }
-        auto& state        = *impl_;
+        auto& state = *impl_;
+        if (state.lfm3)
+        {
+            const size_t frames = pcm.size() <= 400 ? 1 : 1 + (pcm.size() - 400 + 159) / 160;
+            AudioMelFeatures result { std::vector<float>(128 * frames), frames };
+            std::vector<float> power(state.bins);
+            for (size_t frame = 0; frame < frames; ++frame)
+            {
+                for (size_t index = 0; index < 400; ++index)
+                {
+                    const size_t sample = frame * 160 + index;
+                    state.time[index]   = sample < pcm.size() ? pcm[sample] * state.window[index] : 0.;
+                }
+                fftw_execute(state.plan);
+                for (size_t bin = 0; bin < state.bins; ++bin)
+                {
+                    const float real      = static_cast<float>(state.frequency[bin][0]);
+                    const float imaginary = static_cast<float>(state.frequency[bin][1]);
+                    const float magnitude = std::sqrt(real * real + imaginary * imaginary);
+                    power[bin]            = magnitude * magnitude;
+                }
+                for (size_t feature = 0; feature < 128; ++feature)
+                {
+                    float energy = 0.f;
+                    for (size_t bin = state.filter_begin[feature]; bin < state.filter_end[feature]; ++bin)
+                    {
+                        energy += state.filters[feature * state.bins + bin] * power[bin];
+                    }
+                    result.values[feature * frames + frame] = (std::max(std::log10(energy), -12.f) + 4.f) / 4.f;
+                }
+            }
+            return result;
+        }
         const size_t valid = pcm.size() / 160;
         AudioMelFeatures result { std::vector<float>(128 * (valid + 1), 0.f), valid + 1 };
         if (!valid) { return result; }

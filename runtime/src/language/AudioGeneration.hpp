@@ -14,6 +14,22 @@
 
 namespace simaai::llima
 {
+    using AudioCodeFrame = std::vector<uint32_t>;
+
+    struct AudioGenerationConfig
+    {
+        uint32_t version      = 2;
+        size_t codebooks      = 8;
+        uint32_t text_run     = 6;
+        uint32_t audio_run    = 12;
+        uint32_t text_eos     = 7;
+        uint32_t text_end     = 130;
+        uint32_t audio_start  = 128;
+        uint32_t mixed_start  = 0;
+        uint32_t audio_input  = 0;
+        uint32_t audio_output = 0;
+        uint32_t audio_eos    = 2048;
+    };
 
     struct AudioSamplingOptions
     {
@@ -31,7 +47,7 @@ namespace simaai::llima
     {
         bool is_audio = false;
         uint32_t text = 0;
-        std::array<uint32_t, 8> codes {};
+        AudioCodeFrame codes {};
     };
 
     // Private execution seam: implementations own persistent temporal/depth caches.
@@ -44,10 +60,10 @@ namespace simaai::llima
         virtual void reset()                                                  = 0;
         virtual std::vector<float> forward(std::span<const float> embeddings) = 0;
         virtual std::vector<float> text_logits(std::span<const float> hidden) = 0;
-        virtual std::array<uint32_t, 8>
+        virtual AudioCodeFrame
         audio_codes(std::span<const float> hidden, const AudioSamplingOptions&, std::mt19937_64&) = 0;
         virtual std::vector<float> text_embedding(uint32_t token)                                 = 0;
-        virtual std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes)          = 0;
+        virtual std::vector<float> audio_embedding(const AudioCodeFrame& codes)                   = 0;
     };
 
     class AudioGenerationEngine
@@ -57,7 +73,8 @@ namespace simaai::llima
         enum class Mode
         {
             Sequential,
-            Interleaved
+            Interleaved,
+            Audio
         };
         enum class StopReason
         {
@@ -69,9 +86,10 @@ namespace simaai::llima
         using Callback = std::function<bool(const AudioGeneratedToken&)>;
 
         AudioGenerationEngine(AudioGenerationBackend& backend,
-                              uint32_t text_run  = 6,
-                              uint32_t audio_run = 12,
-                              uint64_t seed      = 0);
+                              uint32_t text_run            = 6,
+                              uint32_t audio_run           = 12,
+                              uint64_t seed                = 0,
+                              AudioGenerationConfig config = {});
         StopReason generate(Mode mode,
                             std::span<const float> prompt_embeddings,
                             uint32_t max_new_tokens,
@@ -83,6 +101,13 @@ namespace simaai::llima
     private:
 
         AudioGenerationBackend& backend_;
+        AudioGenerationConfig config_;
+        StopReason generate_lfm3(Mode mode,
+                                 std::span<const float> prompt,
+                                 uint32_t max_new_tokens,
+                                 const AudioSamplingOptions& text_options,
+                                 const AudioSamplingOptions& audio_options,
+                                 const Callback& callback);
         uint32_t text_run_;
         uint32_t audio_run_;
         std::mt19937_64 random_;
@@ -126,7 +151,7 @@ namespace simaai::llima
     {
     public:
 
-        AudioFeatureExtractor(std::span<const float> window, std::span<const float> filters);
+        AudioFeatureExtractor(std::span<const float> window, std::span<const float> filters, bool lfm3 = false);
         ~AudioFeatureExtractor();
         AudioFeatureExtractor(const AudioFeatureExtractor&)            = delete;
         AudioFeatureExtractor& operator=(const AudioFeatureExtractor&) = delete;

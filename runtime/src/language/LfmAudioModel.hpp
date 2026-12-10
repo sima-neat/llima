@@ -23,31 +23,34 @@ namespace simaai::llima
 
     // Private native audio runtime. It consumes the explicit audio_runtime.json
     // bundle, not the VisionLanguage/ASR GenAI task interface.
-    class Lfm2AudioModel final : public AudioGenerationBackend
+    class LfmAudioModel final : public AudioGenerationBackend
     {
     public:
 
-        explicit Lfm2AudioModel(const std::filesystem::path& runtime_directory);
-        ~Lfm2AudioModel() override;
-        Lfm2AudioModel(const Lfm2AudioModel&)            = delete;
-        Lfm2AudioModel& operator=(const Lfm2AudioModel&) = delete;
+        explicit LfmAudioModel(const std::filesystem::path& runtime_directory);
+        ~LfmAudioModel() override;
+        LfmAudioModel(const LfmAudioModel&)            = delete;
+        LfmAudioModel& operator=(const LfmAudioModel&) = delete;
         size_t hidden_size() const override;
+        AudioGenerationConfig generation_config() const;
+        AudioSamplingOptions sampling_options(std::string_view task) const;
         void reset() override;
         std::vector<float> forward(std::span<const float> embeddings) override;
         std::vector<float> text_logits(std::span<const float> hidden) override;
-        std::array<uint32_t, 8>
+        AudioCodeFrame
         audio_codes(std::span<const float> hidden, const AudioSamplingOptions&, std::mt19937_64&) override;
         std::vector<float> text_embedding(uint32_t token) override;
-        std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes) override;
+        std::vector<float> audio_embedding(const AudioCodeFrame& codes) override;
         std::vector<float> make_prompt(std::span<const AudioPromptMessage> messages,
-                                       std::optional<size_t> max_tokens = std::nullopt);
+                                       std::optional<size_t> max_tokens          = std::nullopt,
+                                       std::optional<uint32_t> generation_marker = std::nullopt);
         std::string decode_text(const std::vector<uint32_t>& tokens);
 
         // Feature-major log-mel data must already use the saved preprocessing
         // contract. physical_frames is the original padded-batch maximum length.
         std::vector<float> encode_mel(std::span<const float> features, size_t frames, size_t physical_frames);
         std::vector<float> encode_pcm(std::span<const float> mono_16khz_pcm);
-        std::vector<float> decode_codes(std::span<const std::array<uint32_t, 8>> codes, bool finish = false);
+        std::vector<float> decode_codes(std::span<const AudioCodeFrame> codes, bool finish = false);
         AudioDecodeTimings decode_timings() const;
 
     private:

@@ -61,6 +61,8 @@ class AudioFinalConvModel(LanguagePostBaseModel):
         residual = graph.inputs["input"]
         norm = graph.rms_norm(f"{base}.ffn_norm", residual)
         mlp = self._build_mlp(graph, f"{base}.feed_forward", [norm])
+        if self.check_hf_param(f"{base}.post_ffn_norm.weight"):
+            mlp = graph.rms_norm(f"{base}.post_ffn_norm", mlp)
         hidden = graph.add(residual, mlp)
         graph.save([graph.rms_norm(f"{prefix}.embedding_norm", hidden)])
 
@@ -99,12 +101,13 @@ class AudioProjectionModel(BaseModel):
 class AudioAdapterModel(BaseModel):
     num_tokens: int
     input_dim: int
+    base_name: str = "audio_adapter.model"
 
     def generate_graph(self, layer_cfg, quantizable):
         graph = ModelGraph(self, {"hidden": (1, 1, self.num_tokens, self.input_dim)}, quantizable)
-        hidden = graph.layer_norm("audio_adapter.model.0", graph.inputs["hidden"])
-        hidden = graph.activation(graph.linear("audio_adapter.model.1", hidden), "gelu")
-        graph.save([graph.linear("audio_adapter.model.3", hidden)])
+        hidden = graph.layer_norm(f"{self.base_name}.0", graph.inputs["hidden"])
+        hidden = graph.activation(graph.linear(f"{self.base_name}.1", hidden), "gelu")
+        graph.save([graph.linear(f"{self.base_name}.3", hidden)])
 
 
 @dataclass

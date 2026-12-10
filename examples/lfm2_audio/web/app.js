@@ -165,5 +165,6 @@ $('stop').onclick = async () => {
 fetch('/api/health').then(response => response.json()).then(value => {
   health = value;
   $('limit').textContent = `Microphone limit: ${(health.max_input_seconds - .01).toFixed(2)} seconds per question. Use your computer’s microphone and speakers or headphones.`;
+  $('model').textContent = `${health.model} on Modalix`;
   status(health.busy ? 'Model is serving another request.' : 'Ready.'); buttons();
 }).catch(error => status(`Server unavailable: ${error.message}`));

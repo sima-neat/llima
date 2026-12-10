@@ -72,7 +72,7 @@ int main(int argc, char** argv)
         if (argc < 3 || argc > 5)
         {
             throw std::invalid_argument(
-                "Usage: sima_lmm_lfm2_audio_server BUNDLE WEB_DIRECTORY [PORT=8096] [HOST=127.0.0.1]");
+                "Usage: sima_lmm_audio_server BUNDLE WEB_DIRECTORY [PORT=8096] [HOST=127.0.0.1]");
         }
         const auto root = std::filesystem::path(argv[1]);
         const int port  = argc >= 4 ? std::stoi(argv[3]) : 8096;
@@ -304,7 +304,7 @@ int main(int argc, char** argv)
                 std::this_thread::sleep_for(std::chrono::milliseconds(50));
             }
         });
-        std::cout << "LFM2 audio server http://" << host << ':' << port << " (single session)" << std::endl;
+        std::cout << info.name << " server http://" << host << ':' << port << " (single session)" << std::endl;
         const bool listened = server.listen(host, port);
         monitor.request_stop();
         return listened ? 0 : 1;

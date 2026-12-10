@@ -99,6 +99,7 @@ def _graph_signature(model) -> str:
     digest = hashlib.sha256(b"lfm2-audio-source-signature-v2")
     modules = {ModelGraph.__module__, Lfm2AudioCheckpoint.__module__,
                plan_audio_components.__module__, "sima_lmm.model.lfm2_audio_model"}
+    modules.update(getattr(model.hf_model, "source_modules", ()))
     for obj in (model, model.hf_model):
         for cls in type(obj).__mro__:
             if cls.__module__.startswith("sima_lmm."):
@@ -137,7 +138,12 @@ def _require_stage_inputs(model, entry: dict, stage: str, matching: bool):
         )
 
 
-def main():
+def main(*, checkpoint_loader=None, planner=None, source_files=None, default_options=None):
+    checkpoint_loader = checkpoint_loader or Lfm2AudioCheckpoint.from_directory
+    planner = planner or plan_audio_components
+    source_files = source_files or (
+        "config.json", "model.safetensors", "audio_detokenizer/config.json", "audio_detokenizer/model.safetensors"
+    )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_path", type=Path)
     parser.add_argument("-o", "--output", type=Path, required=True)
@@ -147,6 +153,7 @@ def main():
     parser.add_argument("--group-size", type=int, default=16)
     parser.add_argument("--audio-frames", type=int, default=256)
     parser.add_argument("--decoder-frames", type=int, default=12)
+    parser.set_defaults(**(default_options or {}))
     parser.add_argument("--stage", choices=["export", "quantize", "compile", "all"], default="all")
     parser.add_argument("--list", action="store_true", help="Print the plan without generating model files")
     parser.add_argument("--resume", action="store_true")
@@ -155,10 +162,10 @@ def main():
     source_path, output = args.model_path.resolve(), args.output.resolve()
     if output == source_path or output.is_relative_to(source_path):
         parser.error("Output must be outside the input checkpoint")
-    checkpoint = Lfm2AudioCheckpoint.from_directory(source_path)
+    checkpoint = checkpoint_loader(source_path)
     options = dict(context_length=args.context_length, group_size=args.group_size,
                    audio_frames=args.audio_frames, decoder_frames=args.decoder_frames)
-    plan = plan_audio_components(checkpoint, output, **options)
+    plan = planner(checkpoint, output, **options)
     selected = [unit for unit in plan if
                 (args.component == "all" or unit.component == args.component)
                 and (not args.unit or any(fnmatch.fnmatchcase(unit.model.model_name, pattern) for pattern in args.unit))]
@@ -173,8 +180,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     versions = {name: version(name) for name in ("sima-lmm", "sima-frontend", "sima-mlc", "transformers", "torch")}
     identity = {
-        "files": {name: _sha256(source_path / name) for name in
-                  ("config.json", "model.safetensors", "audio_detokenizer/config.json", "audio_detokenizer/model.safetensors")},
+        "files": {name: _sha256(source_path / name) for name in source_files},
         "options": options, "precision": FileGenPrecision.A_BF16_W_INT8.value, "versions": versions,
     }
     manifest_path = output / "audio_compile_manifest.json"

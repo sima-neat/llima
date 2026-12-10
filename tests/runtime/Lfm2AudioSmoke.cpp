@@ -1,4 +1,4 @@
-#include "language/Lfm2AudioModel.hpp"
+#include "language/LfmAudioModel.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -38,7 +38,7 @@ int main(int argc, char** argv)
                                           task == "tts" ? "Perform TTS. Use the UK male voice." :
                                                           "Respond with interleaved text and audio.";
         const auto construction_started = Clock::now();
-        Lfm2AudioModel model(argv[1]);
+        LfmAudioModel model(argv[1]);
         const auto construction_finished = Clock::now();
         std::vector<float> pcm;
         if (has_audio)
@@ -69,7 +69,7 @@ int main(int argc, char** argv)
             // seed for each independent request through a fresh generation engine.
             AudioGenerationEngine engine(model);
             std::vector<uint32_t> text;
-            std::vector<std::array<uint32_t, 8>> codes;
+            std::vector<AudioCodeFrame> codes;
             std::optional<double> first_event, first_text, first_audio, first_pcm;
             const auto stop_reason = engine.generate(mode, prompt, maximum, {}, audio_options, [&](const auto& token) {
                 const auto elapsed = milliseconds(request_started, Clock::now());

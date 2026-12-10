@@ -1,5 +1,5 @@
 #include "AudioModel.hpp"
-#include "language/Lfm2AudioModel.hpp"
+#include "language/LfmAudioModel.hpp"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -31,12 +31,12 @@ namespace simaai::llima
 
         struct ProfiledBackend : AudioGenerationBackend
         {
-            Lfm2AudioModel& model;
+            LfmAudioModel& model;
             Clock::time_point started;
             AudioBackendTimings timings;
             size_t forward_calls = 0;
 
-            ProfiledBackend(Lfm2AudioModel& value, Clock::time_point start) : model(value), started(start) {}
+            ProfiledBackend(LfmAudioModel& value, Clock::time_point start) : model(value), started(start) {}
             size_t hidden_size() const override { return model.hidden_size(); }
             void record(const char* name, Clock::time_point begin, size_t tokens = 0)
             {
@@ -68,9 +68,9 @@ namespace simaai::llima
                 record("text_head", begin);
                 return output;
             }
-            std::array<uint32_t, 8> audio_codes(std::span<const float> values,
-                                                const AudioSamplingOptions& options,
-                                                std::mt19937_64& random) override
+            AudioCodeFrame audio_codes(std::span<const float> values,
+                                       const AudioSamplingOptions& options,
+                                       std::mt19937_64& random) override
             {
                 const auto begin = Clock::now();
                 auto output      = model.audio_codes(values, options, random);
@@ -79,7 +79,7 @@ namespace simaai::llima
                 return output;
             }
             std::vector<float> text_embedding(uint32_t token) override { return model.text_embedding(token); }
-            std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes) override
+            std::vector<float> audio_embedding(const AudioCodeFrame& codes) override
             {
                 return model.audio_embedding(codes);
             }
@@ -101,7 +101,7 @@ namespace simaai::llima
 
     struct AudioModel::Impl
     {
-        Lfm2AudioModel model;
+        LfmAudioModel model;
         AudioModelInfo info;
         size_t context_length;
         std::atomic_flag active = ATOMIC_FLAG_INIT;
@@ -110,8 +110,10 @@ namespace simaai::llima
         {
             nlohmann::json config;
             std::ifstream(root / "audio_runtime.json") >> config;
-            info.name              = "LFM2.5-Audio-1.5B";
-            info.max_input_samples = config.at("options").at("audio_frames").get<size_t>() * 160 - 1;
+            const bool lfm3        = model.generation_config().version == 3;
+            info.name              = lfm3 ? "LFM3-Audio-2B" : "LFM2.5-Audio-1.5B";
+            const size_t frames    = config.at("options").at("audio_frames");
+            info.max_input_samples = lfm3 ? (frames - 1) * 160 + 400 : frames * 160 - 1;
             context_length         = config.at("options").at("context_length");
         }
     };
@@ -140,6 +142,7 @@ namespace simaai::llima
     AudioResult AudioModel::generate(const AudioRequest& request, const AudioCallbacks& callbacks)
     {
         GenerationGuard guard(impl_->active);
+        const auto generation = impl_->model.generation_config();
         const char* task;
         const char* system;
         switch (request.task)
@@ -155,7 +158,8 @@ namespace simaai::llima
                 break;
             case AudioTask::Tts:
                 task   = "tts";
-                system = "Perform TTS. Use the UK male voice.";
+                system = generation.version == 3 ? "Perform TTS in British English using a male voice." :
+                                                   "Perform TTS. Use the UK male voice.";
                 if (!request.pcm.empty() || request.text.empty())
                 {
                     throw std::invalid_argument("TTS requires text without input PCM");
@@ -183,7 +187,7 @@ namespace simaai::llima
         AudioResult result;
         auto& model = impl_->model;
         ProfiledBackend backend(model, started);
-        AudioGenerationEngine engine(backend);
+        AudioGenerationEngine engine(backend, generation.text_run, generation.audio_run, 0, generation);
         std::stop_callback cancellation(request.stop, [&] { engine.stop(); });
         auto ready = [&] {
             return !request.stop.stop_requested() && (!callbacks.should_continue || callbacks.should_continue());
@@ -197,8 +201,13 @@ namespace simaai::llima
         }
         std::vector<AudioPromptMessage> messages { { "system", system, {} }, { "user", request.text, {} } };
         if (!request.pcm.empty()) { messages.back().audio_embeddings = model.encode_pcm(request.pcm); }
-        result.audio_encode_ms   = elapsed_ms(started);
-        auto prompt              = model.make_prompt(messages, impl_->context_length - request.max_new_tokens);
+        result.audio_encode_ms = elapsed_ms(started);
+        std::optional<uint32_t> marker;
+        if (generation.version == 3 && request.task != AudioTask::Asr)
+        {
+            marker = request.task == AudioTask::Tts ? generation.audio_start : generation.mixed_start;
+        }
+        auto prompt              = model.make_prompt(messages, impl_->context_length - request.max_new_tokens, marker);
         result.prompt_prepare_ms = elapsed_ms(started) - result.audio_encode_ms;
         std::vector<uint32_t> text;
         auto emit_pcm = [&](const std::vector<float>& pcm) {
@@ -211,15 +220,17 @@ namespace simaai::llima
         if (ready())
         {
             result.stop_reason = public_stop_reason(engine.generate(
-                request.task == AudioTask::Interleaved ? AudioGenerationEngine::Mode::Interleaved :
-                                                         AudioGenerationEngine::Mode::Sequential,
-                prompt, request.max_new_tokens, {}, audio_sampling_options_for_task(task),
+                request.task == AudioTask::Interleaved                    ? AudioGenerationEngine::Mode::Interleaved :
+                request.task == AudioTask::Tts && generation.version == 3 ? AudioGenerationEngine::Mode::Audio :
+                                                                            AudioGenerationEngine::Mode::Sequential,
+                prompt, request.max_new_tokens, {}, model.sampling_options(task),
                 [&](const AudioGeneratedToken& token) {
                     if (!ready()) { return false; }
                     bool accepted = true;
                     if (token.is_audio)
                     {
-                        if (std::all_of(token.codes.begin(), token.codes.end(), [](auto code) { return code < 2048; }))
+                        if (std::all_of(token.codes.begin(), token.codes.end(),
+                                        [&](auto code) { return code < generation.audio_eos; }))
                         {
                             ++result.audio_frames;
                             if (!result.first_audio_codes_ms) { result.first_audio_codes_ms = elapsed_ms(started); }
