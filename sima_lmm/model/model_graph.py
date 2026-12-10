@@ -557,7 +557,15 @@ class ModelGraph(SimaBuilder):
             if name is None
             else self.parameter(name + ".weight") + weight_offset
         )
-        return self.create_rms_norm_node(data, float(np.float32(epsilon)), weight)
+        # Batched RMS avoids the singleton kernel's BF16 rounding difference.
+        # Restore the original row before following projections.
+        shape = tensor_type(data).shape
+        batched = (getattr(self.model, "_batch_single_token_rms_norm", False)
+                   and len(shape) == 4 and all(dim == 1 for dim in shape[:-1]))
+        if batched:
+            data = self.concat([data, data], 2)
+        normalized = self.create_rms_norm_node(data, float(np.float32(epsilon)), weight)
+        return self.slice(normalized, start=0, stop=1, axis=2) if batched else normalized
 
     def activation(self, data: NodeOrHandle, name: str) -> NodeOrHandle:
         """Apply a supported named activation using the graph's precision."""

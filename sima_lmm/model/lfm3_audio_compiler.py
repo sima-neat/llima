@@ -9,11 +9,12 @@ from sima_lmm.model.language_conv_model import LanguageConvModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
 from sima_lmm.model.lfm2_audio_compiler import AudioCompileUnit
 from sima_lmm.model.lfm2_audio_model import (
-    AudioAdapterModel, AudioBackboneConvModel, AudioBackboneFinalConvModel, AudioBackbonePostModel,
-    AudioCacheModel, AudioFinalConvModel, AudioLanguagePostModel, AudioProjectionModel,
+    AudioAdapterModel, AudioCacheModel, AudioFinalConvModel, AudioLanguagePostModel, AudioProjectionModel,
 )
 from sima_lmm.model.lfm3_audio_model import (
     Lfm3AudioPreModel, Lfm3AudioDepthModel, Lfm3AudioSubsamplingModel, Lfm3CodecInputModel,
+    Lfm3AudioBackbonePreModel, Lfm3AudioBackboneConvModel,
+    Lfm3AudioBackbonePostModel, Lfm3AudioBackboneFinalModel,
 )
 
 
@@ -36,9 +37,11 @@ def plan_lfm3_audio_components(checkpoint: Lfm3AudioCheckpoint, output: Path, *,
         cfg.pipeline_cfg.future_token_mask_size = capacity
         cfg.pipeline_cfg.quantize_embeddings = cfg.pipeline_cfg.quantize_kv_cache = False
         pre = Lfm3AudioPreModel if source.config["model_type"] == "lfm3" else LanguagePreModel
-        conv = AudioBackboneConvModel if component == "backbone" else LanguageConvModel
-        post = AudioBackbonePostModel if component == "backbone" else AudioLanguagePostModel
-        final = AudioBackboneFinalConvModel if component == "backbone" else AudioFinalConvModel
+        if component == "backbone":
+            pre = Lfm3AudioBackbonePreModel
+        conv = Lfm3AudioBackboneConvModel if component == "backbone" else LanguageConvModel
+        post = Lfm3AudioBackbonePostModel if component == "backbone" else AudioLanguagePostModel
+        final = Lfm3AudioBackboneFinalModel if component == "backbone" else AudioFinalConvModel
         for length in sorted(set(lengths)):
             for index, kind in enumerate(cfg.lm_cfg.layer_types):
                 prefix = f"{component}_n{length}_layer{index}"

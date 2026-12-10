@@ -5,6 +5,9 @@ import numpy as np
 
 from sima_lmm.model.base import BaseModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
+from sima_lmm.model.lfm2_audio_model import (
+    AudioBackboneConvModel, AudioBackboneFinalConvModel, AudioBackbonePostModel,
+)
 from sima_lmm.model.model_graph import ModelGraph
 
 
@@ -29,6 +32,22 @@ class Lfm3AudioPreModel(LanguagePreModel):
         query = self._build_rotary_emb(graph, query, freq_real, freq_imag)
         query = graph.mul(query, graph.constant([self._head_dim ** -.5]))
         return query, _head_gate(graph, f"{base_name}.gate_proj", rms_norm, self._head_dim)
+
+
+class Lfm3AudioBackbonePreModel(Lfm3AudioPreModel):
+    _batch_single_token_rms_norm = True
+
+
+class Lfm3AudioBackboneConvModel(AudioBackboneConvModel):
+    _batch_single_token_rms_norm = True
+
+
+class Lfm3AudioBackbonePostModel(AudioBackbonePostModel):
+    _batch_single_token_rms_norm = True
+
+
+class Lfm3AudioBackboneFinalModel(AudioBackboneFinalConvModel):
+    _batch_single_token_rms_norm = True
 
 
 @dataclass

@@ -145,6 +145,12 @@ reference and serial execution. Convolution, gated attention post-block and
 final-FFN component checks reproduce the discrepancy and verify the rewrite.
 Encoder, depth and codec graph policies retain their original behavior.
 
+Backbone RMS norms with one independent row evaluate two identical rows and
+return the first. Multi-head query/key normalization retains its original shape.
+The singleton MLA norm rounded differently from the quantized SDK for an isolated
+long-prefix input. The two-row form preserves SDK math, weights, epsilon and the
+public shape while selecting the consistent batched kernel.
+
 Measure first visible text, first audio codes, first PCM and completion
 separately. Server timings exclude recording, upload, networking and playback.
 First PCM may be quiet; also check audible onset, sentence coverage, natural

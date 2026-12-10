@@ -83,6 +83,43 @@ def test_lfm3_audio_prefill_activation_regions_preserve_math(model_inputs_path, 
     np.savez(tmp_path / f"lfm3_activation_regions_{role}.npz", actual=actual[0], expected=expected[0])
 
 
+@pytest.mark.parametrize("role,index,unbatched_type", [
+    ("pre", 2, Lfm3AudioPreModel),
+    ("conv", 0, LanguageConvModel),
+    ("post", 2, AudioLanguagePostModel),
+    ("final", 23, AudioFinalConvModel),
+], ids=["query-key-norms", "conv-sandwich", "gated-post-sandwich", "final-ffn"])
+def test_lfm3_audio_singleton_norm_batch_preserves_math(model_inputs_path, tmp_path, role, index, unbatched_type):
+    path = require_readable_path(model_inputs_path / LFM3_AUDIO_CASE.model_folder, "LFM3 Audio checkpoint")
+    checkpoint = Lfm3AudioCheckpoint.from_directory(path)
+    plan = plan_lfm3_audio_components(checkpoint, tmp_path)
+    model = next(unit.model for unit in plan if unit.model.model_name == f"backbone_n1_layer{index}_{role}")
+    norm_shapes = []
+    create_norm = ModelGraph.create_rms_norm_node
+
+    def capture_norm(graph, data, *args, **kwargs):
+        norm_shapes.append(tuple(tensor_type(data).shape))
+        return create_norm(graph, data, *args, **kwargs)
+
+    with patch.object(ModelGraph, "create_rms_norm_node", new=capture_norm):
+        batched = _graph(model)
+    if role == "pre":
+        assert (1, 1, 2, 2048) in norm_shapes
+        assert (1, 16, 1, 128) in norm_shapes
+        assert (1, 4, 1, 128) in norm_shapes
+    arguments = dict(hf_model=model.hf_model, sima_path=tmp_path, num_tokens=1, layer_idx=index)
+    if role != "pre":
+        arguments["final_softcapping"] = None
+    original = _graph(unbatched_type(model.cfg, "unbatched", **arguments))
+    rng = np.random.default_rng(417)
+    inputs = {name: rng.normal(0, .1, tensor_type(node).shape).astype(np.float32)
+              for name, node in batched.inputs.items()}
+    actual, expected = batched.run(**inputs), original.run(**inputs)
+    for value, reference in zip(actual, expected, strict=True):
+        np.testing.assert_array_equal(value, reference)
+    np.savez(tmp_path / f"lfm3_singleton_norm_{role}.npz", actual=actual[0], expected=expected[0])
+
+
 @pytest.mark.parametrize("index", [0, 2, 4, 23], ids=["conv7-sandwich", "global-gate-rope", "sliding-gate-rope", "final-conv"])
 def test_lfm3_audio_backbone_matches_checkpoint(model_inputs_path, tmp_path, index):
     path = require_readable_path(model_inputs_path / LFM3_AUDIO_CASE.model_folder, "LFM3 Audio checkpoint")
