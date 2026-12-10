@@ -44,6 +44,13 @@ namespace
         return normalized;
     }
 
+    size_t count_occurrences(const std::string& text, const std::string& phrase)
+    {
+        size_t count = 0;
+        for (auto pos = text.find(phrase); pos != std::string::npos; pos = text.find(phrase, pos + 1)) { ++count; }
+        return count;
+    }
+
 } // namespace
 
 int main()
@@ -131,6 +138,57 @@ int main()
             if (survivor->run_model(audio, "auto").text != result.text)
             {
                 throw std::runtime_error("Releasing one ASR wrapper corrupted the survivor");
+            }
+
+            const auto transcribe_prompted = [&](const std::string& prompt) {
+                return survivor->transcribe(audio, simaai::llima::TranscriptionOptions { .prompt = prompt }).text;
+            };
+            const auto prompted_text = transcribe_prompted("Rayleigh scattering of sunlight.");
+            std::cout << "LLIMA_ASR prompted_text=" << prompted_text << '\n';
+            if (normalize_transcript(prompted_text).find("why is the sky blue") == std::string::npos)
+            {
+                throw std::runtime_error("Unexpected prompted ASR transcript: " + prompted_text);
+            }
+            // Both prompts exceed the token limit and share their last tokens, so truncation must give
+            // identical decoder inputs. Long repetitive prompts make Whisper repeat them, so only the
+            // equality is checked, not the transcript.
+            std::string long_prompt;
+            for (int i = 0; i < 100; ++i) { long_prompt += "Rayleigh scattering. "; }
+            std::string prefixed_long_prompt;
+            for (int i = 0; i < 40; ++i) { prefixed_long_prompt += "Agenda item. "; }
+            prefixed_long_prompt += long_prompt;
+            if (transcribe_prompted(prefixed_long_prompt) != transcribe_prompted(long_prompt))
+            {
+                throw std::runtime_error("ASR prompt truncation did not keep the last prompt tokens");
+            }
+            // The sample at 0 s and again at 31 s spans two 30 s windows.
+            constexpr uint32_t sample_rate = simaai::llima::WhisperPreprocessor::SampleRate;
+            const auto sample              = simaai::llima::WhisperPreprocessor(model_dir / "devkit").load_audio(audio);
+            std::vector<float> long_audio(31 * sample_rate + sample.size(), 0.0F);
+            std::copy_n(sample.data(), sample.size(), long_audio.begin());
+            std::copy_n(sample.data(), sample.size(), long_audio.begin() + 31 * sample_rate);
+            const auto long_audio_text = survivor->transcribe_from_pcm(long_audio, sample_rate, {}).text;
+            const auto unconditioned_long_audio_text =
+                survivor
+                    ->transcribe_from_pcm(long_audio, sample_rate,
+                                          simaai::llima::TranscriptionOptions { .condition_on_previous_text = false })
+                    .text;
+            std::cout << "LLIMA_ASR long_audio_text=" << long_audio_text << '\n';
+            simaai::llima::test::require_throws<std::runtime_error>(
+                [&] { survivor->transcribe_from_pcm(long_audio, sample_rate / 2, {}); },
+                "ASR PCM with an unsupported sample rate was accepted");
+            for (const auto& text : { long_audio_text, unconditioned_long_audio_text })
+            {
+                if (count_occurrences(normalize_transcript(text), "why is the sky blue") != 2)
+                {
+                    throw std::runtime_error("Unexpected long-form ASR transcript: " + text);
+                }
+            }
+            simaai::llima::test::require_throws<std::invalid_argument>([&] { transcribe_prompted("<|en|> sky"); },
+                                                                       "ASR prompt with special tokens was accepted");
+            if (survivor->run_model(audio, "auto").text != result.text)
+            {
+                throw std::runtime_error("Unprompted ASR transcript changed after prompted runs");
             }
         }
 
