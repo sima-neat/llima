@@ -403,12 +403,15 @@ class RoPEConfig(BaseConfig):
         rope_dimension_count: The number of head dimensions rotated by RoPE.
         sliding_rope_dimension_count: Optional sliding-attention RoPE width override.
         rope_scaling: The settings for RoPE scaling.
+        rope_full_width: The language pre models take head_dim-wide signed cos and sin tables.
+            The runtime builds half-width tables when the field is false or missing.
     """
     rope_theta: float = 10000
     rope_local_base_freq: float = 10000
     rope_dimension_count: int = 0
     sliding_rope_dimension_count: int | None = None
     rope_scaling: RopeScalingConfig = field(default_factory=RopeScalingConfig)
+    rope_full_width: bool = True
 
     def set_config(self, text_cfg: dict):
         sliding_head_dim = text_cfg.get("head_dim") or (
