@@ -309,9 +309,45 @@ def _add_benchmark_parser(subparsers: argparse._SubParsersAction) -> None:
     bm_parser.set_defaults(func=benchmark_model)
 
 
+def synthesize_speech(args) -> None:
+    import wave
+    from array import array
+    from sima_lmm.devkit.cpp_ext import ZonosModel
+
+    root = _resolve_run_model_path(args.model)
+    connect(logging.INFO)
+    try:
+        with wave.open(str(args.output), "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            def on_pcm(chunk):
+                pcm = array("h", (min(32767, max(-32768, round(x * 32768))) for x in chunk))
+                if sys.byteorder != "little":
+                    pcm.byteswap()
+                wav.writeframes(pcm.tobytes())
+
+            ZonosModel(root).synthesize(args.text, args.voice, args.language,
+                                        args.seed, args.max_rows, on_pcm,
+                                        {name: getattr(args, name) for name in ("loudness", "fmax", "speaking_rate")
+                                         if getattr(args, name) is not None})
+    finally:
+        disconnect()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Llima unified CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
+    tts = subparsers.add_parser("tts", help="Synthesize speech with a packaged ZONOS model")
+    tts.add_argument("model", help="Model path or model ID")
+    tts.add_argument("--text", required=True)
+    tts.add_argument("--voice", required=True, help="Preset voice from voices.json")
+    tts.add_argument("--language", required=True)
+    tts.add_argument("--output", type=Path, required=True)
+    tts.add_argument("--seed", type=int, default=0)
+    tts.add_argument("--max-rows", type=int, default=256)
+    tts.add_argument("--loudness", type=float, help="Target loudness in LUFS")
+    tts.add_argument("--fmax", type=float, help="Upper frequency in Hz")
+    tts.add_argument("--speaking-rate", type=float, help="UTF-8 bytes per second")
+    tts.set_defaults(func=synthesize_speech)
     _add_run_parser(subparsers)
     _add_search_parser(subparsers)
     _add_pull_parser(subparsers)

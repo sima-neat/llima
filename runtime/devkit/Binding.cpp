@@ -13,6 +13,7 @@
 #include <spdlog/spdlog.h>
 
 #include "Setup.hpp"
+#include "ZonosModel.hpp"
 #include "frontends/Cli.hpp"
 #include "frontends/Web.hpp"
 #include "frontends/ZmqServer.hpp"
@@ -65,6 +66,22 @@ NB_MODULE(cpp_ext, m)
         },
         nb::arg("mla_rt_args"), nb::arg("log_file_name"), nb::arg("log_level") = 0);
     m.def("disconnect_cpp", &disconnect);
+
+    nb::class_<ZonosModel>(m, "ZonosModel")
+        .def(nb::init<const std::filesystem::path&>(), nb::arg("model_path"))
+        .def(
+            "synthesize",
+            [](ZonosModel& model, const std::string& text, const std::string& voice, const std::string& language,
+               uint32_t seed, int max_rows, const std::function<void(const std::vector<float>&)>& on_pcm,
+               const std::map<std::string, double>& conditions) {
+                model.synthesize(
+                    text, voice, language, seed, max_rows,
+                    [&](std::span<const float> pcm) { on_pcm({ pcm.begin(), pcm.end() }); }, [] { return true; },
+                    ZonosConditioning { conditions, {} });
+            },
+            nb::arg("text"), nb::arg("voice"), nb::arg("language"), nb::arg("seed"), nb::arg("max_rows"),
+            nb::arg("on_pcm"), nb::arg("conditions") = std::map<std::string, double> {},
+            nb::call_guard<nb::gil_scoped_release>());
 
     nb::class_<Cli>(m, "CLI")
         .def(nb::init<std::filesystem::path, std::optional<std::filesystem::path>, std::optional<std::filesystem::path>,

@@ -151,3 +151,32 @@ order through `GenerationOptions.images`.
 A stop requested from the final callback still cancels the request. Cancelled
 chat results have empty text and token IDs. Text already sent to callbacks
 stays delivered. Whisper can return the transcript produced so far.
+
+## ZONOS3-Mini speech
+
+The C++ speech runtime accepts the deployed WP8 model directory containing
+`devkit/zonos_parts.json`, its runtime assets and the compiled GEN2 ELFs.
+
+```bash
+llima tts /path/to/model --voice Liesel --language en_us --seed 42 \
+    --text "Good morning. Shall I open the blinds?" --output morning.wav
+```
+
+The output is mono PCM at 44.1 kHz. C++ applications can retain a
+`ZonosModel` across requests and consume chunks through the synthesis callback.
+The first request loads programs as it encounters them. Each utterance starts
+with fresh speech, attention and codec state.
+
+After routing, the runtime queues all distinct selected experts for that
+layer and waits once before weighting their outputs on the host. Each expert
+reads the router's resident latent and writes a separate output slot. In
+full attention, the cache and post programs share an on-device intermediate
+and run in one queue. Runner also supports immediate execution through
+`SIMA_LLIMA_RUN_DISABLE_QUEUE=1`.
+
+To compare queue modes on the devkit, set `SIMA_TEST_ZONOS_MODEL` to the
+deployed model directory and run
+`python -m pytest -s tests/runtime/test_zonos_queue.py` with the matching
+runtime and CLI installed. The test compares every output sample across queue
+modes and reports time to first audio for the first and second request on the
+same model object in each mode.
