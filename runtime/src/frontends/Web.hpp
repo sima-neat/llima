@@ -1,6 +1,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <ctime>
 #include <filesystem>
 #include <memory>
@@ -13,6 +14,7 @@
 #include "Utils.hpp"
 #include "VisionLanguageModel.hpp"
 #include "WhisperModel.hpp"
+#include "ZonosModel.hpp"
 #include "frontends/FrontendSupport.hpp"
 
 #include <httplib.h>
@@ -36,12 +38,13 @@ namespace simaai::llima
     {
     public:
 
-        Web(const std::filesystem::path& vlm_model_path,
+        Web(const std::optional<std::filesystem::path>& vlm_model_path,
             std::optional<std::filesystem::path> whisper_model_path,
             std::optional<std::filesystem::path> draft_model_path,
             std::optional<std::string> system_prompt,
             std::optional<std::string> chat_template,
-            bool enable_thinking = false);
+            bool enable_thinking = false,
+            std::optional<std::filesystem::path> tts_model_path = std::nullopt);
         ~Web();
 
         void run();
@@ -52,12 +55,14 @@ namespace simaai::llima
         std::stop_token begin_chat();
         void stop_chat();
         ChatResult run_chat(const Chat& chat, const GenerationOptions& options);
+        bool require_chat_model(httplib::Response& res);
         void handle_stop(const httplib::Request& req, httplib::Response& res);
         void handle_set_lora(const httplib::Request& req, httplib::Response& res);
         void handle_unset_lora(const httplib::Request& req, httplib::Response& res);
 
         // Endpoints Handlers
         void handle_chat_completions(const httplib::Request& req, httplib::Response& res, ChatProtocol protocol);
+        void handle_speech(const httplib::Request& req, httplib::Response& res);
         void handle_audio_transcriptions(const httplib::Request& req, httplib::Response& res, const std::string& task);
 
         // Helpers
@@ -116,6 +121,8 @@ namespace simaai::llima
                                                    const std::string& task);
         SingleInstance<Web> instance_; // First: claimed before any model loads.
         FrontendModels models_;
+        std::unique_ptr<ZonosModel> speech_;
+        std::atomic<uint64_t> speech_interrupts_ { 0 };
         bool enable_thinking_;
         std::mutex stop_mutex_;
         std::stop_source chat_stop_ { std::nostopstate };

@@ -1,5 +1,5 @@
-#include "ZonosGraphExecutor.hpp"
-#include "ZacWaveform.hpp"
+#include "speech/ZonosGraphExecutor.hpp"
+#include "speech/ZacWaveform.hpp"
 
 #include <algorithm>
 #include <bit>

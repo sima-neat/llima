@@ -148,6 +148,9 @@ Run the web server:
 llima run <model_dir> --mode web
 ```
 
+A deployed ZONOS3-Mini model in web mode serves `POST /v1/audio/speech`. See the
+[speech server instructions](docs/runtime.md#zonos3-mini-speech) for preset voices, style controls and streaming.
+
 Model files load in parallel by default. When starting LLiMa alongside an
 active MLA workload, set `SIMA_LLIMA_RUN_DISABLE_PARALLEL_LOAD=1` to load models
 one at a time so other inference requests can run between model loads.

@@ -2,7 +2,7 @@
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
 #include "Tokenizer.hpp"
-#include "ZonosGraphExecutor.hpp"
+#include "speech/ZonosGraphExecutor.hpp"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>

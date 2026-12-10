@@ -1,6 +1,6 @@
 #pragma once
 
-#include "ZonosSession.hpp"
+#include "speech/ZonosSession.hpp"
 
 #include <filesystem>
 #include <map>

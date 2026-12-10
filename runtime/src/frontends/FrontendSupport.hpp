@@ -20,7 +20,7 @@ namespace simaai::llima
     // that the target uses for speculative decoding. The draft is destroyed first.
     struct FrontendModels
     {
-        FrontendModels(const std::filesystem::path& model_path,
+        FrontendModels(const std::optional<std::filesystem::path>& model_path,
                        const std::optional<std::filesystem::path>& draft_model_path,
                        const std::optional<std::filesystem::path>& whisper_model_path = std::nullopt,
                        const ModelOptions& options                                    = {});

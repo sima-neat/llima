@@ -1,4 +1,5 @@
 import http.client
+import io
 import json
 import os
 import platform
@@ -8,6 +9,7 @@ import socket
 import subprocess
 import threading
 import time
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
@@ -216,6 +218,38 @@ def _reconstruct_openai_reasoning_stream(body: bytes) -> tuple[str, str, bool]:
             saw_content = True
             content.append(delta["content"])
     return "".join(reasoning), "".join(content), saw_done
+
+
+def test_zonos_speech_web(tmp_path):
+    path = os.environ.get("SIMA_TEST_ZONOS_MODEL")
+    if not path:
+        pytest.skip("Set SIMA_TEST_ZONOS_MODEL to a deployed speech model")
+    base = {"model": "zonos3-mini", "voice": "Liesel", "input": "Good morning.", "seed": 42}
+
+    def speech(**options):
+        return _post("/v1/audio/speech", json.dumps(base | options).encode())
+
+    with _running_web_server(tmp_path, str(Path(path).resolve())):
+        assert _post("/v1/chat/completions", _chat_body(stream=False))[0] == 503
+        for options in ({"voice": "missing", "response_format": "pcm"},
+                        {"zonos": {"emotion": 1}}, {"zonos": {"loudness": "soft"}},
+                        {"input": ""}, {"response_format": "mp3"}):
+            status, _, body = speech(**options)
+            assert status == 400 and json.loads(body)["error"]["message"]
+
+        status, headers, body = speech()
+        assert status == 200 and headers["Content-Type"] == "audio/wav"
+        with wave.open(io.BytesIO(body)) as wav:
+            assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (44100, 1, 2)
+            frames = wav.getnframes()
+            assert frames > 0 and len(wav.readframes(frames)) == 2 * frames
+
+        status, headers, pcm = speech(response_format="pcm")
+        assert status == 200 and headers["Transfer-Encoding"] == "chunked"
+        assert len(pcm) % 2 == 0 and abs(len(pcm) / 2 - frames * 24000 / 44100) <= 1
+
+        assert speech(voice="Jett", zonos={"speaking_rate": 14, "loudness": -20, "fmax": 16000})[0] == 200
+        assert speech()[2] == body
 
 
 def test_openai_http_protocol_and_recovery(tmp_path):

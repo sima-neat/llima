@@ -11,6 +11,7 @@ PUBLIC_COMPONENTS = {
     "VisionLanguageModel.hpp": "vlm",
     "Chat.hpp": "vlm",
     "ImageProcessor.hpp": "vlm",
+    "ZonosModel.hpp": "speech",
     "WhisperModel.hpp": "whisper",
     "VlmConfig.hpp": "package",
     "WhisperConfig.hpp": "package",
@@ -39,8 +40,9 @@ DEPENDENCIES = {
     "language": {"package", "text", "mla"},
     "vlm": {"language", "package", "text", "mla"},
     "whisper": {"package", "text", "mla"},
-    "frontends": {"vlm", "whisper", "package", "text"},
-    "bindings": {"frontends", "vlm", "whisper", "text"},
+    "speech": {"mla", "package", "text"},
+    "frontends": {"vlm", "whisper", "speech", "package", "text"},
+    "bindings": {"speech", "frontends", "vlm", "whisper", "text"},
 }
 EXCEPTIONS = {
     ("runtime/src/mla/MlaModel.cpp", "runtime/include/sima_lmm/FileProvider.hpp"):

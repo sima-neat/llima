@@ -154,16 +154,37 @@ stays delivered. Whisper can return the transcript produced so far.
 
 ## ZONOS3-Mini speech
 
-The C++ speech runtime accepts the deployed WP8 model directory containing
-`devkit/zonos_parts.json`, its runtime assets and the compiled GEN2 ELFs.
+Start the speech server on a Modalix devkit with the deployed ZONOS model directory
+(containing `devkit/zonos_parts.json` and `elf_files/`).
 
 ```bash
-llima tts /path/to/model --voice Liesel --language en_us --seed 42 \
-    --text "Good morning. Shall I open the blinds?" --output morning.wav
+llima run /path/to/zonos --mode web
 ```
 
-The output is mono PCM at 44.1 kHz. C++ applications can retain a
-`ZonosModel` across requests and consume chunks through the synthesis callback.
+To serve speech and chat in the same process, use
+`llima run /path/to/chat --mode web --tts-model-path /path/to/zonos`.
+Send a request from a second shell. Replace `localhost` with the devkit hostname
+when using a remote client.
+
+```bash
+curl --fail-with-body http://localhost:9998/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"zonos3-mini","input":"Good morning. Shall I open the blinds?","voice":"Liesel","response_format":"wav","seed":42,"zonos":{"speaking_rate":14,"loudness":-20,"fmax":16000}}' \
+  -o morning.wav
+```
+
+Each request selects a preset from `devkit/voices.json`. The optional `zonos`
+object accepts `speaking_rate` (UTF-8 bytes per second), `loudness` (LUFS) and
+`fmax` (Hz). Omitted controls use the model's unspecified buckets. The optional
+`language` and `seed` default to `en_us` and `0`. These fields and `zonos` are
+LLiMa extensions. The default response is a complete 44.1 kHz mono PCM16 WAV.
+For immediate playback select `"response_format":"pcm"`. The server streams
+headerless 24 kHz mono signed little-endian PCM16 as HTTP chunks.
+`POST /stop` interrupts active synthesis. Invalid requests return HTTP 400.
+A server without a speech model returns HTTP 503 for speech requests.
+
+C++ applications can retain a `ZonosModel` across requests and consume its
+native 44.1 kHz chunks through the synthesis callback.
 The first request loads programs as it encounters them. Each utterance starts
 with fresh speech, attention and codec state.
 

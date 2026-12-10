@@ -99,6 +99,17 @@ def run_model(args: argparse.Namespace) -> int:
         )
         return 1
 
+    speech_only = (model_path / "devkit" / "zonos_parts.json").is_file()
+    tts_model_path = args.tts_model_path
+    if (tts_model_path or speech_only) and args.mode != DemoMode.WEB:
+        print("Speech synthesis requires --mode web.", flush=True)
+        return 1
+    if speech_only and tts_model_path:
+        print("Specify the speech model once, as the primary model or via --tts-model-path.", flush=True)
+        return 1
+    if tts_model_path:
+        tts_model_path = _resolve_run_model_path(tts_model_path)
+
     # Update logging config.
     _init_logging(args.mode, args.log_level)
 
@@ -135,23 +146,25 @@ def run_model(args: argparse.Namespace) -> int:
             )
         else:
             demo = WEB(
-                model_path,
+                None if speech_only else model_path,
                 args.stt_model_path,
                 draft_model_path,
                 system_prompt,
                 chat_template,
+                tts_model_path=model_path if speech_only else tts_model_path,
             )
     except Exception:
-        msg = "Failed to create VLM or STT model"
+        msg = "Failed to load the requested models"
         print(msg, flush=True)
         sima_log_exception(msg)
+        disconnect()
         raise
 
     try:
         demo.run()
     except Exception:
         msg = (
-            "\nEncountered error while running VLM or STT. "
+            "\nEncountered an error while running the model. "
             "Check run.log for more info. Exiting..."
         )
         print(msg, flush=True)
@@ -258,6 +271,8 @@ def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
         help="Path to the elf files for speech-to-text model.",
     )
 
+    run_parser.add_argument("--tts-model-path", help="Add a packaged ZONOS model to web mode.")
+
     group = run_parser.add_mutually_exclusive_group()
     group.add_argument("--system_prompt", type=str, default="", help="Use system prompt.")
     group.add_argument(
@@ -309,45 +324,9 @@ def _add_benchmark_parser(subparsers: argparse._SubParsersAction) -> None:
     bm_parser.set_defaults(func=benchmark_model)
 
 
-def synthesize_speech(args) -> None:
-    import wave
-    from array import array
-    from sima_lmm.devkit.cpp_ext import ZonosModel
-
-    root = _resolve_run_model_path(args.model)
-    connect(logging.INFO)
-    try:
-        with wave.open(str(args.output), "wb") as wav:
-            wav.setparams((1, 2, 44100, 0, "NONE", ""))
-            def on_pcm(chunk):
-                pcm = array("h", (min(32767, max(-32768, round(x * 32768))) for x in chunk))
-                if sys.byteorder != "little":
-                    pcm.byteswap()
-                wav.writeframes(pcm.tobytes())
-
-            ZonosModel(root).synthesize(args.text, args.voice, args.language,
-                                        args.seed, args.max_rows, on_pcm,
-                                        {name: getattr(args, name) for name in ("loudness", "fmax", "speaking_rate")
-                                         if getattr(args, name) is not None})
-    finally:
-        disconnect()
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description="Llima unified CLI")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    tts = subparsers.add_parser("tts", help="Synthesize speech with a packaged ZONOS model")
-    tts.add_argument("model", help="Model path or model ID")
-    tts.add_argument("--text", required=True)
-    tts.add_argument("--voice", required=True, help="Preset voice from voices.json")
-    tts.add_argument("--language", required=True)
-    tts.add_argument("--output", type=Path, required=True)
-    tts.add_argument("--seed", type=int, default=0)
-    tts.add_argument("--max-rows", type=int, default=256)
-    tts.add_argument("--loudness", type=float, help="Target loudness in LUFS")
-    tts.add_argument("--fmax", type=float, help="Upper frequency in Hz")
-    tts.add_argument("--speaking-rate", type=float, help="UTF-8 bytes per second")
-    tts.set_defaults(func=synthesize_speech)
     _add_run_parser(subparsers)
     _add_search_parser(subparsers)
     _add_pull_parser(subparsers)
