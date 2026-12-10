@@ -157,10 +157,11 @@ namespace simaai::llima
         current.request_stop();
     }
 
-    ChatResult Web::run_chat(const Chat& chat, const GenerationOptions& options, PreprocessedChat* prepared)
+    template <typename T_Prompt>
+    ChatResult Web::run_chat(T_Prompt& chat, const GenerationOptions& options)
     {
         std::lock_guard lock(generation_mutex_);
-        return models_.target->generate_chat(chat, options, nullptr, prepared);
+        return models_.target->generate(chat, options);
     }
 
     void Web::handle_stop(const httplib::Request& req, httplib::Response& res)
@@ -253,7 +254,12 @@ namespace simaai::llima
                     // [{"type": "text", "text": "..."}, {"type": "image_url", ...}]
                     for (const auto& item : msg["content"])
                     {
-                        std::string type = item.value("type", "");
+                        const auto type_field = item.find("type");
+                        if (type_field == item.end() || !type_field->is_string())
+                        {
+                            throw std::invalid_argument("Chat content items require a string 'type'");
+                        }
+                        const auto& type = type_field->get_ref<const std::string&>();
 
                         if (type == "image_url")
                         {
@@ -687,13 +693,13 @@ namespace simaai::llima
                             format == "text" ? "text/plain; charset=utf-8" : "application/json");
             return;
         }
-        auto prepared   = models_.target->prepare_streaming_chat(chat);
-        auto transcribe = [this, chat = std::move(chat), language, options, prepared = std::move(prepared)](
+        auto prepared   = models_.target->prepare_chat(chat);
+        auto transcribe = [this, language, options, prepared = std::move(prepared)](
                               StreamCallbacks callbacks, std::stop_source& disconnected) mutable {
             std::stop_callback upstream(options.stop, [&] { disconnected.request_stop(); });
             options.stop            = disconnected.get_token();
             options.callbacks       = std::move(callbacks);
-            const auto result       = run_chat(chat, options, prepared.get());
+            const auto result       = run_chat(*prepared, options);
             nlohmann::json metadata = { { "finish_reason", "stop" } };
             if (!language.empty()) { metadata["language"] = language; }
             if (result.finish == FinishReason::Cancelled) { metadata["finish_reason"] = "cancelled"; }
@@ -890,27 +896,25 @@ namespace simaai::llima
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
 
+        const auto reasoning_format       = get_reasoning_format_for_model(models_.target->get_model_type());
+        const auto& messages              = chat.get_messages();
+        const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 && !messages.empty()
+                                            && messages.back().value("role", std::string {}) == "tool";
         res.set_chunked_content_provider(
             is_openai ? "text/event-stream" : "application/x-ndjson",
-            [this, chat, model, protocol, stop,
-             prepared = models_.target->prepare_streaming_chat(chat)](size_t offset, httplib::DataSink& sink) {
+            [this, model, protocol, stop, reasoning_format, prompt_opens_reasoning, has_tools = chat.has_tools(),
+             tools = get_tool_names(chat.get_tools()), thinking = chat.is_thinking_enabled(),
+             prepared = models_.target->prepare_chat(chat)](size_t offset, httplib::DataSink& sink) {
                 (void) offset;
                 const bool is_openai     = protocol == ChatProtocol::OpenAI;
                 const auto created       = std::time(nullptr);
                 const auto completion_id = "chatcmpl-" + std::to_string(created);
-                const bool has_tools     = chat.has_tools();
                 bool sent_initial_chunk  = false;
                 bool ttft_sent           = false;
                 std::optional<double> ttft_value;
                 std::optional<double> tps_value;
-                ToolCallStreamParser tool_parser(models_.target->get_tool_call_format(),
-                                                 get_tool_names(chat.get_tools()));
-                const auto reasoning_format       = get_reasoning_format_for_model(models_.target->get_model_type());
-                const auto& messages              = chat.get_messages();
-                const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 && !messages.empty()
-                                                    && messages.back().value("role", std::string {}) == "tool";
-                ReasoningStreamParser reasoning_parser(reasoning_format, chat.is_thinking_enabled(),
-                                                       prompt_opens_reasoning);
+                ToolCallStreamParser tool_parser(models_.target->get_tool_call_format(), tools);
+                ReasoningStreamParser reasoning_parser(reasoning_format, thinking, prompt_opens_reasoning);
                 nlohmann::json pending_ollama_tool_calls = nullptr;
 
                 auto send_openai_initial = [&]() {
@@ -1078,7 +1082,7 @@ namespace simaai::llima
                 options.stop           = stop;
                 try
                 {
-                    send_completion(run_chat(chat, options, prepared.get()).finish);
+                    send_completion(run_chat(*prepared, options).finish);
                 }
                 catch (const std::exception& error)
                 {

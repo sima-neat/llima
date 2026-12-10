@@ -154,6 +154,11 @@ generation, scoring, and timing throw `RequestCancelledError`. Chat output and
 performance summaries are opt-in. Pass fresh and encoded images in placeholder
 order through `GenerationOptions.images`.
 
+To validate and preprocess chat media before opening a response stream, call
+`auto prepared = model.prepare_chat(chat, images)`. Omit `images` for media
+embedded in the chat. Call `model.generate(*prepared, options)` once on the same
+model, with callbacks in `options`.
+
 A stop requested from the final callback still cancels the request. Cancelled
 chat results have empty text and token IDs. Text already sent to callbacks
 stays delivered. Whisper can return the transcript produced so far.

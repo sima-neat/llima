@@ -233,6 +233,14 @@ def test_http_protocol_and_recovery(tmp_path):
         assert malformed_status in {400, 500}
         assert json.loads(malformed_body)["error"]
 
+        for item in ({"text": "hi"}, {"type": 7}, "hi"):
+            for stream in (False, True):
+                message = {"role": "user", "content": [{"type": "text", "text": "hello"}, item]}
+                payload = json.dumps({"messages": [message], "stream": stream}).encode()
+                status, _, body = _post("/v1/chat/completions", payload)
+                assert status == 400, body
+                assert json.loads(body)["error"]["type"] == "invalid_request_error"
+
         for endpoint, payload in (
             ("/api/chat", {"messages": [{"role": "user", "content": QUERY, "images": ["%%%"]}]}),
             ("/api/generate", {"prompt": QUERY, "images": ["===="]}),

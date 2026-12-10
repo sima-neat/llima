@@ -118,4 +118,6 @@ model.remove_cache("assistant");
 채팅과 토큰 ID를 사용한 생성에는 캐시 ID를 지정할 수 있습니다. 점수 계산과 시간 측정은 이름 없는 컨텍스트를 사용하고 재사용 가능한 상태를 지웁니다. 이 컨텍스트에 할당할 수 있는 슬롯이 필요합니다.
 채팅과 Whisper는 취소를 `FinishReason::Cancelled`로 반환합니다. 토큰 ID를 사용한 생성, 점수 계산, 시간 측정은 `RequestCancelledError`를 발생시킵니다. 채팅 출력과 성능 요약은 명시적으로 활성화합니다. 새 이미지와 인코딩된 이미지는 자리 표시자 순서대로 `GenerationOptions.images`에 전달합니다.
 
+응답 스트림을 열기 전에 채팅의 미디어를 검증하고 전처리하려면 `auto prepared = model.prepare_chat(chat, images)`를 호출합니다. 채팅에 미디어가 포함되어 있으면 `images`를 생략합니다. 같은 모델에서 `model.generate(*prepared, options)`를 한 번만 호출하고 콜백은 `options`에 지정합니다.
+
 마지막 콜백에서 중지를 요청해도 요청은 취소됩니다. 취소된 채팅 결과의 텍스트와 토큰 ID는 비어 있습니다. 이미 콜백에 전달한 텍스트는 그대로 유지됩니다. Whisper는 그때까지 생성한 전사 결과를 반환할 수 있습니다.

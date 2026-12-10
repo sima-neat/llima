@@ -118,6 +118,19 @@ namespace simaai::llima
         }
         else
         {
+            for (const auto& message : messages)
+            {
+                const auto content = message.find("content");
+                if (content == message.end() || !content->is_array()) { continue; }
+                for (const auto& item : *content)
+                {
+                    const auto type = item.find("type");
+                    if (type == item.end() || !type->is_string())
+                    {
+                        throw std::invalid_argument("Chat content items require a string 'type'");
+                    }
+                }
+            }
             assert(images_.empty() && pending_media_.empty());
             messages_ = std::move(messages);
         }

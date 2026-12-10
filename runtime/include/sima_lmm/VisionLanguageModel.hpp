@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -28,6 +29,7 @@ namespace simaai::llima
     class RequestScope;
     struct VlmConfig;
     struct PreprocessedChat;
+    struct PreparedChat;
     class VisionModel;
     class AudioModel;
 
@@ -112,6 +114,10 @@ namespace simaai::llima
 
         // Returns generated token IDs, decoded text, metrics and the finish reason.
         ChatResult generate(const Chat& chat, const GenerationOptions& options = {});
+        // Tokenize the chat and preprocess its media before starting a response.
+        // The returned prompt can be consumed once by this model. Supply external images here.
+        [[nodiscard]] std::shared_ptr<PreparedChat> prepare_chat(const Chat& chat, std::vector<ImageInput> images = {});
+        ChatResult generate(PreparedChat& prepared, const GenerationOptions& options = {});
         // Streams when callbacks are supplied. Throws RequestCancelledError on cancellation.
         std::vector<uint32_t> run_model(std::span<const uint32_t> input_token_ids,
                                         const TokenGenerationOptions& options = {});
@@ -158,8 +164,6 @@ namespace simaai::llima
         std::unique_ptr<AudioModel> audio_model_;
         // ZMQ also uses the model configuration and chat benchmark metadata.
         friend class ZmqServer;
-        friend class Web;
-        std::shared_ptr<PreprocessedChat> prepare_streaming_chat(const Chat& chat);
 
         // Settings and prompt details for an internal benchmark that starts without cached tokens.
         struct ChatBenchmark
@@ -169,15 +173,12 @@ namespace simaai::llima
             std::string formatted_prompt;
         };
         [[nodiscard]] const VlmConfig& get_config() const;
-        ChatResult generate_chat(const Chat& chat,
-                                 const GenerationOptions& options,
-                                 ChatBenchmark* benchmark,
-                                 PreprocessedChat* prepared = nullptr);
-        PreprocessedChat prepare_chat_inputs(const RequestScope& request,
-                                             const Chat& chat,
-                                             const GenerationOptions& options,
-                                             ChatBenchmark* benchmark,
-                                             PreprocessedChat* prepared);
+        using ChatSource = std::variant<std::reference_wrapper<const Chat>, std::reference_wrapper<PreparedChat>>;
+        ChatResult generate_chat(ChatSource source, const GenerationOptions& options, ChatBenchmark* benchmark);
+        void check_chat_prompt(PreprocessedChat& prompt, const GenerationOptions& options, ChatBenchmark* benchmark);
+        void prepare_external_images(PreprocessedChat& prompt,
+                                     std::span<const ImageInput> images,
+                                     const RequestScope* request = nullptr);
         void stage_chat_inputs(const RequestScope& request,
                                const PreprocessedChat& prompt,
                                std::span<const ImageInput> images);
