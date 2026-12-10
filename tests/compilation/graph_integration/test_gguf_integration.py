@@ -9,6 +9,7 @@ from sima_lmm.model import EvalMode, FileGenMode, FileGenPrecision
 from sima_lmm.model.language_cache_model import LanguageCacheModel
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
+from sima_lmm.utils import expand_rope_tables
 from tests.compilation.cases import GGUF_GRAPH_CASES, GgufGraphCase
 from tests.compilation.helpers.model_factory import load_hf_model
 from tests.compilation.helpers.output_comparison import assert_outputs_close
@@ -16,8 +17,8 @@ from tests.compilation.helpers.output_comparison import assert_outputs_close
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_graph_integration]
 
-INPUT_SHAPES = {
-    "pre": ((1, 1, 1, 1152), (1, 1, 1, 256), (1, 1, 1, 256)),
+SAMPLE_SHAPES = {
+    "pre": ((1, 1, 1, 1152), (1, 1, 1, 128), (1, 1, 1, 128)),
     "cache": ((1, 4, 1, 256), (1, 1, 3, 256), (1, 1, 3, 256)),
     "post": ((1, 1, 1, 1152), (1, 1, 1, 1024)),
 }
@@ -92,8 +93,12 @@ def test_quantized_gguf_graph_matches_reference_source(
     rng = np.random.default_rng(1)
     inputs = [
         rng.uniform(-1.0, 1.0, shape).astype(np.float32)
-        for shape in INPUT_SHAPES[case.component]
+        for shape in SAMPLE_SHAPES[case.component]
     ]
+    if case.component == "pre":
+        # Sample each channel pair once to preserve the original reference rotation.
+        cos, sin = inputs[1:]
+        inputs[1:] = expand_rope_tables(cos, sin, head_dim=2 * cos.shape[-1])
 
     reference_outputs = _generate_and_run(
         case,
