@@ -45,19 +45,23 @@ def get_tessellate_parameters(
     tessellate_parameters = dict()
 
     # Set input tessellate parameters
+    # The ELF assembler sorts persistent section names lexically. Use N2A's
+    # index width so that sorting preserves the graph's positional ABI.
+    input_width = len(str(len(mla_node.input_names) - 1))
     for input_idx, input_name in enumerate(mla_node.input_names):
         tessellate_parameters[input_name] = dataclasses.replace(
             _get_tessellate_params(input_params, input_idx, len(mla_node.input_names)),
-            persistent_mem_name=f"input_{input_idx}/{input_name}"
+            persistent_mem_name=f"input_{input_idx:0{input_width}d}/{input_name}"
         )
 
     # Set output tessellate parameters
     output_node = mla_node.ir.nodes[mla_node.ir.output_node_name]
     out_names = output_node.input_node_names if node_is_tuple(output_node) else [output_node.name]
+    output_width = len(str(len(out_names) - 1))
     for output_idx, output_name in enumerate(out_names):
         tessellate_parameters[f"{output_name}_output"] = dataclasses.replace(
             _get_tessellate_params(output_params, output_idx, len(out_names)),
-            persistent_mem_name=f"output_{output_idx}/{output_name}"
+            persistent_mem_name=f"output_{output_idx:0{output_width}d}/{output_name}"
         )
 
     return tessellate_parameters

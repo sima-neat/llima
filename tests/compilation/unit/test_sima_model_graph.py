@@ -750,3 +750,22 @@ def test_matmul_repeats_kv_heads_for_gqa():
     keys = np.repeat(inputs["key"], 4, axis=1)
     expected = np.matmul(inputs["query"], keys.swapaxes(-1, -2))
     np.testing.assert_allclose(_run(graph.finish([output]), inputs), expected, atol=2e-8, rtol=2e-6)
+
+
+@pytest.mark.parametrize(("num_inputs", "num_outputs"), [(65, 11), (11, 10), (10, 1)])
+def test_tessellation_section_order_matches_graph_ports(num_inputs, num_outputs):
+    from sima_lmm.model.sima_analysis import get_tessellate_parameters
+
+    graph = ModelGraph(_source(), {f"x_{i}": (1, 1, 1, 32) for i in range(num_inputs)}, True)
+    tensors = list(graph.inputs.values())
+    outputs = tensors[:num_outputs]
+    for extra in tensors[num_outputs:]:
+        outputs[0] = graph.add(outputs[0], extra)
+    net = graph.finish(outputs)
+    params = get_tessellate_parameters(SimpleNamespace(_net=net), {}, {})
+    input_names = [params[name].persistent_mem_name for name in net.nodes["MLA_0"].input_names]
+    output_names = [param.persistent_mem_name for key, param in params.items() if key.endswith("_output")]
+    assert (len(input_names), len(output_names)) == (num_inputs, num_outputs)
+    # The ELF assembler sorts section names lexically. Preserve the graph's port order.
+    assert input_names == sorted(input_names)
+    assert output_names == sorted(output_names)
