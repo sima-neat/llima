@@ -362,7 +362,7 @@ GRAPH_REGRESSION_CASES = (
 class GraphPathCase:
     component: Literal["pre", "cache", "post"]
     layer_index: int
-    input_shapes: tuple[tuple[int, ...], ...]
+    sample_shapes: tuple[tuple[int, ...], ...]
     tolerance: float = 0.01
     concatenate_outputs: bool = False
 
@@ -377,7 +377,7 @@ STANDARD_GRAPH_CASES = (
     GraphPathCase(
         "pre",
         2,
-        ((1, 1, 1, 1152), (1, 1, 1, 256), (1, 1, 1, 256)),
+        ((1, 1, 1, 1152), (1, 1, 1, 128), (1, 1, 1, 128)),
     ),
     GraphPathCase(
         "cache",
