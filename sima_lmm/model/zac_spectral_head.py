@@ -7,19 +7,11 @@ from sima_lmm.hf.zonos import ZonosCheckpoint, ZonosPartSource
 from sima_lmm.model.model_graph import ModelGraph, activation_dtype
 
 
-def channel_norm(g, x, name, epsilon):
-    y = g.create_layer_norm_node(x, -1, float(np.float32(epsilon)))
-    return g.add(
-        g.mul(y, g.constant(g.parameter(name + ".weight"))),
-        g.constant(g.parameter(name + ".bias")),
-    )
-
-
 def causal_convnext(g, name, x, history, rows, history_rows, activation):
     signal = g.concat([history, x], 2)
     tail = g.slice(signal, axis=2, start=rows, stop=rows + history_rows)
     conv = g.conv(name + "dwconv", signal, is_depthwise=True)
-    hidden = g.linear(name + "pwconv1", channel_norm(g, conv, name + "norm", 1e-6))
+    hidden = g.linear(name + "pwconv1", g.layer_norm(name + "norm", conv, epsilon=1e-6))
     return g.add(x, g.linear(name + "pwconv2", g.activation(hidden, activation))), tail
 
 
@@ -82,7 +74,7 @@ class ZacSpectralHead:
                 self.activation,
             )
             tails.append(tail)
-        norm = channel_norm(g, x, "codec.head.norm", 1e-6)
+        norm = g.layer_norm("codec.head.norm", x, epsilon=1e-6)
         spectra = [
             g.linear(f"codec.head.outs.{i}", norm) for i in range(len(self.n_ffts))
         ]

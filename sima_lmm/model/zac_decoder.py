@@ -7,11 +7,7 @@ from afe.ir.tensor_type import ScalarType
 
 from sima_lmm.hf.zonos import ZonosPartSource
 from sima_lmm.model.model_graph import ModelGraph, activation_dtype
-from sima_lmm.model.zac_spectral_head import (
-    ZacSpectralHead,
-    causal_convnext,
-    channel_norm,
-)
+from sima_lmm.model.zac_spectral_head import ZacSpectralHead, causal_convnext
 
 
 def stage_positions(start, rows, window, head_dim, dtype):
@@ -145,9 +141,19 @@ class ZacDecoderGraphs:
             # Q and K can both stay in split-half order for the dot product.
             return g.cast(rotated, ScalarType.bfloat16) if self.bf16 and self.compiler_part is None else rotated
 
+        def residual_projection(name, data, scale_name):
+            # Fold the learned gain into each output channel of the projection.
+            gain = g.parameter(scale_name)
+            return g.linear(
+                name,
+                data,
+                weight_process_func=lambda w: w * gain[:, None, None, None],
+                bias_process_func=lambda b: b * gain,
+            )
+
         for i in range(s["num_layers"]):
             name = stage + f"layers.{i}."
-            qkv = g.linear(name + "qkv", channel_norm(g, x, name + "norm1", 1e-5))
+            qkv = g.linear(name + "qkv", g.layer_norm(name + "norm1", x))
             parts = [
                 g.transpose(
                     g.reshape(
@@ -168,16 +174,12 @@ class ZacDecoderGraphs:
                 score_scale=dim**-0.5,
             )
             mix = g.reshape(g.transpose(attended, [0, 2, 1, 3]), [1, 1, rows, width])
-            x = g.add(
-                x,
-                g.mul(
-                    g.linear(name + "attention_out", mix),
-                    g.constant(g.parameter(name + "attention_scale")),
-                ),
+            x = g.add(x, residual_projection(name + "attention_out", mix, name + "attention_scale"))
+            hidden = g.linear(name + "ffn.0", g.layer_norm(name + "norm2", x))
+            ffn = residual_projection(
+                name + "ffn.3", g.activation(hidden, self.activation), name + "ffn_scale"
             )
-            hidden = g.linear(name + "ffn.0", channel_norm(g, x, name + "norm2", 1e-5))
-            ffn = g.linear(name + "ffn.3", g.activation(hidden, self.activation))
-            x = g.add(x, g.mul(ffn, g.constant(g.parameter(name + "ffn_scale"))))
+            x = g.add(x, ffn)
         if s["output_dimension"] is not None:
             x = g.linear(stage + "output_proj", x)
         g.finish([x, *updates])
