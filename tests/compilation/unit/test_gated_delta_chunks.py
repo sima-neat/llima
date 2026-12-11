@@ -177,7 +177,8 @@ def test_a_layer_without_state_ports_equals_the_zero_state_rows(monkeypatch, lay
     graph, _ = _graph(monkeypatch, params, chunk, state_ports=False)
     got = graph.run(input=x[None, None], linear_valid_mask=valid.astype(np.float32).reshape(1, 1, -1, 1))
     assert len(got) == 1
-    np.testing.assert_allclose(got[0], want, rtol=1e-6, atol=1e-6)
+    # Two graphs that group the FP32 sums differently (2.4e-6 on one value of 0.9 on arm64): 1e-5 as elsewhere.
+    np.testing.assert_allclose(got[0], want, rtol=1e-5, atol=1e-5)
 
 
 def test_chunks_from_a_zero_state_take_one_state_product_per_chunk(monkeypatch, layer):
