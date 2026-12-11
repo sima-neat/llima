@@ -123,7 +123,7 @@ frames yourself.
 | `Unknown action-model family '<name>'; known: ...` | The checkpoint's policy type is not supported. | Use one of the policies listed above. |
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | The SmolVLM backbone files were not downloaded. | Run the `hf download` command the message prints. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` does not point at a LeRobot dataset. | Pass the dataset's root directory. |
-| `resume would change the package written with other options: ...` | `--resume` was given with different options. | Pass the same options, or rebuild without `--resume`. |
+| `resume would change the package written from other inputs: ...` | `--resume` was given with other options, checkpoint files or tool versions than the build it resumes. | Pass the same ones, or rebuild without `--resume`. |
 | `... the group size must divide the input channels` | A pre-quantized checkpoint uses a group size LLiMa cannot read. | Quantize with groups of 128 or 256 input channels. |
 
 ## Next steps

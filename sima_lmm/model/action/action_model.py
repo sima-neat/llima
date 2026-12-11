@@ -673,33 +673,51 @@ class ActionModel(BaseModel):
                                for layer, value in sorted(precision.items(), key=lambda item: str(item[0]))}
         return record
 
+    @cached_property
+    def checkpoint_digests(self) -> dict[str, str]:
+        """The checkpoint's files (name -> sha256), as provenance.json records them; read once per run."""
+        return {p.name: _sha256(p) for p in sorted(self.checkpoint.iterdir())
+                if p.is_file() and p.suffix in (".json", ".safetensors")}
+
     def check_resume(self, record: dict[str, Any]):
-        """A resumed build must be written with the options of the build it resumes."""
+        """A resumed build must have the options, checkpoint files and tool versions of the build it
+        resumes (the checkpoint by its files' digests: its directory may move or be renamed)."""
         path = self.sima_devkit_path / "provenance.json"
         if not path.is_file():
             return
-        recorded = json.loads(path.read_text()).get("options")
-        if recorded is None:
+        provenance = json.loads(path.read_text())
+        if provenance.get("options") is None:
             raise ValueError(f"{path} records no compile options; rebuild without resume")
-        changed = [name for name in sorted(set(recorded) | set(record)) if recorded.get(name) != record.get(name)]
-        if changed:
-            def shown(value):
-                return "absent" if value is None else json.dumps(value)
+
+        def shown(value):
+            return "absent" if value is None else json.dumps(value)
+
+        def differences(recorded: dict[str, Any], now: dict[str, Any], describe) -> list[str]:
+            return [describe(name, recorded.get(name), now.get(name))
+                    for name in sorted(set(recorded) | set(now)) if recorded.get(name) != now.get(name)]
+
+        changed = {
+            "options": differences(provenance["options"], record, lambda name, was, now: (
+                f"{_OPTION_FLAGS.get(name, name)} was {shown(was)}, is now {shown(now)}")),
+            "checkpoint files": differences(
+                provenance.get("checkpoint", {}).get("files", {}), self.checkpoint_digests,
+                lambda name, was, now: f"checkpoint file {name} " + (
+                    "is new" if was is None else "is gone" if now is None else "has other contents")),
+            "tool versions": differences(provenance.get("versions", {}), self._versions(), lambda name, was, now: (
+                f"{name} version was {shown(was)}, is now {shown(now)}")),
+        }
+        if any(changed.values()):
             raise ValueError(
-                "resume would change the package written with other options: " + "; ".join(
-                    f"{_OPTION_FLAGS.get(name, name)} was {shown(recorded.get(name))}, is now {shown(record.get(name))}"
-                    for name in changed
-                ) + ". Pass the same options, or rebuild without resume"
+                "resume would change the package written from other inputs: "
+                + "; ".join(text for texts in changed.values() for text in texts)
+                + ". Pass the same " + " and ".join(kind for kind, texts in changed.items() if texts)
+                + ", or rebuild without resume"
             )
 
     def _provenance(self, options: dict[str, Any], precision: dict[LayerID, FileGenPrecision]) -> dict[str, Any]:
-        checkpoint_files = sorted(
-            p for p in self.checkpoint.iterdir() if p.is_file() and (p.suffix in (".json", ".safetensors"))
-        )
         return {
             "family": self.cfg.family,
-            "checkpoint": {"name": self.checkpoint.name,
-                           "files": {p.name: _sha256(p) for p in checkpoint_files}},
+            "checkpoint": {"name": self.checkpoint.name, "files": self.checkpoint_digests},
             "versions": self._versions(),
             "transcribed_from": self.family.transcribed_from(),
             "options": options,

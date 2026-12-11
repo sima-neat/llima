@@ -123,7 +123,7 @@ hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.jso
 | `Unknown action-model family '<name>'; known: ...` | Тип політики контрольної точки не підтримується. | Використовуйте одну з наведених вище політик. |
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | Файли основи SmolVLM не завантажено. | Виконайте команду `hf download`, яку виводить повідомлення. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` не вказує на набір даних LeRobot. | Передайте кореневий каталог набору даних. |
-| `resume would change the package written with other options: ...` | `--resume` передано з іншими параметрами. | Передайте ті самі параметри або зберіть заново без `--resume`. |
+| `resume would change the package written from other inputs: ...` | `--resume` передано з іншими параметрами, файлами контрольної точки або версіями інструментів, ніж у збірки, яку він продовжує. | Передайте ті самі або зберіть заново без `--resume`. |
 | `... the group size must divide the input channels` | Попередньо квантована контрольна точка використовує розмір групи, який LLiMa не може прочитати. | Квантуйте з групами по 128 або 256 вхідних каналів. |
 
 ## Наступні кроки

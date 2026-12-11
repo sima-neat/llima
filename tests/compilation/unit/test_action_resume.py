@@ -41,6 +41,29 @@ def test_resume_refuses_changed_options(tmp_path, monkeypatch):
     write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch)
 
 
+def test_resume_refuses_a_changed_checkpoint_file(tmp_path, monkeypatch):
+    # Graphs and MPKs are kept by file name: other weights at the same path must not be mixed in.
+    write_package(build_model(tmp_path, monkeypatch), monkeypatch)
+    config = tmp_path / "tiny_pi05" / "config.json"
+    config.write_text(config.read_text() + "\n")
+    model = build_model(tmp_path, monkeypatch)
+    calls = _record_passes(model, monkeypatch)
+    with pytest.raises(ValueError, match=r"checkpoint file config\.json has other contents\. "
+                                         r"Pass the same checkpoint files, or rebuild without resume"):
+        model.gen_files(gen_config=default_configuration(model), resume=True)
+    assert calls == []
+
+
+def test_resume_refuses_changed_tool_versions(tmp_path, monkeypatch):
+    write_package(build_model(tmp_path, monkeypatch), monkeypatch)
+    model = build_model(tmp_path, monkeypatch)
+    monkeypatch.setattr(type(model), "_versions",
+                        staticmethod(lambda: {"llima": "0.0.1", "platform": "0.0.0", "model_sdk": "0.0.0"}))
+    with pytest.raises(ValueError, match=r"llima version was \"0\.0\.0\", is now \"0\.0\.1\"\. "
+                                         r"Pass the same tool versions, or rebuild without resume"):
+        write_package(model, monkeypatch, resume=True)
+
+
 def _record_passes(model, monkeypatch) -> list:
     """Replace every pass's work with a record of it."""
     calls = []
