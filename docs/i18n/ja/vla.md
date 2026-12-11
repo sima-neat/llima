@@ -249,7 +249,8 @@ OpenFly のコントラクトには、さらに次のフィールドがありま
 | `--<option> applies to action-model checkpoints only` | ポリシーではないモデルにポリシー用のオプションが指定されました。 | そのオプションを外してください。 |
 | `memory.mode ... only the causal rule is supported`、または `... has no mode (memory.mode)` | ポリシーのコントラクトのメモリブロックが別のイベント規則を記載しているか、規則を記載していません。 | この LLiMa でパッケージを再度コンパイルしてください。 |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | 記録された飛行の指示が、コンパイル済みの指示の行数より長くなっています。 | より大きな `--max_instruction_tokens` でコンパイルするか、`-c` ファイルの `get_episode_instruction` からその飛行に短い指示を返してください。 |
-| `resume would change the package written with other options: ...` | 異なるオプションで `--resume` が指定されました。 | 同じオプションを渡すか、`--resume` なしで再ビルドしてください。 |
+| `resume would change the package written from other inputs: ...` | 元のビルドと異なるオプション、チェックポイントファイル、またはツールバージョンで `--resume` が指定されました。 | 同じものを渡すか、`--resume` なしで再ビルドしてください。 |
+| `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 保持されたフィクスチャの記録元とサンプルが異なるデータセットで `--resume` が指定されました。 | フィクスチャの記録元のデータセットを渡すか、`--resume` なしで再ビルドしてください。 |
 | `... the group size must divide the input channels` | 事前量子化されたチェックポイントが、LLiMa が読めないグループサイズを使っています。 | 128 または 256 入力チャネルのグループで量子化してください。 |
 
 ## 次のステップ

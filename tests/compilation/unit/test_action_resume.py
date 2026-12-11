@@ -91,6 +91,29 @@ def test_a_resumed_pass_refuses_changes_before_reusing_any_graph(tmp_path, monke
     write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch)
 
 
+def test_resume_refuses_a_changed_checkpoint_file(tmp_path, monkeypatch):
+    # Graphs and MPKs are kept by file name: other weights at the same path must not be mixed in.
+    write_package(build_model(tmp_path, monkeypatch), monkeypatch)
+    config = tmp_path / "tiny_pi05" / "config.json"
+    config.write_text(config.read_text() + "\n")
+    model = build_model(tmp_path, monkeypatch)
+    calls = _record_passes(model, monkeypatch)
+    with pytest.raises(ValueError, match=r"checkpoint file config\.json has other contents\. "
+                                         r"Pass the same checkpoint files, or rebuild without resume"):
+        model.gen_files(gen_config=default_configuration(model), resume=True)
+    assert calls == []
+
+
+def test_resume_refuses_changed_tool_versions(tmp_path, monkeypatch):
+    write_package(build_model(tmp_path, monkeypatch), monkeypatch)
+    model = build_model(tmp_path, monkeypatch)
+    monkeypatch.setattr(type(model), "_versions",
+                        staticmethod(lambda: {"llima": "0.0.1", "platform": "0.0.0", "model_sdk": "0.0.0"}))
+    with pytest.raises(ValueError, match=r"llima version was \"0\.0\.0\", is now \"0\.0\.1\"\. "
+                                         r"Pass the same tool versions, or rebuild without resume"):
+        write_package(model, monkeypatch, resume=True)
+
+
 def _record_passes(model, monkeypatch) -> list:
     """Replace every pass's work with a record of it."""
     calls = []
@@ -154,6 +177,25 @@ def test_resume_keeps_the_dataset_options(tmp_path, monkeypatch):
         write_package(build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=3), monkeypatch, resume=True)
 
 
+def test_resume_refuses_fixtures_recorded_from_an_edited_dataset(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    import pandas as pd
+
+    data = write_dataset(tmp_path / "ds", cameras=CAMERAS, state=4, actions=3)
+    write_package(build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2), monkeypatch)
+    # A data file edited in place under unchanged metadata: the last frame's state.
+    path = data / "data" / "chunk-000" / "file-000.parquet"
+    rows = pd.read_parquet(path)
+    last = rows.index[-1]
+    rows.at[last, "observation.state"] = np.asarray(rows.at[last, "observation.state"]) + 1.0
+    rows.to_parquet(path)
+    model = build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2)
+    with pytest.raises(ValueError, match=r"fixture s01 \(episode 1, frame 3\) was recorded from another dataset: "
+                                         r"its state differs\. Pass the dataset the fixtures were recorded from"):
+        write_package(model, monkeypatch, resume=True)
+    write_package(model, monkeypatch)  # without resume the fixtures are recorded again
+
+
 def test_fixtures_are_written_by_the_float_pass(tmp_path, monkeypatch):
     pytest.importorskip("av")
     from sima_lmm.host.configuration_helper import default_configuration
@@ -211,6 +253,17 @@ def test_models_from_one_output_directory_stage_privately(tmp_path, monkeypatch)
     del first, second
     gc.collect()
     assert not any((tmp_path / "out" / "staging").iterdir())
+
+
+@pytest.mark.parametrize("other", ["vlm_config.json", "whisper_config.json"])
+def test_an_output_directory_holding_another_model_is_refused(tmp_path, monkeypatch, other):
+    model = build_model(tmp_path, monkeypatch)
+    model.sima_devkit_path.mkdir(parents=True)
+    (model.sima_devkit_path / other).write_text("{}")
+    with pytest.raises(ValueError, match=rf"devkit/{other} belongs to another model compiled into this output "
+                                         r"directory; a package directory holds one model: use an empty output"):
+        write_package(model, monkeypatch)
+    assert not (model.sima_devkit_path / VLA_CONFIG_FILE_NAME).exists()
 
 
 def test_fixtures_hold_the_stage_values_the_contract_calls_for(tmp_path, monkeypatch):

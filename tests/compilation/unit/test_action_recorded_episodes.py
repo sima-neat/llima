@@ -222,6 +222,29 @@ def test_a_resume_refuses_fixtures_recorded_with_another_configuration_file(tmp_
         model.gen_files(FileGenMode.SOURCE_TO_FP, gen_config=config, resume=True)
 
 
+def test_a_resume_refuses_episodes_recorded_from_an_edited_dataset(tmp_path, monkeypatch):
+    """A resume keeps recorded episodes only when the dataset given yields the same requests: they
+    are read again (with the hook's instructions) and compared, the executed actions included."""
+    import pandas as pd
+
+    data = _dataset(tmp_path, version="v3.0")
+    hook = ("\ndef get_episode_instruction(model_properties, episode):\n"
+            "    return 'hover then ' + episode['instruction']\n")
+    model, config = _compile(tmp_path, monkeypatch, data, num_fixtures=4, hook=hook, with_config=True)
+    kept = _files(model.fixtures_path)
+    model.gen_fixtures(config["precision"], resume=True)  # the same dataset: the fixtures are kept
+    assert _files(model.fixtures_path) == kept
+    # An action executed between the first two requests of episode 0, edited in place.
+    path = data / "data" / "chunk-000" / "file-000.parquet"
+    rows = pd.read_parquet(path)
+    row = rows.index[(rows["episode_index"] == 0) & (rows["frame_index"] == 5)][0]
+    rows.at[row, "action"] = np.asarray(rows.at[row, "action"]) + 1.0
+    rows.to_parquet(path)
+    with pytest.raises(ValueError, match=r"fixture s01 \(episode 0, frame 12\) was recorded from another dataset: "
+                                         r"the actions executed since the previous request differ"):
+        model.gen_fixtures(config["precision"], resume=True)
+
+
 def test_an_instruction_that_does_not_fit_is_refused_naming_the_episode(tmp_path, monkeypatch):
     data = _dataset(tmp_path, captions=("go", "up", LONG))
     with pytest.raises(ValueError, match=rf"episode 2 \(environment {ENVIRONMENT}\): its instruction needs about "

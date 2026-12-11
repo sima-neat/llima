@@ -82,6 +82,9 @@ def _port_dtype(size: int, shape: tuple[int, ...], is_input: bool) -> str | None
 _ROOT_CONFIG_TYPE = "sima"
 
 
+# The configuration files of the other model kinds (language and Whisper) a devkit/ may hold.
+_OTHER_MODEL_CONFIGS = ("vlm_config.json", "whisper_config.json")
+
 # How the compiler's command line spells an option, for messages.
 _OPTION_FLAGS = {"dataset": "--data", "num_fixtures": "--num_fixtures", "quantize_embeddings": "--quantize_embeddings",
                  "precision": "the precisions (configuration file)", "tokenizer": "the staged tokenizer",
@@ -736,33 +739,51 @@ class ActionModel(BaseModel):
             record["node_precision"] = nodes
         return record
 
+    @cached_property
+    def checkpoint_digests(self) -> dict[str, str]:
+        """The checkpoint's files (name -> sha256), as provenance.json records them; read once per run."""
+        return {p.name: _sha256(p) for p in sorted(self.checkpoint.iterdir())
+                if p.is_file() and p.suffix in (".json", ".safetensors")}
+
     def check_resume(self, record: dict[str, Any]):
-        """A resumed build must be written with the options of the build it resumes."""
+        """A resumed build must have the options, checkpoint files and tool versions of the build it
+        resumes (the checkpoint by its files' digests: its directory may move or be renamed)."""
         path = self.sima_devkit_path / "provenance.json"
         if not path.is_file():
             return
-        recorded = json.loads(path.read_text()).get("options")
-        if recorded is None:
+        provenance = json.loads(path.read_text())
+        if provenance.get("options") is None:
             raise ValueError(f"{path} records no compile options; rebuild without resume")
-        changed = [name for name in sorted(set(recorded) | set(record)) if recorded.get(name) != record.get(name)]
-        if changed:
-            def shown(value):
-                return "absent" if value is None else json.dumps(value)
+
+        def shown(value):
+            return "absent" if value is None else json.dumps(value)
+
+        def differences(recorded: dict[str, Any], now: dict[str, Any], describe) -> list[str]:
+            return [describe(name, recorded.get(name), now.get(name))
+                    for name in sorted(set(recorded) | set(now)) if recorded.get(name) != now.get(name)]
+
+        changed = {
+            "options": differences(provenance["options"], record, lambda name, was, now: (
+                f"{_OPTION_FLAGS.get(name, name)} was {shown(was)}, is now {shown(now)}")),
+            "checkpoint files": differences(
+                provenance.get("checkpoint", {}).get("files", {}), self.checkpoint_digests,
+                lambda name, was, now: f"checkpoint file {name} " + (
+                    "is new" if was is None else "is gone" if now is None else "has other contents")),
+            "tool versions": differences(provenance.get("versions", {}), self._versions(), lambda name, was, now: (
+                f"{name} version was {shown(was)}, is now {shown(now)}")),
+        }
+        if any(changed.values()):
             raise ValueError(
-                "resume would change the package written with other options: " + "; ".join(
-                    f"{_OPTION_FLAGS.get(name, name)} was {shown(recorded.get(name))}, is now {shown(record.get(name))}"
-                    for name in changed
-                ) + ". Pass the same options, or rebuild without resume"
+                "resume would change the package written from other inputs: "
+                + "; ".join(text for texts in changed.values() for text in texts)
+                + ". Pass the same " + " and ".join(kind for kind, texts in changed.items() if texts)
+                + ", or rebuild without resume"
             )
 
     def _provenance(self, options: dict[str, Any], precision: dict[LayerID, FileGenPrecision]) -> dict[str, Any]:
-        checkpoint_files = sorted(
-            p for p in self.checkpoint.iterdir() if p.is_file() and (p.suffix in (".json", ".safetensors"))
-        )
         return {
             "family": self.cfg.family,
-            "checkpoint": {"name": self.checkpoint.name,
-                           "files": {p.name: _sha256(p) for p in checkpoint_files}},
+            "checkpoint": {"name": self.checkpoint.name, "files": self.checkpoint_digests},
             "versions": self._versions(),
             "transcribed_from": self.family.transcribed_from(),
             "options": options,
@@ -782,6 +803,12 @@ class ActionModel(BaseModel):
         # derived from the checkpoint and the options is rewritten on every run (gen_files has
         # checked that the options are those of the build it resumes).
         options = self.options_record(precision, node_precision)
+        # A package directory holds one model: the runtime refuses a devkit/ with two configurations.
+        other = [self.sima_devkit_path / name for name in _OTHER_MODEL_CONFIGS
+                 if (self.sima_devkit_path / name).is_file()]
+        if other:
+            raise ValueError(f"{other[0]} belongs to another model compiled into this output directory; a "
+                             "package directory holds one model: use an empty output directory")
         self.sima_devkit_path.mkdir(parents=True, exist_ok=True)
         staged = {p.name for p in self.hf_model.hf_cache.iterdir() if p.is_file()}
         for path in self.sima_devkit_path.iterdir():
@@ -838,11 +865,36 @@ class ActionModel(BaseModel):
                 self.checkpoint, "policy_preprocessor", "rename_observations_processor").get("rename_map") or {})
         return rename
 
+    def _fixture_selection(self, count: int) -> tuple[int, dict[str, Any]]:
+        """write_fixtures' count and options for ``count`` requests: a family that records
+        episodes gets as many episodes as the requests need."""
+        recording = self.family.episode_recording()
+        options: dict[str, Any] = {"rename": self._dataset_rename()}
+        if recording is None:
+            return count, options
+        options.update(episodes=True, requests=recording.requests, every=recording.every,
+                       instruction_column=recording.instruction_column,
+                       episode_instruction=self.episode_instruction, total=count)
+        return math.ceil(count / recording.requests), options
+
+    def check_fixture_requests(self) -> None:
+        """Refuse kept fixtures whose requests are not those the dataset given now yields (read
+        again with the same selection as write_fixtures, recorded episodes included)."""
+        from sima_lmm.model.action.fixtures import LeRobotDataset, check_recorded_requests, dataset_requests
+
+        contract = json.loads((self.sima_devkit_path / POLICY_CONTRACT_FILE_NAME).read_text())
+        count, options = self._fixture_selection(self.options.num_fixtures)
+        requests = dataset_requests(LeRobotDataset(Path(self.options.dataset)), contract, self.cfg.head.horizon,
+                                    count, **options)
+        check_recorded_requests(self.fixtures_path, requests)
+
     def gen_fixtures(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False,
                      node_precision: dict[LayerID, dict[str, FileGenPrecision]] | None = None):
         """fixtures/ from options.dataset (none without one), written in the float pass. A resumed
-        build keeps complete fixtures: gen_files has checked that they were written with its options."""
+        build keeps complete fixtures: gen_files has checked that they were written with its options,
+        and their requests are read again from the dataset given now and compared."""
         if resume and self.options.dataset is not None and (self.fixtures_path / FIXTURES_FILE_NAME).is_file():
+            self.check_fixture_requests()
             return
         if self.fixtures_path.exists():
             shutil.rmtree(self.fixtures_path)
@@ -866,13 +918,7 @@ class ActionModel(BaseModel):
         dataset = LeRobotDataset(dataset_path)
         precisions = [entry["precision"] for entry in json.loads(
             (self.sima_devkit_path / "precision.json").read_text())]
-        recording = self.family.episode_recording()
-        options: dict[str, Any] = {"rename": self._dataset_rename()}
-        if recording is not None:
-            options.update(episodes=True, requests=recording.requests, every=recording.every,
-                           instruction_column=recording.instruction_column,
-                           episode_instruction=self.episode_instruction, total=count)
-            count = math.ceil(count / recording.requests)
+        count, options = self._fixture_selection(count)
         reference = self.family.float_reference(self.cfg, lambda name: float_param(self.hf_model, name))
         if reference is not None:
             return write_fixtures(ReferenceRun(self, reference), dataset, self.fixtures_path, count,

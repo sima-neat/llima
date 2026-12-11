@@ -253,7 +253,8 @@ FAIL. Кожен записаний запит також містить зап�
 | `--<option> applies to action-model checkpoints only` | Параметр політики передано для моделі, яка не є політикою. | Не передавайте цей параметр. |
 | `memory.mode ... only the causal rule is supported`, або `... has no mode (memory.mode)` | Блок пам’яті в контракті політики вказує інше правило подій або не вказує жодного. | Скомпілюйте пакет знову з цією версією LLiMa. |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | Інструкція записаного польоту довша за скомпільовані рядки інструкції. | Скомпілюйте з більшим `--max_instruction_tokens` або поверніть коротшу інструкцію для цього польоту з `get_episode_instruction` у файлі `-c`. |
-| `resume would change the package written with other options: ...` | `--resume` передано з іншими параметрами. | Передайте ті самі параметри або зберіть заново без `--resume`. |
+| `resume would change the package written from other inputs: ...` | `--resume` передано з іншими параметрами, файлами контрольної точки або версіями інструментів, ніж у збірки, яку він продовжує. | Передайте ті самі або зберіть заново без `--resume`. |
+| `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | `--resume` передано набір даних, зразки якого відрізняються від тих, з яких записано збережені фікстури. | Передайте набір даних, з якого записано фікстури, або зберіть заново без `--resume`. |
 | `... the group size must divide the input channels` | Попередньо квантована контрольна точка використовує розмір групи, який LLiMa не може прочитати. | Квантуйте з групами по 128 або 256 вхідних каналів. |
 
 ## Наступні кроки

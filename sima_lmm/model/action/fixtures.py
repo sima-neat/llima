@@ -646,24 +646,10 @@ def write_fixtures(host, dataset: LeRobotDataset, out: Path, count: int, envelop
         "reference": host.name,
     }
     if episodes:
-        environment = contract.get("environment")
-        own = {index: text for (name, index), text in (instructions or {}).items() if name == environment}
-
-        def instruction(episode: dict[str, Any]) -> str:
-            text = episode["instruction"]
-            if episode_instruction is not None:
-                given = episode_instruction({**episode, "environment": environment})
-                if given is not None and not isinstance(given, str):
-                    raise ValueError(f"episode {episode['index']}: get_episode_instruction returned a "
-                                     f"{type(given).__name__}; expected a str or None")
-                text = text if given is None else given
-            check_episode_instruction(host, episode["index"], environment, text)
-            return text
-
-        recorded = dataset.episode_requests(count, requests, every or host.cfg.head.horizon, state_key,
-                                            action_key, cameras, own, instruction_column, instruction, total)
-        for episode in recorded:
-            episode.environment = environment
+        recorded = _recorded_episodes(
+            dataset, contract, count, cameras, (state_key, action_key), requests, every or host.cfg.head.horizon,
+            instructions, instruction_column, episode_instruction, total,
+            check=lambda index, environment, text: check_episode_instruction(host, index, environment, text))
         return record_episodes(host, recorded, out, envelope, seed, document)
     frames = dataset.frames(count, state_key, cameras)
     lanes = host.cfg.head.horizon, host.cfg.head.action_lanes
@@ -696,6 +682,55 @@ def write_fixtures(host, dataset: LeRobotDataset, out: Path, count: int, envelop
                      "samples": samples})
     (out / FIXTURES_FILE_NAME).write_text(json.dumps(document, indent=2))
     return samples
+
+
+def _recorded_episodes(dataset: LeRobotDataset, contract: dict[str, Any], count: int, cameras: dict[str, str],
+                       keys: tuple[str, str], requests: int, every: int,
+                       instructions: dict[tuple[str | None, int], str] | None, instruction_column: str | None,
+                       episode_instruction: Callable[[dict[str, Any]], str | None] | None, total: int | None,
+                       check: Callable[[int, str | None, str], None] | None = None) -> list[Episode]:
+    """The episodes write_fixtures records (see its arguments); ``check`` is called with each
+    episode's index, environment and instruction before any frame is decoded."""
+    environment = contract.get("environment")
+    own = {index: text for (name, index), text in (instructions or {}).items() if name == environment}
+
+    def instruction(episode: dict[str, Any]) -> str:
+        text = episode["instruction"]
+        if episode_instruction is not None:
+            given = episode_instruction({**episode, "environment": environment})
+            if given is not None and not isinstance(given, str):
+                raise ValueError(f"episode {episode['index']}: get_episode_instruction returned a "
+                                 f"{type(given).__name__}; expected a str or None")
+            text = text if given is None else given
+        if check is not None:
+            check(episode["index"], environment, text)
+        return text
+
+    recorded = dataset.episode_requests(count, requests, every, *keys, cameras, own, instruction_column,
+                                        instruction, total)
+    for episode in recorded:
+        episode.environment = environment
+    return recorded
+
+
+def dataset_requests(dataset: LeRobotDataset, contract: dict[str, Any], horizon: int, count: int,
+                     rename: dict[str, str] | None = None, episodes: bool = False, requests: int = 1,
+                     every: int | None = None, instructions: dict[tuple[str | None, int], str] | None = None,
+                     instruction_column: str | None = None,
+                     episode_instruction: Callable[[dict[str, Any]], str | None] | None = None,
+                     total: int | None = None) -> list[tuple]:
+    """The requests write_fixtures records from ``dataset`` with the same arguments, without a
+    model run: (episode, frame, images, state, instruction, the actions executed since the previous
+    request of a recorded episode or None) per fixture, in order."""
+    cameras = camera_map(dataset, [camera["key"] for camera in contract["cameras"]], rename)
+    state_key, action_key = robot_keys(dataset, contract, rename)
+    if not episodes:
+        return [(f.episode, f.frame, f.images, f.state, f.task, None)
+                for f in dataset.frames(count, state_key, cameras)]
+    recorded = _recorded_episodes(dataset, contract, count, cameras, (state_key, action_key), requests,
+                                  every or horizon, instructions, instruction_column, episode_instruction, total)
+    return [(e.episode, step, e.images[step], e.states[step], e.task, e.actions[previous:step])
+            for e in recorded for previous, step in zip([0, *e.requests], e.requests)]
 
 
 def _write_request(directory: Path, images: dict[str, np.ndarray], state: np.ndarray, task: str) -> None:
@@ -843,6 +878,34 @@ def record_episodes(host, episodes: list[Episode], out: Path, envelope: dict[str
                      "samples": samples, "episodes": index_entries})
     (out / FIXTURES_FILE_NAME).write_text(json.dumps(document, indent=2))
     return samples
+
+
+def check_recorded_requests(out: Path, requests: list[tuple]) -> None:
+    """Refuse the fixtures under ``out`` unless their requests are ``requests``, read again from the
+    dataset given now (see dataset_requests)."""
+    samples = json.loads((out / FIXTURES_FILE_NAME).read_text())["samples"]
+    again = ". Pass the dataset the fixtures were recorded from, or rebuild without resume"
+    if len(samples) != len(requests):
+        raise ValueError(f"{out} holds {len(samples)} fixtures; the dataset given now gives {len(requests)} requests"
+                         + again)
+    for sample, (episode, frame, images, state, task, history) in zip(samples, requests):
+        request = out / sample["id"] / "request"
+        if (sample["episode"], sample["frame"]) != (episode, frame):
+            differs = f"the dataset now gives episode {episode}, frame {frame}"
+        elif (request / "instruction.txt").read_text() != task:
+            differs = "its instruction differs"
+        elif not np.array_equal(np.load(request / "state.npy"), np.asarray(state, np.float32)):
+            differs = "its state differs"
+        elif history is not None and not np.array_equal(np.load(request / "history" / "actions.npy").reshape(-1),
+                                                         np.asarray(history, np.float32).reshape(-1)):
+            differs = "the actions executed since the previous request differ"
+        else:
+            changed = [key for key, image in images.items() if not (request / f"{key}.npy").is_file()
+                       or not np.array_equal(np.load(request / f"{key}.npy"), image)]
+            differs = f"its {changed[0]} image differs" if changed else None
+        if differs:
+            raise ValueError(f"fixture {sample['id']} (episode {sample['episode']}, frame {sample['frame']}) was "
+                             f"recorded from another dataset: {differs}" + again)
 
 
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:

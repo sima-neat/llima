@@ -237,7 +237,8 @@ OpenFly 계약에는 다음도 있습니다.
 | `--<option> applies to action-model checkpoints only` | 정책이 아닌 모델에 정책 옵션이 지정되었습니다. | 옵션을 빼세요. |
 | `memory.mode ... only the causal rule is supported`, 또는 `... has no mode (memory.mode)` | 정책 계약의 memory 블록이 다른 이벤트 규칙을 명시하거나 규칙이 없습니다. | 이 LLiMa로 패키지를 다시 컴파일하세요. |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | 기록된 비행의 지시문이 컴파일된 지시문 행보다 깁니다. | 더 큰 `--max_instruction_tokens`로 컴파일하거나, `-c` 파일의 `get_episode_instruction`에서 그 비행에 대해 더 짧은 지시문을 반환하세요. |
-| `resume would change the package written with other options: ...` | `--resume`이 다른 옵션과 함께 지정되었습니다. | 같은 옵션을 전달하거나 `--resume` 없이 다시 빌드하세요. |
+| `resume would change the package written from other inputs: ...` | 원래 빌드와 다른 옵션, 체크포인트 파일 또는 도구 버전으로 `--resume`이 지정되었습니다. | 같은 것을 전달하거나 `--resume` 없이 다시 빌드하세요. |
+| `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 유지된 픽스처를 기록한 데이터셋과 샘플이 다른 데이터셋으로 `--resume`이 지정되었습니다. | 픽스처를 기록한 데이터셋을 전달하거나 `--resume` 없이 다시 빌드하세요. |
 | `... the group size must divide the input channels` | 사전 양자화된 체크포인트가 LLiMa가 읽을 수 없는 그룹 크기를 사용합니다. | 입력 채널 128개 또는 256개 그룹으로 양자화하세요. |
 
 ## 다음 단계

@@ -253,7 +253,8 @@ frames yourself.
 | `--<option> applies to action-model checkpoints only` | A policy option was given for a model that is not a policy. | Leave the option out. |
 | `memory.mode ... only the causal rule is supported`, or `... has no mode (memory.mode)` | The policy contract's memory block states another event rule, or none. | Compile the package again with this LLiMa. |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | A recorded flight's instruction is longer than the compiled instruction rows. | Compile with a larger `--max_instruction_tokens`, or return a shorter instruction for that flight from `get_episode_instruction` in the `-c` file. |
-| `resume would change the package written with other options: ...` | `--resume` was given with different options. | Pass the same options, or rebuild without `--resume`. |
+| `resume would change the package written from other inputs: ...` | `--resume` was given with other options, checkpoint files or tool versions than the build it resumes. | Pass the same ones, or rebuild without `--resume`. |
+| `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | `--resume` was given a dataset whose samples differ from those the kept fixtures were recorded from. | Pass the dataset the fixtures were recorded from, or rebuild without `--resume`. |
 | `... the group size must divide the input channels` | A pre-quantized checkpoint uses a group size LLiMa cannot read. | Quantize with groups of 128 or 256 input channels. |
 
 ## Next steps

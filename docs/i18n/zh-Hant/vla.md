@@ -228,7 +228,8 @@ OpenFly 的合約還包含：
 | `--<option> applies to action-model checkpoints only` | 為非策略的模型指定了策略選項。 | 省略該選項。 |
 | `memory.mode ... only the causal rule is supported`，或 `... has no mode (memory.mode)` | 策略合約的記憶區塊指定了其他事件規則，或未指定規則。 | 以此版本的 LLiMa 重新編譯套件。 |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | 某段記錄飛行的指令長於編譯後的指令列。 | 以較大的 `--max_instruction_tokens` 編譯，或在 `-c` 檔案的 `get_episode_instruction` 中為該飛行傳回較短的指令。 |
-| `resume would change the package written with other options: ...` | 以不同的選項指定了 `--resume`。 | 傳入相同的選項，或不使用 `--resume` 重新建置。 |
+| `resume would change the package written from other inputs: ...` | 以與原建置不同的選項、檢查點檔案或工具版本指定了 `--resume`。 | 傳入相同的內容，或不使用 `--resume` 重新建置。 |
+| `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 以樣本與保留 fixture 的記錄來源不同的資料集指定了 `--resume`。 | 傳入記錄 fixture 時使用的資料集，或不使用 `--resume` 重新建置。 |
 | `... the group size must divide the input channels` | 預先量化的檢查點使用了 LLiMa 無法讀取的群組大小。 | 以 128 或 256 個輸入通道為一組進行量化。 |
 
 ## 後續步驟
