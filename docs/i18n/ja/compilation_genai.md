@@ -77,6 +77,73 @@ output_directory/
     └── ...
 ```
 
+各 MPK アーカイブには、コンパイル済みプログラムとその記述が含まれます。LLiMa はコンパイルに使ったスクリプトの
+コピーをアーカイブに残しません。
+
+### アクションモデル（VLA）
+
+`llima-compile` は、ローカルのチェックポイントディレクトリから vision-language-action ポリシーもコンパイルします。
+π0.5（LeRobot `type: pi05`）に対応しています。LLiMa はチェックポイントの `config.json` からファミリーを
+判別するため、コマンドは同じです:
+
+``` console
+llima-compile -c layers.py -o pi05_out ./pi05_checkpoint
+```
+
+プレフィックス幅、コンテキスト、BF16 の K/V キャッシュはチェックポイントから決まるため、
+`--max_num_tokens`、`--language_group_size`、`--future_token_mask_size`、
+`--quantize_kv_cache` は適用されません。トークン埋め込みテーブルは、
+`--quantize_embeddings` を指定しない限り BF16 のままです。
+
+コマンドラインフラグのないオプションは Python API で設定します:
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # default: the trained instruction length
+)
+```
+
+`options` を `action_options` として `gen_files` に渡します。モデルディレクトリには次が追加されます:
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── fixtures/                # with --data: requests, model inputs and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
+`--data`（または `dataset`）を指定すると、`fixtures/` とポリシー契約の robot
+セクションも書き出されます。`provenance.json` はすべてのオプションを記録します。`--resume`
+によるビルドは、再開するビルドと同じオプションを使う必要があります。異なる場合、コンパイルは
+停止し、異なるオプションを示します。
+
+各フィクスチャには、リクエスト、ランタイムエンジンがホスト側で計算する各段階での浮動小数点モデルの値
+（プロンプト、トークン、カメラ入力、プレフィックスのフラグとマスク、位置、ヘッドのマスク）を `model/` に、
+そして期待されるアクションが含まれます。
+
+`max_instruction_tokens` は、ポリシーの学習時（π0.5: 200）より少ないプレフィックス行を
+指示文に割り当てます。行が少ないほどプレフィックスと各デノイジングステップが速くなります。
+その代わり、テンプレートと状態を含めて上限を超えるプロンプトは、実行時にもフィクスチャ作成時にも
+拒否され、切り詰められることはありません。既定値は学習時の長さとその切り詰め方を保ちます。
+LIBERO の π0.5 では、200 行の代わりに 64 行にするとリクエストあたりの推定アクセラレータサイクルが 8.6% 減ります（DevKit での実測では 9% 短縮）。
+その 8 個のフィクスチャのうち最も長い指示文はすでに 64 のうち 60 を使います。
+
+精度と事前量子化済みチェックポイントについては、[Quantizing a VLA for LLiMa](quantizing_vla.md) を
+参照してください。
+
 ## コマンドライン引数
 
 `llima-compile`ツールは、コンパイルプロセスをカスタマイズするためのさまざまな引数を受け付けます。以下の表に、利用可能なオプションについて説明します。
@@ -153,11 +220,15 @@ LLM 推論は、2つの明確なフェーズで構成され、コンパイラは
 - `model_properties`: 次の項目を含む辞書:
   - `"num_hidden_layers"`: 言語レイヤー数
   - `"is_draft_model"`: 推測デコードのドラフトモデルを設定する場合は `True`
+  - `"model_type"`: モデルタイプ。例: `"vlm-paligemma"` または `"vla-pi05"`
+  - `"layer_types"`: 各言語レイヤーのアテンションの種類。例: `"full_attention"`
+  - `"part_layers"`: アクションモデルのみ。[Quantizing a VLA for LLiMa](quantizing_vla.md) を参照
 
 - `layer`：次の要素を含む辞書：
   - `"part"`：`"PRE"`、`"CACHE"`、`"POST"`などの論理コンポーネント。
     `"VISION"`、`"DRAFT_FC"`、または`"PER_LAYER"`。Mixture-of-Experts モデルでは
-    `"ROUTER"`、`"EXPERT"`、`"WEIGHTEDSUM"` が追加されます。
+    `"ROUTER"`、`"EXPERT"`、`"WEIGHTEDSUM"` が追加されます。アクションモデルでは
+    `"ACTION_EXPERT"` などのヘッドパーツが追加され、その `"index"` はグラフの最初のレイヤーです。
   - `"is_group"`: 複数のトークン/グループのバリアントの場合は`True`、それ以外の場合は`False`
   - `"index"`：そのコンパイラユニットのインデックス。`"PRE"`および`"POST"`の場合
     通常は、トランスフォーマー層に対応します。`"CACHE"` の場合は、トランスフォーマー層ではなく、キャッシュまたはトークン位置のバリアントを識別します。

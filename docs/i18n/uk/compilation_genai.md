@@ -81,6 +81,73 @@ output_directory/
     └── ...
 ```
 
+Кожен архів MPK містить скомпільовану програму та її опис; LLiMa не зберігає в ньому копію скрипта,
+який виконував компіляцію.
+
+### Моделі дій (VLA)
+
+`llima-compile` також компілює політики vision-language-action з локального каталогу контрольної точки.
+Підтримується π0.5 (LeRobot `type: pi05`). LLiMa розпізнає сімейство за `config.json`
+контрольної точки, тож команда та сама:
+
+``` console
+llima-compile -c layers.py -o pi05_out ./pi05_checkpoint
+```
+
+Ширина префікса, контекст і BF16 кеш K/V визначаються контрольною точкою, тому
+`--max_num_tokens`, `--language_group_size`, `--future_token_mask_size` та
+`--quantize_kv_cache` не застосовуються. Таблиця вкладень токенів лишається BF16, якщо не задано
+`--quantize_embeddings`.
+
+Параметри без прапорця командного рядка задаються через Python API:
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # default: the trained instruction length
+)
+```
+
+Передайте `options` як `action_options` до `gen_files`. Каталог моделі додає:
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── fixtures/                # with --data: requests, model inputs and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
+`--data` (або `dataset`) також записує `fixtures/` і розділ robot контракту
+політики. `provenance.json` записує всі параметри. Збирання з `--resume` має
+використовувати параметри збирання, яке воно продовжує; інакше компіляція зупиняється
+й називає параметр, що відрізняється.
+
+Кожна фікстура містить запит, значення моделі з рухомою комою на кожному етапі, який середовище
+виконання обчислює на хості (промпт, токени, входи камер, прапорці й маска префікса, позиції,
+маски голови), у `model/`, і очікувані дії.
+
+`max_instruction_tokens` резервує для інструкції менше рядків префікса, ніж під час
+навчання політики (π0.5: 200). Менше рядків пришвидшує префікс і кожен крок
+знешумлення. Ціна: запит, довший за ліміт (разом із шаблоном і станом), відхиляється
+середовищем виконання та під час запису фікстур і ніколи не обрізається. Типове значення
+зберігає довжину з навчання та її обрізання.
+Для π0.5 на LIBERO 64 рядки замість 200 дають на 8,6% менше оцінених тактів прискорювача
+на запит (на DevKit виміряно на 9% менше часу); найдовша інструкція серед восьми його фікстур уже займає 60 із 64.
+
+Про точності та попередньо квантовані контрольні точки див. [Quantizing a VLA for LLiMa](quantizing_vla.md).
+
 ## Аргументи командного рядка
 
 Інструмент `llima-compile` приймає різні аргументи для налаштування процесу компіляції. Наступні таблиці містять опис доступних параметрів:
@@ -159,11 +226,15 @@ LLM процес обчислень складається з двох окре�
 - `model_properties`: словник із такими полями:
   - `"num_hidden_layers"`: кількість мовних шарів
   - `"is_draft_model"`: `True` під час налаштування чернеткової моделі для спекулятивного декодування
+  - `"model_type"`: тип моделі, наприклад `"vlm-paligemma"` або `"vla-pi05"`
+  - `"layer_types"`: тип уваги кожного мовного шару, наприклад `"full_attention"`
+  - `"part_layers"`: лише для моделей дій; див. [Quantizing a VLA for LLiMa](quantizing_vla.md)
 
 - `layer`: Словник, що містить:
   - `"part"`: Логічний компонент, наприклад, `"PRE"`, `"CACHE"`, `"POST"`.
     `"VISION"`, `"DRAFT_FC"` або `"PER_LAYER"`. Моделі Mixture-of-Experts додають
-    `"ROUTER"`, `"EXPERT"` та `"WEIGHTEDSUM"`.
+    `"ROUTER"`, `"EXPERT"` та `"WEIGHTEDSUM"`. Моделі дій додають свої частини голови,
+    наприклад `"ACTION_EXPERT"`, чий `"index"` — перший шар графа.
   - `"is_group"`: значення `True` використовується для варіанта, що містить кілька токенів/групу токенів, і `False` в інших випадках.
   - `"index"`: Індекс даного модуля компілятора. Для `"PRE"` та `"POST"` це
     зазвичай відповідає шару трансформатора. Для `"CACHE"` він визначає кеш або варіант, що враховує позицію токена, а не шар трансформатора.

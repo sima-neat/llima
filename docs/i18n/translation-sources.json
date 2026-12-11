@@ -5,6 +5,7 @@
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
+    "docs/quantizing_vla.md": "1bc0655d980dfc76d2ca863e9945cf1d7463e492a0029426495c3cc682fe58e3",
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
@@ -14,6 +15,7 @@
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
+    "docs/quantizing_vla.md": "1bc0655d980dfc76d2ca863e9945cf1d7463e492a0029426495c3cc682fe58e3",
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
@@ -23,6 +25,7 @@
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
+    "docs/quantizing_vla.md": "1bc0655d980dfc76d2ca863e9945cf1d7463e492a0029426495c3cc682fe58e3",
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
@@ -32,6 +35,7 @@
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
+    "docs/quantizing_vla.md": "1bc0655d980dfc76d2ca863e9945cf1d7463e492a0029426495c3cc682fe58e3",
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   }

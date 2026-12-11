@@ -70,6 +70,10 @@ modalix:~$ ssh sima@192.168.1.20
 modalix:~$ llima run <model_name>
 ```
 
+アクションモデルの場合、`llima-deploy` は `fixtures/`（`--data` 付きでコンパイルしたときに記録されたリクエスト）も
+コピーします。`llima run` はそれらに対してポリシーを確認します（[LLiMa CLI](runtime.md) の「DevKit でロボットポリシーを
+確認する」を参照してください）。
+
 ## 推測的デコーディングモデル
 
 `llima-compile` に `--draft_model_path` を指定すると、その出力には、ターゲットとドラフトのコンパイラ出力が、1つの親ディレクトリの下にまとめられます。親ディレクトリを1つのコマンドでデプロイします。
