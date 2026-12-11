@@ -6,6 +6,8 @@ install(TARGETS sima_lmm_eagle3_tree_test RUNTIME DESTINATION lib/sima-lmm/tests
 install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_action_host_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_elf_port_order_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_program_filter_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_slice_extent_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_image_processor_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_relocation_layout_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_rope_tables_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)

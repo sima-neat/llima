@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <stop_token>
@@ -48,15 +49,6 @@ namespace simaai::llima
         uint32_t source_width  = 0;
     };
 
-    // What a policy with a flight memory executed since the previous request, one entry per executed step in
-    // order: the frame observed before the step (RGB uint8 HWC, the first camera) and the action executed
-    // (action_dim values, in robot units, or normalized with model_coordinates).
-    struct ActionHistory
-    {
-        std::span<const cv::Mat> images;
-        std::span<const float> actions; // [images.size(), action_dim]
-    };
-
     // One observation. The caller keeps every referenced buffer alive until run() returns.
     // Per camera, a request carries at most one of images[k] and prepared[k]; a required camera carries one.
     struct ActionRequest
@@ -76,9 +68,13 @@ namespace simaai::llima
         // first), so a buffer reused on later requests is imported once. Those imports hold a reference to
         // their dma-buf until they are evicted or the model is destroyed.
         std::span<const PreparedCamera> prepared;
-        // Only for a policy with a flight memory, which this runtime refuses at load: every model it loads
-        // refuses a non-empty history.
-        ActionHistory history;
+        // Only for a policy with a memory of the episode (the others refuse a non-empty history): the action of
+        // each step executed since the previous request, in order, in robot units (normalized with
+        // model_coordinates). The memory takes its frames from the requests. Empty, the engine counts every
+        // waypoint of the previous answer as executed: that equals the true memory only when the whole chunk is
+        // executed before the next request. A loop that executes fewer (re-plans every few steps, or stops
+        // early) must pass the executed actions here.
+        std::span<const float> history; // [executed steps, action_dim]
     };
 
     // Action chunk, row-major [horizon, action_dim].
@@ -87,6 +83,9 @@ namespace simaai::llima
         std::vector<float> actions;
         uint32_t horizon    = 0;
         uint32_t action_dim = 0;
+        // The mixture component (template) the flow started from, for a policy whose flow source is a template
+        // mixture; empty for every other policy.
+        std::optional<uint32_t> source_component;
     };
 
     // Settings fixed by the compile.
@@ -128,10 +127,10 @@ namespace simaai::llima
         // RequestCancelledError when `stop` is requested and NonFiniteActionError.
         ActionResult run(const ActionRequest& request);
         // Forgets which inputs are resident; the next run uploads every request input. For a policy with a
-        // flight memory it also starts a new flight: the next request has nothing executed before it.
+        // episode memory it also starts a new episode: the next request has nothing executed before it.
         // Such a policy depends on the order of requests: each request follows the previous one of the same
-        // flight, once. A dropped request (with an empty history, its answer counts as executed), a repeated
-        // one or a request from another flight changes the memory and every later answer.
+        // episode, once. A dropped request (with an empty history, its answer counts as executed), a repeated
+        // one or a request from another episode changes the memory and every later answer.
         void clear_caches();
         [[nodiscard]] const ActionModelInfo& get_info() const;
         // The steps that turn a `height` x `width` frame of `camera` into its CameraInput, exactly as the

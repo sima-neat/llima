@@ -14,11 +14,11 @@ namespace simaai::llima::action
 
     namespace
     {
-        PolicyReport check_flights(ActionModel& model,
-                                   const ActionConfig& config,
-                                   const Fixtures& fixtures,
-                                   PolicyReport report,
-                                   size_t repeat);
+        PolicyReport check_episodes(ActionModel& model,
+                                    const ActionConfig& config,
+                                    const Fixtures& fixtures,
+                                    PolicyReport report,
+                                    size_t repeat);
     } // namespace
 
 
@@ -30,7 +30,7 @@ namespace simaai::llima::action
     {
         PolicyReport report;
         report.envelope = envelope;
-        if (!fixtures.flights.empty()) { return check_flights(model, config, fixtures, std::move(report), repeat); }
+        if (!fixtures.episodes.empty()) { return check_episodes(model, config, fixtures, std::move(report), repeat); }
         std::vector<std::vector<cv::Mat>> images;
         images.reserve(fixtures.samples.size()); // The requests refer to these views.
         std::vector<ActionRequest> robot_requests;
@@ -38,10 +38,11 @@ namespace simaai::llima::action
         {
             const auto& views        = images.emplace_back(fixture_images(sample));
             const auto& robot        = robot_requests.emplace_back(fixture_request(sample, views, false));
-            const auto robot_actions = model.run(robot).actions;
+            const auto robot_answer  = model.run(robot);
             const auto model_actions = model.run(fixture_request(sample, views, true)).actions;
-            report.results.push_back(
-                { sample.name, compare(robot_actions, sample.expected), compare(model_actions, sample.expected_norm) });
+            report.results.push_back({ sample.name, compare(robot_answer.actions, sample.expected),
+                                       compare(model_actions, sample.expected_norm),
+                                       judge_decisions(robot_answer, sample, envelope.decisions, config.action_dim) });
         }
         report.verdict = judge(report.results, envelope);
         // The first request after the accuracy pass is run and discarded (first-touch effects).
@@ -53,45 +54,45 @@ namespace simaai::llima::action
 
     namespace
     {
-        PolicyReport check_flights(ActionModel& model,
-                                   const ActionConfig& config,
-                                   const Fixtures& fixtures,
-                                   PolicyReport report,
-                                   size_t repeat)
+        PolicyReport check_episodes(ActionModel& model,
+                                    const ActionConfig& config,
+                                    const Fixtures& fixtures,
+                                    PolicyReport report,
+                                    size_t repeat)
         {
             const auto run = [&](const ActionRequest& request) {
-                return model.run(request).actions;
+                return model.run(request);
             };
-            const auto new_flight = [&] {
+            const auto new_episode = [&] {
                 model.clear_caches();
             };
-            report.results = replay_flights(fixtures, config, run, new_flight);
-            for (const auto& flight : fixtures.flights)
+            report.results = replay_episodes(fixtures, config, run, new_episode);
+            for (const auto& episode : fixtures.episodes)
             {
-                report.flights.push_back({ flight.name, flight.steps.front(), flight.steps.size(),
-                                           event_agreement(fixtures, flight, config) });
+                report.episodes.push_back({ episode.name, episode.steps.front(), episode.steps.size(),
+                                            event_agreement(fixtures, episode, config) });
             }
             report.verdict = judge(report.results, report.envelope);
-            // Timing replays the flights in order (memory as on a flight) after one discarded first request.
+            // Timing replays the episodes in order (memory as on an episode) after one discarded first request.
             std::vector<double> milliseconds;
             bool warm = false;
             while (milliseconds.size() < repeat)
             {
-                replay_flights(
+                replay_episodes(
                     fixtures, config,
                     [&](const ActionRequest& request) {
                         using Clock      = std::chrono::steady_clock;
                         const auto start = Clock::now();
-                        auto actions     = model.run(request).actions;
+                        auto result      = model.run(request);
                         if (warm && milliseconds.size() < repeat)
                         {
                             milliseconds.push_back(
                                 std::chrono::duration<double, std::milli>(Clock::now() - start).count());
                         }
                         warm = true;
-                        return actions;
+                        return result;
                     },
-                    new_flight);
+                    new_episode);
             }
             report.latency = summarize_latency(std::move(milliseconds));
             return report;

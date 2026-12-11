@@ -1,5 +1,7 @@
 #include "mla/ElfPortOrder.hpp"
 
+#include "language/LinearLayerPorts.hpp"
+
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -8,11 +10,15 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace
 {
     using simaai::llima::check_elf_port_lengths;
+    using simaai::llima::drop_optional_ports;
+    using simaai::llima::has_optional_ports;
+    using simaai::llima::OptionalPorts;
     using simaai::llima::read_elf_port_order;
     using simaai::llima::register_checked_program;
 
@@ -173,6 +179,117 @@ namespace
         require_throws([&] { read_elf_port_order(truncated, "truncated"); }, "A truncated ELF was accepted");
     }
 
+
+    // A prefix-only linear-attention layer binds [rows, (input scale), conv state, valid mask, delta state] and
+    // writes [rows, conv state, delta state]; its program may be compiled without the two states.
+    void test_optional_ports()
+    {
+        for (const bool scale : { false, true })
+        {
+            const uint8_t base = scale ? 2 : 1;
+            const OptionalPorts states { { base, static_cast<uint8_t>(base + 2) }, { 1, 2 } };
+            std::vector<std::string> ifms { "rows" };
+            if (scale) { ifms.emplace_back("scale"); }
+            for (const auto* name : { "conv", "mask", "state" }) { ifms.emplace_back(name); }
+            std::vector<std::string> ofms { "rows", "conv", "state" };
+            const auto n_ifms = ifms.size();
+
+            require(has_optional_ports("with", n_ifms, 3, states, n_ifms, 3), "The program with states lost them");
+            require(!has_optional_ports("without", n_ifms, 3, states, n_ifms - 2, 1),
+                    "The program without states kept them");
+            drop_optional_ports(ifms, states.ifms);
+            drop_optional_ports(ofms, states.ofms);
+            std::vector<std::string> want_ifms { "rows" };
+            if (scale) { want_ifms.emplace_back("scale"); }
+            want_ifms.emplace_back("mask");
+            require(ifms == want_ifms, "The inputs without states are not [rows, (scale), mask]");
+            require(ofms == std::vector<std::string> { "rows" }, "The outputs without states are not [rows]");
+
+            for (const auto& [i, o] :
+                 { std::pair<size_t, size_t> { n_ifms - 1, 3 }, { n_ifms, 1 }, { n_ifms - 2, 3 }, { n_ifms + 1, 3 } })
+            {
+                try
+                {
+                    has_optional_ports("n224_layer0_linear", n_ifms, 3, states, i, o);
+                }
+                catch (const std::runtime_error& error)
+                {
+                    const std::string text = error.what();
+                    const auto accepted    = "with " + std::to_string(n_ifms) + " inputs and 3 outputs, or "
+                                          + std::to_string(n_ifms - 2) + " and 1 without";
+                    require(text.find("n224_layer0_linear") != std::string::npos, "The refusal names no program");
+                    require(text.find(accepted) != std::string::npos, "The refusal does not name both forms");
+                    continue;
+                }
+                throw std::runtime_error("A program with neither port form was accepted");
+            }
+        }
+    }
+
+
+    // The binding lists a prefix-only linear-attention layer actually uses (language/LinearLayerPorts.hpp): with
+    // and without the input scale (the first layer, quantized embeddings) and the valid mask (more than one
+    // row). The full form binds the zero state buffers at the state ports; the form without states binds none.
+    void test_prefix_linear_bindings()
+    {
+        using simaai::llima::LinearInput;
+        for (const bool scale : { false, true })
+        {
+            for (const bool mask : { false, true })
+            {
+                const auto inputs = simaai::llima::linear_layer_inputs(scale, mask);
+                std::vector<std::string> bound;
+                std::vector<std::string> want_reduced;
+                for (const auto input : inputs)
+                {
+                    const auto zero = simaai::llima::linear_prefix_zero_buffer(input);
+                    if (!zero.empty())
+                    {
+                        bound.emplace_back(zero);
+                        continue;
+                    }
+                    bound.emplace_back(input == LinearInput::Rows       ? "rows" :
+                                       input == LinearInput::InputScale ? "scale" :
+                                       input == LinearInput::ValidMask  ? "mask" :
+                                                                          "other");
+                    want_reduced.push_back(bound.back());
+                }
+                std::vector<std::string> want_full { "rows" };
+                if (scale) { want_full.emplace_back("scale"); }
+                want_full.emplace_back("linear_prefix_zero_conv");
+                if (mask) { want_full.emplace_back("mask"); }
+                want_full.emplace_back("linear_prefix_zero_state");
+                require(bound == want_full, "The prefix does not bind [rows, (scale), zero conv, (mask), zero state]");
+
+                const auto states       = simaai::llima::linear_prefix_state_ports(inputs);
+                const uint8_t conv_port = scale ? 2 : 1;
+                require(states.ifms == std::vector<uint8_t> { conv_port, static_cast<uint8_t>(bound.size() - 1) }
+                            && states.ofms == std::vector<uint8_t> { 1, 2 },
+                        "The optional ports are not the zero state inputs and the state outputs");
+
+                // The full form keeps every port: the zero buffers stay at the ports the program reads its state from.
+                const size_t n_ifms = bound.size();
+                require(has_optional_ports("full", n_ifms, 3, states, n_ifms, 3), "The full form lost its states");
+                for (const auto port : states.ifms)
+                {
+                    require(bound[port].starts_with("linear_prefix_zero_"),
+                            "A state port is not bound to a zero buffer");
+                }
+                // The form without states binds the rest in order, no zero buffer.
+                require(!has_optional_ports("reduced", n_ifms, 3, states, n_ifms - 2, 1),
+                        "The form without states kept them");
+                auto reduced = bound;
+                std::vector<std::string> ofms { "rows", "conv", "state" };
+                drop_optional_ports(reduced, states.ifms);
+                drop_optional_ports(ofms, states.ofms);
+                require(reduced == want_reduced && ofms == std::vector<std::string> { "rows" },
+                        "The form without states does not bind [rows, (scale), (mask)] -> [rows]");
+                require_throws([&] { has_optional_ports("n8_layer0_linear", n_ifms, 3, states, n_ifms - 1, 3); },
+                               "A program with one state input fewer was accepted");
+            }
+        }
+    }
+
     // A program as MLA-RT reports it after loading.
     struct FakeProgram
     {
@@ -216,6 +333,8 @@ int main()
         test_twelve_ports();
         test_few_ports();
         test_unnamed_and_inconsistent();
+        test_optional_ports();
+        test_prefix_linear_bindings();
         test_register_checked();
     }
     catch (const std::exception& error)

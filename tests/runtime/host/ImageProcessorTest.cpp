@@ -5,6 +5,9 @@
 #include "ImageProcessor.hpp"
 #include "vlm/CameraTransform.hpp"
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <bit>
 #include <cstdint>
 #include <cstring>
@@ -13,6 +16,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace
@@ -675,6 +679,96 @@ namespace
         }
     }
 
+    // The patch order is the same on one thread and on several; one processor fed frames of alternating sizes
+    // (more geometries than its plan cache keeps) gives what a fresh processor gives for each frame.
+    void test_patch_threads_and_plan_cache()
+    {
+        using Layout = ImageProcessor::PatchLayout;
+        const auto identity =
+            simaai::llima::normalized_bf16_table({ 0, 0, 0 }, { 1.0 / 255.0, 1.0 / 255.0, 1.0 / 255.0 }, 1.0 / 255.0);
+        const cv::Mat image = pattern_image(256, 256);
+        const int threads   = cv::getNumThreads();
+        for (const simaai::llima::PatchShape shape : { simaai::llima::PatchShape { Layout::Qwen, 16, 2, 2 },
+                                                       simaai::llima::PatchShape { Layout::Lfm2Gemma4, 16, 1, 1 } })
+        {
+            std::vector<Eigen::bfloat16> one(256 * 256 * 3 * 2), many(one.size());
+            cv::setNumThreads(1);
+            simaai::llima::write_patches(image, identity, shape, one.data());
+            cv::setNumThreads(4);
+            simaai::llima::write_patches(image, identity, shape, many.data());
+            cv::setNumThreads(threads);
+            require(fnv1a(one) == fnv1a(many), "patch order differs between 1 and 4 threads");
+        }
+
+        const auto cfg = patch_config("vlm-qwen3", 64, 96);
+        const ImageProcessor::ShortestEdgeCrop crop { 64, 0.95, false };
+        const auto make = [&] {
+            return ImageProcessor(cfg, crop, Rounding::Torch, 1.0 / 255.0, { 0.5, 0.5, 0.5 }, { 0.5, 0.5, 0.5 });
+        };
+        const std::vector<cv::Size> sizes { { 160, 120 }, { 85, 64 },   { 160, 120 }, { 200, 150 }, { 120, 90 },
+                                            { 100, 75 },  { 300, 225 }, { 85, 64 },   { 160, 120 } };
+        auto shared = make();
+        for (const auto& size : sizes)
+        {
+            const cv::Mat frame = pattern_image(size.height, size.width);
+            auto fresh          = make();
+            require(fnv1a(shared.preprocess(frame)) == fnv1a(fresh.preprocess(frame)),
+                    "a processor that has seen other frame sizes gives another output");
+        }
+    }
+
+    // Requests share one processor's plan cache without a lock: threads calling it at once with different frame
+    // sizes (more geometries than the cache keeps, so plans are added and dropped while others read) each get
+    // what a fresh processor gives for their frame.
+    void test_plan_cache_threads()
+    {
+        const auto cfg = patch_config("vlm-qwen3", 64, 96);
+        const ImageProcessor::ShortestEdgeCrop crop { 64, 0.95, false };
+        const auto make = [&] {
+            return ImageProcessor(cfg, crop, Rounding::Torch, 1.0 / 255.0, { 0.5, 0.5, 0.5 }, { 0.5, 0.5, 0.5 });
+        };
+        const std::vector<cv::Size> sizes { { 160, 120 }, { 85, 64 },   { 200, 150 }, { 120, 90 },
+                                            { 100, 75 },  { 300, 225 }, { 96, 72 },   { 180, 135 } };
+        std::vector<cv::Mat> frames;
+        std::vector<uint64_t> want;
+        for (const auto& size : sizes)
+        {
+            frames.push_back(pattern_image(size.height, size.width));
+            auto fresh = make();
+            want.push_back(fnv1a(fresh.preprocess(frames.back())));
+        }
+        // OpenCV's own workers off: these threads are the only concurrency, so a thread sanitizer (which cannot
+        // see the uninstrumented OpenCV pool's synchronization) checks the cache alone.
+        const int opencv_threads = cv::getNumThreads();
+        cv::setNumThreads(0);
+        auto shared              = make();
+        constexpr size_t Threads = 4;
+        constexpr size_t Rounds  = 6;
+        std::array<size_t, Threads> wrong {};
+        std::atomic<size_t> ready { 0 };
+        std::vector<std::thread> workers;
+        for (size_t t = 0; t < Threads; ++t)
+        {
+            workers.emplace_back([&, t] {
+                ready.fetch_add(1);
+                while (ready.load() < Threads) { std::this_thread::yield(); }
+                for (size_t round = 0; round < Rounds; ++round)
+                {
+                    // Each thread walks the sizes from its own start, so the threads ask for different geometries.
+                    const size_t i = (t * 2 + round) % sizes.size();
+                    if (fnv1a(shared.preprocess(frames[i])) != want[i]) { ++wrong[t]; }
+                }
+            });
+        }
+        for (auto& worker : workers) { worker.join(); }
+        cv::setNumThreads(opencv_threads);
+        for (size_t t = 0; t < Threads; ++t)
+        {
+            require(wrong[t] == 0, "thread " + std::to_string(t) + ": " + std::to_string(wrong[t])
+                                       + " outputs differ from a fresh processor's");
+        }
+    }
+
     void test_shortest_edge_crop_processor()
     {
         // The encoder steps: a 64 x 85 image (shortest edge already 64, no crop, so the transform keeps it)
@@ -763,6 +857,111 @@ namespace
         require(p.preprocess(pattern_image(256, 256)).size() == 324u * 588u, "Eagle: one camera's patches");
     }
 
+    // The specification's loops (CameraTransform.hpp), one pass at a time, as the reference for the planned resize.
+    cv::Mat bicubic_reference(const cv::Mat& image, cv::Size size, Rounding rounding)
+    {
+        const auto clamp = [](int32_t sum, int precision) {
+            return static_cast<uint8_t>(std::clamp(sum >> precision, 0, 255));
+        };
+        cv::Mat out = image.clone();
+        if (size.width != out.cols)
+        {
+            const auto pass = simaai::llima::bicubic_pass(out.cols, size.width, rounding);
+            cv::Mat next(out.rows, size.width, CV_8UC3);
+            for (int y = 0; y < out.rows; ++y)
+            {
+                for (int x = 0; x < size.width; ++x)
+                {
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        int32_t sum = 1 << (pass.precision - 1);
+                        for (int j = 0; j < pass.taps && pass.first[x] + j < out.cols; ++j)
+                        {
+                            sum += out.at<cv::Vec3b>(y, pass.first[x] + j)[c] * pass.weights[x * pass.taps + j];
+                        }
+                        next.at<cv::Vec3b>(y, x)[c] = clamp(sum, pass.precision);
+                    }
+                }
+            }
+            out = next;
+        }
+        if (size.height != out.rows)
+        {
+            const auto pass = simaai::llima::bicubic_pass(out.rows, size.height, rounding);
+            cv::Mat next(size.height, out.cols, CV_8UC3);
+            for (int y = 0; y < size.height; ++y)
+            {
+                for (int x = 0; x < out.cols; ++x)
+                {
+                    for (int c = 0; c < 3; ++c)
+                    {
+                        int32_t sum = 1 << (pass.precision - 1);
+                        for (int j = 0; j < pass.taps && pass.first[y] + j < out.rows; ++j)
+                        {
+                            sum += out.at<cv::Vec3b>(pass.first[y] + j, x)[c] * pass.weights[y * pass.taps + j];
+                        }
+                        next.at<cv::Vec3b>(y, x)[c] = clamp(sum, pass.precision);
+                    }
+                }
+            }
+            out = next;
+        }
+        return out;
+    }
+
+    // The planned resize (vector column kernel where the weights fit int16, rows split over threads) equals the
+    // specification byte for byte: random frames, odd sizes, down and up, both roundings, one and four threads.
+    void test_resize_bicubic_plan()
+    {
+        std::mt19937 random(7);
+        const std::vector<std::pair<cv::Size, cv::Size>> cases = {
+            { { 896, 896 }, { 256, 256 } }, { { 897, 601 }, { 255, 256 } }, { { 33, 17 }, { 64, 40 } },
+            { { 500, 333 }, { 224, 224 } }, { { 1000, 17 }, { 7, 5 } },     { { 9, 300 }, { 9, 31 } },
+            { { 640, 480 }, { 640, 211 } }, { { 23, 23 }, { 8, 8 } },
+        };
+        const int threads = cv::getNumThreads();
+        for (const auto& [source, target] : cases)
+        {
+            cv::Mat image(source, CV_8UC3);
+            for (int y = 0; y < image.rows; ++y)
+            {
+                for (int x = 0; x < image.cols * 3; ++x) { image.ptr<uint8_t>(y)[x] = static_cast<uint8_t>(random()); }
+            }
+            for (const auto rounding : { Rounding::Torch, Rounding::Pillow })
+            {
+                const auto want = bicubic_reference(image, target, rounding);
+                const auto plan = simaai::llima::bicubic_plan(source, target, rounding);
+                for (const int n : { 1, 4 })
+                {
+                    cv::setNumThreads(n);
+                    const auto got = simaai::llima::resize_bicubic(image, plan);
+                    require(got.size() == target && cv::norm(got, want, cv::NORM_INF) == 0,
+                            "planned bicubic " + std::to_string(source.width) + "x" + std::to_string(source.height)
+                                + " -> " + std::to_string(target.width) + "x" + std::to_string(target.height)
+                                + (rounding == Rounding::Torch ? " torch" : " pillow") + " threads "
+                                + std::to_string(n));
+                }
+                cv::setNumThreads(threads);
+                require(cv::norm(simaai::llima::resize_bicubic(image, target, rounding), want, cv::NORM_INF) == 0,
+                        "bicubic by size equals the plan");
+            }
+        }
+        require(simaai::llima::bicubic_plan({ 896, 896 }, { 256, 256 }, Rounding::Torch).column_taps_padded == 16,
+                "torch weights fit int16: 15 taps padded to 16");
+        cv::Mat wrong(10, 10, CV_8UC3);
+        bool refused = false;
+        try
+        {
+            (void) simaai::llima::resize_bicubic(wrong,
+                                                 simaai::llima::bicubic_plan({ 11, 10 }, { 5, 5 }, Rounding::Torch));
+        }
+        catch (const std::invalid_argument&)
+        {
+            refused = true;
+        }
+        require(refused, "an image of another size than the plan's is refused");
+    }
+
 } // namespace
 
 int main()
@@ -779,7 +978,10 @@ int main()
         test_resize_with_pad_bilinear();
         test_byte_table_and_patches();
         test_resize_bicubic();
+        test_resize_bicubic_plan();
         test_shortest_edge_crop_processor();
+        test_patch_threads_and_plan_cache();
+        test_plan_cache_threads();
         test_encoder_input_shape();
     }
     catch (const std::exception& error)

@@ -15,7 +15,7 @@ namespace simaai::llima::action
 
     // Every recorded request in robot units and in model coordinates, then `repeat` timed robot-unit
     // requests after one warm-up request.
-    // Recorded flights (Fixtures::flights) are replayed flight by flight, see replay_flights.
+    // Recorded episodes (Fixtures::episodes) are replayed episode by episode, see replay_episodes.
     PolicyReport check_policy(ActionModel& model,
                               const ActionConfig& config,
                               const Fixtures& fixtures,

@@ -1,9 +1,11 @@
 #include "action/ActionHost.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <numbers>
 #include <stdexcept>
 
 #include <fmt/format.h>
@@ -45,6 +47,12 @@ namespace simaai::llima::action
     std::vector<float> normalize(std::span<const float> values, const Normalization& normalization)
     {
         std::vector<float> out(values.begin(), values.end());
+        normalize_in_place(out, normalization);
+        return out;
+    }
+
+    void normalize_in_place(std::span<float> out, const Normalization& normalization)
+    {
         for (size_t i = 0; i < out.size(); ++i)
         {
             switch (normalization.mode)
@@ -61,7 +69,6 @@ namespace simaai::llima::action
                     break;
             }
         }
-        return out;
     }
 
     void unnormalize(std::span<float> values, const Normalization& normalization, size_t row)
@@ -118,7 +125,7 @@ namespace simaai::llima::action
 
     void check_tokenizer_vocabulary(size_t tokenizer_tokens, size_t embedding_rows)
     {
-        // Checkpoints pad embedding tables to an alignment, far below this bound (Qwen: 271 rows).
+        // Checkpoints pad embedding tables to an alignment, far below this bound (a few hundred rows).
         constexpr size_t MaxPaddingRows = 1024;
         if (tokenizer_tokens > embedding_rows || tokenizer_tokens + MaxPaddingRows < embedding_rows)
         {
@@ -193,9 +200,12 @@ namespace simaai::llima::action
     PrefixLayout make_prefix_layout(std::span<const PrefixSegment> segments,
                                     uint32_t width,
                                     std::span<const uint8_t> present,
-                                    uint32_t language_valid)
+                                    uint32_t language_valid,
+                                    std::span<const uint32_t> embeds_valid)
     {
         PrefixLayout layout;
+        layout.embeds_valid.assign(embeds_valid.begin(), embeds_valid.end());
+        size_t embeds = 0;
         layout.valid.assign(width, 0);
         layout.cumulative.assign(width, 0);
         layout.image.assign(width, 0);
@@ -208,16 +218,36 @@ namespace simaai::llima::action
             {
                 segment_valid = present[segment.slot] != 0;
             }
+            // An embeds segment's valid rows are its last ones.
+            uint32_t first_valid = 0;
+            if (segment.kind == PrefixSegment::Kind::Embeds)
+            {
+                const uint32_t count = embeds < embeds_valid.size() ? embeds_valid[embeds] : 0;
+                if (count > segment.rows)
+                {
+                    throw std::invalid_argument(
+                        fmt::format("An embeds segment of {} rows cannot have {} valid", segment.rows, count));
+                }
+                first_valid = segment.rows - count;
+                ++embeds;
+            }
             for (uint32_t i = 0; i < segment.rows; ++i, ++row)
             {
                 if (row >= width) { throw std::runtime_error("Prefix segments exceed the compiled group width"); }
                 cumulative += segment.att;
                 layout.cumulative[row] = cumulative;
                 layout.image[row]      = segment.kind == PrefixSegment::Kind::Image;
-                const bool valid  = segment.kind == PrefixSegment::Kind::Language ? i < language_valid : segment_valid;
-                layout.valid[row] = valid;
+                const bool valid       = segment.kind == PrefixSegment::Kind::Language ? i < language_valid :
+                                         segment.kind == PrefixSegment::Kind::Embeds   ? i >= first_valid :
+                                                                                         segment_valid;
+                layout.valid[row]      = valid;
                 layout.valid_rows += valid;
             }
+        }
+        if (embeds_valid.size() > embeds)
+        {
+            throw std::invalid_argument(
+                fmt::format("{} embeds counts for {} embeds segments", embeds_valid.size(), embeds));
         }
         for (; row < width; ++row) { layout.cumulative[row] = cumulative; }
         return layout;
@@ -262,6 +292,174 @@ namespace simaai::llima::action
             std::memcpy(out.data() + row * row_bytes, values.data() + row * columns, columns * sizeof(Eigen::bfloat16));
         }
     }
+
+    uint32_t find_valid_end(const PrefixLayout& layout)
+    {
+        for (size_t row = layout.valid.size(); row > 0; --row)
+        {
+            if (layout.valid[row - 1]) { return static_cast<uint32_t>(row); }
+        }
+        return 0;
+    }
+
+
+    std::vector<Eigen::bfloat16> make_valid_flags(const PrefixLayout& layout, size_t rows)
+    {
+        std::vector<Eigen::bfloat16> flags(rows, Eigen::bfloat16 { 0.0f });
+        for (size_t row = 0; row < std::min(rows, layout.valid.size()); ++row)
+        {
+            if (layout.valid[row]) { flags[row] = Eigen::bfloat16 { 1.0f }; }
+        }
+        return flags;
+    }
+
+
+    void check_language_last(const ActionConfig& config)
+    {
+        if (config.segments.empty() || config.segments.back().kind != PrefixSegment::Kind::Language)
+        {
+            throw std::runtime_error("vla_config.json: this prefix (linear-attention layers, a unit reading rows "
+                                     "from the end of the valid rows, or an embeds segment) needs the language "
+                                     "segment last");
+        }
+        for (size_t i = 0; i < config.segments.size(); ++i)
+        {
+            const auto& segment = config.segments[i];
+            if (segment.always_masked || (segment.kind == PrefixSegment::Kind::Embeds && i > 0))
+            {
+                throw std::runtime_error(fmt::format("vla_config.json: prefix.segments[{}] ({}) would leave masked "
+                                                     "rows between valid ones; this prefix takes an embeds segment "
+                                                     "only first and no always_masked segment",
+                                                     i, segment.always_masked ? "always_masked" : "embeds"));
+            }
+        }
+        for (const auto& camera : config.cameras)
+        {
+            if (camera.optional)
+            {
+                throw std::runtime_error(fmt::format("policy_contract.json: camera {} is optional; this prefix "
+                                                     "(linear-attention layers, a unit reading rows from the end "
+                                                     "of the valid rows, or an embeds segment) takes no optional "
+                                                     "camera",
+                                                     camera.key));
+            }
+        }
+    }
+
+
+    float numpy_sum(std::span<const float> values)
+    {
+        const size_t n = values.size();
+        if (n < 8)
+        {
+            float sum = 0.0f;
+            for (const float value : values) { sum += value; }
+            return sum;
+        }
+        // NumPy's pairwise_sum below its block size of 128 values: eight running sums, combined in pairs,
+        // then the values past the last multiple of eight.
+        if (n > 128) { throw std::invalid_argument("numpy_sum covers at most 128 values"); }
+        std::array<float, 8> r {};
+        for (size_t i = 0; i < 8; ++i) { r[i] = values[i]; }
+        size_t i = 8;
+        for (; i < n - n % 8; i += 8)
+        {
+            for (size_t j = 0; j < 8; ++j) { r[j] += values[i + j]; }
+        }
+        float sum = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+        for (; i < n; ++i) { sum += values[i]; }
+        return sum;
+    }
+
+
+    uint32_t flow_start(const FlowSource& source,
+                        std::span<const float> logits,
+                        std::span<const float> coefficients,
+                        std::span<float> x,
+                        uint32_t horizon,
+                        uint32_t lanes)
+    {
+        const uint32_t k = source.components;
+        const uint32_t d = source.lanes;
+        if (logits.size() != k || coefficients.size() != static_cast<size_t>(k) * 2
+            || x.size() != static_cast<size_t>(horizon) * lanes || lanes < d)
+        {
+            throw std::invalid_argument(fmt::format("Flow source: {} logits, {} coefficients and {} draws do not fit "
+                                                    "{} templates over [{}, {}]",
+                                                    logits.size(), coefficients.size(), x.size(), k, horizon, lanes));
+        }
+        // 1. The template: the first maximum of logits + logit_shift.
+        uint32_t m = 0;
+        float best = logits[0] + source.logit_shift[0];
+        for (uint32_t i = 1; i < k; ++i)
+        {
+            const float score = logits[i] + source.logit_shift[i];
+            if (score > best)
+            {
+                best = score;
+                m    = i;
+            }
+        }
+        // 2. Softplus (threshold 20) of the length coefficient; the yaw coefficient.
+        const float c0 = coefficients[2 * m];
+        const float a  = c0 > 20.0f ? c0 : std::log1p(std::exp(std::min(c0, 20.0f)));
+        const float b  = coefficients[2 * m + 1];
+        // 3. Length and total yaw.
+        const float length = std::clamp(a, 0.0f, source.max_normalized_length) * source.length_scale;
+        const float phi = std::clamp(b * static_cast<float>(std::numbers::pi), -source.max_abs_yaw, source.max_abs_yaw);
+        // 4. Per-step yaw and distance.
+        const std::span<const float> template_yaw(source.template_yaw.data() + static_cast<size_t>(m) * horizon,
+                                                  horizon);
+        const float spread = (phi - numpy_sum(template_yaw)) / static_cast<float>(horizon);
+        const float limit  = static_cast<float>(std::numbers::pi / 2 - 1e-4);
+        // 5-6. Physical step, then its normalized mean; 7. the Cholesky residual of the draws.
+        std::vector<float> mean(static_cast<size_t>(horizon) * d);
+        for (uint32_t h = 0; h < horizon; ++h)
+        {
+            const size_t at         = static_cast<size_t>(m) * horizon + h;
+            const float yaw         = std::clamp(template_yaw[h] + spread, -limit, limit);
+            const float distance    = source.template_distance[at] * length;
+            const float physical[3] = { distance * std::cos(yaw), distance * std::sin(yaw),
+                                        source.template_z[at] * length };
+            for (uint32_t j = 0; j < d; ++j)
+            {
+                const float lo  = source.action_min[j];
+                const float hi  = source.action_max[j];
+                mean[h * d + j] = hi > lo ? (physical[j] - lo) / (hi - lo + 1e-8f) * 2.0f - 1.0f : -1.0f;
+            }
+        }
+        const size_t n = static_cast<size_t>(horizon) * d;
+        std::vector<float> draws(n);
+        for (uint32_t h = 0; h < horizon; ++h)
+        {
+            for (uint32_t j = 0; j < d; ++j) { draws[h * d + j] = x[static_cast<size_t>(h) * lanes + j]; }
+        }
+        const float* factor = source.noise_cholesky.data() + static_cast<size_t>(m) * n * n;
+        for (size_t row = 0; row < n; ++row)
+        {
+            float residual = 0.0f;
+            for (size_t col = 0; col < n; ++col) { residual += factor[row * n + col] * draws[col]; }
+            const uint32_t j         = static_cast<uint32_t>(row % d);
+            const bool movable       = source.action_max[j] > source.action_min[j];
+            x[(row / d) * lanes + j] = movable ? mean[row] + source.noise_scale * residual : mean[row];
+        }
+        // Lanes past the template's keep their draws.
+        return m;
+    }
+
+
+    void apply_stop_rule(std::span<float> actions, uint32_t rows, uint32_t dim, const StopRule& rule)
+    {
+        for (uint32_t row = 0; row < rows; ++row)
+        {
+            auto* values = actions.data() + static_cast<size_t>(row) * dim;
+            if (values[rule.lane] > rule.threshold)
+            {
+                for (const auto lane : rule.zero_lanes) { values[lane] = 0.0f; }
+            }
+        }
+    }
+
 
     std::vector<Eigen::bfloat16> make_head_mask(const PrefixLayout& layout,
                                                 MaskKind kind,
@@ -308,6 +506,19 @@ namespace simaai::llima::action
     void encode_bf16(std::span<const float> values, std::span<Eigen::bfloat16> out, std::string_view what)
     {
         if (values.size() != out.size()) { throw std::logic_error("BF16 encode size mismatch"); }
+        // Branch-free first (vectorized: GCC does not at -O2 without the pragma), then the checks only when a
+        // value failed them.
+        uint32_t failed = 0;
+#pragma omp simd reduction(| : failed)
+        for (size_t i = 0; i < values.size(); ++i)
+        {
+            const uint32_t bits = std::bit_cast<uint32_t>(values[i]);
+            const auto encoded  = static_cast<uint16_t>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
+            failed |= static_cast<uint32_t>((bits & 0x7f800000u) == 0x7f800000u)
+                      | static_cast<uint32_t>((encoded & 0x7f80u) == 0x7f80u);
+            out[i] = Eigen::numext::bit_cast<Eigen::bfloat16>(encoded);
+        }
+        if (!failed) { return; }
         for (size_t i = 0; i < values.size(); ++i)
         {
             if (!std::isfinite(values[i]))
@@ -387,6 +598,8 @@ namespace simaai::llima::action
                 throw NonFiniteActionError(fmt::format("Non-finite action at step {}, dimension {}", i / dim, i % dim));
             }
         }
+        // The stop rule is defined on robot units; model coordinates are returned as the model computed them.
+        if (config.stop && !model_coordinates) { apply_stop_rule(actions, horizon, dim, *config.stop); }
         return actions;
     }
 
@@ -403,48 +616,19 @@ namespace simaai::llima::action
     }
 
 
-    void check_supported_policy(const ActionConfig& config)
+    void check_history(std::span<const float> history, const ActionConfig& config)
     {
-        if (config.memory)
-        {
-            throw std::invalid_argument(fmt::format("policy_contract.json: the {} policy keeps a flight memory "
-                                                    "(memory), which this runtime does not run",
-                                                    config.family));
-        }
-    }
-
-
-    void check_history(const ActionHistory& history, const ActionConfig& config)
-    {
-        if (history.images.empty() && history.actions.empty()) { return; }
+        if (history.empty()) { return; }
         if (!config.memory)
         {
-            throw std::invalid_argument("This policy has no flight memory; its requests take no history");
+            throw std::invalid_argument("This policy keeps no memory of the episode; its requests take no history");
         }
-        if (history.actions.size() != history.images.size() * config.action_dim)
+        if (history.size() % config.action_dim != 0)
         {
-            throw std::invalid_argument(fmt::format("A history of {} frames needs {} x {} actions, got {} values",
-                                                    history.images.size(), history.images.size(), config.action_dim,
-                                                    history.actions.size()));
+            throw std::invalid_argument(
+                fmt::format("History: {} values are not rows of {}", history.size(), config.action_dim));
         }
-        const auto& camera = config.cameras.front();
-        for (size_t i = 0; i < history.images.size(); ++i)
-        {
-            const auto& image = history.images[i];
-            if (image.empty() || image.type() != CV_8UC3)
-            {
-                throw std::invalid_argument(fmt::format("History frame {} must be RGB uint8 HWC", i));
-            }
-            if (camera.fixed_source_size()
-                && (static_cast<uint32_t>(image.rows) != camera.source_height
-                    || static_cast<uint32_t>(image.cols) != camera.source_width))
-            {
-                throw std::invalid_argument(
-                    fmt::format("History frame {} must be {} x {} (height x width), got {} x {}", i,
-                                camera.source_height, camera.source_width, image.rows, image.cols));
-            }
-        }
-        for (const float value : history.actions)
+        for (const float value : history)
         {
             if (!std::isfinite(value)) { throw std::invalid_argument("History actions must be finite"); }
         }
@@ -505,7 +689,7 @@ namespace simaai::llima::action
                 }
                 if (mrope)
                 {
-                    // Qwen-VL positions of the rows after a missing image are not defined by the model.
+                    // M-RoPE positions of the rows after a missing image are not defined by the architecture.
                     throw std::invalid_argument(fmt::format(
                         "Camera {} is absent; an M-RoPE prefix needs every camera image", config.cameras[i].key));
                 }

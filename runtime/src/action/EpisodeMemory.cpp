@@ -1,4 +1,4 @@
-#include "action/FlightMemory.hpp"
+#include "action/EpisodeMemory.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -13,28 +13,27 @@ namespace simaai::llima::action
 
     namespace
     {
-        struct Closes
+        // The steps the rule closes an event at, ascending, the first row's step first, into `steps`.
+        void find_closes(std::span<const float> rows,
+                         uint32_t dim,
+                         uint64_t first_step,
+                         const EventRule& rule,
+                         std::vector<uint64_t>& steps)
         {
-            std::vector<uint64_t> steps; // Ascending; the first step of the rows first.
-            bool tail = false;           // The last entry is only the live tail.
-        };
-
-        Closes find_closes(std::span<const float> rows, uint32_t dim, uint64_t first_step, const EventRule& rule)
-        {
-            Closes closes;
+            steps.clear();
             if (dim == 0 || rows.size() % dim != 0)
             {
                 throw std::invalid_argument(fmt::format("{} executed values are not rows of {}", rows.size(), dim));
             }
             const size_t count = rows.size() / dim;
-            if (count == 0) { return closes; }
+            if (count == 0) { return; }
             const uint64_t min_gap     = std::max<uint32_t>(1, rule.min_gap);
             const uint64_t max_segment = std::max<uint32_t>(1, rule.max_segment);
-            closes.steps.push_back(first_step);
+            steps.push_back(first_step);
             for (size_t i = 1; i < count; ++i)
             {
                 const uint64_t step = first_step + i;
-                const uint64_t gap  = step - closes.steps.back();
+                const uint64_t gap  = step - steps.back();
                 if (gap < min_gap) { continue; }
                 // The difference in FP32 as the rows are stored; its norm accumulated in double.
                 double squares = 0.0;
@@ -45,31 +44,22 @@ namespace simaai::llima::action
                 }
                 if (std::sqrt(squares) > static_cast<double>(rule.threshold) || gap >= max_segment)
                 {
-                    closes.steps.push_back(step);
+                    steps.push_back(step);
                 }
             }
             const uint64_t last = first_step + count - 1;
-            if (rule.live_tail && closes.steps.back() != last)
-            {
-                closes.steps.push_back(last);
-                closes.tail = true;
-            }
-            return closes;
+            if (rule.live_tail && steps.back() != last) { steps.push_back(last); }
         }
 
-        std::vector<Segment> to_segments(const Closes& closes, uint32_t max_events)
+        void to_segments(std::span<const uint64_t> closes, uint32_t max_events, std::vector<Segment>& segments)
         {
-            std::vector<Segment> segments;
-            for (size_t k = 0; k < closes.steps.size(); ++k)
-            {
-                segments.push_back({ closes.steps[k > 0 ? k - 1 : 0], closes.steps[k] });
-            }
+            segments.clear();
+            for (size_t k = 0; k < closes.size(); ++k) { segments.push_back({ closes[k > 0 ? k - 1 : 0], closes[k] }); }
             // Whole segments are dropped by age, so a kept segment's ends never change.
             if (segments.size() > max_events)
             {
                 segments.erase(segments.begin(), segments.end() - static_cast<std::ptrdiff_t>(max_events));
             }
-            return segments;
         }
 
     } // namespace
@@ -78,7 +68,11 @@ namespace simaai::llima::action
     std::vector<Segment>
     detect_segments(std::span<const float> rows, uint32_t dim, uint64_t first_step, const EventRule& rule)
     {
-        return to_segments(find_closes(rows, dim, first_step, rule), rule.max_events);
+        std::vector<uint64_t> closes;
+        find_closes(rows, dim, first_step, rule, closes);
+        std::vector<Segment> segments;
+        to_segments(closes, rule.max_events, segments);
+        return segments;
     }
 
 
@@ -101,39 +95,43 @@ namespace simaai::llima::action
     }
 
 
-    FlightMemory::FlightMemory(EventRule rule, uint32_t action_dim) : rule_(rule), dim_(action_dim)
+    EpisodeMemory::EpisodeMemory(EventRule rule, uint32_t action_dim) : rule_(rule), dim_(action_dim)
     {
         if (dim_ == 0 || rule_.window == 0 || rule_.max_events == 0)
         {
-            throw std::invalid_argument("A flight memory needs actions, a window and events");
+            throw std::invalid_argument("An episode memory needs actions, a window and events");
         }
+        // At most a frame per step of the window, the one before it and the request's own.
+        kept_.reserve(static_cast<size_t>(rule_.window) + 2);
     }
 
 
-    void FlightMemory::clear()
+    void EpisodeMemory::clear()
     {
-        steps_   = 0;
-        snapped_ = 0;
+        steps_ = 0;
         window_.clear();
         pending_.clear();
+        for (auto& kept : kept_) { spare_.push_back(std::move(kept.second)); }
         kept_.clear();
     }
 
 
-    MemoryUpdate FlightMemory::begin(std::span<const float> executed) const
+    void EpisodeMemory::begin(std::span<const float> executed, MemoryUpdate& update) const
     {
         if (executed.size() % dim_ != 0)
         {
             throw std::invalid_argument(
                 fmt::format("History actions: {} values are not rows of {}", executed.size(), dim_));
         }
-        MemoryUpdate update;
         update.assumed               = executed.empty();
         std::span<const float> added = update.assumed ? std::span<const float>(pending_) : executed;
         const uint64_t added_rows    = added.size() / dim_;
         update.request_step          = steps_ + added_rows;
+        update.segments.clear();
+        update.anchors.clear();
+        update.event_anchors.clear();
+        update.new_features.clear();
 
-        update.window.reserve(window_.size() + added.size());
         update.window.assign(window_.begin(), window_.end());
         update.window.insert(update.window.end(), added.begin(), added.end());
         const size_t limit = static_cast<size_t>(rule_.window) * dim_;
@@ -143,43 +141,25 @@ namespace simaai::llima::action
         }
         update.window_start = update.request_step - update.window.size() / dim_;
 
-        const auto closes = find_closes(update.window, dim_, update.window_start, rule_);
-        update.segments   = to_segments(closes, rule_.max_events);
-        if (!closes.steps.empty()) { update.last_close = closes.steps[closes.steps.size() - (closes.tail ? 2 : 1)]; }
-        if (update.segments.empty()) { return update; }
+        find_closes(update.window, dim_, update.window_start, rule_, update.closes);
+        to_segments(update.closes, rule_.max_events, update.segments);
+        if (update.segments.empty()) { return; }
 
-        // Frames a missing anchor may use: the kept ones, this request's history or, without history, its own.
-        std::vector<uint64_t> frames;
+        // The frames an anchor may use: the kept ones and this request's own (after every kept one).
+        auto& frames = update.frames;
+        frames.clear();
         for (const auto& kept : kept_) { frames.push_back(kept.first); }
-        if (update.assumed) { frames.push_back(update.request_step); }
-        else
-        {
-            for (uint64_t step = steps_; step < update.request_step; ++step) { frames.push_back(step); }
-        }
-        std::sort(frames.begin(), frames.end());
-        frames.erase(std::unique(frames.begin(), frames.end()), frames.end());
+        if (frames.empty() || frames.back() != update.request_step) { frames.push_back(update.request_step); }
 
-        const auto source_of = [&](uint64_t frame) {
-            AnchorSource source;
-            source.frame = frame;
-            if (frame == update.request_step && update.assumed) { source.kind = AnchorSource::Kind::Request; }
-            else if (!update.assumed && frame >= steps_ && frame < update.request_step)
-            {
-                source.kind          = AnchorSource::Kind::History;
-                source.history_index = frame - steps_;
-            }
-            else { source.kind = AnchorSource::Kind::Kept; }
-            return source;
-        };
         const auto anchor_of = [&](uint64_t step) -> uint32_t {
             for (size_t i = 0; i < update.anchors.size(); ++i)
             {
                 if (update.anchors[i].step == step) { return static_cast<uint32_t>(i); }
             }
-            const bool exact = std::binary_search(frames.begin(), frames.end(), step);
-            auto source      = source_of(exact ? step : nearest_frame(step, frames));
-            source.step      = step;
-            if (!exact && !update.assumed) { ++update.snapped; }
+            AnchorSource source;
+            source.step  = step;
+            source.frame = nearest_frame(step, frames);
+            source.kind  = source.frame == update.request_step ? AnchorSource::Kind::Request : AnchorSource::Kind::Kept;
             update.anchors.push_back(source);
             return static_cast<uint32_t>(update.anchors.size() - 1);
         };
@@ -188,46 +168,61 @@ namespace simaai::llima::action
             const auto start = anchor_of(segment.start);
             update.event_anchors.push_back({ start, anchor_of(segment.end) });
         }
-        return update;
     }
 
 
-    void FlightMemory::commit(MemoryUpdate&& update, std::vector<float> answer_rows)
+    void EpisodeMemory::keep(uint64_t step, MemoryFeatures&& features)
+    {
+        const auto at = std::lower_bound(kept_.begin(), kept_.end(), step,
+                                         [](const auto& kept, uint64_t s) { return kept.first < s; });
+        if (at != kept_.end() && at->first == step) { at->second = std::move(features); }
+        else { kept_.insert(at, { step, std::move(features) }); }
+    }
+
+
+    MemoryFeatures EpisodeMemory::take_storage()
+    {
+        if (spare_.empty()) { return {}; }
+        auto storage = std::move(spare_.back());
+        spare_.pop_back();
+        return storage;
+    }
+
+
+    void EpisodeMemory::commit(MemoryUpdate& update, std::span<const float> answer_rows)
     {
         if (answer_rows.size() % dim_ != 0)
         {
             throw std::invalid_argument(fmt::format("{} answer values are not rows of {}", answer_rows.size(), dim_));
         }
-        for (auto& [step, features] : update.new_features)
+        for (auto& [step, features] : update.new_features) { keep(step, std::move(features)); }
+        update.new_features.clear();
+        // Keep every frame a later event could snap to. A later request's window starts at or after this one's,
+        // and the rule cuts its events afresh from that start (an event's ends can move back to an older
+        // frame), so its anchors are steps from this window's start on: keep the last frame at or before
+        // that start and every frame after it.
+        uint64_t from = 0;
+        for (const auto& kept : kept_)
         {
-            const auto at = std::lower_bound(kept_.begin(), kept_.end(), step,
-                                             [](const auto& kept, uint64_t s) { return kept.first < s; });
-            if (at != kept_.end() && at->first == step) { at->second = std::move(features); }
-            else { kept_.insert(at, { step, std::move(features) }); }
+            if (kept.first <= update.window_start) { from = kept.first; }
         }
-        // Keep what the current events use, and every frame a later event could snap to: from the last kept
-        // frame at or before the last close (not the live tail) on. A later close is after that close.
-        std::vector<uint64_t> used;
-        for (const auto& anchor : update.anchors) { used.push_back(anchor.frame); }
-        uint64_t from = update.window_start;
-        if (!update.segments.empty())
+        const auto dropped = [&](const auto& kept) {
+            return kept.first < from
+                   && std::none_of(update.anchors.begin(), update.anchors.end(),
+                                   [&](const AnchorSource& a) { return a.frame == kept.first; });
+        };
+        for (auto& kept : kept_)
         {
-            for (const auto& kept : kept_)
-            {
-                if (kept.first <= update.last_close) { from = std::max(from, kept.first); }
-            }
+            if (dropped(kept)) { spare_.push_back(std::move(kept.second)); }
         }
-        std::erase_if(kept_, [&](const auto& kept) {
-            return kept.first < from && std::find(used.begin(), used.end(), kept.first) == used.end();
-        });
+        std::erase_if(kept_, dropped);
         steps_ = update.request_step;
-        snapped_ += update.snapped;
-        window_  = std::move(update.window);
-        pending_ = std::move(answer_rows);
+        std::swap(window_, update.window);
+        pending_.assign(answer_rows.begin(), answer_rows.end());
     }
 
 
-    const MemoryFeatures* FlightMemory::features(uint64_t step) const
+    const MemoryFeatures* EpisodeMemory::features(uint64_t step) const
     {
         const auto at = std::lower_bound(kept_.begin(), kept_.end(), step,
                                          [](const auto& kept, uint64_t s) { return kept.first < s; });
@@ -237,6 +232,14 @@ namespace simaai::llima::action
 
     std::vector<float> executed_rows(std::span<const float> robot_actions, const ActionConfig& config)
     {
+        std::vector<float> rows;
+        executed_rows(robot_actions, config, rows);
+        return rows;
+    }
+
+
+    void executed_rows(std::span<const float> robot_actions, const ActionConfig& config, std::vector<float>& rows)
+    {
         const uint32_t dim = config.action_dim;
         if (dim == 0 || robot_actions.size() % dim != 0)
         {
@@ -244,16 +247,13 @@ namespace simaai::llima::action
         }
         if (config.action_normalization.rows > 1)
         {
-            throw std::invalid_argument("A flight memory needs one row of action statistics");
+            throw std::invalid_argument("An episode memory needs one row of action statistics");
         }
-        std::vector<float> rows;
-        rows.reserve(robot_actions.size());
-        for (size_t first = 0; first < robot_actions.size(); first += dim)
+        rows.assign(robot_actions.begin(), robot_actions.end());
+        for (size_t first = 0; first < rows.size(); first += dim)
         {
-            const auto row = normalize(robot_actions.subspan(first, dim), config.action_normalization);
-            rows.insert(rows.end(), row.begin(), row.end());
+            normalize_in_place(std::span(rows).subspan(first, dim), config.action_normalization);
         }
-        return rows;
     }
 
 } // namespace simaai::llima::action

@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <future>
+#include <limits>
 #include <list>
 
 #include <mutex>
@@ -24,9 +26,12 @@
 #include "action/ActionProgram.hpp"
 #include "action/CameraProcessors.hpp"
 #include "action/ContractRecipe.hpp"
+#include "action/EpisodeMemoryStage.hpp"
 #include "language/LanguageModelState.hpp"
 #include "language/LayerExecutor.hpp"
+#include "language/LinearLayerPorts.hpp"
 #include "language/RequestScope.hpp"
+#include "language/RopeUtils.hpp"
 #include "mla/RuntimeContext.hpp"
 #include "package/PackageFiles.hpp"
 #include "text/TokenizerVocab.hpp"
@@ -74,7 +79,8 @@ namespace simaai::llima
             std::vector<double> image_ms;
             std::vector<double> adopt_ms; // Per prepared camera: the MLA import or the cache lookup (-1: not prepared).
             double layout_ms = 0;
-            double masks_ms  = 0; // Part of the prefix phase: prefix mask, head masks (when the layout changed).
+            double source_ms = -1; // Template-mixture source: run the request units, read the prior, x0 (-1: none).
+            double masks_ms  = 0;  // Part of the prefix phase: prefix mask, head masks (when the layout changed).
             PhaseTime vision;
             PhaseTime prefix;        // Prefix inputs, units writing prefix rows, and the prefix itself.
             PhaseTime request;       // Units after the prefix (K/V producers).
@@ -82,7 +88,63 @@ namespace simaai::llima
             double step_host_ms = 0; // Per step: encode, upload and queue x; read v; Euler.
             double post_ms      = 0;
             double total_ms     = 0;
+            action::MemoryTiming memory; // Policies with memory.
         };
+
+        // The episode memory's view of the device: the prefix's image rows, where the vision writes the request
+        // frame's features, and the memory encoder's inputs.
+        class DeviceMemory final : public action::MemoryDevice
+        {
+        public:
+
+            DeviceMemory(MlaBuffer& embeds, action::ActionProgram& program, uint32_t image_row, uint32_t image_rows) :
+                embeds_(embeds), program_(program), image_rows_(image_rows),
+                width_(static_cast<uint32_t>(embeds.get_shape().back())),
+                pitch_(embeds.get_buf_len(std::vector<uint32_t> { 1, width_ })),
+                offset_(static_cast<size_t>(image_row) * pitch_)
+            {}
+
+            void read_frame(bool run_queued, action::MemoryFeatures& features) override
+            {
+                if (run_queued) { MlaModelWithBuffer::run_queue(); }
+                embeds_.invalidate_cache(offset_, image_rows_ * pitch_);
+                features.resize(static_cast<size_t>(image_rows_) * width_);
+                const auto* rows = static_cast<const std::byte*>(embeds_.get_virtual_addr()) + offset_;
+                for (size_t row = 0; row < image_rows_; ++row)
+                {
+                    std::memcpy(features.data() + row * width_, rows + row * pitch_, width_ * sizeof(Eigen::bfloat16));
+                }
+            }
+
+            void write(action::MemoryEncoderInputs::Input input,
+                       std::span<const float> values,
+                       std::span<const uint8_t> rows) override
+            {
+                program_.upload_input(action::MemoryEncoderInputs::Names[input], values, rows);
+            }
+
+            void write_mask(std::span<const Eigen::bfloat16> values, std::span<const uint8_t> rows) override
+            {
+                program_.upload_input(action::MemoryEncoderInputs::Names[action::MemoryEncoderInputs::Mask], values,
+                                      rows);
+            }
+
+            void write_anchor_block(size_t block, std::span<const Eigen::bfloat16> values) override
+            {
+                program_.upload_input_rows(action::MemoryEncoderInputs::Names[action::MemoryEncoderInputs::Anchors],
+                                           block * image_rows_, values);
+            }
+
+        private:
+
+            MlaBuffer& embeds_;
+            action::ActionProgram& program_;
+            uint32_t image_rows_ = 0;
+            uint32_t width_      = 0;
+            size_t pitch_        = 0;
+            size_t offset_       = 0;
+        };
+
     } // namespace
 
 
@@ -105,15 +167,25 @@ namespace simaai::llima
 
         ActionResult run(const ActionRequest& request);
         void validate(const ActionRequest& request) const;
-        PreparedInputs prepare_inputs(const ActionRequest& request, RequestTiming* timing);
+        // `memory_rows`: the memory block's rows (policies with memory).
+        PreparedInputs prepare_inputs(const ActionRequest& request, RequestTiming* timing, uint32_t memory_rows);
         // Queues the images, the prefix and the request units; runs the MLA queue only in profile mode.
         void queue_request_phase(const PreparedInputs& inputs, RequestTiming* timing);
         // The step loop: the first step's queue also runs everything queue_request_phase left queued.
-        void integrate(std::vector<float>& x, uint32_t prefix_valid, RequestScope& scope, RequestTiming* timing);
+        void integrate(std::vector<float>& x,
+                       const action::PrefixLayout& prefix,
+                       RequestScope& scope,
+                       RequestTiming* timing);
         // Profile mode: runs the queued phase and records it.
         static void finish_phase(PhaseTime& phase, Clock::time_point started);
         std::vector<uint32_t> make_tokens(const ActionRequest& request, std::span<const float> normalized_state);
         void write_constant_rows();
+        // A template-mixture source: runs what is queued, reads the prior unit's outputs and turns the draws
+        // in x into x0.
+        // Returns the mixture component the flow starts from.
+        uint32_t start_flow(std::vector<float>& x, RequestTiming* timing);
+        std::vector<float> source_logits;
+        std::vector<float> source_coefficients;
 
         std::shared_ptr<FileProvider> files;
         action::ActionConfig config;
@@ -124,6 +196,9 @@ namespace simaai::llima
         std::vector<std::unique_ptr<ImageProcessor>> image_processors; // Per camera.
         std::unique_ptr<LanguageModel> language;
         std::unique_ptr<action::ActionProgram> program;
+        // Policies with an episode memory only.
+        std::unique_ptr<action::EpisodeMemoryStage> memory;
+        std::unique_ptr<DeviceMemory> memory_device;
         ActionModelInfo info;
 
         // First prefix row of each camera's image segment, and of the language segment.
@@ -131,6 +206,11 @@ namespace simaai::llima
         uint32_t language_row = 0;
         // Last prefix layout uploaded; an unchanged layout keeps the device mask and RoPE rows.
         std::optional<action::PrefixLayout> uploaded_layout;
+        // Prefix-only language models with linear-attention layers: their per-row valid flags (null otherwise).
+        MlaBuffer* linear_valid_flags = nullptr;
+        // Whether a unit binds a row counted from the end of the valid rows, or the next RoPE position.
+        bool needs_valid_end     = false;
+        bool needs_next_position = false;
         std::mt19937_64 generator { std::random_device {}() };
         // SIMA_LLIMA_RUN_PROFILE: run each phase as its own queue and log its times.
         const bool profile = get_env_flag("SIMA_LLIMA_RUN_PROFILE", false);
@@ -158,7 +238,6 @@ namespace simaai::llima
     {
         static_assert(sizeof(SIMA_LMM_PLATFORM_VERSION) > 1, "SIMA_LMM_PLATFORM_VERSION is empty");
         action::check_versions(config, SIMA_LMM_PACKAGE_VERSION, SIMA_LMM_PLATFORM_VERSION);
-        action::check_supported_policy(config);
         resources            = ModelResources<VlmConfig>::acquire(model_path, files);
         const auto& backbone = resources->cfg;
         if (!backbone.prefix)
@@ -244,10 +323,66 @@ namespace simaai::llima
             language->get_buffer(fmt::format("deepstack_feature_l{}_active_cache", i)).clear();
         }
         write_constant_rows();
-        program = std::make_unique<action::ActionProgram>(
-            config, action::load_units(*files), *files, [this](const std::string& name) -> MlaBuffer* {
+        const auto host_inputs = config.memory ? std::span<const std::string_view>(action::MemoryEncoderInputs::Names) :
+                                                 std::span<const std::string_view> {};
+        program                = std::make_unique<action::ActionProgram>(
+            config, action::load_units(*files), *files,
+            [this](const std::string& name) -> MlaBuffer* {
                 return language->has_buffer(name) ? &language->get_buffer(name) : nullptr;
-            });
+            },
+            host_inputs);
+        needs_valid_end     = program->binds_prefix_end();
+        needs_next_position = program->binds_next_position();
+        if (language->has_linear_attention_layers())
+        {
+            // Each prefix starts from a zero state the linear layers read; nothing writes it.
+            language->get_buffer(std::string(LinearPrefixZeroConv)).clear();
+            language->get_buffer(std::string(LinearPrefixZeroState)).clear();
+            linear_valid_flags = &language->get_buffer("linear_valid_mask");
+        }
+        const bool has_embeds = std::any_of(config.segments.begin(), config.segments.end(), [](const auto& segment) {
+            return segment.kind == action::PrefixSegment::Kind::Embeds;
+        });
+        if (has_embeds && !config.memory)
+        {
+            throw std::runtime_error("vla_config.json: an embeds segment needs the policy component that fills it "
+                                     "(policy_contract.json memory)");
+        }
+        if (linear_valid_flags || needs_valid_end || has_embeds) { action::check_language_last(config); }
+        if (config.memory)
+        {
+            // The anchors are the rows the vision writes into the prefix: plain BF16 features.
+            if (backbone.pipeline_cfg.quantize_embeddings
+                || (backbone.vm_cfg && !backbone.vm_cfg->deepstack_visual_indexes.empty()))
+            {
+                throw std::runtime_error("vlm_config.json: a policy with memory needs unquantized embeddings and no "
+                                         "deepstack features");
+            }
+            auto inputs = action::load_memory_encoder_inputs(
+                config, *files, backbone.lm_cfg.hidden_size,
+                [this](std::string_view name) { return program->get_input_shape(name); },
+                program->get_input_dtype(action::MemoryEncoderInputs::Names[action::MemoryEncoderInputs::Mask]));
+            const uint32_t anchor_rows = inputs.shape().anchor_rows;
+            memory                     = std::make_unique<action::EpisodeMemoryStage>(config, std::move(inputs));
+            memory_device              = std::make_unique<DeviceMemory>(language->get_buffer("input_embeds"), *program,
+                                                                        camera_rows.front().value(), anchor_rows);
+        }
+        if (config.flow_source.type == action::FlowSource::Type::TemplateMixture)
+        {
+            const size_t k = config.flow_source.components;
+            for (const auto& [name, count] :
+                 { std::pair { action::SourceLogitsBuffer, k }, std::pair { action::SourceCoefficientsBuffer, 2 * k } })
+            {
+                if (program->get_output_size(name) != count)
+                {
+                    throw std::runtime_error(fmt::format("units.json: a template-mixture source needs a unit writing "
+                                                         "buffer:{} of {} values",
+                                                         name, count));
+                }
+            }
+            source_logits.resize(k);
+            source_coefficients.resize(2 * k);
+        }
 
         info.family           = config.family;
         info.state_keys       = config.state_keys;
@@ -300,8 +435,8 @@ namespace simaai::llima
     }
 
 
-    ActionModel::Impl::PreparedInputs ActionModel::Impl::prepare_inputs(const ActionRequest& request,
-                                                                        RequestTiming* timing)
+    ActionModel::Impl::PreparedInputs
+    ActionModel::Impl::prepare_inputs(const ActionRequest& request, RequestTiming* timing, uint32_t memory_rows)
     {
         PreparedInputs inputs;
         inputs.state  = action::make_model_state(request.state, request.model_coordinates, config);
@@ -338,7 +473,7 @@ namespace simaai::llima
         {
             // Every camera after the first on its own thread, the first on this one. The futures join in
             // slot order, so a failure surfaces as the serial path's would. A resize on a worker thread
-            // does not get OpenCV's pool (A65, SmolVLA 512 x 512: 5.9 against 1.3 ms); resizing every camera
+            // does not get OpenCV's pool (A65, a 512 x 512 camera: 5.9 against 1.3 ms); resizing every camera
             // here first would save about 2 ms, not worth the split.
             std::vector<std::future<void>> others;
             for (size_t i = 1; i < cameras.size(); ++i)
@@ -349,8 +484,17 @@ namespace simaai::llima
             for (auto& other : others) { other.get(); }
         }
         started       = Clock::now();
-        inputs.layout = action::make_prefix_layout(config.segments, language->get_prefix_width(), inputs.present,
-                                                   static_cast<uint32_t>(inputs.tokens.size()));
+        inputs.layout = action::make_prefix_layout(
+            config.segments, language->get_prefix_width(), inputs.present, static_cast<uint32_t>(inputs.tokens.size()),
+            memory ? std::span<const uint32_t>(&memory_rows, 1) : std::span<const uint32_t> {});
+        if (needs_valid_end) { inputs.layout.valid_end = action::find_valid_end(inputs.layout); }
+        if (needs_next_position)
+        {
+            inputs.layout.next_position =
+                resources->cfg.lm_cfg.rope_cfg.rope_scaling.rope_type == "mrope" ?
+                    make_prefix_mrope_next_position(resources->cfg, inputs.layout.valid, inputs.layout.image) :
+                    inputs.layout.valid_rows;
+        }
         inputs.layout_changed = !uploaded_layout || uploaded_layout->valid != inputs.layout.valid
                                 || uploaded_layout->cumulative != inputs.layout.cumulative;
         if (timing) { timing->layout_ms = elapsed_ms(started); }
@@ -389,6 +533,7 @@ namespace simaai::llima
             finish_phase(timing->vision, started);
             started = Clock::now();
         }
+        if (memory) { memory->write_inputs(*memory_device, timing ? &timing->memory : nullptr); }
 
         program->upload_state(inputs.state);
         // An unchanged layout keeps the device masks and RoPE rows.
@@ -400,9 +545,14 @@ namespace simaai::llima
             action::write_prefix_mask(inputs.layout, mask.bytes, mask.row_bytes);
             language->flush_prefix_mask();
             program->upload_masks(inputs.layout);
+            if (linear_valid_flags)
+            {
+                const auto flags = action::make_valid_flags(inputs.layout, linear_valid_flags->get_shape().front());
+                linear_valid_flags->upload(flags.data());
+            }
             if (timing) { timing->masks_ms = elapsed_ms(masks_started); }
         }
-        program->queue_request(true, inputs.layout.valid_rows);
+        program->queue_request(true, inputs.layout);
         language->queue_prefix({ .token_ids = inputs.tokens,
                                  .token_row = static_cast<uint16_t>(language_row),
                                  .valid     = inputs.layout_changed ? std::span<const uint8_t>(inputs.layout.valid) :
@@ -414,13 +564,13 @@ namespace simaai::llima
             started = Clock::now();
         }
 
-        program->queue_request(false, inputs.layout.valid_rows);
+        program->queue_request(false, inputs.layout);
         if (timing) { finish_phase(timing->request, started); }
     }
 
 
     void ActionModel::Impl::integrate(std::vector<float>& x,
-                                      uint32_t prefix_valid,
+                                      const action::PrefixLayout& prefix,
                                       RequestScope& scope,
                                       RequestTiming* timing)
     {
@@ -431,7 +581,7 @@ namespace simaai::llima
             scope.throw_if_cancelled();
             auto started = Clock::now();
             program->upload_actions(x);
-            program->queue_step(step, prefix_valid);
+            program->queue_step(step, prefix);
             if (timing)
             {
                 timing->step_host_ms += elapsed_ms(started);
@@ -456,8 +606,10 @@ namespace simaai::llima
         RequestTiming timing;
         RequestTiming* phases = profile ? &timing : nullptr;
 
-        auto inputs    = prepare_inputs(request, phases);
-        timing.host_ms = elapsed_ms(started);
+        // The memory's view of the episode comes first: it may read the previous frame before the vision runs.
+        const uint32_t memory_rows = memory ? memory->begin(request, *memory_device) : 0;
+        auto inputs                = prepare_inputs(request, phases, memory_rows);
+        timing.host_ms             = elapsed_ms(started);
 
         // Accelerator work: one queue for the images, the prefix, the producers and the first step;
         // then one queue per step, synchronized where the host integrates the velocity.
@@ -465,10 +617,15 @@ namespace simaai::llima
         silent.streaming = false;
         RequestScope scope(*language, nullptr, std::move(silent), request.stop);
         scope.start();
+        std::optional<uint32_t> source_component;
         {
             auto execution = LayerExecutor::lock_execution();
             queue_request_phase(inputs, phases);
-            integrate(inputs.x, inputs.layout.valid_rows, scope, phases);
+            if (config.flow_source.type == action::FlowSource::Type::TemplateMixture)
+            {
+                source_component = start_flow(inputs.x, phases);
+            }
+            integrate(inputs.x, inputs.layout, scope, phases);
             uploaded_layout = std::move(inputs.layout);
         }
         scope.finish();
@@ -476,10 +633,21 @@ namespace simaai::llima
 
         const auto post_started = Clock::now();
         ActionResult result;
-        result.horizon    = config.output_horizon;
-        result.action_dim = config.action_dim;
-        result.actions    = action::postprocess_actions(inputs.x, config.output_horizon, config.action_lanes, config,
-                                                        request.state, request.model_coordinates);
+        result.horizon          = config.output_horizon;
+        result.action_dim       = config.action_dim;
+        result.source_component = source_component;
+        result.actions = action::postprocess_actions(inputs.x, config.output_horizon, config.action_lanes, config,
+                                                     request.state, request.model_coordinates);
+        if (memory)
+        {
+            // The memory keeps what the robot executes: the answer in robot units, the stop rule applied.
+            if (request.model_coordinates)
+            {
+                memory->commit(action::postprocess_actions(inputs.x, config.output_horizon, config.action_lanes, config,
+                                                           request.state, false));
+            }
+            else { memory->commit(result.actions); }
+        }
         if (phases)
         {
             timing.post_ms  = elapsed_ms(post_started);
@@ -500,6 +668,19 @@ namespace simaai::llima
                 }
                 else { images += fmt::format(" host_image{}_ms={:.3f}", slot, timing.image_ms[slot]); }
             }
+            if (timing.source_ms >= 0.0) { images += fmt::format(" host_source_ms={:.3f}", timing.source_ms); }
+            if (memory)
+            {
+                const auto& m = timing.memory;
+                images += fmt::format(" memory_events={} host_memory_read_ms={:.3f} host_memory_build_ms={:.3f} "
+                                      "host_memory_upload_ms={:.3f}",
+                                      memory->update().segments.size(), m.read_ms, m.build_ms, m.upload_ms);
+                for (size_t input = 0; input < action::MemoryEncoderInputs::Count; ++input)
+                {
+                    images +=
+                        fmt::format(" host_{}_ms={:.3f}", action::MemoryEncoderInputs::Names[input], m.input_ms[input]);
+                }
+            }
             resources->logger->info("action-timing host_ms={:.3f} host_prompt_ms={:.3f}{} host_layout_ms={:.3f} "
                                     "masks_ms={:.3f} {} {} {} {} step_host_ms={:.3f} post_ms={:.3f} total_ms={:.3f}",
                                     timing.host_ms, timing.prompt_ms, images, timing.layout_ms, timing.masks_ms,
@@ -508,6 +689,25 @@ namespace simaai::llima
                                     timing.post_ms, timing.total_ms);
         }
         return result;
+    }
+
+
+    uint32_t ActionModel::Impl::start_flow(std::vector<float>& x, RequestTiming* timing)
+    {
+        const auto started = Clock::now();
+        // The prior unit runs after the prefix; its outputs decide x0 before the first step.
+        MlaModelWithBuffer::run_queue();
+        program->download_output(action::SourceLogitsBuffer, source_logits);
+        program->download_output(action::SourceCoefficientsBuffer, source_coefficients);
+        const auto chosen = action::flow_start(config.flow_source, source_logits, source_coefficients, x,
+                                               config.horizon, config.action_lanes);
+        if (timing)
+        {
+            timing->source_ms = elapsed_ms(started);
+            // Keys are stable; tools parse this line: the template chosen and the prior's logits as read.
+            resources->logger->info("action-source template={} logits={:.6f}", chosen, fmt::join(source_logits, ","));
+        }
+        return chosen;
     }
 
 
@@ -560,11 +760,13 @@ namespace simaai::llima
         return impl_->run(request);
     }
 
+
     void ActionModel::clear_caches()
     {
         std::lock_guard lock(impl_->mutex);
         impl_->uploaded_layout.reset();
         impl_->program->forget_uploads();
+        if (impl_->memory) { impl_->memory->clear(); }
     }
 
     const ActionModelInfo& ActionModel::get_info() const

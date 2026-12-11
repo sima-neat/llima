@@ -1,6 +1,7 @@
 #include "action/ActionConfig.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <functional>
 #include <map>
@@ -10,6 +11,8 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+
+#include "package/PackageFiles.hpp"
 
 namespace simaai::llima::action
 {
@@ -59,6 +62,104 @@ namespace simaai::llima::action
             else if (json.is_object()) { add(json); }
             else { fail(file, fmt::format("\"{}\" must be an object or an array", what)); }
             return keys;
+        }
+
+        // One float32 table of "flow_source": its declared shape must be `shape`.
+        std::vector<float> read_source_table(FileProvider& files,
+                                             const nlohmann::ordered_json& tables,
+                                             const std::string& name,
+                                             const std::vector<size_t>& shape)
+        {
+            const auto where = fmt::format("flow_source.tables.{}", name);
+            if (!tables.contains(name)) { fail(VlaConfigName, fmt::format("missing \"{}\"", where)); }
+            const auto& table = tables[name];
+            if (table.value("dtype", std::string("float32")) != "float32")
+            {
+                fail(VlaConfigName, fmt::format("{} must be float32", where));
+            }
+            if (get<std::vector<size_t>>(table, VlaConfigName, "shape") != shape)
+            {
+                fail(VlaConfigName, fmt::format("{} must have the shape [{}]", where, fmt::join(shape, ", ")));
+            }
+            const auto array = load_npy(files, get<std::string>(table, VlaConfigName, "file"));
+            size_t count     = 1;
+            for (const auto dim : shape) { count *= dim; }
+            if (array.word_size != sizeof(float) || array.num_vals != count || array.fortran_order)
+            {
+                fail(VlaConfigName, fmt::format("{}: the file must hold {} float32 values in C order", where, count));
+            }
+            const auto* values = array.data<float>();
+            return { values, values + count };
+        }
+
+        FlowSource read_flow_source(FileProvider& files,
+                                    const nlohmann::ordered_json& vla,
+                                    uint32_t horizon,
+                                    uint32_t action_lanes)
+        {
+            FlowSource source;
+            if (!vla.contains("flow_source")) { return source; }
+            const auto& json = vla["flow_source"];
+            const auto type  = json.value("type", std::string("normal"));
+            if (type == "normal") { return source; }
+            if (type != "template_mixture")
+            {
+                fail(VlaConfigName, fmt::format("flow_source.type \"{}\" is not normal or template_mixture", type));
+            }
+            if (json.value("mean", std::string()) != "length_yaw")
+            {
+                fail(VlaConfigName, "flow_source.mean must be length_yaw");
+            }
+            source.type                  = FlowSource::Type::TemplateMixture;
+            source.components            = get<uint32_t>(json, VlaConfigName, "components");
+            source.lanes                 = get<uint32_t>(json, VlaConfigName, "lanes");
+            source.noise_scale           = get<float>(json, VlaConfigName, "noise_scale");
+            source.max_normalized_length = get<float>(json, VlaConfigName, "max_normalized_length");
+            source.max_abs_yaw           = get<float>(json, VlaConfigName, "max_abs_yaw");
+            if (source.components == 0) { fail(VlaConfigName, "flow_source.components must be positive"); }
+            if (source.lanes != 3 || source.lanes > action_lanes)
+            {
+                fail(VlaConfigName, fmt::format("flow_source.lanes {} must be 3 (x, y, z) and at most the {} action "
+                                                "lanes",
+                                                source.lanes, action_lanes));
+            }
+            const size_t k           = source.components;
+            const size_t h           = horizon;
+            const size_t d           = h * source.lanes;
+            const auto tables        = get<nlohmann::ordered_json>(json, VlaConfigName, "tables");
+            source.logit_shift       = read_source_table(files, tables, "logit_shift", { k });
+            source.length_scale      = read_source_table(files, tables, "length_scale", {}).front();
+            source.action_min        = read_source_table(files, tables, "action_min", { source.lanes });
+            source.action_max        = read_source_table(files, tables, "action_max", { source.lanes });
+            source.template_distance = read_source_table(files, tables, "template_distance", { k, h });
+            source.template_yaw      = read_source_table(files, tables, "template_yaw", { k, h });
+            source.template_z        = read_source_table(files, tables, "template_z", { k, h });
+            source.noise_cholesky    = read_source_table(files, tables, "noise_cholesky", { k, d, d });
+            return source;
+        }
+
+        std::optional<StopRule> read_stop_rule(const nlohmann::ordered_json& actions, uint32_t action_dim)
+        {
+            if (!actions.is_object() || !actions.contains("stop")) { return std::nullopt; }
+            const auto& json = actions["stop"];
+            StopRule rule;
+            rule.lane       = get<uint32_t>(json, PolicyContractName, "lane");
+            rule.threshold  = get<float>(json, PolicyContractName, "threshold");
+            rule.zero_lanes = get<std::vector<uint32_t>>(json, PolicyContractName, "zero_lanes");
+            if (rule.lane >= action_dim)
+            {
+                fail(PolicyContractName, fmt::format("actions.stop.lane {} is not below {}", rule.lane, action_dim));
+            }
+            for (const auto lane : rule.zero_lanes)
+            {
+                if (lane >= action_dim || lane == rule.lane)
+                {
+                    fail(PolicyContractName, fmt::format("actions.stop.zero_lanes {} is not an action lane below {} "
+                                                         "other than the stop lane",
+                                                         lane, action_dim));
+                }
+            }
+            return rule;
         }
 
         // Statistics: [size] values, or one [size] row per returned step ([rows, size], nested).
@@ -270,7 +371,7 @@ namespace simaai::llima::action
                 }
                 if (camera.resize == CameraSpec::Resize::ResizeWithPad)
                 {
-                    // Required: a default would put SmolVLA's image in the wrong place.
+                    // Required: a default would put a left-top padded image in the wrong place.
                     const auto padding = get<std::string>(json, PolicyContractName, "padding");
                     if (padding != "center" && padding != "left_top")
                     {
@@ -321,6 +422,7 @@ namespace simaai::llima::action
             else if (kind == "language") { segment.kind = PrefixSegment::Kind::Language; }
             else if (kind == "state") { segment.kind = PrefixSegment::Kind::State; }
             else if (kind == "constant") { segment.kind = PrefixSegment::Kind::Constant; }
+            else if (kind == "embeds") { segment.kind = PrefixSegment::Kind::Embeds; }
             else { fail(VlaConfigName, fmt::format("unsupported prefix segment kind \"{}\"", kind)); }
             segment.rows          = get<uint32_t>(json, VlaConfigName, "rows");
             segment.att           = json.value("att", uint8_t { 0 });
@@ -330,6 +432,11 @@ namespace simaai::llima::action
             else if (segment.kind == PrefixSegment::Kind::Image && !segment.always_masked && segment.key.empty())
             {
                 fail(VlaConfigName, "an image segment needs its camera \"key\" or \"slot\"");
+            }
+            if (segment.kind == PrefixSegment::Kind::Embeds && (segment.key.empty() || segment.always_masked))
+            {
+                fail(VlaConfigName, "an embeds segment needs the \"key\" of the part writing it and is never "
+                                    "always_masked");
             }
             if (json.contains("tokens")) { segment.tokens = get<std::vector<uint32_t>>(json, VlaConfigName, "tokens"); }
             if ((segment.kind == PrefixSegment::Kind::Constant) != !segment.tokens.empty()
@@ -397,12 +504,13 @@ namespace simaai::llima::action
                                             config.prefix_rows, rows, config.prefix_tokens));
         }
 
-        const auto head     = get<nlohmann::ordered_json>(vla, VlaConfigName, "head");
-        config.horizon      = get<uint32_t>(head, VlaConfigName, "horizon");
-        config.action_lanes = head.contains("action_lanes") ? get<uint32_t>(head, VlaConfigName, "action_lanes") :
-                                                              get<uint32_t>(head, VlaConfigName, "action_dim");
-        config.state_lanes  = head.value("state_lanes", uint32_t { 0 });
-        const auto suffix   = head.value("suffix_attention", std::string("bidirectional"));
+        const auto head           = get<nlohmann::ordered_json>(vla, VlaConfigName, "head");
+        config.horizon            = get<uint32_t>(head, VlaConfigName, "horizon");
+        config.action_lanes       = head.contains("action_lanes") ? get<uint32_t>(head, VlaConfigName, "action_lanes") :
+                                                                    get<uint32_t>(head, VlaConfigName, "action_dim");
+        config.state_lanes        = head.value("state_lanes", uint32_t { 0 });
+        config.suffix_state_lanes = head.value("suffix_state_lanes", uint32_t { 0 });
+        const auto suffix         = head.value("suffix_attention", std::string("bidirectional"));
         if (suffix != "bidirectional" && suffix != "causal")
         {
             fail(VlaConfigName, fmt::format("unsupported head.suffix_attention \"{}\"", suffix));
@@ -492,6 +600,8 @@ namespace simaai::llima::action
                                     std::ranges::any_of(flags.get<std::vector<bool>>(), [](bool flag) { return flag; });
             if (any) { fail(PolicyContractName, "actions.relative is replaced by actions.relative_state_index"); }
         }
+        config.stop                 = read_stop_rule(actions, config.action_dim);
+        config.flow_source          = read_flow_source(files, vla, config.horizon, config.action_lanes);
         config.state_normalization  = read_normalization(contract, "state", config.state_dim, 1);
         config.action_normalization = read_normalization(contract, "action", config.action_dim, config.output_horizon);
         if (contract.contains("normalization") && contract["normalization"].contains("clip"))
@@ -506,11 +616,17 @@ namespace simaai::llima::action
 
         if (contract.contains("memory"))
         {
-            // Only the causal event rule exists; nms_gap and the prompt belong to other modes and the prefix.
+            // The event mode says how executed actions become events; this engine implements the causal rule
+            // only (nms_gap and the prompt belong to other modes and the prefix). The compile side always writes it.
             const auto& memory = contract["memory"];
-            if (memory.value("mode", std::string("causal")) != "causal")
+            if (!memory.contains("mode") || !memory["mode"].is_string())
             {
-                fail(PolicyContractName, "memory.mode must be causal");
+                fail(PolicyContractName,
+                     "the memory block has no mode (memory.mode); compile the policy again with this LLiMa");
+            }
+            if (const auto mode = memory["mode"].get<std::string>(); mode != "causal")
+            {
+                fail(PolicyContractName, fmt::format("memory.mode \"{}\": only the causal rule is supported", mode));
             }
             auto& rule            = config.memory.emplace();
             rule.window           = get<uint32_t>(memory, PolicyContractName, "window");
@@ -520,6 +636,7 @@ namespace simaai::llima::action
             rule.live_tail        = get<bool>(memory, PolicyContractName, "live_tail");
             rule.max_events       = get<uint32_t>(memory, PolicyContractName, "max_events");
             rule.tokens_per_event = get<uint32_t>(memory, PolicyContractName, "tokens_per_event");
+            if (memory.contains("max_age")) { rule.max_age = get<uint32_t>(memory, PolicyContractName, "max_age"); }
             if (rule.window == 0 || rule.max_events == 0 || rule.tokens_per_event == 0)
             {
                 fail(PolicyContractName, "memory.window, max_events and tokens_per_event must be positive");
@@ -623,8 +740,10 @@ namespace simaai::llima::action
 
     namespace
     {
-        constexpr const char* PrefixValid    = "prefix_valid";
-        constexpr const char* VelocityBuffer = "velocity";
+        constexpr const char* PrefixValid        = "prefix_valid";
+        constexpr const char* PrefixEnd          = "prefix_valid-";
+        constexpr const char* PrefixNextPosition = "prefix_next_position";
+        constexpr const char* VelocityBuffer     = "velocity";
 
         size_t count_elements(const std::vector<uint32_t>& shape)
         {
@@ -662,10 +781,12 @@ namespace simaai::llima::action
             else if (kind == "table") { port.kind = BindKind::Table; }
             else if (kind == "input" && port.target == "state") { port.kind = BindKind::State; }
             else if (kind == "input" && port.target == "actions") { port.kind = BindKind::Actions; }
+            else if (kind == "input") { port.kind = BindKind::Input; }
             else if (kind == "mask" && find_mask_kind(port.target)) { port.kind = BindKind::Mask; }
             else { bad("is not a supported binding"); }
             const bool host_fed = port.kind == BindKind::Table || port.kind == BindKind::State
-                                  || port.kind == BindKind::Actions || port.kind == BindKind::Mask;
+                                  || port.kind == BindKind::Actions || port.kind == BindKind::Input
+                                  || port.kind == BindKind::Mask;
             if (output && host_fed) { bad("is an input the host writes"); }
         }
     } // namespace
@@ -811,11 +932,32 @@ namespace simaai::llima::action
         }
         for (size_t dim = 0; dim < rank; ++dim)
         {
-            if (begin[dim] == PrefixValid)
+            const std::string_view entry = begin[dim];
+            const bool valid             = entry == PrefixValid;
+            const bool next              = entry == PrefixNextPosition;
+            const bool end               = entry.starts_with(PrefixEnd);
+            if (valid || next || end)
             {
-                if (offsets.prefix_valid_dim) { fail(UnitsName, fmt::format("{}: prefix_valid twice", where)); }
+                if (offsets.prefix_valid_dim)
+                {
+                    fail(UnitsName, fmt::format("{}: more than one begin entry moves with the prefix", where));
+                }
                 offsets.prefix_valid_dim = dim;
                 offsets.begin.push_back(0);
+                offsets.origin = valid ? PrefixOrigin::Valid : next ? PrefixOrigin::NextPosition : PrefixOrigin::End;
+                if (end)
+                {
+                    const auto digits = entry.substr(std::string_view(PrefixEnd).size());
+                    uint32_t rows     = 0;
+                    const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), rows);
+                    if (digits.empty() || parsed.ec != std::errc {} || parsed.ptr != digits.data() + digits.size()
+                        || rows == 0)
+                    {
+                        fail(UnitsName,
+                             fmt::format("{}: invalid begin \"{}\" (prefix_valid-<n>, n > 0)", where, entry));
+                    }
+                    offsets.before_end = rows;
+                }
                 continue;
             }
             try
@@ -831,7 +973,10 @@ namespace simaai::llima::action
     }
 
 
-    void validate_units(const ActionConfig& config, const std::vector<Unit>& units, const BackboneShapeLookup& backbone)
+    void validate_units(const ActionConfig& config,
+                        const std::vector<Unit>& units,
+                        const BackboneShapeLookup& backbone,
+                        std::span<const std::string_view> host_inputs)
     {
         const size_t action_values = static_cast<size_t>(config.horizon) * config.action_lanes;
         // Engine-owned buffers shared by several ports must agree on dtype and DRAM shape.
@@ -871,12 +1016,19 @@ namespace simaai::llima::action
                 // inside the buffer: a K/V cache has context rows, the units read the group's rows.
                 const auto offsets = resolve_begin(port, shape->size(), where);
                 const size_t rank  = shape->size();
+                if (offsets.before_end > config.prefix_rows)
+                {
+                    fail(UnitsName, fmt::format("{}: binds {} rows before the end of a {}-row prefix", where,
+                                                   offsets.before_end, config.prefix_rows));
+                }
+                // The largest value of the moving entry: every prefix row valid. A next position is not
+                // larger than the number of valid rows (an image advances it by at most its rows).
+                const size_t moving = config.prefix_rows - offsets.before_end;
                 for (size_t dim = 0; dim < rank; ++dim)
                 {
                     const size_t lead   = rank - dim;
                     const size_t extent = port.shape.size() >= lead ? port.shape[port.shape.size() - lead] : 1;
-                    const size_t first =
-                        offsets.begin[dim] + (offsets.prefix_valid_dim == dim ? config.prefix_rows : 0);
+                    const size_t first  = offsets.begin[dim] + (offsets.prefix_valid_dim == dim ? moving : 0);
                     if (first + extent > (*shape)[dim])
                     {
                         fail(UnitsName, fmt::format("{}: binds {} {} from {}{}, past the {} of {} {}", where, extent,
@@ -939,20 +1091,27 @@ namespace simaai::llima::action
                     reads_actions = true;
                     owner         = "input:actions";
                     break;
+                case BindKind::Input:
+                    if (std::find(host_inputs.begin(), host_inputs.end(), port.target) == host_inputs.end())
+                    {
+                        fail(UnitsName, fmt::format("{}: nothing in this policy fills input:{}", where, port.target));
+                    }
+                    owner = "input:" + port.target;
+                    break;
                 case BindKind::Mask:
                     if (port.dtype != "bfloat16" || port.shape.size() < 2
                         || (has_action_rows(*find_mask_kind(port.target))
-                            && port.shape[port.shape.size() - 2] != config.horizon))
+                            && port.shape[port.shape.size() - 2] != config.suffix_rows()))
                     {
                         fail(UnitsName, fmt::format("{}: a mask is bfloat16; joint and cross masks have {} query rows",
-                                                       where, config.horizon));
+                                                       where, config.suffix_rows()));
                     }
                     {
                         // Prefix keys are the compiled group (prefix.tokens), not the context.
                         const auto kind   = *find_mask_kind(port.target);
                         const size_t keys = port.shape.back();
                         const size_t prefix =
-                            kind == MaskKind::Joint ? keys - std::min<size_t>(keys, config.horizon) : keys;
+                            kind == MaskKind::Joint ? keys - std::min<size_t>(keys, config.suffix_rows()) : keys;
                         if (prefix != config.prefix_tokens)
                         {
                             fail(UnitsName,
@@ -1008,8 +1167,8 @@ namespace simaai::llima::action
         if (!has_step) { fail(UnitsName, "no step unit"); }
         if (!reads_actions) { fail(UnitsName, "no unit reads input:actions"); }
         if (!writes_velocity) { fail(UnitsName, "no step unit writes buffer:velocity"); }
-        // Each state segment's rows are written by a request unit output bound to backbone:input_embeds
-        // at the segment's first row.
+        // Each state and embeds segment's rows are written by a request unit output bound to
+        // backbone:input_embeds at the segment's first row.
         std::set<uint32_t> written_rows;
         for (const auto& unit : units)
         {
@@ -1024,10 +1183,13 @@ namespace simaai::llima::action
         uint32_t row = 0;
         for (const auto& segment : config.segments)
         {
-            if (segment.kind == PrefixSegment::Kind::State && !written_rows.contains(row))
+            const bool written_kind =
+                segment.kind == PrefixSegment::Kind::State || segment.kind == PrefixSegment::Kind::Embeds;
+            if (written_kind && !written_rows.contains(row))
             {
-                fail(UnitsName, fmt::format("prefix state segment {} at row {} needs a request unit output bound to "
+                fail(UnitsName, fmt::format("prefix {} segment {} at row {} needs a request unit output bound to "
                                             "backbone:input_embeds with begin {}",
+                                            segment.kind == PrefixSegment::Kind::State ? "state" : "embeds",
                                             segment.key, row, row));
             }
             row += segment.rows;

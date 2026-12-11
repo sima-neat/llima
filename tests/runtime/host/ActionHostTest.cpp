@@ -1,10 +1,12 @@
 #include "action/ActionHost.hpp"
 #include "ActionModel.hpp"
 #include "CameraRecipeReference.hpp"
+#include "MemoryLayoutSupport.hpp"
 #include "TestSupport.hpp"
 #include "action/ActionConfig.hpp"
 #include "action/CameraProcessors.hpp"
 #include "action/ContractRecipe.hpp"
+#include "action/EpisodeMemoryStage.hpp"
 #include "action/Fixtures.hpp"
 #include "action/PolicyCheck.hpp"
 #include "language/PrefixCheck.hpp"
@@ -12,18 +14,23 @@
 #include "vlm/CameraTransform.hpp"
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <optional>
 #include <tuple>
 
+#include <cnpy.h>
+#include <fmt/ranges.h>
 #include <nlohmann/json.hpp>
 
 using namespace simaai::llima;
@@ -441,6 +448,23 @@ namespace
                 "Without normalization.clip the state is untouched");
         require(postprocess_actions(x, 2, 3, config, raw_state, true) == std::vector<float> { 0.0f, 2.0f, -1.0f, 1.0f },
                 "Without normalization.clip the actions are untouched");
+
+        // actions.stop: on robot units only. The second step's stop lane (1.0 after unnormalization) is above the
+        // threshold, so its other lane becomes 0 in robot units; model coordinates keep the model's values.
+        ActionConfig stopping;
+        stopping.action_dim                = 2;
+        stopping.relative_state_index      = { -1, -1 };
+        stopping.clip                      = std::pair { -1.0f, 1.0f };
+        stopping.action_normalization.mode = NormalizationMode::MinMax;
+        stopping.action_normalization.low  = { 0.0f, 0.0f };
+        stopping.action_normalization.high = { 4.0f, 1.0f };
+        stopping.stop                      = StopRule { 1, 0.7f, { 0 } };
+        const std::vector<float> chunk { 0.5f, -0.5f, 0.5f, 1.0f };
+        require(postprocess_actions(chunk, 2, 2, stopping, raw_state, false)
+                    == std::vector<float> { 3.0f, 0.25f, 0.0f, 1.0f },
+                "The stop rule zeroes a stopped robot-unit row");
+        require(postprocess_actions(chunk, 2, 2, stopping, raw_state, true) == chunk,
+                "The stop rule leaves model coordinates as computed");
     }
 
     UnitPort port(std::string name, std::vector<uint32_t> shape, std::string bind, BindKind kind, std::string target)
@@ -690,6 +714,305 @@ namespace
         std::ofstream(path) << json.dump(2);
     }
 
+    // A prefix whose language model has linear-attention layers, or whose units read rows counted from the
+    // end of the valid rows or the RoPE position after them.
+    void test_memory_slot()
+    {
+        // A right-aligned embeds segment: [slot 6 rows][system 2][image 2 x 3][language 4][padding]. Its valid rows
+        // are its last ones, so the valid rows are contiguous and number like the compacted sequence.
+        VlmConfig cfg;
+        cfg.pipeline_cfg.max_num_tokens = 32;
+        cfg.vm_cfg.emplace();
+        cfg.vm_cfg->num_spatial_patches = { 4, 6 };
+        cfg.vm_cfg->spatial_merge_size  = 2;
+        cfg.mm_cfg.emplace();
+        cfg.mm_cfg->mm_tokens_per_image                = 6;
+        cfg.lm_cfg.attn_cfg.head_dim                   = 12;
+        cfg.lm_cfg.rope_cfg.rope_dimension_count       = 12;
+        cfg.lm_cfg.rope_cfg.rope_scaling.mrope_section = std::vector<size_t> { 2, 2, 2 };
+        constexpr size_t Dim                           = 6; // a half-width table: rope_full_width unset
+        RopeTable master;
+        for (size_t pos = 0; pos < 32; ++pos)
+        {
+            for (size_t d = 0; d < Dim; ++d)
+            {
+                master.re.emplace_back(static_cast<float>(pos * 8 + d));
+                master.im.emplace_back(-static_cast<float>(pos * 8 + d));
+            }
+        }
+        const std::vector<PrefixSegment> slotted { { PrefixSegment::Kind::Embeds, 0, "memory_encoder", 6, 0, false },
+                                                   { PrefixSegment::Kind::Constant, 0, "", 2, 0, false, { 1, 2 } },
+                                                   { PrefixSegment::Kind::Image, 0, "front", 6, 0, false },
+                                                   { PrefixSegment::Kind::Language, 0, "", 4, 0, false } };
+        const std::vector<uint8_t> present { 1 };
+        for (const uint32_t block : { 0u, 2u, 4u, 6u })
+        {
+            const std::vector<uint32_t> counts { block };
+            const auto layout = make_prefix_layout(slotted, 24, present, 3, counts);
+            require(embeds_written(layout, 0) == (block > 0) && layout.valid_rows == block + 2 + 6 + 3,
+                    fmt::format("block of {} rows", block));
+            // Leading padding, then one contiguous run.
+            for (size_t row = 0; row < layout.valid.size(); ++row)
+            {
+                const bool expected = row >= 6 - block && row < 6 + 2 + 6 + 3;
+                require((layout.valid[row] != 0) == expected, fmt::format("block {} row {} validity", block, row));
+            }
+            // The same rows without padding: the block as leading text rows.
+            std::vector<PrefixSegment> compacted(slotted.begin() + 1, slotted.end());
+            if (block > 0)
+            {
+                compacted.insert(compacted.begin(), { PrefixSegment::Kind::Constant, 0, "", block, 0, false,
+                                                      std::vector<uint32_t>(block, 0) });
+            }
+            const auto shorter = make_prefix_layout(compacted, 24, present, 3);
+            const auto rows    = make_prefix_mrope(cfg, master, layout.valid, layout.image);
+            const auto want    = make_prefix_mrope(cfg, master, shorter.valid, shorter.image);
+            const size_t lead  = 6 - block;
+            for (size_t row = 0; row < shorter.valid_rows; ++row)
+            {
+                for (size_t d = 0; d < Dim; ++d)
+                {
+                    require(static_cast<float>(rows.re[(lead + row) * Dim + d])
+                                == static_cast<float>(want.re[row * Dim + d]),
+                            fmt::format("block {}: position of valid row {}", block, row));
+                }
+            }
+        }
+        require(!embeds_written(make_prefix_layout(slotted, 24, present, 3), 0), "no count: no block");
+        require_throws<std::invalid_argument>(
+            [&] { make_prefix_layout(slotted, 24, present, 3, std::vector<uint32_t> { 7 }); },
+            "A block larger than its segment was accepted");
+        require_throws<std::invalid_argument>(
+            [&] { make_prefix_layout(slotted, 24, present, 3, std::vector<uint32_t> { 1, 1 }); },
+            "Counts for missing embeds segments were accepted");
+
+        // Load checks: the embeds segment first, no always-masked segment.
+        ActionConfig config;
+        config.segments = slotted;
+        config.cameras.resize(1);
+        config.cameras[0].key = "front";
+        check_language_last(config);
+        std::swap(config.segments[0], config.segments[1]);
+        require_throws<std::runtime_error>([&] { check_language_last(config); },
+                                           "An embeds segment after another segment was accepted");
+        config.segments                  = slotted;
+        config.segments[1].always_masked = true;
+        require_throws<std::runtime_error>([&] { check_language_last(config); },
+                                           "An always-masked segment in a contiguous prefix was accepted");
+
+        // Units: the embeds segment needs its writer; input:<name> needs a host component filling it.
+        config.segments             = slotted;
+        config.horizon              = 2;
+        config.action_lanes         = 4;
+        config.integrator.num_steps = 1;
+        config.prefix_tokens        = 24;
+        config.prefix_rows          = 18;
+        const auto backbone         = [](const std::string& name) -> std::optional<std::vector<size_t>> {
+            if (name == "input_embeds") { return std::vector<size_t> { 24, 8 }; }
+            return std::nullopt;
+        };
+        Unit step { "expert", "elf_files/expert.elf", UnitPhase::Step, {}, {} };
+        step.inputs  = { port("x", { 1, 2, 4 }, "input:actions", BindKind::Actions, "actions") };
+        step.outputs = { port("v", { 1, 2, 4 }, "buffer:velocity", BindKind::Buffer, "velocity") };
+        Unit writer { "memory_encoder", "elf_files/memory_encoder.elf", UnitPhase::Request, {}, {} };
+        writer.inputs  = { port("gate", { 1, 1, 6, 1 }, "input:memory_gate", BindKind::Input, "memory_gate") };
+        writer.outputs = { port("rows", { 1, 1, 6, 8 }, "backbone:input_embeds", BindKind::Backbone, "input_embeds") };
+        writer.outputs[0].begin        = { "0" };
+        writer.outputs[0].begin_is_row = true;
+        writer.writes_prefix           = true;
+        const std::vector<std::string_view> fed { "memory_gate" };
+        validate_units(config, { writer, step }, backbone, fed);
+        require_throws<std::runtime_error>([&] { validate_units(config, { writer, step }, backbone); },
+                                           "An input nothing fills was accepted");
+        require_throws<std::runtime_error>([&] { validate_units(config, { step }, backbone, fed); },
+                                           "An embeds segment without its writer was accepted");
+    }
+
+    void test_mixed_prefix()
+    {
+        // Moving begin entries: the number of valid rows, n rows before their end, the next position.
+        UnitPort hidden =
+            port("hidden", { 1, 1, 1, 16 }, "backbone:prefix_hidden", BindKind::Backbone, "prefix_hidden");
+        hidden.begin = { "prefix_valid-2", "0" };
+        auto offsets = resolve_begin(hidden, 2, "hidden");
+        require(offsets.prefix_valid_dim == 0u && offsets.origin == PrefixOrigin::End && offsets.before_end == 2,
+                "prefix_valid-<n> begin");
+        hidden.begin        = { "prefix_next_position" };
+        hidden.begin_is_row = true;
+        offsets             = resolve_begin(hidden, 2, "rope");
+        require(offsets.prefix_valid_dim == 0u && offsets.origin == PrefixOrigin::NextPosition,
+                "prefix_next_position begin");
+        hidden.begin_is_row = false;
+        for (const auto* bad : { "prefix_valid-", "prefix_valid-0", "prefix_valid-x", "prefix_valid-2x" })
+        {
+            hidden.begin = { bad, "0" };
+            require_throws<std::runtime_error>([&] { resolve_begin(hidden, 2, "hidden"); },
+                                               fmt::format("begin {} was accepted", bad));
+        }
+        hidden.begin = { "prefix_valid-1", "prefix_valid" };
+        require_throws<std::runtime_error>([&] { resolve_begin(hidden, 2, "hidden"); },
+                                           "Two moving begin entries were accepted");
+
+        // Bounds: n rows before the end of a full prefix must lie inside the buffer and the prefix.
+        ActionConfig config;
+        config.horizon              = 2;
+        config.action_lanes         = 4;
+        config.integrator.num_steps = 1;
+        config.prefix_tokens        = 8;
+        config.prefix_rows          = 7;
+        const auto backbone         = [](const std::string& name) -> std::optional<std::vector<size_t>> {
+            if (name == "prefix_hidden") { return std::vector<size_t> { 8, 16 }; }
+            return std::nullopt;
+        };
+        Unit prior { "prior", "elf_files/prior.elf", UnitPhase::Request, {}, {} };
+        prior.inputs          = { port("hidden", { 1, 1, 1, 16 }, "backbone:prefix_hidden", BindKind::Backbone,
+                                       "prefix_hidden") };
+        prior.inputs[0].begin = { "prefix_valid-2", "0" };
+        prior.outputs         = { port("logits", { 1, 4 }, "buffer:source_logits", BindKind::Buffer, "source_logits") };
+        Unit step { "expert", "elf_files/expert.elf", UnitPhase::Step, {}, {} };
+        step.inputs  = { port("x", { 1, 2, 4 }, "input:actions", BindKind::Actions, "actions") };
+        step.outputs = { port("v", { 1, 2, 4 }, "buffer:velocity", BindKind::Buffer, "velocity") };
+        validate_units(config, { prior, step }, backbone);
+        prior.inputs[0].begin = { "prefix_valid-8", "0" };
+        require_throws<std::runtime_error>([&] { validate_units(config, { prior, step }, backbone); },
+                                           "A row before the start of the prefix was accepted");
+
+        // The end of the valid rows and the linear layers' flags.
+        PrefixLayout layout;
+        layout.valid = { 0, 0, 1, 1, 0, 1, 1, 0 };
+        require(find_valid_end(layout) == 7, "End of the valid rows after masked rows");
+        const auto flags = make_valid_flags(layout, 10);
+        const std::vector<float> expected { 0, 0, 1, 1, 0, 1, 1, 0, 0, 0 };
+        for (size_t row = 0; row < expected.size(); ++row)
+        {
+            require(static_cast<float>(flags[row]) == expected[row], fmt::format("Valid flag of row {}", row));
+        }
+        layout.valid.assign(8, 0);
+        require(find_valid_end(layout) == 0, "End of a prefix without valid rows");
+
+        // The language segment last, and no optional camera.
+        config.segments = { { PrefixSegment::Kind::Constant, 0, "", 2, 0, false },
+                            { PrefixSegment::Kind::Image, 0, "front", 3, 0, false },
+                            { PrefixSegment::Kind::Language, 0, "", 2, 0, false } };
+        config.cameras.resize(1);
+        config.cameras[0].key = "front";
+        check_language_last(config);
+        config.cameras[0].optional = true;
+        require_throws<std::runtime_error>([&] { check_language_last(config); }, "An optional camera was accepted");
+        config.cameras[0].optional = false;
+        std::swap(config.segments[1], config.segments[2]);
+        require_throws<std::runtime_error>([&] { check_language_last(config); },
+                                           "A language segment before the image was accepted");
+
+        // The M-RoPE position after the prefix of test_mrope: text 0 1, a 2 x 3 image, text 5 6 -> 7.
+        VlmConfig cfg;
+        cfg.vm_cfg.emplace();
+        cfg.vm_cfg->num_spatial_patches = { 4, 6 };
+        cfg.vm_cfg->spatial_merge_size  = 2;
+        cfg.mm_cfg.emplace();
+        cfg.mm_cfg->mm_tokens_per_image = 6;
+        std::vector<uint8_t> valid(16, 0);
+        std::vector<uint8_t> image(16, 0);
+        for (const int row : { 0, 1, 2, 3, 4, 5, 6, 7, 10, 11 }) { valid[row] = 1; }
+        for (int row = 2; row < 8; ++row) { image[row] = 1; }
+        require(make_prefix_mrope_next_position(cfg, valid, image) == 7, "M-RoPE next position");
+        require(make_prefix_mrope_next_position(cfg, valid, {}) == 10, "Next position without images");
+        valid[7] = 0;
+        require_throws<std::invalid_argument>([&] { make_prefix_mrope_next_position(cfg, valid, image); },
+                                              "A partial image was accepted");
+    }
+
+
+    // flow_start against the compile side's worked cases (FP64 values of every step), and the stop rule.
+    int check_flow_source(const std::filesystem::path& cases_file)
+    {
+        try
+        {
+            const auto document = nlohmann::json::parse(std::ifstream(cases_file));
+            size_t cases        = 0;
+            for (const auto& item : document.at("cases"))
+            {
+                const auto name    = item.at("name").get<std::string>();
+                const auto horizon = item.at("horizon").get<uint32_t>();
+                const auto& tables = item.at("tables");
+                const auto flat    = [](const nlohmann::json& json) {
+                    std::vector<float> values;
+                    std::function<void(const nlohmann::json&)> walk = [&](const nlohmann::json& node) {
+                        if (node.is_array())
+                        {
+                            for (const auto& child : node) { walk(child); }
+                        }
+                        else { values.push_back(node.get<float>()); }
+                    };
+                    walk(json);
+                    return values;
+                };
+                FlowSource source;
+                source.type                  = FlowSource::Type::TemplateMixture;
+                source.logit_shift           = flat(tables.at("logit_shift"));
+                source.components            = static_cast<uint32_t>(source.logit_shift.size());
+                source.lanes                 = 3;
+                source.noise_scale           = item.at("noise_scale").get<float>();
+                source.max_normalized_length = item.at("max_normalized_length").get<float>();
+                source.max_abs_yaw           = item.at("max_abs_yaw").get<float>();
+                source.length_scale          = flat(tables.at("length_scale")).front();
+                source.action_min            = flat(tables.at("action_min"));
+                source.action_max            = flat(tables.at("action_max"));
+                source.template_distance     = flat(tables.at("template_distance"));
+                source.template_yaw          = flat(tables.at("template_yaw"));
+                source.template_z            = flat(tables.at("template_z"));
+                source.noise_cholesky        = flat(tables.at("noise_cholesky"));
+                const auto lanes             = static_cast<uint32_t>(item.at("eps").at(0).size());
+                auto x                       = flat(item.at("eps"));
+                const auto eps               = x;
+                const auto expected          = flat(item.at("expected").at("x0"));
+                const auto m =
+                    flow_start(source, flat(item.at("logits")), flat(item.at("coefficients")), x, horizon, lanes);
+                require(m == item.at("expected").at("m").get<uint32_t>(), fmt::format("{}: template {}", name, m));
+                require(x.size() == expected.size(), fmt::format("{}: x0 size", name));
+                for (size_t i = 0; i < x.size(); ++i)
+                {
+                    const bool draw = i % lanes >= 3;
+                    require(draw ? x[i] == eps[i] : std::abs(x[i] - expected[i]) <= 1e-5f,
+                            fmt::format("{}: x0[{}] = {} against {}", name, i, x[i], expected[i]));
+                }
+                ++cases;
+            }
+            require(cases >= 3, "Fewer than three worked cases");
+
+            // NumPy's float32 summation order: eight running sums from eight values on.
+            std::vector<float> values(12);
+            for (size_t i = 0; i < values.size(); ++i) { values[i] = 1.0f / static_cast<float>(3 + i * 7); }
+            std::array<float, 8> r {};
+            std::copy_n(values.begin(), 8, r.begin());
+            float pairwise = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
+            for (size_t i = 8; i < 12; ++i) { pairwise += values[i]; }
+            require(numpy_sum(values) == pairwise, "NumPy summation order");
+            require(numpy_sum(std::span(values).first(3)) == (values[0] + values[1]) + values[2], "Short NumPy sum");
+
+            // Stop rule: strictly greater than the threshold; the stop value is kept.
+            std::vector<float> actions { 1, 2, 3, 0.71f, 1, 2, 3, 0.7f, 1, 2, 3, 0.2f };
+            apply_stop_rule(actions, 3, 4, StopRule { 3, 0.7f, { 0, 1, 2 } });
+            require(actions == std::vector<float> { 0, 0, 0, 0.71f, 1, 2, 3, 0.7f, 1, 2, 3, 0.2f }, "Stop rule");
+
+            FlowSource source;
+            source.components = 2;
+            source.lanes      = 3;
+            std::vector<float> x(8);
+            require_throws<std::invalid_argument>(
+                [&] { flow_start(source, std::vector<float>(3), std::vector<float>(4), x, 2, 4); },
+                "Logits of the wrong size were accepted");
+            std::cout << "FLOW_SOURCE cases=" << cases << " result=PASS\n";
+            return 0;
+        }
+        catch (const std::exception& error)
+        {
+            std::cerr << "FLOW_SOURCE result=FAIL: " << error.what() << '\n';
+            return 1;
+        }
+    }
+
+
     void test_config(const std::filesystem::path& root)
     {
         nlohmann::ordered_json vla {
@@ -866,6 +1189,143 @@ namespace
         require_throws<std::runtime_error>([&] { load_action_config(files); }, "An unknown truncation was accepted");
         contract["instruction"].erase("truncation");
         write_json(root / "devkit/policy_contract.json", contract);
+
+        // actions.stop: lane, threshold and zero lanes; the stop lane and lanes past the action are refused.
+        {
+            auto stopped               = contract;
+            stopped["actions"]["stop"] = { { "lane", 2 }, { "threshold", 0.7 }, { "zero_lanes", { 0, 1 } } };
+            write_json(root / "devkit/policy_contract.json", stopped);
+            const auto rule = load_action_config(files).stop;
+            require(rule && rule->lane == 2 && rule->threshold == 0.7f
+                        && rule->zero_lanes == std::vector<uint32_t> { 0, 1 },
+                    "actions.stop fields");
+            const auto refused = [&](nlohmann::ordered_json stop, const char* message) {
+                auto broken               = contract;
+                broken["actions"]["stop"] = std::move(stop);
+                write_json(root / "devkit/policy_contract.json", broken);
+                require_throws<std::runtime_error>([&] { load_action_config(files); }, message);
+            };
+            refused({ { "lane", 3 }, { "threshold", 0.7 }, { "zero_lanes", { 0 } } }, "A stop lane past the actions");
+            refused({ { "lane", 2 }, { "threshold", 0.7 }, { "zero_lanes", { 2 } } }, "The stop lane as a zero lane");
+            refused({ { "lane", 2 }, { "threshold", 0.7 }, { "zero_lanes", { 3 } } }, "A zero lane past the actions");
+            refused({ { "lane", 2 }, { "zero_lanes", { 0 } } }, "A stop rule without a threshold");
+            write_json(root / "devkit/policy_contract.json", contract);
+            require(!load_action_config(files).stop, "No actions.stop, no stop rule");
+        }
+
+        // memory.mode: the causal rule loads; a block without a mode or with another mode is refused, naming the
+        // file and the field.
+        {
+            auto remembering      = contract;
+            remembering["memory"] = { { "mode", "causal" },  { "window", 240 },        { "tau_action", 0.25 },
+                                      { "max_segment", 40 }, { "min_gap", 4 },         { "live_tail", true },
+                                      { "max_events", 12 },  { "tokens_per_event", 6 } };
+            write_json(root / "devkit/policy_contract.json", remembering);
+            require(load_action_config(files).memory.has_value(), "A causal memory block");
+            const auto refused = [&](const nlohmann::ordered_json& memory, const std::string& expected) {
+                auto broken      = contract;
+                broken["memory"] = memory;
+                write_json(root / "devkit/policy_contract.json", broken);
+                try
+                {
+                    (void) load_action_config(files);
+                }
+                catch (const std::runtime_error& error)
+                {
+                    const std::string what = error.what();
+                    require(what.find("devkit/policy_contract.json") != std::string::npos
+                                && what.find("memory.mode") != std::string::npos
+                                && what.find(expected) != std::string::npos,
+                            "The refusal names the file and the field: " + what);
+                    return;
+                }
+                require(false, "A memory block was accepted with " + expected);
+            };
+            auto without_mode = remembering["memory"];
+            without_mode.erase("mode");
+            refused(without_mode, "has no mode");
+            auto other_mode    = remembering["memory"];
+            other_mode["mode"] = "nms";
+            refused(other_mode, "\"nms\": only the causal rule is supported");
+            other_mode["mode"] = 1;
+            refused(other_mode, "has no mode");
+            write_json(root / "devkit/policy_contract.json", contract);
+        }
+
+        // head.suffix_state_lanes: the suffix gains a state row, so joint and cross masks have horizon + 1 rows.
+        {
+            require(load_action_config(files).suffix_rows() == 2, "No suffix state row: horizon rows");
+            auto with_state                          = vla;
+            with_state["head"]["suffix_state_lanes"] = 2;
+            write_json(root / "devkit/vla_config.json", with_state);
+            const auto parsed = load_action_config(files);
+            require(parsed.suffix_state_lanes == 2 && parsed.suffix_rows() == 3, "Suffix state row: horizon + 1 rows");
+            write_json(root / "devkit/vla_config.json", vla);
+        }
+
+        // flow_source: absent and "normal" are the normal source; a template mixture reads its tables with
+        // their declared shapes (K = 2 components, 3 lanes, horizon 2).
+        {
+            require(load_action_config(files).flow_source.type == FlowSource::Type::Normal, "No flow_source");
+            const auto table = [&](const std::string& name, const std::vector<size_t>& shape, float first) {
+                size_t count = 1;
+                for (const auto dim : shape) { count *= dim; }
+                std::vector<float> values(count);
+                std::iota(values.begin(), values.end(), first);
+                std::filesystem::create_directories(root / "npy_files");
+                cnpy::npy_save((root / ("npy_files/source_" + name + ".npy")).string(), values.data(),
+                               shape.empty() ? std::vector<size_t> { 1 } : shape); // cnpy writes no 0-d array
+                return nlohmann::ordered_json { { "file", "npy_files/source_" + name + ".npy" }, { "shape", shape } };
+            };
+            nlohmann::ordered_json source {
+                { "type", "template_mixture" },
+                { "mean", "length_yaw" },
+                { "components", 2 },
+                { "lanes", 3 },
+                { "noise_scale", 0.5 },
+                { "max_normalized_length", 2.0 },
+                { "max_abs_yaw", 1.5 },
+                { "tables",
+                  { { "logit_shift", table("logit_shift", { 2 }, 1.0f) },
+                    { "length_scale", table("length_scale", {}, 3.0f) },
+                    { "action_min", table("action_min", { 3 }, -3.0f) },
+                    { "action_max", table("action_max", { 3 }, 1.0f) },
+                    { "template_distance", table("template_distance", { 2, 2 }, 0.0f) },
+                    { "template_yaw", table("template_yaw", { 2, 2 }, 0.0f) },
+                    { "template_z", table("template_z", { 2, 2 }, 0.0f) },
+                    { "noise_cholesky", table("noise_cholesky", { 2, 6, 6 }, 0.0f) } } },
+            };
+            auto mixed           = vla;
+            mixed["flow_source"] = source;
+            write_json(root / "devkit/vla_config.json", mixed);
+            const auto parsed = load_action_config(files).flow_source;
+            require(parsed.type == FlowSource::Type::TemplateMixture && parsed.components == 2 && parsed.lanes == 3
+                        && parsed.noise_scale == 0.5f && parsed.max_normalized_length == 2.0f
+                        && parsed.max_abs_yaw == 1.5f && parsed.length_scale == 3.0f
+                        && parsed.logit_shift == std::vector<float> { 1, 2 }
+                        && parsed.action_min == std::vector<float> { -3, -2, -1 } && parsed.template_z.size() == 4
+                        && parsed.noise_cholesky.size() == 72 && parsed.noise_cholesky.back() == 71.0f,
+                    "template_mixture fields and tables");
+            const auto refused = [&](const std::function<void(nlohmann::ordered_json&)>& edit, const char* message) {
+                auto broken = mixed;
+                edit(broken["flow_source"]);
+                write_json(root / "devkit/vla_config.json", broken);
+                require_throws<std::runtime_error>([&] { load_action_config(files); }, message);
+            };
+            refused([](auto& j) { j["type"] = "uniform"; }, "An unknown source type");
+            refused([](auto& j) { j["mean"] = "zero"; }, "A mean other than length_yaw");
+            refused([](auto& j) { j["components"] = 0; }, "Zero components");
+            refused([](auto& j) { j["lanes"] = 2; }, "Lanes other than 3");
+            refused([](auto& j) { j["tables"].erase("template_z"); }, "A missing table");
+            refused([](auto& j) { j["tables"]["noise_cholesky"]["shape"] = { 2, 6, 5 }; }, "A wrong declared shape");
+            refused([](auto& j) { j["tables"]["template_yaw"]["file"] = "npy_files/source_logit_shift.npy"; },
+                    "A file of other size than its declared shape");
+            refused([](auto& j) { j["tables"]["logit_shift"]["dtype"] = "float16"; }, "A float16 table");
+            mixed["flow_source"] = { { "type", "normal" } };
+            write_json(root / "devkit/vla_config.json", mixed);
+            require(load_action_config(files).flow_source.type == FlowSource::Type::Normal, "flow_source normal");
+            write_json(root / "devkit/vla_config.json", vla);
+        }
 
         // GR00T cameras: shortest_edge_crop with area interpolation and Qwen patches; encoder_resize required.
         {
@@ -1141,8 +1601,10 @@ namespace
         });
         stage("units", config && backbone, [&] {
             const auto units = load_units(files);
-            validate_units(*config, units,
-                           [&](const std::string& name) { return prefix_buffer_shape(*backbone, name); });
+            validate_units(
+                *config, units, [&](const std::string& name) { return prefix_buffer_shape(*backbone, name); },
+                config->memory ? std::span<const std::string_view>(MemoryEncoderInputs::Names) :
+                                 std::span<const std::string_view> {});
             std::cout << "     " << units.size() << " units\n";
         });
         if (fixtures_dir)
@@ -1495,33 +1957,15 @@ namespace
         {
             require(std::string_view(error.what()).find("no vision input") != std::string_view::npos, error.what());
         }
-        // This engine keeps no flight memory: a policy whose contract has one is refused at load, so it can never
-        // run without it, and every model refuses a history.
-        check_supported_policy(config);
-        ActionConfig with_memory = config;
-        with_memory.memory.emplace();
-        try
-        {
-            check_supported_policy(with_memory);
-            throw std::logic_error("A policy with a flight memory was accepted");
-        }
-        catch (const std::invalid_argument& error)
-        {
-            require(std::string_view(error.what()).find("flight memory") != std::string_view::npos, error.what());
-        }
-        const std::vector<float> executed { 0.0f, 0.0f };
-        r.prepared        = {};
-        r.images          = both;
-        r.history.images  = std::span<const cv::Mat>(both.data(), 1);
-        r.history.actions = executed;
-        require_throws<std::invalid_argument>([&] { check_request(r, config, {}, false); },
-                                              "A history for a policy without memory was accepted");
     }
 
     // Stage-by-stage check of the host side against the float model's values written into a fixture
     // (<sample>/model/...). The stage list follows the contract, vla_config and the units' binds; a file a
     // stage needs and the fixture lacks is a failure that names it, and files no stage needs are ignored.
-    int check_reference(const std::filesystem::path& root, const std::filesystem::path& sample_dir)
+    // `embeds_valid`: per embeds segment, its valid rows in this request (an episode step: the memory's rows).
+    int check_reference(const std::filesystem::path& root,
+                        const std::filesystem::path& sample_dir,
+                        std::span<const uint32_t> embeds_valid = {})
     {
         DiskFileProvider files(root);
         const auto config   = load_action_config(files);
@@ -1663,7 +2107,7 @@ namespace
         std::vector<uint8_t> present;
         for (const auto& image : sample.images) { present.push_back(image.has_value()); }
         const auto layout = make_prefix_layout(config.segments, config.prefix_tokens, present,
-                                               static_cast<uint32_t>(sample.tokens.size()));
+                                               static_cast<uint32_t>(sample.tokens.size()), embeds_valid);
         std::vector<uint8_t> valid(layout.valid.begin(), layout.valid.end());
         stage("layout flags", [&] {
             const auto want_valid = flags("valid");
@@ -1728,17 +2172,24 @@ namespace
                 const auto rows      = make_prefix_mrope(backbone, master, valid, layout.image);
                 const auto want_real = model_values<float>(model / "mrope_real.npy");
                 const auto want_imag = model_values<float>(model / "mrope_imag.npy");
-                if (rows.re.size() != want_real.size() || rows.im.size() != want_imag.size())
+                // The reference may give every frequency of the head; past the rotary ones it is the identity
+                // (cos 1, sin 0), which the engine's table leaves out.
+                const size_t dim    = want_real.size() / valid.size();
+                const size_t rotary = rows.re.size() / valid.size();
+                if (rows.re.size() != rotary * valid.size() || want_real.size() != dim * valid.size()
+                    || want_imag.size() != want_real.size() || rotary == 0 || rotary > dim)
                 {
                     throw std::runtime_error(fmt::format("{} values against {}", rows.re.size(), want_real.size()));
                 }
-                const size_t dim = want_real.size() / valid.size();
-                float worst      = 0.0f;
-                size_t worst_at  = 0;
+                float worst     = 0.0f;
+                size_t worst_at = 0;
                 for (size_t i = 0; i < want_real.size(); ++i)
                 {
-                    for (const auto [got, want] : { std::pair { static_cast<float>(rows.re[i]), want_real[i] },
-                                                    std::pair { static_cast<float>(rows.im[i]), want_imag[i] } })
+                    const size_t row = i / dim, column = i % dim;
+                    const bool rotated = column < rotary;
+                    const float re     = rotated ? static_cast<float>(rows.re[row * rotary + column]) : 1.0f;
+                    const float im     = rotated ? static_cast<float>(rows.im[row * rotary + column]) : 0.0f;
+                    for (const auto [got, want] : { std::pair { re, want_real[i] }, std::pair { im, want_imag[i] } })
                     {
                         if (std::abs(got - want) > worst)
                         {
@@ -1792,11 +2243,11 @@ namespace
                 stage(fmt::format("mask {}", port.target), [&] {
                     const auto kind        = find_mask_kind(port.target).value();
                     const uint32_t rows    = has_action_rows(kind) ?
-                                                 config.horizon :
+                                                 config.suffix_rows() :
                                                  static_cast<uint32_t>(port.shape[port.shape.size() - 2]);
                     const uint32_t columns = port.shape.back();
                     const auto got =
-                        make_head_mask(layout, kind, config.suffix_attention, config.horizon, rows, columns);
+                        make_head_mask(layout, kind, config.suffix_attention, config.suffix_rows(), rows, columns);
                     const auto want = model_values<float>(model / fmt::format("mask_{}.npy", port.target));
                     if (want.size() != got.size())
                     {
@@ -1837,6 +2288,201 @@ namespace
             return fmt::format("{} x {}, max |diff| {:.2e}", config.output_horizon, dim, worst);
         });
         std::cout << "REFERENCE " << sample_dir.string() << " failures=" << failures << '\n';
+        return failures ? 1 : 0;
+    }
+
+    // ---- Recorded episodes of a policy with memory: the memory in the loop, as the request path runs it.
+
+    // The memory's device as the host sees it: the image rows hold the features of the last request frame
+    // the vision ran on (every value the frame's step + 1), and the encoder inputs keep what was written.
+    struct ReplayDevice final : MemoryDevice
+    {
+        size_t frame_values = 0;
+        float rows_frame    = 0.0f;
+        std::array<std::vector<float>, MemoryEncoderInputs::Count> inputs;
+
+        void queue_vision(uint64_t step) { rows_frame = static_cast<float>(step + 1); }
+        void read_frame(bool, MemoryFeatures& features) override
+        {
+            features.assign(frame_values, Eigen::bfloat16 { rows_frame });
+        }
+        void
+        write(MemoryEncoderInputs::Input input, std::span<const float> values, std::span<const uint8_t> rows) override
+        {
+            test::write_rows(inputs[input], values, rows);
+        }
+        void write_mask(std::span<const Eigen::bfloat16> values, std::span<const uint8_t> rows) override
+        {
+            write(MemoryEncoderInputs::Mask, test::widen(values), rows);
+        }
+        void write_anchor_block(size_t block, std::span<const Eigen::bfloat16> values) override
+        {
+            auto& anchors = inputs[MemoryEncoderInputs::Anchors];
+            anchors.resize(std::max(anchors.size(), (block + 1) * values.size()));
+            std::transform(values.begin(), values.end(),
+                           anchors.begin() + static_cast<std::ptrdiff_t>(block * values.size()),
+                           [](Eigen::bfloat16 v) { return static_cast<float>(v); });
+        }
+    };
+
+    uint16_t bf16_bits(float value)
+    {
+        return std::bit_cast<uint16_t>(Eigen::bfloat16(value));
+    }
+
+    // Replays every recorded episode through the engine's memory stage, loaded as the engine loads it (tables,
+    // shapes and dtypes from the package), and compares per step what reaches the device with the compile
+    // side's stage values: the five computed inputs value for value in BF16 (the segments within one BF16
+    // step, the engine normalizing in its own float order; the mask's closed value is
+    // the compiled dtype's lowest), the anchors' frame of every block, the memory's rows against the
+    // fixtures, then the request's host stages (check_reference) with the memory's rows in the layout.
+    // The vision's features and the encoder need the accelerator: the anchors are checked by frame (every
+    // block the engine fills from frame f holds the same values in every step's record, an empty block zero).
+    int check_episodes(const std::filesystem::path& root)
+    {
+        DiskFileProvider files(root);
+        const auto config   = load_action_config(files);
+        const auto units    = load_units(files);
+        const auto document = nlohmann::json::parse(std::ifstream(root / "devkit/vla_config.json"));
+        auto backbone       = document.at("backbone").get<VlmConfig>();
+        const auto dir      = root / "fixtures";
+        const auto fixtures = load_fixtures(dir, config);
+        const auto recorded = nlohmann::json::parse(std::ifstream(dir / "fixtures.json"));
+        if (!config.memory || fixtures.episodes.empty())
+        {
+            std::cout << "FAIL the package has no memory or no recorded episodes\n";
+            return 1;
+        }
+        const auto port = [&](std::string_view name) -> const UnitPort* {
+            for (const auto& unit : units)
+            {
+                for (const auto& input : unit.inputs)
+                {
+                    if (input.kind == BindKind::Input && input.target == name) { return &input; }
+                }
+            }
+            return nullptr;
+        };
+        const auto mask_port = port(MemoryEncoderInputs::Names[MemoryEncoderInputs::Mask]);
+        auto inputs          = load_memory_encoder_inputs(
+            config, files, backbone.lm_cfg.hidden_size,
+            [&](std::string_view name) -> std::optional<std::vector<uint32_t>> {
+                const auto* found = port(name);
+                return found ? std::optional(found->shape) : std::nullopt;
+            },
+            mask_port ? mask_port->dtype : std::string());
+        const auto shape = inputs.shape();
+        EpisodeMemoryStage stage(config, std::move(inputs));
+        ReplayDevice device;
+        device.frame_values = static_cast<size_t>(shape.anchor_rows) * shape.anchor_width;
+        const size_t block  = device.frame_values;
+        const auto closed   = static_cast<float>(std::numeric_limits<Eigen::bfloat16>::lowest());
+
+        int failures           = 0;
+        size_t frames_anchored = 0;
+        for (const auto& episode : fixtures.episodes)
+        {
+            // From the records, per frame step of this episode.
+            std::map<uint64_t, std::vector<uint16_t>> frame_features;
+            stage.clear();
+            device.inputs = {};
+            for (const size_t index : episode.steps)
+            {
+                const auto& sample = fixtures.samples[index];
+                const auto model   = dir / sample.name / "model";
+                ActionRequest request;
+                request.history     = sample.history_actions;
+                const uint32_t rows = stage.begin(request, device);
+                device.queue_vision(stage.update().request_step);
+                stage.write_inputs(device, nullptr);
+                std::vector<std::string> problems;
+                for (const auto& entry : recorded.at("samples"))
+                {
+                    if (entry.at("id") != sample.name || !entry.contains("embeds_valid")) { continue; }
+                    if (entry.at("embeds_valid").get<uint32_t>() != rows)
+                    {
+                        problems.push_back(
+                            fmt::format("{} memory rows, recorded {}", rows, entry.at("embeds_valid").get<uint32_t>()));
+                    }
+                }
+                size_t compared = 0, one_step = 0;
+                if (rows > 0)
+                {
+                    // The engine keeps each event's anchors in place; the records state the slots' layout.
+                    const auto layout = test::slot_layout(shape, static_cast<uint32_t>(stage.update().segments.size()),
+                                                          device.inputs[MemoryEncoderInputs::Mask],
+                                                          device.inputs[MemoryEncoderInputs::Anchors], closed);
+                    for (size_t input = 0; input < MemoryEncoderInputs::Count; ++input)
+                    {
+                        const auto name = MemoryEncoderInputs::Names[input];
+                        const auto want = model_values<float>(model / fmt::format("{}.npy", name));
+                        const auto& got = input == MemoryEncoderInputs::Mask    ? layout.mask :
+                                          input == MemoryEncoderInputs::Anchors ? layout.anchors :
+                                                                                  device.inputs[input];
+                        if (got.size() != want.size())
+                        {
+                            problems.push_back(fmt::format("{}: {} values against {}", name, got.size(), want.size()));
+                            continue;
+                        }
+                        size_t differing = 0;
+                        if (input == MemoryEncoderInputs::Anchors)
+                        {
+                            for (size_t b = 0; b * block < got.size(); ++b)
+                            {
+                                const auto from = want.begin() + static_cast<std::ptrdiff_t>(b * block);
+                                std::vector<uint16_t> bits(block);
+                                std::transform(from, from + static_cast<std::ptrdiff_t>(block), bits.begin(),
+                                               bf16_bits);
+                                if (got[b * block] == 0.0f)
+                                {
+                                    differing +=
+                                        std::any_of(bits.begin(), bits.end(), [](uint16_t v) { return v != 0; });
+                                    continue;
+                                }
+                                const auto frame          = static_cast<uint64_t>(got[b * block]) - 1;
+                                const auto [known, added] = frame_features.try_emplace(frame, bits);
+                                differing += !added && known->second != bits;
+                            }
+                        }
+                        else
+                        {
+                            for (size_t i = 0; i < want.size(); ++i)
+                            {
+                                if (input == MemoryEncoderInputs::Mask)
+                                {
+                                    const bool open = want[i] == 0.0f;
+                                    differing += open ? got[i] != 0.0f : got[i] != closed;
+                                }
+                                else if (input == MemoryEncoderInputs::Segments)
+                                {
+                                    // The engine normalizes the executed rows in its own float order: a value
+                                    // next to a BF16 rounding boundary may land one BF16 step away.
+                                    const int step = std::abs(static_cast<int>(bf16_bits(got[i]))
+                                                              - static_cast<int>(bf16_bits(want[i])));
+                                    differing += step > 1;
+                                    one_step += step == 1;
+                                }
+                                else { differing += bf16_bits(got[i]) != bf16_bits(want[i]); }
+                            }
+                        }
+                        compared += want.size();
+                        if (differing) { problems.push_back(fmt::format("{}: {} values differ", name, differing)); }
+                    }
+                }
+                std::cout << fmt::format("{} {}: step {}, {} events, {} memory rows, {} input values compared ({} "
+                                         "segment values one BF16 step away){}\n",
+                                         problems.empty() ? "OK  " : "FAIL", sample.name, stage.update().request_step,
+                                         stage.update().segments.size(), rows, compared, one_step,
+                                         problems.empty() ? "" : ": " + fmt::format("{}", fmt::join(problems, "; ")));
+                failures += !problems.empty();
+                const std::array<uint32_t, 1> embeds_valid { rows };
+                failures += check_reference(root, dir / sample.name, embeds_valid);
+                stage.commit(sample.expected);
+            }
+            frames_anchored += frame_features.size();
+        }
+        std::cout << fmt::format("EPISODES {} episodes, {} frames anchored, failures={}\n", fixtures.episodes.size(),
+                                 frames_anchored, failures);
         return failures ? 1 : 0;
     }
 
@@ -1944,6 +2590,10 @@ int main(int argc, char** argv)
     // `--reference <model dir> <fixture sample dir>`: the host stages against the float model's values the
     // compile wrote into the fixture.
     if (argc == 4 && std::string_view(argv[1]) == "--reference") { return check_reference(argv[2], argv[3]); }
+    // `--episodes <model dir>`: the recorded episodes of a policy with memory, the memory in the loop.
+    if (argc == 3 && std::string_view(argv[1]) == "--episodes") { return check_episodes(argv[2]); }
+    // `--flow-source <worked_cases.json>`: the flow source's host math against the compile side's cases.
+    if (argc == 3 && std::string_view(argv[1]) == "--flow-source") { return check_flow_source(argv[2]); }
     // `--golden <dir>`: the compile side's golden package, parsed and validated like a real one.
     if (argc == 3 && std::string_view(argv[1]) == "--golden")
     {
@@ -1972,6 +2622,8 @@ int main(int argc, char** argv)
         test_numerics();
         test_postprocess();
         test_units();
+        test_mixed_prefix();
+        test_memory_slot();
         test_rope_width_compat();
         test_config(root);
         test_camera_recipes(root);

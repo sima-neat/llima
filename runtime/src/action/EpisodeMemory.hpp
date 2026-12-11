@@ -1,8 +1,8 @@
 #pragma once
-// The flight memory of a policy whose requests are not independent: the actions executed since the flight
+// The episode memory of a policy whose requests are not independent: the actions executed since the episode
 // began, the events cut from them (segments between the moments the motion changed) and the vision features
 // of the frames at the ends of those events. The engine keeps one per model; clear_caches() starts a new
-// flight. Host code only; the engine runs the vision and the memory encoder on what an update asks for.
+// episode. Host code only; the engine runs the vision and the memory encoder on what an update asks for.
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,7 +17,7 @@
 namespace simaai::llima::action
 {
 
-    // Executed steps [start, end], absolute in the flight, inclusive.
+    // Executed steps [start, end], absolute in the episode, inclusive.
     struct Segment
     {
         uint64_t start                                         = 0;
@@ -44,34 +44,31 @@ namespace simaai::llima::action
     {
         enum class Kind
         {
-            Kept,    // Features the memory kept from an earlier request.
-            History, // The request's history frame `history_index`: the engine runs the vision on it.
+            Kept,    // Features the memory kept from an earlier frame.
             Request, // The request's own frame: the features of its vision run.
         };
-        uint64_t step        = 0; // The executed step the anchor stands for.
-        uint64_t frame       = 0; // The step of the frame used: `step` when exact.
-        Kind kind            = Kind::Kept;
-        size_t history_index = 0;
+        uint64_t step  = 0; // The executed step the anchor stands for.
+        uint64_t frame = 0; // The step of the nearest request frame, the frame used.
+        Kind kind      = Kind::Kept;
     };
 
-    // One request's view of the flight. Building it changes nothing; FlightMemory::commit applies it after the
-    // request succeeded, so a failed or cancelled request leaves the flight as it was.
+    // One request's view of the episode. Building it changes nothing; EpisodeMemory::commit applies it after the
+    // request succeeded, so a failed or cancelled request leaves the episode as it was. An update is reused
+    // from request to request: its storage stays allocated.
     struct MemoryUpdate
     {
         uint64_t request_step = 0;     // Executed steps before this request: the step of the request's frame.
         bool assumed          = false; // No history given: the previous answer counts as executed.
         uint64_t window_start = 0;
-        std::vector<float> window;         // Normalized executed rows of the window, [steps, dim].
-        std::vector<Segment> segments;     // Oldest first; empty: the request has no memory block.
-        uint64_t last_close = 0;           // The last step the rule closed an event at (not the live tail).
-        std::vector<AnchorSource> anchors; // Distinct anchors in order of first use.
+        std::vector<float> window;                          // Normalized executed rows of the window, [steps, dim].
+        std::vector<Segment> segments;                      // Oldest first; empty: the request has no memory block.
+        std::vector<AnchorSource> anchors;                  // Distinct anchors in order of first use.
         std::vector<std::array<uint32_t, 2>> event_anchors; // Per segment: its start and end in `anchors`.
-        // With history, anchors whose frame was no longer kept (the window moved past a frame the memory had
-        // dropped); each used the nearest kept frame instead, which changes the result.
-        uint32_t snapped = 0;
-        // Filled by the engine before commit: the features of every History and Request anchor, and of the
-        // request's frame when `assumed` (later requests may snap to it).
+        // Filled by the engine before commit: the features of the Request anchor.
         std::vector<std::pair<uint64_t, MemoryFeatures>> new_features;
+        // Working storage of EpisodeMemory::begin: the event closes and the frames an anchor may use.
+        std::vector<uint64_t> closes;
+        std::vector<uint64_t> frames;
 
         [[nodiscard]] bool present() const { return !segments.empty(); }
         // Age of event k: 0 for the newest.
@@ -80,43 +77,50 @@ namespace simaai::llima::action
         [[nodiscard]] std::span<const float> segment_rows(size_t event, uint32_t dim) const;
     };
 
-    class FlightMemory
+    class EpisodeMemory
     {
     public:
 
-        FlightMemory(EventRule rule, uint32_t action_dim);
+        EpisodeMemory(EventRule rule, uint32_t action_dim);
 
-        // A new flight: nothing executed.
+        // A new episode: nothing executed.
         void clear();
 
-        // A request carrying what was executed since the previous request: rows [n, dim] normalized, one
-        // frame per row. Empty rows: the previous answer counts as executed and anchors snap to the request
-        // frames the memory has (the request's own frame included).
-        [[nodiscard]] MemoryUpdate begin(std::span<const float> executed_rows) const;
+        // Fills `update` for a request carrying what was executed since the previous request: rows [n, dim]
+        // normalized. Empty rows: the previous answer counts as executed. Anchors use the nearest frame the
+        // memory kept or the request's own (the earlier one on a tie).
+        void begin(std::span<const float> executed_rows, MemoryUpdate& update) const;
 
         // Applies a request's update. `answer_rows` [horizon, dim]: the answer as executed rows, assumed
         // executed by a next request without history.
-        void commit(MemoryUpdate&& update, std::vector<float> answer_rows);
+        void commit(MemoryUpdate& update, std::span<const float> answer_rows);
+
+        // Keeps the features of the frame at `step`, a request frame read after its request committed (the
+        // engine reads one only when a later request may snap to it).
+        void keep(uint64_t step, MemoryFeatures&& features);
+        // Storage for one frame's features, reused from the frames the memory dropped (empty: none yet).
+        [[nodiscard]] MemoryFeatures take_storage();
 
         [[nodiscard]] const MemoryFeatures* features(uint64_t step) const;
         [[nodiscard]] uint64_t steps() const { return steps_; }
-        [[nodiscard]] uint64_t snapped() const { return snapped_; } // Over the flight.
         [[nodiscard]] size_t kept_frames() const { return kept_.size(); }
         [[nodiscard]] const EventRule& rule() const { return rule_; }
 
     private:
 
         EventRule rule_;
-        uint32_t dim_     = 0;
-        uint64_t steps_   = 0;
-        uint64_t snapped_ = 0;
+        uint32_t dim_   = 0;
+        uint64_t steps_ = 0;
         std::vector<float> window_;                             // The last min(steps, window) executed rows.
         std::vector<float> pending_;                            // The previous answer as executed rows.
         std::vector<std::pair<uint64_t, MemoryFeatures>> kept_; // Ascending steps.
+        std::vector<MemoryFeatures> spare_;                     // Storage of dropped frames.
     };
 
     // A returned action chunk [rows, action_dim] in robot units as the memory's executed rows: normalized
-    // with the action statistics (the stop rule already applied, as the policy executed it).
+    // with the action statistics (the stop rule already applied, as the policy executed it). `rows` keeps
+    // its storage.
+    void executed_rows(std::span<const float> robot_actions, const ActionConfig& config, std::vector<float>& rows);
     std::vector<float> executed_rows(std::span<const float> robot_actions, const ActionConfig& config);
 
 } // namespace simaai::llima::action

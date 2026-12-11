@@ -36,8 +36,10 @@ namespace simaai::llima::action
         enum class Kind
         {
             Fixed,
-            TableRow,    // begin[0] = step * rows_per_step
-            PrefixOffset // begin[offset_dim] += prefix_valid
+            TableRow,     // begin[0] = step * rows_per_step
+            PrefixOffset, // begin[offset_dim] += prefix_valid
+            PrefixEnd,    // begin[offset_dim] += valid_end - before_end
+            NextPosition  // begin[offset_dim] += next_position
         };
         Kind kind         = Kind::Fixed;
         MlaBuffer* buffer = nullptr;
@@ -45,6 +47,7 @@ namespace simaai::llima::action
         std::optional<std::vector<uint32_t>> shape;
         size_t offset_dim      = 0;
         uint32_t rows_per_step = 0;
+        uint32_t before_end    = 0;
 
         [[nodiscard]] MlaBufferSlice make_slice(const std::vector<uint32_t>& at) const
         {
@@ -59,6 +62,7 @@ namespace simaai::llima::action
         std::string name;
         UnitPhase phase;
         bool writes_prefix = false;
+        std::optional<size_t> embeds; // The embeds segment (in segment order) the unit writes.
         std::vector<Binding> inputs;
         std::vector<Binding> outputs;
         std::unique_ptr<MlaModelWithBuffer> program;
@@ -68,19 +72,39 @@ namespace simaai::llima::action
     ActionProgram::ActionProgram(const ActionConfig& config,
                                  const std::vector<Unit>& units,
                                  FileProvider& files,
-                                 const BackboneLookup& backbone) : config_(config), backbone_(backbone)
+                                 const BackboneLookup& backbone,
+                                 std::span<const std::string_view> host_inputs) : config_(config), backbone_(backbone)
     {
-        validate_units(config, units, [&](const std::string& name) -> std::optional<std::vector<size_t>> {
-            const auto* buffer = backbone_(name);
-            if (!buffer) { return std::nullopt; }
-            return buffer->get_shape();
-        });
+        validate_units(
+            config, units,
+            [&](const std::string& name) -> std::optional<std::vector<size_t>> {
+                const auto* buffer = backbone_(name);
+                if (!buffer) { return std::nullopt; }
+                return buffer->get_shape();
+            },
+            host_inputs);
+        // The first row of each embeds segment: its writer's output begins there.
+        std::map<uint32_t, size_t> embeds_rows;
+        {
+            uint32_t row = 0;
+            for (const auto& segment : config.segments)
+            {
+                if (segment.kind == PrefixSegment::Kind::Embeds) { embeds_rows.emplace(row, embeds_rows.size()); }
+                row += segment.rows;
+            }
+        }
         for (const auto& unit : units)
         {
             auto bound           = std::make_unique<BoundUnit>();
             bound->name          = unit.name;
             bound->phase         = unit.phase;
             bound->writes_prefix = unit.writes_prefix;
+            for (const auto& port : unit.outputs)
+            {
+                if (port.kind != BindKind::Backbone || port.target != "input_embeds") { continue; }
+                const auto at = embeds_rows.find(resolve_begin(port, 2, unit.name).begin.front());
+                if (at != embeds_rows.end()) { bound->embeds = at->second; }
+            }
             std::vector<MlaBufferSlice> ifms;
             std::vector<MlaBufferSlice> ofms;
             for (const auto& port : unit.inputs)
@@ -97,6 +121,10 @@ namespace simaai::llima::action
                 std::make_unique<MlaModelWithBuffer>(files.reserve(unit.elf), std::move(ifms), std::move(ofms));
             units_.emplace_back(std::move(bound));
         }
+        // Host inputs convert through the staging buffer: sized once for the largest.
+        size_t largest = 0;
+        for (const auto& [name, input] : host_inputs_) { largest = std::max(largest, count_elements(input.shape)); }
+        staging_.reserve(largest);
         MlaModelWithBuffer::load_all_models(files.reserve("elf_files"), &files);
         // Each port's size in units.json (dram_shape and dtype) against the program's ELF descriptors.
         for (size_t u = 0; u < units.size(); ++u)
@@ -159,8 +187,20 @@ namespace simaai::llima::action
                 binding.begin      = offsets.begin;
                 if (offsets.prefix_valid_dim)
                 {
-                    binding.kind       = Binding::Kind::PrefixOffset;
                     binding.offset_dim = *offsets.prefix_valid_dim;
+                    switch (offsets.origin)
+                    {
+                        case PrefixOrigin::Valid: binding.kind = Binding::Kind::PrefixOffset; break;
+                        case PrefixOrigin::End:
+                            binding.kind       = Binding::Kind::PrefixEnd;
+                            binding.before_end = offsets.before_end;
+                            binds_prefix_end_  = true;
+                            break;
+                        case PrefixOrigin::NextPosition:
+                            binding.kind         = Binding::Kind::NextPosition;
+                            binds_next_position_ = true;
+                            break;
+                    }
                 }
                 break;
             }
@@ -201,6 +241,10 @@ namespace simaai::llima::action
             case BindKind::Actions:
                 actions_ = binding.buffer = &define_buffer(buffers_, "input_actions", port.dram_shape, port.dtype);
                 break;
+            case BindKind::Input:
+                binding.buffer = &define_buffer(buffers_, "input_" + port.target, port.dram_shape, port.dtype);
+                host_inputs_.try_emplace(port.target, HostInput { binding.buffer, port.shape, port.dtype });
+                break;
             case BindKind::Mask:
                 binding.buffer = &define_buffer(buffers_, "mask_" + port.target, port.dram_shape, port.dtype);
                 if (std::none_of(masks_.begin(), masks_.end(),
@@ -208,7 +252,7 @@ namespace simaai::llima::action
                 {
                     const auto kind     = find_mask_kind(port.target).value();
                     const uint32_t rows = has_action_rows(kind) ?
-                                              config_.horizon :
+                                              config_.suffix_rows() :
                                               static_cast<uint32_t>(port.shape[port.shape.size() - 2]);
                     masks_.push_back({ kind, binding.buffer, rows, static_cast<uint32_t>(port.shape.back()) });
                 }
@@ -218,7 +262,7 @@ namespace simaai::llima::action
     }
 
 
-    void ActionProgram::queue(BoundUnit& unit, uint32_t step, uint32_t prefix_valid)
+    void ActionProgram::queue(BoundUnit& unit, uint32_t step, const PrefixLayout& prefix)
     {
         std::map<uint8_t, MlaBufferSlice> inputs;
         std::map<uint8_t, MlaBufferSlice> outputs;
@@ -239,7 +283,27 @@ namespace simaai::llima::action
                     case Binding::Kind::PrefixOffset:
                     {
                         auto at = binding.begin;
-                        at[binding.offset_dim] += prefix_valid;
+                        at[binding.offset_dim] += prefix.valid_rows;
+                        overrides.emplace(port, binding.make_slice(at));
+                        break;
+                    }
+                    case Binding::Kind::PrefixEnd:
+                    {
+                        if (prefix.valid_end < binding.before_end)
+                        {
+                            throw std::runtime_error(fmt::format("Unit {}: the prefix ends at row {}, the unit reads "
+                                                                 "{} rows before it",
+                                                                 unit.name, prefix.valid_end, binding.before_end));
+                        }
+                        auto at = binding.begin;
+                        at[binding.offset_dim] += prefix.valid_end - binding.before_end;
+                        overrides.emplace(port, binding.make_slice(at));
+                        break;
+                    }
+                    case Binding::Kind::NextPosition:
+                    {
+                        auto at = binding.begin;
+                        at[binding.offset_dim] += prefix.next_position;
                         overrides.emplace(port, binding.make_slice(at));
                         break;
                     }
@@ -251,22 +315,23 @@ namespace simaai::llima::action
         unit.program->add_to_queue(inputs.empty() ? nullptr : &inputs, outputs.empty() ? nullptr : &outputs);
     }
 
-    void ActionProgram::queue_request(bool before_prefix, uint32_t prefix_valid)
+    void ActionProgram::queue_request(bool before_prefix, const PrefixLayout& prefix)
     {
         for (auto& unit : units_)
         {
-            if (unit->phase == UnitPhase::Request && unit->writes_prefix == before_prefix)
+            if (unit->phase == UnitPhase::Request && unit->writes_prefix == before_prefix
+                && (!unit->embeds || embeds_written(prefix, *unit->embeds)))
             {
-                queue(*unit, 0, prefix_valid);
+                queue(*unit, 0, prefix);
             }
         }
     }
 
-    void ActionProgram::queue_step(uint32_t step, uint32_t prefix_valid)
+    void ActionProgram::queue_step(uint32_t step, const PrefixLayout& prefix)
     {
         for (auto& unit : units_)
         {
-            if (unit->phase == UnitPhase::Step) { queue(*unit, step, prefix_valid); }
+            if (unit->phase == UnitPhase::Step) { queue(*unit, step, prefix); }
         }
     }
 
@@ -286,8 +351,8 @@ namespace simaai::llima::action
         // The caller uploads only when the prefix layout changed.
         for (const auto& mask : masks_)
         {
-            const auto values =
-                make_head_mask(layout, mask.kind, config_.suffix_attention, config_.horizon, mask.rows, mask.columns);
+            const auto values = make_head_mask(layout, mask.kind, config_.suffix_attention, config_.suffix_rows(),
+                                               mask.rows, mask.columns);
             if (values.size() != mask.buffer->get_num_elems())
             {
                 throw std::runtime_error(
@@ -318,9 +383,158 @@ namespace simaai::llima::action
         decode_bf16(staging_, velocity, "velocity");
     }
 
+    size_t ActionProgram::get_output_size(const std::string& name) const
+    {
+        const auto it = buffers_.find(name);
+        return it == buffers_.end() ? 0 : it->second->get_num_elems();
+    }
+
+    void ActionProgram::download_output(const std::string& name, std::span<float> values)
+    {
+        auto& buffer = *buffers_.at(name);
+        if (values.size() != buffer.get_num_elems())
+        {
+            throw std::logic_error(
+                fmt::format("Output {} holds {} values, not {}", name, buffer.get_num_elems(), values.size()));
+        }
+        if (buffer.get_dtype() == "float32")
+        {
+            buffer.download(values.data());
+            return;
+        }
+        staging_.resize(values.size());
+        buffer.download(staging_.data());
+        decode_bf16(staging_, values, name);
+    }
+
     void ActionProgram::forget_uploads()
     {
         uploaded_state_.clear();
+    }
+
+
+    std::optional<std::vector<uint32_t>> ActionProgram::get_input_shape(std::string_view name) const
+    {
+        const auto it = host_inputs_.find(name);
+        if (it == host_inputs_.end()) { return std::nullopt; }
+        return it->second.shape;
+    }
+
+    std::string ActionProgram::get_input_dtype(std::string_view name) const
+    {
+        const auto it = host_inputs_.find(name);
+        return it == host_inputs_.end() ? std::string() : it->second.dtype;
+    }
+
+    namespace
+    {
+        // Bytes from one row of `columns` values to the next in an MLA buffer (rows padded to 16 bytes).
+        size_t row_stride(const MlaBuffer& buffer, uint32_t columns)
+        {
+            std::vector<uint32_t> row(buffer.get_shape().size(), 1);
+            row.back() = columns;
+            return buffer.get_buf_len(row);
+        }
+    } // namespace
+
+    const ActionProgram::HostInput& ActionProgram::host_input(std::string_view name) const
+    {
+        const auto it = host_inputs_.find(name);
+        if (it == host_inputs_.end()) { throw std::logic_error(fmt::format("No unit reads input:{}", name)); }
+        return it->second;
+    }
+
+    void
+    ActionProgram::upload_input(std::string_view name, std::span<const float> values, std::span<const uint8_t> rows)
+    {
+        const auto& input    = host_input(name);
+        const size_t count   = count_elements(input.shape);
+        const uint32_t width = input.shape.back();
+        const size_t height  = count / width;
+        if (values.size() != count || (!rows.empty() && rows.size() != height))
+        {
+            throw std::logic_error(fmt::format("Input {} takes {} values in {} rows, not {} in {}", name, count, height,
+                                               values.size(), rows.size()));
+        }
+        auto* buffer       = input.buffer;
+        const size_t pitch = row_stride(*buffer, width);
+        auto* out          = static_cast<std::byte*>(buffer->get_virtual_addr());
+        const bool f32     = input.dtype == "float32";
+        if (!f32) { staging_.resize(std::max<size_t>(staging_.size(), width)); }
+        size_t first = height, last = 0;
+        for (size_t row = 0; row < height; ++row)
+        {
+            if (!rows.empty() && !rows[row]) { continue; }
+            first           = std::min(first, row);
+            last            = row + 1;
+            const auto from = values.subspan(row * width, width);
+            if (f32) { std::memcpy(out + row * pitch, from.data(), width * sizeof(float)); }
+            else
+            {
+                const auto encoded = std::span(staging_).first(width);
+                encode_bf16(from, encoded, name);
+                std::memcpy(out + row * pitch, encoded.data(), width * sizeof(Eigen::bfloat16));
+            }
+        }
+        if (first < last) { buffer->flush_cache(first * pitch, (last - first) * pitch); }
+    }
+
+
+    void ActionProgram::upload_input(std::string_view name,
+                                     std::span<const Eigen::bfloat16> values,
+                                     std::span<const uint8_t> rows)
+    {
+        const auto& input    = host_input(name);
+        const size_t count   = count_elements(input.shape);
+        const uint32_t width = input.shape.back();
+        const size_t height  = count / width;
+        const bool f32       = input.dtype == "float32";
+        if (values.size() != count || (!rows.empty() && rows.size() != height) || (!f32 && input.dtype != "bfloat16"))
+        {
+            throw std::logic_error(fmt::format("Input {} ({}) takes {} values in {} rows, not {} BF16 values in {}",
+                                               name, input.dtype, count, height, values.size(), rows.size()));
+        }
+        auto* buffer       = input.buffer;
+        const size_t pitch = row_stride(*buffer, width);
+        auto* out          = static_cast<std::byte*>(buffer->get_virtual_addr());
+        size_t first = height, last = 0;
+        for (size_t row = 0; row < height; ++row)
+        {
+            if (!rows.empty() && !rows[row]) { continue; }
+            first           = std::min(first, row);
+            last            = row + 1;
+            const auto from = values.subspan(row * width, width);
+            if (!f32) { std::memcpy(out + row * pitch, from.data(), width * sizeof(Eigen::bfloat16)); }
+            else
+            {
+                for (size_t i = 0; i < width; ++i)
+                {
+                    const auto value = static_cast<float>(from[i]);
+                    std::memcpy(out + row * pitch + i * sizeof(float), &value, sizeof(float));
+                }
+            }
+        }
+        if (first < last) { buffer->flush_cache(first * pitch, (last - first) * pitch); }
+    }
+
+
+    void
+    ActionProgram::upload_input_rows(std::string_view name, size_t first_row, std::span<const Eigen::bfloat16> values)
+    {
+        const auto& input    = host_input(name);
+        const uint32_t width = input.shape.back();
+        const size_t rows    = values.size() / width;
+        if (input.dtype != "bfloat16" || values.size() % width != 0
+            || first_row + rows > count_elements(input.shape) / width)
+        {
+            throw std::logic_error(
+                fmt::format("Input {}: {} BF16 values from row {} do not fit", name, values.size(), first_row));
+        }
+        auto* buffer       = input.buffer;
+        const size_t pitch = row_stride(*buffer, width);
+        auto* out          = static_cast<std::byte*>(buffer->get_virtual_addr()) + first_row * pitch;
+        write_mask_rows(values, width, { out, rows * pitch }, pitch);
+        buffer->flush_cache(first_row * pitch, rows * pitch);
     }
 
 } // namespace simaai::llima::action
