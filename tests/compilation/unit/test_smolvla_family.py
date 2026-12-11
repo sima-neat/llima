@@ -11,6 +11,7 @@ from safetensors.numpy import save_file
 
 from sima_lmm.config.vlm_config import ModelFormat, VlmConfig
 from sima_lmm.model.action import smolvla
+from sima_lmm.model.action.action_model import ActionModel
 from sima_lmm.model.action.checkpoint import canonical_name
 from sima_lmm.model.action.conditioning import concat_mlp_fold, euler_times
 from sima_lmm.model.action.family import ActionCompileOptions, find_action_family
@@ -256,6 +257,14 @@ def test_load_reads_the_backbone_from_the_hugging_face_cache(checkpoint, backbon
     assert smolvla.matches(family.policy) and not smolvla.matches({"type": "pi05"})
     assert family.vlm == VLM and family.backbone == backbone
     assert family.prefix_tokens == 3 * 64 + 49
+
+
+def test_quantized_embeddings_are_refused_for_the_state_row(checkpoint, backbone, monkeypatch, tmp_path):
+    # The state encoder writes its prefix row as BF16 with no INT8 scale beside it.
+    monkeypatch.setattr(smolvla, "backbone_directory", lambda policy: backbone)
+    with pytest.raises(ValueError, match="--quantize_embeddings does not apply to smolvla: its prefix has a state row"):
+        ActionModel.from_checkpoint(checkpoint, tmp_path / "out" / "sima_files", quantize_embeddings=True)
+    assert not (tmp_path / "out").exists()
 
 
 def test_policy_contract_and_files(checkpoint, backbone, tmp_path):

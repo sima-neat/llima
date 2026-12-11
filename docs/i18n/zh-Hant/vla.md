@@ -77,7 +77,8 @@ OpenFly 檢查點同樣以相同的指令編譯；它們需要指定環境與攝
 前綴寬度、上下文與 K/V 快取由檢查點決定，因此
 `--max_num_tokens`、`--language_group_size`、`--future_token_mask_size` 與
 `--quantize_kv_cache` 不適用。除非指定 `--quantize_embeddings`，
-權杖嵌入表會維持 BF16。
+權杖嵌入表會維持 BF16。SmolVLA 會拒絕 `--quantize_embeddings`：其前綴的狀態列
+沒有 INT8 縮放比例，因此請在不使用此選項的情況下編譯。
 
 輸出目錄包含編譯後的圖、策略的 LeRobot 設定與處理器檔案，以及 fixture。
 

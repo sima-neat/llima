@@ -8,7 +8,7 @@
     "docs/quantizing_vla.md": "dd89c400ef51897efcd4e7a6021ea9214d1c260c7961908b01070ec2eb541975",
     "docs/runtime.md": "830e8081bd189437888f5be0be22239c2ef466695cc0b4da5a07c46076f9d176",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "64815df5a3e16003c273daaf3247c279ac56f44b00a0a524ddc63041292c4190"
+    "docs/vla.md": "1111e04b2e791fc0bc210150b949656c8ea7756b9e6e98581b1e2dc2db8f848d"
   },
   "ko": {
     "docs/compilation_genai.md": "78d0f09ae84d8ce8c5ef8d07817fc057e7a1a448ce209542d73c6fd816e45a44",
@@ -19,7 +19,7 @@
     "docs/quantizing_vla.md": "dd89c400ef51897efcd4e7a6021ea9214d1c260c7961908b01070ec2eb541975",
     "docs/runtime.md": "830e8081bd189437888f5be0be22239c2ef466695cc0b4da5a07c46076f9d176",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "64815df5a3e16003c273daaf3247c279ac56f44b00a0a524ddc63041292c4190"
+    "docs/vla.md": "1111e04b2e791fc0bc210150b949656c8ea7756b9e6e98581b1e2dc2db8f848d"
   },
   "uk": {
     "docs/compilation_genai.md": "78d0f09ae84d8ce8c5ef8d07817fc057e7a1a448ce209542d73c6fd816e45a44",
@@ -30,7 +30,7 @@
     "docs/quantizing_vla.md": "dd89c400ef51897efcd4e7a6021ea9214d1c260c7961908b01070ec2eb541975",
     "docs/runtime.md": "830e8081bd189437888f5be0be22239c2ef466695cc0b4da5a07c46076f9d176",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "64815df5a3e16003c273daaf3247c279ac56f44b00a0a524ddc63041292c4190"
+    "docs/vla.md": "1111e04b2e791fc0bc210150b949656c8ea7756b9e6e98581b1e2dc2db8f848d"
   },
   "zh-Hant": {
     "docs/compilation_genai.md": "78d0f09ae84d8ce8c5ef8d07817fc057e7a1a448ce209542d73c6fd816e45a44",
@@ -41,6 +41,6 @@
     "docs/quantizing_vla.md": "dd89c400ef51897efcd4e7a6021ea9214d1c260c7961908b01070ec2eb541975",
     "docs/runtime.md": "830e8081bd189437888f5be0be22239c2ef466695cc0b4da5a07c46076f9d176",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "64815df5a3e16003c273daaf3247c279ac56f44b00a0a524ddc63041292c4190"
+    "docs/vla.md": "1111e04b2e791fc0bc210150b949656c8ea7756b9e6e98581b1e2dc2db8f848d"
   }
 }
