@@ -4,6 +4,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "ImageProcessor.hpp"
 #include "package/ModelResources.hpp"
 #include "vlm/VisionModel.hpp"
 
@@ -80,10 +81,54 @@ namespace simaai::llima
     {
         // Upload the ifm.
         get_buffer("vision_ifm").upload(ifm_tensor.data());
+        submit_layers(nullptr, ofm_map_ptr, false);
+    }
 
+    void VisionModel::define_input_slots(size_t count)
+    {
+        const auto& ifm = get_buffer("vision_ifm");
+        for (size_t slot = 0; slot < count; ++slot)
+        {
+            const auto name = fmt::format("vision_ifm_{}", slot);
+            if (buffers_.contains(name)) { continue; }
+            define_buffer(name, ifm.get_shape(), ifm.get_dtype(), false);
+            get_buffer(name).allocate();
+        }
+    }
+
+    void VisionModel::queue_model(size_t slot,
+                                  const std::vector<Eigen::bfloat16>& ifm_tensor,
+                                  std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr)
+    {
+        auto& input = get_buffer(fmt::format("vision_ifm_{}", slot));
+        input.upload(ifm_tensor.data());
+        queue_model(MlaBufferSlice { &input }, ofm_map_ptr);
+    }
+
+    void VisionModel::queue_model(const MlaBufferSlice& input, std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr)
+    {
+        std::map<uint8_t, MlaBufferSlice> ifm_map { { 0, input } };
+        submit_layers(&ifm_map, ofm_map_ptr, true);
+    }
+
+    uint64_t VisionModel::get_input_bytes() const
+    {
+        const auto bytes = models_.front()->get_port_bytes(false);
+        return bytes.empty() ? 0 : bytes.front();
+    }
+
+    void VisionModel::submit_layers(std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr,
+                                    std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr,
+                                    bool queued)
+    {
+        auto submit = [queued](MlaModelWithBuffer& model, std::map<uint8_t, MlaBufferSlice>* ifms,
+                               std::map<uint8_t, MlaBufferSlice>* ofms) {
+            if (queued) { model.add_to_queue(ifms, ofms); }
+            else { model.run(ifms, ofms); }
+        };
         if (models_.size() == 1)
         {
-            models_.front()->run(nullptr, ofm_map_ptr);
+            submit(*models_.front(), ifm_map_ptr, ofm_map_ptr);
             return;
         }
 
@@ -123,7 +168,8 @@ namespace simaai::llima
                 }
             }
 
-            models_[layer_idx]->run(nullptr, layer_ofm_map.empty() ? nullptr : &layer_ofm_map);
+            submit(*models_[layer_idx], layer_idx == 0 ? ifm_map_ptr : nullptr,
+                   layer_ofm_map.empty() ? nullptr : &layer_ofm_map);
         }
     }
 
@@ -145,18 +191,8 @@ namespace simaai::llima
 
     void VisionModel::define_buffers()
     {
-        if (cfg_.model_type.starts_with("vlm-lfm2") || cfg_.model_type.starts_with("vlm-qwen")
-            || cfg_.model_type.starts_with("vlm-gemma4"))
-        {
-            // In Huggingface, the patchify step is implemented in the image preprocessor instead of the
-            // model.
-            size_t num_channels = 3;
-            uint32_t patch_feature_size =
-                (vm_cfg_.temporal_patch_size * vm_cfg_.spatial_patch_size * vm_cfg_.spatial_patch_size * num_channels);
-            uint32_t seq_len = (vm_cfg_.num_spatial_patches[0] * vm_cfg_.num_spatial_patches[1] + vm_cfg_.cls_embed);
-            define_buffer("vision_ifm", { seq_len, patch_feature_size }, "bfloat16", false);
-        }
-        else { define_buffer("vision_ifm", { vm_cfg_.image_sizes[0], vm_cfg_.image_sizes[1], 3 }, "bfloat16", false); }
+        const auto input_shape = ImageProcessor::encoder_input_shape(cfg_);
+        define_buffer("vision_ifm", std::vector<size_t>(input_shape.begin(), input_shape.end()), "bfloat16", false);
 
         define_buffer("vision_ofm", { mm_cfg_.mm_tokens_per_image, cfg_.lm_cfg.hidden_size },
                       cfg_.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16");
@@ -215,8 +251,8 @@ namespace simaai::llima
             throw std::runtime_error("vision_model_name must contain at least one model");
         }
 
-        const char* config_name = "devkit/vlm_config.json";
-        const auto config_json  = nlohmann::json::parse(*files_->open_stream(config_name));
+        const auto& config_name = resources_->config_name;
+        const auto& config_json = resources_->config_document;
         if (!config_json.contains("vm_cfg") || !config_json["vm_cfg"].contains("num_hidden_layers"))
         {
             throw std::runtime_error(fmt::format("Cannot find vm_cfg.num_hidden_layers in {}", config_name));

@@ -2,7 +2,9 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 
 #include <fmt/format.h>
 
@@ -395,6 +397,72 @@ namespace simaai::llima
             token_idx += mm_tokens_per_image;
         }
         return updated_rope_table;
+    }
+
+
+    std::vector<int32_t> make_prefix_positions(std::span<const uint8_t> valid)
+    {
+        std::vector<int32_t> positions(valid.size());
+        int32_t count = 0;
+        for (size_t row = 0; row < positions.size(); ++row)
+        {
+            count += valid[row] != 0;
+            positions[row] = std::max(count - 1, 0);
+        }
+        return positions;
+    }
+
+
+    RopeTable make_prefix_mrope(const VlmConfig& vlm_cfg,
+                                const RopeTable& master_rope_table,
+                                std::span<const uint8_t> valid,
+                                std::span<const uint8_t> image)
+    {
+        if (!image.empty() && image.size() != valid.size())
+        {
+            throw std::invalid_argument("M-RoPE image flags must cover every prefix row");
+        }
+        const size_t max_num_tokens = vlm_cfg.pipeline_cfg.max_num_tokens;
+        if (valid.size() > max_num_tokens || master_rope_table.re.size() % max_num_tokens != 0)
+        {
+            throw std::invalid_argument("The prefix is wider than the M-RoPE table");
+        }
+        const size_t per_image = vlm_cfg.mm_cfg.has_value() ? vlm_cfg.mm_cfg->mm_tokens_per_image : 0;
+        // The valid rows as one sequence; the walk finds images by a placeholder ID.
+        constexpr uint32_t ImageRow = std::numeric_limits<uint32_t>::max();
+        std::vector<uint32_t> ids;
+        size_t image_run = 0;
+        for (size_t row = 0; row <= valid.size(); ++row)
+        {
+            const bool is_image = row < valid.size() && valid[row] && !image.empty() && image[row];
+            if (is_image) { ++image_run; }
+            else if (image_run)
+            {
+                if (per_image == 0 || image_run % per_image != 0)
+                {
+                    throw std::invalid_argument(
+                        fmt::format("An image run of {} prefix rows is not a whole number of {}-token images",
+                                    image_run, per_image));
+                }
+                image_run = 0;
+            }
+            if (row < valid.size() && valid[row]) { ids.push_back(is_image ? ImageRow : 0); }
+        }
+        const size_t dim = master_rope_table.re.size() / max_num_tokens;
+        RopeTable rows;
+        rows.re.assign(valid.size() * dim, Eigen::bfloat16 { 0.0f });
+        rows.im.assign(rows.re.size(), Eigen::bfloat16 { 0.0f });
+        if (ids.empty()) { return rows; }
+        const auto sequence = calc_mrope_with_image(vlm_cfg, master_rope_table, ImageRow, ids);
+        size_t index        = 0;
+        for (size_t row = 0; row < valid.size(); ++row)
+        {
+            if (!valid[row]) { continue; }
+            std::copy_n(sequence.re.data() + index * dim, dim, rows.re.data() + row * dim);
+            std::copy_n(sequence.im.data() + index * dim, dim, rows.im.data() + row * dim);
+            ++index;
+        }
+        return rows;
     }
 
 

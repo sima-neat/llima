@@ -462,6 +462,22 @@ namespace simaai::llima
                                                     quantize_kv_cache)
 
 
+    // Prefix-only language model of an action-model package (devkit/vla_config.json "prefix").
+    // Runs layers [0, num_layers) once over one input group and keeps K/V and/or the last hidden state.
+    struct PrefixConfig
+    {
+        uint8_t num_layers = 0;           // NOLINT(readability-identifier-naming): JSON key
+        uint16_t tokens    = 0;           // NOLINT(readability-identifier-naming): JSON key
+        std::vector<std::string> outputs; // NOLINT(readability-identifier-naming): JSON key; "kv", "hidden"
+
+        [[nodiscard]] bool keeps_hidden() const
+        {
+            return std::find(outputs.begin(), outputs.end(), "hidden") != outputs.end();
+        }
+    };
+    NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(PrefixConfig, num_layers, tokens, outputs)
+
+
     // Vision program names. Accepts one name or an array in the package JSON.
     struct VisionModelNames : std::vector<std::string>
     {
@@ -516,6 +532,22 @@ namespace simaai::llima
         VisionModelNames vision_model_name = {};  // NOLINT(readability-identifier-naming): JSON key
         std::string language_model_name;          // NOLINT(readability-identifier-naming): JSON key
         std::string gguf_file_name;               // NOLINT(readability-identifier-naming): JSON key
+        // Set only for the backbone of an action model, from devkit/vla_config.json.
+        std::optional<PrefixConfig> prefix;
+
+        // Makes this the backbone of an action model: it keeps only the layers its prefix runs.
+        void set_prefix(PrefixConfig value)
+        {
+            if (value.num_layers == 0 || value.num_layers > lm_cfg.num_hidden_layers
+                || lm_cfg.layer_types.size() < value.num_layers)
+            {
+                throw std::runtime_error("vla_config.json prefix.num_layers " + std::to_string(value.num_layers)
+                                         + " must be in [1, " + std::to_string(lm_cfg.num_hidden_layers) + "]");
+            }
+            lm_cfg.num_hidden_layers = value.num_layers;
+            lm_cfg.layer_types.resize(value.num_layers);
+            prefix = std::move(value);
+        }
 
         std::optional<AudioModelConfig> audio_cfg;
         std::vector<std::string> audio_model_name;
