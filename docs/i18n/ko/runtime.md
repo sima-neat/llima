@@ -219,6 +219,29 @@ auto result = model.run(request);                    // result.actions: [horizon
 컴파일된 지시문 길이보다 긴 프롬프트는 BOS 토큰을 유지한 채 계약이 지정한 쪽에서 잘립니다.
 `truncation: "none"`으로 컴파일한 모델은 자르지 않고 `std::invalid_argument`로 거부합니다.
 
+### 에피소드 기억이 있는 정책
+
+일부 정책은 에피소드를 기억합니다. 에피소드의 첫 번째 결정 이후의 각 결정은 에피소드가 시작된 뒤
+로봇이 실행한 내용도 읽습니다. 이 내용은 이벤트로 나뉘고 이전 요청의 카메라 프레임에 연결됩니다.
+이러한 정책에서는 이전 요청 이후 실행한 각 단계의 액션을 순서대로 `[executed steps, action_dim]` 형태로
+`ActionRequest::history`에 전달합니다. 단위는 로봇 단위입니다(`model_coordinates = true`이면 정규화된 값).
+
+```cpp
+std::vector<float> executed;                         // the steps executed since the last request
+// ... append each executed action (action_dim values) ...
+request.history = executed;
+auto result = model.run(request);
+```
+
+`history`가 비어 있으면 엔진은 이전 응답의 모든 액션을 실행된 것으로 간주합니다. 이는 로봇이 다음 요청
+전에 청크 전체를 실행한 경우에만 실제 기억과 같습니다. 몇 단계마다 다시 계획하거나 일찍 멈추는 등
+더 적은 액션을 실행하는 루프는 실행한 액션을 전달해야 합니다.
+
+새 에피소드의 첫 요청 전에 `clear_caches()`를 호출합니다. 각 요청은 이전 요청의 에피소드를 이어 갑니다.
+누락되거나 반복되거나 순서가 바뀐 요청은 기억과 이후의 모든 응답을 바꿉니다. 실패하거나 취소된 요청은
+기억을 바꾸지 않으므로 다시 보낼 수 있습니다. 기억이 없는 정책은 비어 있지 않은 `history`를
+`std::invalid_argument`로 거부합니다.
+
 ### 미리 준비한 카메라 입력
 
 카메라의 인코더 입력을 직접 준비하는 호출자(예: 가속기에서 준비하는 경우)는 프레임 대신

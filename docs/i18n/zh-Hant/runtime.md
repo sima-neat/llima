@@ -213,6 +213,27 @@ auto result = model.run(request);                    // result.actions: [horizon
 比編譯時指令長度更長的提示會保留 BOS 權杖，並在契約指定的一側截斷；以 `truncation: "none"`
 編譯的模型則不截斷，而是以 `std::invalid_argument` 拒絕。
 
+### 具有回合記憶的策略
+
+有些策略會記住整個回合：回合中第一個決策之後的每個決策，也會讀取機器人自回合開始以來執行的內容；
+這些內容會切分為事件，並錨定在先前請求的相機影格上。對於這類策略，請依序在 `ActionRequest::history`
+中傳入自上一個請求以來每個已執行步驟的動作，形狀為 `[executed steps, action_dim]`，單位為機器人單位
+（`model_coordinates = true` 時為正規化值）：
+
+```cpp
+std::vector<float> executed;                         // the steps executed since the last request
+// ... append each executed action (action_dim values) ...
+request.history = executed;
+auto result = model.run(request);
+```
+
+`history` 為空時，引擎會將上一個回答的所有動作視為已執行。只有當機器人在下一個請求之前執行完整個
+區塊時，這才等同於真實的記憶。執行較少動作的迴圈（例如每隔幾步重新規劃，或提早停止）必須傳入已執行的動作。
+
+在新回合的第一個請求之前呼叫 `clear_caches()`。每個請求都延續上一個請求的回合：遺漏、重複或順序錯亂的
+請求會改變記憶以及之後的每個回答。失敗或被取消的請求不會改變記憶，因此可以重新傳送。沒有記憶的策略會以
+`std::invalid_argument` 拒絕非空的 `history`。
+
 ### 預先準備的相機輸入
 
 自行準備相機編碼器輸入的呼叫端（例如在加速器上準備）以 `ActionRequest::prepared` 取代影格傳入：

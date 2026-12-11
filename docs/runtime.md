@@ -71,6 +71,19 @@ offloading and fail if the raw files are missing or invalid.
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+### Debugging: save the inputs and outputs of the MLA programs
+
+With `SIMA_LLIMA_RUN_SAVE_INOUTS=1` the engine writes every input and output of each MLA program it
+runs to `debug/model_io/<program>/ifm<i>/<n>.bin` and `.../ofm<i>/<n>.bin`, one file per run
+(`SIMA_LLIMA_RUN_SAVE_INOUT_DIR` sets another directory). `SIMA_LLIMA_RUN_SAVE_INOUT_FILTER` limits
+this to some programs: a comma-separated list of parts of program names (the ELF file name without
+its extension); a program is saved when one part occurs in its name, case-sensitive. For example,
+to save only the first layer's programs and the memory encoder:
+
+``` console
+modalix:~$ SIMA_LLIMA_RUN_SAVE_INOUTS=1 SIMA_LLIMA_RUN_SAVE_INOUT_FILTER=layer0_,memory_encoder llima run <model>
+```
+
 ## Interactive Commands
 
 Once `llima run` starts in CLI mode, use these commands at the prompt:
@@ -149,10 +162,44 @@ Raise the precision of a part of the policy and compile again (see "Quantizing a
 See [Quantizing a VLA for LLiMa](quantizing_vla.md). A policy whose precision has no bar ends
 with `REPORT ONLY` instead.
 
+A policy with a memory of the episode records whole episodes: `llima run` replays each one in
+order, every step with the actions the robot executed before it, and prints one row per episode.
+A policy that also makes discrete decisions (it stops, or starts each answer from one of a few
+template trajectories) has them checked on the robot-unit answers:
+
+``` console
+2 episodes, every step in order with its recorded history
+episode    steps    cosine   mean error  worst step  events   stop  template  end point
+e00            4   0.99871      0.01012         s02   1.000    4/4       3/4      0.081
+e01            4   0.99902      0.00987         s05   1.000    4/4       4/4      0.064
+mean         0.99886      0.01000
+bar         >= 0.995      <= 0.03
+Robot action units (instruction text and state as sent by a robot): mean error 0.01130
+Decisions of the robot-unit answers against the floating-point policy (the reference)
+stop       8 of 8 requests stop where the reference does (lane 3 above 0.7, ties within 0.02 agree); report only
+template   7 of 8 requests start from the reference's template; report only
+           s01: template 2, the reference's 0 (recorded margin at the request frames 0.114)
+end point  8 of 8 requests end within 0.5 robot units of the reference (mean 0.052, max 0.081 at s02); report only
+Latency p50 58.5 ms, p90 60.3 ms (20 requests after 1 warm-up)
+PASS
+```
+
+| Report item | Meaning |
+|----|----|
+| `events` | Per episode, the fraction of steps whose memory events, as the engine cuts them from the executed actions, equal the recorded ones. |
+| `stop` | Requests whose answer stops at the same waypoints as the reference: the stop lane above the policy's threshold. A value within the tie band of the threshold agrees either way. |
+| `template` | Requests that start from the same template trajectory as the reference. Each disagreement is listed with the reference's margin between its two best templates: a small margin means the reference itself was close to a tie. |
+| `end point` | Distance between the last waypoint of the answer and the reference's, over the position lanes, in robot units. The episode column is the largest distance in the episode. |
+| `report only` or `bar N of M` | Whether the decision check can fail the run: `report only` checks are printed but do not change the exit status. |
+
+Columns and lines appear only for the decisions the compile recorded for the policy. A decision
+check with a bar that falls short adds a `FAIL:` line, for example
+`FAIL: 7 of 8 requests stop where the reference does, the bar is 8`, and the exit status is `1`.
+
 | Exit status | Meaning |
 |----|----|
-| `0` | The mean is within the bar, or the policy has no bar. |
-| `1` | The mean is outside the bar. |
+| `0` | The mean is within the bar, or the policy has no bar, and every decision check with a bar meets it. |
+| `1` | The mean is outside the bar, or a decision check with a bar falls short. |
 | `2` | The check could not run: no recorded requests, an option an action model does not take, or a load error. |
 
 `llima run` first stops a running `llima run` session. `--mode web` and the chat options are
@@ -262,6 +309,31 @@ contract field. With multimodal RoPE (Qwen-VL backbones) every camera image is r
 A prompt longer than the compiled instruction length is cut on the side the contract names,
 keeping the BOS token; a model compiled with `truncation: "none"` refuses it with
 `std::invalid_argument` instead.
+
+### Policies with a memory of the episode
+
+Some policies remember the episode: each decision after the first one also reads what the robot
+executed since the episode began, cut into events and anchored at the camera frames of earlier
+requests. For such a policy, pass in `ActionRequest::history` the action of each step executed
+since the previous request, in order, `[executed steps, action_dim]`, in robot units (normalized
+with `model_coordinates = true`):
+
+```cpp
+std::vector<float> executed;                         // the steps executed since the last request
+// ... append each executed action (action_dim values) ...
+request.history = executed;
+auto result = model.run(request);
+```
+
+When `history` is empty, the engine counts every action of the previous answer as executed. That
+equals the true memory only when the robot executes the whole chunk before the next request. A
+loop that executes fewer actions, because it plans again every few steps or stops early, must pass
+the executed actions.
+
+Call `clear_caches()` before the first request of a new episode. Each request continues the
+episode of the previous one: a dropped, repeated or out-of-order request changes the memory and
+every later answer. A request that fails or is cancelled leaves the memory as it was, so it can be
+sent again. A policy without a memory refuses a non-empty `history` with `std::invalid_argument`.
 
 ### Prepared camera inputs
 

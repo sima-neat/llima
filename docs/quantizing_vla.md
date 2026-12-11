@@ -73,12 +73,28 @@ For a VLA, `model_properties` holds:
 
 The `layer["part"]` values are:
 
-- the backbone's `"VISION"`, `"PRE"`, `"CACHE"` and `"POST"` (prefix graphs, `is_group` is `True`);
+- the backbone's `"VISION"`, `"PRE"`, `"CACHE"`, `"POST"` and, for Gated DeltaNet layers,
+  `"LINEAR"` (prefix graphs, `is_group` is `True`);
 - the action-head parts `"ACTION_EXPERT"`, `"CONTEXT_LAYER"`, `"KV_PRODUCER"`, `"STATE_ENCODER"`,
-  `"ACTION_ENCODER"`, `"DIT_BLOCK"` and `"ACTION_DECODER"`.
+  `"MEMORY_ENCODER"`, `"SOURCE_PRIOR"`, `"ACTION_ENCODER"`, `"DIT_BLOCK"` and `"ACTION_DECODER"`.
 
 A head part's `index` is the first layer or block inside the graph, so a configuration
 keeps working when the number of layers per graph changes.
+
+A layer can keep single weight projections at a higher precision than the rest of its graph
+with `node_precision`, a role name to precision (only `"BF16"`). For example, INT8 weights in
+the action expert except its MLP down projections:
+
+``` python
+def get_layer_configuration(model_properties, layer):
+    if layer["part"] == "ACTION_EXPERT":
+        return {"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}
+    return {"precision": "A_BF16_W_INT8"}
+```
+
+A role the graph does not have stops the compile with the roles it has. A resumed compile must
+use the same `node_precision`; see the
+[configuration file reference](compilation_genai.md#configuration-file).
 
 ## Pre-quantized checkpoints
 

@@ -61,6 +61,7 @@ capabilities:
 | π0.5 (LeRobot) | VLA | See [Robot Policies (VLA)](vla.md) |
 | GR00T N1.6 (Isaac-GR00T) | VLA | See [Robot Policies (VLA)](vla.md) |
 | GR00T N1.7 (Isaac-GR00T) | VLA | See [Robot Policies (VLA)](vla.md) |
+| OpenFly (drone navigation) | VLA | See [Robot Policies (VLA)](vla.md#drone-navigation-openfly) |
 
 ## Limitations
 

@@ -123,7 +123,9 @@ options = ActionCompileOptions(
     num_steps=None,                          # default: the checkpoint's denoising steps
     layers_per_graph=None,                   # default: the whole action expert in one graph
     dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
-    max_instruction_tokens=None,             # default: the trained instruction length
+    max_instruction_tokens=None,             # --max_instruction_tokens; default: the trained instruction length
+    embodiment=None,                         # --embodiment, GR00T and OpenFly only
+    camera_size=None,                        # --camera_size as (height, width), GR00T and OpenFly only
 )
 ```
 
@@ -146,9 +148,22 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── npy_files/source_*.npy   # with a motion prior: the tables of vla_config.json's flow_source
 ├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
+
+A policy whose flow starts from a motion prior (OpenFly) has a `flow_source` entry in
+`vla_config.json` instead of standard-normal draws: `type` `"template_mixture"`, the prior's
+graph (`unit`), `mean` `"length_yaw"`, the number of templates (`components`), the action lanes
+(`lanes`), `noise_scale`, `max_normalized_length`, `max_abs_yaw` (radians), and `tables`, each with
+its `file`, `shape` and `dtype`: `logit_shift`, `length_scale`, `action_min`, `action_max`,
+`template_distance`, `template_yaw`, `template_z` and `noise_cholesky`, the compiled
+environment's rows only.
+
+A policy with an episode memory has a `memory_encoder` graph in `units.json`, which writes the
+memory rows of the prompt before each request, and a `memory` block in `policy_contract.json`
+(see [What a compiled policy expects](vla.md#what-a-compiled-policy-expects)).
 
 ## Command-Line Arguments
 
@@ -187,6 +202,16 @@ Most models support context lengths up to 8192 tokens. Use `--max_num_tokens 819
 | `--lora_name` | Name for the LoRA adapter being compiled alongside the base model. |
 | `--lora_path` | Path to the LoRA adapter directory to compile with the base model. |
 | `--compile_lora`, `--no-compile_lora` | Enable or disable adapter-weight compilation when LoRA paths are supplied. Enabled by default. |
+
+| Action-model Argument | Description |
+|----|----|
+| `--data` | LeRobot dataset the policy was trained on; LLiMa records requests (fixtures) from it to check the build. |
+| `--num_fixtures` | Number of requests recorded from `--data`. Default: 8. |
+| `--embodiment` | Embodiment or environment to compile, for GR00T and OpenFly. GR00T takes the one the checkpoint records when it is absent; OpenFly requires it. Refused for other models. |
+| `--camera_size` | Camera frame size `HxW` (height x width), for GR00T and OpenFly, whose compiled image size follows the camera. Default: read from `--data`. Refused for other models. |
+| `--max_instruction_tokens` | Instruction rows to compile, at most the trained length; a longer prompt is refused at run time, never cut. Policies only. |
+
+See [Robot Policies (VLA)](vla.md) for what each policy family needs.
 
 For DFlash, the prefill group must exceed the block size and divide the context length:
 
@@ -264,6 +289,12 @@ The function returns a dictionary with:
   - `"A_BF16_W_INT4"`: High quantization - acceptable quality, smallest size, fastest
 
 - `"compile"`: Set to `False` to skip compiling this layer (optional, default: `True`)
+
+- `"node_precision"`: Precision of single weight projections of this layer, by role (optional). A role is the
+  last part of the projection's weight name in the checkpoint, such as `"out_proj"` or `"down_proj"`; the
+  value is `"BF16"`. For example, `{"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}`
+  keeps the MLP's down projection in BF16 and quantizes the layer's other weights to INT8. An unknown role
+  stops the compile with the roles the layer has. A resumed compile must use the same `node_precision`.
 
 - `"lora"`: LoRA mode for this layer (optional, default: `"LORA_DISABLED"`)  
   - `"LORA_DISABLED"`: No LoRA support for this layer. This is the default when no configuration file is provided, resulting in a standard model with no adapter overhead.
