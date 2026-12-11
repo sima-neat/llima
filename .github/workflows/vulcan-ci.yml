@@ -32,6 +32,7 @@ jobs:
       run_devkit: ${{ steps.scope.outputs.run_devkit }}
       compiler_reason: ${{ steps.scope.outputs.compiler_reason }}
       devkit_reason: ${{ steps.scope.outputs.devkit_reason }}
+      graph_base_ref: ${{ steps.graph_base.outputs.graph_base_ref }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -51,6 +52,45 @@ jobs:
 
       - name: Check runtime include boundaries
         run: python3 tools/ci/check_runtime_includes.py
+
+      - name: Resolve graph regression baseline
+        id: graph_base
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Protected, release and platform-line branches validate their own
+          # graphs only. Any other branch compares against the published
+          # compiler of the line it was cut from: develop, or a *-prep line
+          # whose merge base is closer to HEAD. Ties go to develop.
+          # A platform line is named like 3.1.0-prep or 3.0.0-pcie-prep.
+          line_pattern='^[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9]+)*-prep$'
+          base_ref=""
+          if [[ "${GITHUB_REF_TYPE}" == "branch" &&
+                "${GITHUB_REF_NAME}" != "develop" &&
+                "${GITHUB_REF_NAME}" != "main" &&
+                "${GITHUB_REF_NAME}" != release* &&
+                ! "${GITHUB_REF_NAME}" =~ ${line_pattern} ]]; then
+            base_ref="develop"
+            best=""
+            mapfile -t lines < <(
+              echo origin/develop
+              git for-each-ref --format='%(refname:lstrip=3)' 'refs/remotes/origin/*-prep' |
+                grep -E "${line_pattern}" | sed 's|^|origin/|' || true
+            )
+            for line in "${lines[@]}"; do
+              merge_base="$(git merge-base HEAD "${line}" 2>/dev/null)" || continue
+              ahead="$(git rev-list --count "${merge_base}..HEAD")"
+              echo "${line}: HEAD is ${ahead} commits past the merge base"
+              if [[ -z "${best}" || "${ahead}" -lt "${best}" ]]; then
+                best="${ahead}"
+                base_ref="${line#origin/}"
+              fi
+            done
+          fi
+
+          echo "graph_base_ref=${base_ref}" >> "${GITHUB_OUTPUT}"
+          echo "Graph regression baseline: ${base_ref:-none (candidate-only)}"
 
       - name: Resolve test scope
         id: scope
@@ -619,6 +659,7 @@ jobs:
       vulcan_env: ${{ needs.resolve-vulcan-config.outputs.vulcan_env }}
       artifact_bucket: ${{ needs.resolve-model-cache-config.outputs.artifact_bucket }}
       aws_region: ${{ needs.resolve-model-cache-config.outputs.aws_region }}
+      graph_base_ref: ${{ needs.resolve-test-scope.outputs.graph_base_ref }}
 
   test-devkit:
     name: Test LLiMa Runtime on DevKit
