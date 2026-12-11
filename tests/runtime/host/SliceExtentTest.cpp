@@ -17,17 +17,21 @@ int main()
     try
     {
         // A [16, 64] BF16 buffer of 128-byte rows at offset 0 of its dma-buf: 2048 bytes.
-        constexpr uint64_t Row = 128, End = 16 * Row;
-        require(slice_extent(0, std::nullopt, End) == End, "the whole buffer");
-        require(slice_extent(15 * Row, std::nullopt, End) == Row, "the last row from its begin, no shape");
-        require(slice_extent(3 * Row, std::nullopt, End) == 13 * Row, "rows from a begin to the end");
-        require(slice_extent(3 * Row, 2 * Row, End) == 2 * Row, "a shaped slice");
-        require(slice_extent(15 * Row, Row, End) == Row, "a shaped slice that ends with the buffer");
+        constexpr uint64_t row_bytes = 128, buffer_end = 16 * row_bytes;
+        require(slice_extent(0, std::nullopt, buffer_end) == buffer_end, "the whole buffer");
+        require(slice_extent(15 * row_bytes, std::nullopt, buffer_end) == row_bytes,
+                "the last row from its begin, no shape");
+        require(slice_extent(3 * row_bytes, std::nullopt, buffer_end) == 13 * row_bytes,
+                "rows from a begin to the end");
+        require(slice_extent(3 * row_bytes, 2 * row_bytes, buffer_end) == 2 * row_bytes, "a shaped slice");
+        require(slice_extent(15 * row_bytes, row_bytes, buffer_end) == row_bytes,
+                "a shaped slice that ends with the buffer");
         // An adopted buffer at offset 4096 of its dma-buf ends at 4096 + 2048.
-        require(slice_extent(4096 + 15 * Row, std::nullopt, 4096 + End) == Row, "a row of an adopted buffer");
-        require_throws<std::out_of_range>([] { slice_extent(15 * Row, 2 * Row, End); },
+        require(slice_extent(4096 + 15 * row_bytes, std::nullopt, 4096 + buffer_end) == row_bytes,
+                "a row of an adopted buffer");
+        require_throws<std::out_of_range>([] { slice_extent(15 * row_bytes, 2 * row_bytes, buffer_end); },
                                           "a shaped slice past the end is refused");
-        require_throws<std::out_of_range>([] { slice_extent(End + 1, std::nullopt, End); },
+        require_throws<std::out_of_range>([] { slice_extent(buffer_end + 1, std::nullopt, buffer_end); },
                                           "a slice that starts past the end is refused");
     }
     catch (const std::exception& error)

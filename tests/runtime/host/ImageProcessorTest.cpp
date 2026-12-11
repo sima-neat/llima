@@ -742,17 +742,17 @@ namespace
         const int opencv_threads = cv::getNumThreads();
         cv::setNumThreads(0);
         auto shared              = make();
-        constexpr size_t Threads = 4;
-        constexpr size_t Rounds  = 6;
-        std::array<size_t, Threads> wrong {};
+        constexpr size_t threads = 4;
+        constexpr size_t rounds  = 6;
+        std::array<size_t, threads> wrong {};
         std::atomic<size_t> ready { 0 };
         std::vector<std::thread> workers;
-        for (size_t t = 0; t < Threads; ++t)
+        for (size_t t = 0; t < threads; ++t)
         {
             workers.emplace_back([&, t] {
                 ready.fetch_add(1);
-                while (ready.load() < Threads) { std::this_thread::yield(); }
-                for (size_t round = 0; round < Rounds; ++round)
+                while (ready.load() < threads) { std::this_thread::yield(); }
+                for (size_t round = 0; round < rounds; ++round)
                 {
                     // Each thread walks the sizes from its own start, so the threads ask for different geometries.
                     const size_t i = (t * 2 + round) % sizes.size();
@@ -762,7 +762,7 @@ namespace
         }
         for (auto& worker : workers) { worker.join(); }
         cv::setNumThreads(opencv_threads);
-        for (size_t t = 0; t < Threads; ++t)
+        for (size_t t = 0; t < threads; ++t)
         {
             require(wrong[t] == 0, "thread " + std::to_string(t) + ": " + std::to_string(wrong[t])
                                        + " outputs differ from a fresh processor's");

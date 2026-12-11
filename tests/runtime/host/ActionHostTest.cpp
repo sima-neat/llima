@@ -730,11 +730,11 @@ namespace
         cfg.lm_cfg.attn_cfg.head_dim                   = 12;
         cfg.lm_cfg.rope_cfg.rope_dimension_count       = 12;
         cfg.lm_cfg.rope_cfg.rope_scaling.mrope_section = std::vector<size_t> { 2, 2, 2 };
-        constexpr size_t Dim                           = 6; // a half-width table: rope_full_width unset
+        constexpr size_t dim                           = 6; // a half-width table: rope_full_width unset
         RopeTable master;
         for (size_t pos = 0; pos < 32; ++pos)
         {
-            for (size_t d = 0; d < Dim; ++d)
+            for (size_t d = 0; d < dim; ++d)
             {
                 master.re.emplace_back(static_cast<float>(pos * 8 + d));
                 master.im.emplace_back(-static_cast<float>(pos * 8 + d));
@@ -770,10 +770,10 @@ namespace
             const size_t lead  = 6 - block;
             for (size_t row = 0; row < shorter.valid_rows; ++row)
             {
-                for (size_t d = 0; d < Dim; ++d)
+                for (size_t d = 0; d < dim; ++d)
                 {
-                    require(static_cast<float>(rows.re[(lead + row) * Dim + d])
-                                == static_cast<float>(want.re[row * Dim + d]),
+                    require(static_cast<float>(rows.re[(lead + row) * dim + d])
+                                == static_cast<float>(want.re[row * dim + d]),
                             fmt::format("block {}: position of valid row {}", block, row));
                 }
             }

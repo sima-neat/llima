@@ -322,43 +322,43 @@ namespace
         const auto first_value = [&](size_t block) {
             return static_cast<float>(inputs.anchor_block(block)[0]);
         };
-        constexpr bool Y = true, N = false;
+        constexpr bool yes = true, no = false;
         const Segment a { 0, 2 }, b { 2, 5 }, c { 5, 8 }, d { 8, 11 };
 
         // First build, one event in the last slot at pair position 0: every row and block; the free positions'
         // blocks are zero.
         require(build(events_update({ a }, true)) == 3, "1 prompt row and 2 event rows");
-        expect("first build", { Y, Y, Y, Y, Y, Y }, Flags(6, 1), Flags(7, 1), Flags(7, 1), Flags(6, 1));
+        expect("first build", { yes, yes, yes, yes, yes, yes }, Flags(6, 1), Flags(7, 1), Flags(7, 1), Flags(6, 1));
         require(first_value(1) == 2.0f && first_value(2) == 0.0f, "the event's end at its position, zero elsewhere");
 
         // The same events, every anchor kept: only the segments and the pool.
         build(events_update({ a }, false));
-        expect("no change", { Y, Y, N, N, N, N }, Flags(6, 0), Flags(7, 0), Flags(7, 0), Flags(6, 0));
+        expect("no change", { yes, yes, no, no, no, no }, Flags(6, 0), Flags(7, 0), Flags(7, 0), Flags(6, 0));
         // The same events with the request's frame at the newest end: that block too.
         build(events_update({ a }, true));
-        expect("request frame", { Y, Y, Y, N, N, N }, Flags(6, 0), Flags(7, 0), Flags(7, 0),
+        expect("request frame", { yes, yes, yes, no, no, no }, Flags(6, 0), Flags(7, 0), Flags(7, 0),
                Flags { 0, 1, 0, 0, 0, 0 });
 
         // An event added: it takes the next free position (blocks 2, 3); every slot's event moved, so every mask
         // row; the prompt row moves up one slot and the older event's rows age.
         require(build(events_update({ a, b }, true)) == 5, "1 prompt row and 2 x 2 event rows");
-        expect("event added", { Y, Y, Y, Y, Y, Y }, Flags(6, 1), Flags { 0, 0, 1, 1, 1, 0, 0 },
+        expect("event added", { yes, yes, yes, yes, yes, yes }, Flags(6, 1), Flags { 0, 0, 1, 1, 1, 0, 0 },
                Flags { 0, 0, 0, 1, 1, 0, 0 }, Flags { 0, 0, 1, 1, 0, 0 });
         require(build(events_update({ a, b, c }, true)) == 7, "the slots are full");
-        expect("slots filled", { Y, Y, Y, Y, Y, Y }, Flags(6, 1), Flags { 1, 1, 1, 0, 0, 0, 0 },
+        expect("slots filled", { yes, yes, yes, yes, yes, yes }, Flags(6, 1), Flags { 1, 1, 1, 0, 0, 0, 0 },
                Flags { 0, 1, 1, 0, 0, 0, 0 }, Flags { 0, 0, 0, 0, 1, 1 });
 
         // The oldest event dropped when full: the new event takes its position (blocks 0, 1); the slots keep their
         // ages, so the slot rows and the gate do not change; every slot's event moved, so every mask row.
         require(build(events_update({ b, c, d }, true)) == 7, "still full");
-        expect("event dropped", { Y, Y, Y, Y, N, N }, Flags(6, 1), Flags(7, 0), Flags(7, 0),
+        expect("event dropped", { yes, yes, yes, yes, no, no }, Flags(6, 1), Flags(7, 0), Flags(7, 0),
                Flags { 1, 1, 0, 0, 0, 0 });
         require(first_value(0) == 8.0f && first_value(1) == 11.0f, "the new event's frames at the dropped position");
 
         // forget(): the next build changes everything again.
         inputs.forget();
         build(events_update({ b, c, d }, false));
-        expect("after forget", { Y, Y, Y, Y, Y, Y }, Flags(6, 1), Flags(7, 1), Flags(7, 1), Flags(6, 1));
+        expect("after forget", { yes, yes, yes, yes, yes, yes }, Flags(6, 1), Flags(7, 1), Flags(7, 1), Flags(6, 1));
     }
 
     void test_first_request_with_history()
@@ -744,8 +744,8 @@ namespace
         for (const auto& frame : frames) { features.push_back(&frame); }
         std::vector<Eigen::bfloat16> device(2 * shape.events * inputs.anchor_block_values());
         double build = 0, copy = 0;
-        constexpr int Runs = 20;
-        for (int run = 0; run < Runs; ++run)
+        constexpr int runs = 20;
+        for (int run = 0; run < runs; ++run)
         {
             inputs.forget();
             const auto started = std::chrono::steady_clock::now();
@@ -762,7 +762,7 @@ namespace
         }
         std::cout << fmt::format("family-sized inputs, {} events, every block new: build {:.3f} ms, anchors copy "
                                  "{:.3f} ms (host, mean of {})\n",
-                                 update.segments.size(), build / Runs, copy / Runs, Runs);
+                                 update.segments.size(), build / runs, copy / runs, runs);
     }
 
 

@@ -61,10 +61,10 @@ namespace simaai::llima
                             size_t ofms);
 
     // Removes the optional ports from a caller's port list (the later ports move down).
-    template <typename T>
-    void drop_optional_ports(std::vector<T>& ports, const std::vector<uint8_t>& optional)
+    template <typename T_Port>
+    void drop_optional_ports(std::vector<T_Port>& ports, const std::vector<uint8_t>& optional)
     {
-        std::vector<T> kept;
+        std::vector<T_Port> kept;
         kept.reserve(ports.size());
         for (size_t i = 0; i < ports.size(); ++i)
         {

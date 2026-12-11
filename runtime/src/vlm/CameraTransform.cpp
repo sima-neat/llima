@@ -197,8 +197,8 @@ namespace simaai::llima
 
         // body(begin, end) over [0, rows) in stripes on OpenCV's worker threads: at most one stripe per
         // thread and at least `grain` rows per stripe. Inside another parallel region OpenCV runs it serially.
-        template <class Body>
-        void for_row_stripes(int rows, int grain, const Body& body)
+        template <class T_Body>
+        void for_row_stripes(int rows, int grain, const T_Body& body)
         {
             const int stripes = std::clamp(std::min(cv::getNumThreads(), rows / std::max(grain, 1)), 1, rows);
             if (stripes == 1)
