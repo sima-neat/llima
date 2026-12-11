@@ -205,6 +205,17 @@ def test_models_from_one_output_directory_stage_privately(tmp_path, monkeypatch)
     assert not any((tmp_path / "out" / "staging").iterdir())
 
 
+@pytest.mark.parametrize("other", ["vlm_config.json", "whisper_config.json"])
+def test_an_output_directory_holding_another_model_is_refused(tmp_path, monkeypatch, other):
+    model = build_model(tmp_path, monkeypatch)
+    model.sima_devkit_path.mkdir(parents=True)
+    (model.sima_devkit_path / other).write_text("{}")
+    with pytest.raises(ValueError, match=rf"devkit/{other} belongs to another model compiled into this output "
+                                         r"directory; a package directory holds one model: use an empty output"):
+        write_package(model, monkeypatch)
+    assert not (model.sima_devkit_path / VLA_CONFIG_FILE_NAME).exists()
+
+
 def test_fixtures_hold_the_stage_values_the_contract_calls_for(tmp_path, monkeypatch):
     pytest.importorskip("av")
     data = write_dataset(tmp_path / "ds", cameras=CAMERAS, state=4, actions=3)

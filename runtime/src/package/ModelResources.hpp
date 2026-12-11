@@ -7,6 +7,7 @@
 #include "Utils.hpp"
 #include "VlmConfig.hpp"
 #include "WhisperConfig.hpp"
+#include "package/ModelConfigs.hpp"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -55,6 +56,7 @@ namespace simaai::llima
         ModelResources(const std::filesystem::path& path, std::shared_ptr<FileProvider> provider) :
             elf_dir(path / "elf_files"), devkit_dir(path / "devkit"), files(std::move(provider))
         {
+            check_one_model(*files);
             constexpr bool language = std::is_same_v<T_Config, VlmConfig>;
             config_name             = language ? "devkit/vlm_config.json" : "devkit/whisper_config.json";
             // An action-model package embeds its backbone configuration in vla_config.json.

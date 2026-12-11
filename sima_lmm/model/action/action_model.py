@@ -72,6 +72,9 @@ def _port_dtype(size: int, shape: tuple[int, ...], is_input: bool) -> str | None
 _ROOT_CONFIG_TYPE = "sima"
 
 
+# The configuration files of the other model kinds (language and Whisper) a devkit/ may hold.
+_OTHER_MODEL_CONFIGS = ("vlm_config.json", "whisper_config.json")
+
 # How the compiler's command line spells an option, for messages.
 _OPTION_FLAGS = {"dataset": "--data", "num_fixtures": "--num_fixtures", "quantize_embeddings": "--quantize_embeddings",
                  "precision": "the precisions (configuration file)", "tokenizer": "the staged tokenizer"}
@@ -736,6 +739,12 @@ class ActionModel(BaseModel):
         # derived from the checkpoint and the options is rewritten on every run (gen_files has
         # checked that the options are those of the build it resumes).
         options = self.options_record(precision)
+        # A package directory holds one model: the runtime refuses a devkit/ with two configurations.
+        other = [self.sima_devkit_path / name for name in _OTHER_MODEL_CONFIGS
+                 if (self.sima_devkit_path / name).is_file()]
+        if other:
+            raise ValueError(f"{other[0]} belongs to another model compiled into this output directory; a "
+                             "package directory holds one model: use an empty output directory")
         self.sima_devkit_path.mkdir(parents=True, exist_ok=True)
         staged = {p.name for p in self.hf_model.hf_cache.iterdir() if p.is_file()}
         for path in self.sima_devkit_path.iterdir():

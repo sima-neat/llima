@@ -9,6 +9,7 @@
 #include "action/PolicyCheck.hpp"
 #include "language/PrefixCheck.hpp"
 #include "language/RopeUtils.hpp"
+#include "package/ModelConfigs.hpp"
 #include "vlm/CameraTransform.hpp"
 
 #include <algorithm>
@@ -1936,6 +1937,38 @@ namespace
                                            "Fixtures without samples were accepted");
     }
 
+    // ---- A package directory holds one model: every loader (language, action, Whisper) runs
+    // check_one_model before it reads a configuration, and refuses two.
+
+    void test_one_model_per_package(const std::filesystem::path& root)
+    {
+        const auto dir = root / "two_models";
+        write_json(dir / "devkit/vla_config.json", nlohmann::ordered_json::object());
+        DiskFileProvider files(dir);
+        check_one_model(files);
+        const auto refusal = [&]() -> std::string {
+            try
+            {
+                check_one_model(files);
+            }
+            catch (const std::exception& error)
+            {
+                return error.what();
+            }
+            return "";
+        };
+        for (const auto* other : { "devkit/vlm_config.json", "devkit/whisper_config.json" })
+        {
+            write_json(dir / other, nlohmann::ordered_json::object());
+            const auto message = refusal();
+            require(message.find("devkit/vla_config.json") != std::string::npos
+                        && message.find(other) != std::string::npos
+                        && message.find("a package directory holds one model") != std::string::npos,
+                    fmt::format("A package with {} and devkit/vla_config.json was accepted: '{}'", other, message));
+            std::filesystem::remove(dir / other);
+        }
+    }
+
 } // namespace
 
 int main(int argc, char** argv)
@@ -2007,6 +2040,7 @@ int main(int argc, char** argv)
         test_camera_recipes(root);
         test_check_request();
         test_policy_check(root);
+        test_one_model_per_package(root);
         std::filesystem::remove_all(root);
         std::cout << "ACTION_HOST result=PASS\n";
     }
