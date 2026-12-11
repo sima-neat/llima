@@ -16,6 +16,7 @@
 
 #include "MlaBuffer.hpp"
 #include "mla/DmaBufRange.hpp"
+#include "mla/SliceExtent.hpp"
 
 
 namespace simaai::llima
@@ -681,16 +682,15 @@ namespace simaai::llima
 
         assert(buf_ptr_ != nullptr);
         const uint64_t byte_offset = buf_ptr_->get_buf_addr_offset(begins_);
-        const uint64_t num_bytes   = buf_ptr_->get_buf_len(shapes_);
         /*
          * Size and offset are individually checked by MLABuffer.  Check their
          * combined envelope as well: a small slice near the end of an allocation
-         * must not make a file export read beyond the mapped dma-buf.
+         * must not make a file export read beyond the mapped dma-buf.  A slice
+         * without a shape (rows from a begin on) runs to the end of the buffer.
          */
-        if (byte_offset > buf_ptr_->get_allocation_size() || num_bytes > buf_ptr_->get_allocation_size() - byte_offset)
-        {
-            throw std::out_of_range("MLA buffer slice export exceeds allocation");
-        }
+        const uint64_t num_bytes =
+            slice_extent(byte_offset, shapes_ ? std::optional<uint64_t>(buf_ptr_->get_buf_len(shapes_)) : std::nullopt,
+                         buf_ptr_->get_allocation_size());
         if (num_bytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()))
         {
             throw std::overflow_error("MLA buffer slice is too large for stream I/O");

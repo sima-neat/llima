@@ -41,9 +41,25 @@ namespace simaai::llima
                         && language.rope_cfg.rope_scaling.mrope_section.has_value(),
                     "an M-RoPE prefix needs the vision and multimodal configs and mrope_section");
         }
+        bool linear_layers = false;
         for (const auto type : language.layer_types)
         {
-            require(type == LayerType::FullAttention, "every prefix layer must be a full-attention layer");
+            require(type == LayerType::FullAttention || type == LayerType::LinearAttention,
+                    "every prefix layer must be a full-attention or a linear-attention layer");
+            linear_layers = linear_layers || type == LayerType::LinearAttention;
+        }
+        if (linear_layers)
+        {
+            // Linear-attention programs run on 1, 4, 8, 16 or a multiple of 32 rows. The last layer writes
+            // prefix_hidden or K/V only, which only a full-attention layer does.
+            const auto width = pipeline.input_token_group_size;
+            require(language.linear_attn_cfg.has_value(), "linear-attention layers need linear_attn_cfg");
+            require(width == 1 || width == 4 || width == 8 || width == 16 || width % 32 == 0,
+                    fmt::format("a prefix with linear-attention layers must be 1, 4, 8, 16 or a multiple of 32 "
+                                "rows wide, not {}",
+                                width));
+            require(language.layer_types.back() == LayerType::FullAttention,
+                    "the last layer of a prefix with linear-attention layers must be a full-attention layer");
         }
     }
 

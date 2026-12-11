@@ -466,4 +466,35 @@ namespace simaai::llima
     }
 
 
+    uint32_t make_prefix_mrope_next_position(const VlmConfig& vlm_cfg,
+                                             std::span<const uint8_t> valid,
+                                             std::span<const uint8_t> image)
+    {
+        if (!image.empty() && image.size() != valid.size())
+        {
+            throw std::invalid_argument("M-RoPE image flags must cover every prefix row");
+        }
+        size_t text_rows  = 0;
+        size_t image_rows = 0;
+        for (size_t row = 0; row < valid.size(); ++row)
+        {
+            if (!valid[row]) { continue; }
+            if (!image.empty() && image[row]) { ++image_rows; }
+            else { ++text_rows; }
+        }
+        if (image_rows == 0) { return static_cast<uint32_t>(text_rows); }
+        const auto& vm_cfg     = vlm_cfg.vm_cfg.value();
+        const size_t per_image = vlm_cfg.mm_cfg.value().mm_tokens_per_image;
+        if (per_image == 0 || image_rows % per_image != 0)
+        {
+            throw std::invalid_argument(
+                fmt::format("{} image rows are not a whole number of {}-token images", image_rows, per_image));
+        }
+        // As calc_mrope_with_image: each image advances the position by max(grid h, grid w).
+        const size_t grid = std::max<size_t>(vm_cfg.num_spatial_patches[0] / vm_cfg.spatial_merge_size,
+                                             vm_cfg.num_spatial_patches[1] / vm_cfg.spatial_merge_size);
+        return static_cast<uint32_t>(text_rows + image_rows / per_image * grid);
+    }
+
+
 } // namespace simaai::llima

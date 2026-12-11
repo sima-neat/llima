@@ -19,6 +19,7 @@
 
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
+#include "mla/ProgramFilter.hpp"
 #include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
@@ -994,6 +995,11 @@ namespace simaai::llima
                                                     std::map<uint8_t, MlaBufferSlice>* fm_map_ptr)
     {
         if (!s_print_inouts && !s_save_inouts) { return; }
+        // SIMA_LLIMA_RUN_SAVE_INOUT_FILTER limits the saved programs (debug only: read where it is used).
+        const bool save = s_save_inouts
+                          && program_selected(get_env_string("SIMA_LLIMA_RUN_SAVE_INOUT_FILTER"),
+                                              get_path_for(program_->index).stem().string());
+        if (!save && !s_print_inouts) { return; }
         auto& defaults = name == "ifm" ? ifms_ : ofms_;
         validate_override_indices(fm_map_ptr, defaults.size(), name.c_str());
         for (std::size_t i = 0; i < defaults.size(); ++i)
@@ -1008,13 +1014,22 @@ namespace simaai::llima
                 output << get_path_for(program_->index) << '\n' << name << i << ' ' << view;
                 spdlog::info("{}", output.str());
             }
-            if (s_save_inouts)
+            if (save)
             {
                 const auto directory = std::filesystem::path(s_save_inout_dir) / get_path_for(program_->index).stem()
                                        / fmt::format("{}{}", name, i);
                 std::filesystem::create_directories(directory);
                 const auto file = directory / fmt::format("{}.bin", count_regular_files(directory));
-                view.write_to_file(file);
+                try
+                {
+                    view.write_to_file(file);
+                }
+                catch (const std::out_of_range& error)
+                {
+                    throw std::out_of_range(fmt::format("Saving {} {}{} of {}: {}",
+                                                        get_path_for(program_->index).stem().string(), name, i,
+                                                        buffer->get_name(), error.what()));
+                }
             }
         }
     }

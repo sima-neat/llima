@@ -221,4 +221,24 @@ namespace simaai::llima
         }
     }
 
+    bool has_optional_ports(std::string_view program,
+                            size_t bound_ifms,
+                            size_t bound_ofms,
+                            const OptionalPorts& optional,
+                            size_t ifms,
+                            size_t ofms)
+    {
+        if (optional.ifms.size() > bound_ifms || optional.ofms.size() > bound_ofms)
+        {
+            throw std::invalid_argument(fmt::format("{}: more optional ports than bound ports", program));
+        }
+        const size_t without_ifms = bound_ifms - optional.ifms.size();
+        const size_t without_ofms = bound_ofms - optional.ofms.size();
+        if (ifms == bound_ifms && ofms == bound_ofms) { return true; }
+        if (ifms == without_ifms && ofms == without_ofms) { return false; }
+        throw std::runtime_error(fmt::format("{}: the program has {} inputs and {} outputs; it is bound with {} inputs "
+                                             "and {} outputs, or {} and {} without its optional ports",
+                                             program, ifms, ofms, bound_ifms, bound_ofms, without_ifms, without_ofms));
+    }
+
 } // namespace simaai::llima

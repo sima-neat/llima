@@ -120,4 +120,27 @@ namespace simaai::llima
     // A CV_8UC3 image resized as above; same output on every architecture.
     cv::Mat resize_bicubic(const cv::Mat& image, cv::Size size, ImageProcessor::BicubicRounding rounding);
 
+    // Both passes of one resize geometry, built once: the integer weights, and (when every weight fits int16, as
+    // the torch rounding guarantees) the same weights padded with zeros to a multiple of 8 taps for the vector
+    // kernel. The result of resize_bicubic(image, plan) is the one above, byte for byte: the sums are int32
+    // without overflow, so their order does not change them.
+    struct BicubicPlan
+    {
+        cv::Size source, target;
+        BicubicPass columns, rows;           // A pass whose sizes are equal is skipped (taps 0).
+        int column_taps_padded = 0;          // 0: the columns run the scalar kernel.
+        std::vector<int16_t> column_weights; // target.width x column_taps_padded.
+    };
+    BicubicPlan bicubic_plan(cv::Size source, cv::Size target, ImageProcessor::BicubicRounding rounding);
+
+    // The plans of the frame geometries a processor has seen, most recent first, at most MaxEntries.
+    struct BicubicPlans
+    {
+        static constexpr size_t MaxEntries = 4;
+        std::vector<std::shared_ptr<const BicubicPlan>> entries;
+    };
+    // `image` must have plan.source's size. Rows of each pass are split over OpenCV's worker threads
+    // (cv::parallel_for_: serial inside another parallel region, so concurrent cameras do not oversubscribe).
+    cv::Mat resize_bicubic(const cv::Mat& image, const BicubicPlan& plan);
+
 } // namespace simaai::llima

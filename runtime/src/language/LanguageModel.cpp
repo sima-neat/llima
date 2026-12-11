@@ -109,6 +109,7 @@ namespace simaai::llima
         // Define and load the models in parallel.
         define_models();
         MlaModelWithBuffer::load_all_models(elf_dir_ / cfg_.language_model_name, files_.get());
+        fit_linear_state_ports();
 
         // Resolve the MoE host round-trip handles once (buffers allocated above).
         if (cfg_.lm_cfg.is_moe()) { init_moe_host_cache(); }

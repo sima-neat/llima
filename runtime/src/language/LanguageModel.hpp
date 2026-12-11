@@ -416,6 +416,8 @@ namespace simaai::llima
         void define_state_models_iter(uint16_t num_tokens, uint8_t layer_idx);
         void define_conv_models_iter(uint16_t num_tokens, uint8_t layer_idx);
         void define_linear_models_iter(uint16_t num_tokens, uint8_t layer_idx);
+        // After load: prefix-only linear-attention programs compiled without state ports bind without them.
+        void fit_linear_state_ports();
         void define_models();
         void define_per_layer_models();
 

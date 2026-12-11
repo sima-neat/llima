@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <stdexcept>
 
@@ -232,8 +234,31 @@ namespace simaai::llima
     std::vector<Eigen::bfloat16> ImageProcessor::shortest_edge_crop_patches(const cv::Mat& source) const
     {
         const cv::Mat transformed = shortest_edge_crop(source, *shortest_edge_crop_);
-        const cv::Mat resized     = resize_bicubic(
-            transformed, cv::Size(static_cast<int>(target_width_), static_cast<int>(target_height_)), encoder_resize_);
+        const cv::Size target(static_cast<int>(target_width_), static_cast<int>(target_height_));
+        std::shared_ptr<const BicubicPlan> plan;
+        const auto plans = std::atomic_load(&encoder_plans_);
+        if (plans)
+        {
+            for (const auto& entry : plans->entries)
+            {
+                if (entry->source == transformed.size()) { plan = entry; }
+            }
+        }
+        if (!plan)
+        {
+            // A new geometry: its plan goes first; a request racing on the same geometry may build it twice,
+            // the last store wins and both plans are equal.
+            plan = std::make_shared<const BicubicPlan>(bicubic_plan(transformed.size(), target, encoder_resize_));
+            auto extended = std::make_shared<BicubicPlans>();
+            extended->entries.push_back(plan);
+            for (size_t i = 0;
+                 plans && i < plans->entries.size() && extended->entries.size() < BicubicPlans::MaxEntries; ++i)
+            {
+                extended->entries.push_back(plans->entries[i]);
+            }
+            std::atomic_store(&encoder_plans_, std::shared_ptr<const BicubicPlans>(std::move(extended)));
+        }
+        const cv::Mat resized = resize_bicubic(transformed, *plan);
         // Normalize and cast through the byte table, written straight in the encoder's patch order.
         const auto& vm_cfg = vlm_cfg_.vm_cfg.value();
         PatchShape shape;

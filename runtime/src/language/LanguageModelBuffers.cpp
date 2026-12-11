@@ -9,6 +9,7 @@
 
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
+#include "language/LinearLayerPorts.hpp"
 #include "language/RopeUtils.hpp"
 
 
@@ -136,6 +137,15 @@ namespace simaai::llima
                 "linear_valid_mask",
                 { std::max(cfg_.pipeline_cfg.input_token_group_size, cfg_.lm_cfg.get_single_num_tokens()), 1 },
                 "bfloat16", true);
+            if (cfg_.prefix)
+            {
+                // Every prefix starts from a zero state: the linear layers read these, which nothing
+                // writes (the action model clears them once at load).
+                const auto& linear_cfg = get_linear_attn_cfg();
+                define_buffer(std::string(LinearPrefixZeroConv),
+                              { static_cast<size_t>(linear_cfg.conv_kernel_dim - 1), linear_cfg.get_conv_dim() });
+                define_buffer(std::string(LinearPrefixZeroState), { 1, linear_cfg.get_recurrent_state_size() });
+            }
         }
     }
 

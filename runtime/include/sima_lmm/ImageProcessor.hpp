@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -15,6 +16,7 @@
 
 namespace simaai::llima
 {
+    struct BicubicPlans;
 
     // Resizes, normalizes and arranges images into the compiled vision encoder input.
     // The referenced model configuration must outlive this processor.
@@ -134,6 +136,9 @@ namespace simaai::llima
         BicubicRounding encoder_resize_ = BicubicRounding::Torch;
         // ShortestEdgeCrop: BF16 bits of the normalized value of each byte, per channel.
         std::array<std::array<Eigen::bfloat16, 256>, 3> byte_table_ {};
+        // ShortestEdgeCrop: the encoder resize's tables, one per frame geometry seen, built on its first frame
+        // (the cache is replaced atomically, so concurrent requests share it without a lock).
+        mutable std::shared_ptr<const BicubicPlans> encoder_plans_;
 
         inline static bool s_do_save_preprocessed_images     = false;
         inline static std::filesystem::path s_save_image_dir = "debug/preproc_images";

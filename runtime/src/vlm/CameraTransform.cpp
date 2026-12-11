@@ -5,9 +5,15 @@
 #include <cfloat>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
+
+#include <opencv2/core.hpp>
+#if defined(__ARM_NEON)
+    #include <arm_neon.h>
+#endif
 
 // The tables are defined by double operations that are each rounded on their own, and the area sums by
 // separately rounded FP32 operations. CMake builds this file with -ffp-contract=off as the build's statement;
@@ -96,43 +102,85 @@ namespace simaai::llima
             return static_cast<uint8_t>(std::clamp(sum >> precision, 0, 255));
         }
 
-        cv::Mat resample_columns(const cv::Mat& image, int width, ImageProcessor::BicubicRounding rounding)
+        // One output pixel of the column pass (the specification's loop).
+        void column_pixel(const uint8_t* src, uint8_t* dst, const BicubicPass& pass, int cols, int x, int32_t half)
         {
-            const auto pass    = bicubic_pass(image.cols, width, rounding);
+            const uint8_t* in = src + 3 * pass.first[x];
+            const int32_t* w  = pass.weights.data() + static_cast<size_t>(x) * pass.taps;
+            const int taps    = std::min(pass.taps, cols - pass.first[x]);
+            int32_t r = half, g = half, b = half;
+            for (int j = 0; j < taps; ++j)
+            {
+                r += in[3 * j] * w[j];
+                g += in[3 * j + 1] * w[j];
+                b += in[3 * j + 2] * w[j];
+            }
+            dst[3 * x]     = clamp_shifted(r, pass.precision);
+            dst[3 * x + 1] = clamp_shifted(g, pass.precision);
+            dst[3 * x + 2] = clamp_shifted(b, pass.precision);
+        }
+
+        // Rows [begin, end) of the column pass.
+        void resample_columns(const cv::Mat& image, cv::Mat& out, const BicubicPlan& plan, int begin, int end)
+        {
+            const auto& pass   = plan.columns;
             const int32_t half = 1 << (pass.precision - 1);
-            cv::Mat out(image.rows, width, CV_8UC3);
-            for (int y = 0; y < image.rows; ++y)
+            const int width    = out.cols;
+#if defined(__ARM_NEON)
+            const int padded = plan.column_taps_padded;
+            if (padded > 0)
+            {
+                // Eight taps per step: vld3 splits eight RGB pixels into channels; int16 weights, int32 sums.
+                for (int y = begin; y < end; ++y)
+                {
+                    const uint8_t* src = image.ptr<uint8_t>(y);
+                    uint8_t* dst       = out.ptr<uint8_t>(y);
+                    for (int x = 0; x < width; ++x)
+                    {
+                        if (pass.first[x] + padded > image.cols)
+                        {
+                            column_pixel(src, dst, pass, image.cols, x, half);
+                            continue;
+                        }
+                        const uint8_t* in = src + 3 * pass.first[x];
+                        const int16_t* w  = plan.column_weights.data() + static_cast<size_t>(x) * padded;
+                        int32x4_t r = vdupq_n_s32(0), g = vdupq_n_s32(0), b = vdupq_n_s32(0);
+                        for (int j = 0; j < padded; j += 8)
+                        {
+                            const uint8x8x3_t pixels = vld3_u8(in + 3 * j);
+                            const int16x8_t weights  = vld1q_s16(w + j);
+                            const auto widen         = [](uint8x8_t v) {
+                                return vreinterpretq_s16_u16(vmovl_u8(v));
+                            };
+                            const int16x8_t pr = widen(pixels.val[0]), pg = widen(pixels.val[1]),
+                                            pb = widen(pixels.val[2]);
+                            r = vmlal_high_s16(vmlal_s16(r, vget_low_s16(pr), vget_low_s16(weights)), pr, weights);
+                            g = vmlal_high_s16(vmlal_s16(g, vget_low_s16(pg), vget_low_s16(weights)), pg, weights);
+                            b = vmlal_high_s16(vmlal_s16(b, vget_low_s16(pb), vget_low_s16(weights)), pb, weights);
+                        }
+                        dst[3 * x]     = clamp_shifted(half + vaddvq_s32(r), pass.precision);
+                        dst[3 * x + 1] = clamp_shifted(half + vaddvq_s32(g), pass.precision);
+                        dst[3 * x + 2] = clamp_shifted(half + vaddvq_s32(b), pass.precision);
+                    }
+                }
+                return;
+            }
+#endif
+            for (int y = begin; y < end; ++y)
             {
                 const uint8_t* src = image.ptr<uint8_t>(y);
                 uint8_t* dst       = out.ptr<uint8_t>(y);
-                for (int x = 0; x < width; ++x)
-                {
-                    const uint8_t* in = src + 3 * pass.first[x];
-                    const int32_t* w  = pass.weights.data() + static_cast<size_t>(x) * pass.taps;
-                    const int taps    = std::min(pass.taps, image.cols - pass.first[x]);
-                    int32_t r = half, g = half, b = half;
-                    for (int j = 0; j < taps; ++j)
-                    {
-                        r += in[3 * j] * w[j];
-                        g += in[3 * j + 1] * w[j];
-                        b += in[3 * j + 2] * w[j];
-                    }
-                    dst[3 * x]     = clamp_shifted(r, pass.precision);
-                    dst[3 * x + 1] = clamp_shifted(g, pass.precision);
-                    dst[3 * x + 2] = clamp_shifted(b, pass.precision);
-                }
+                for (int x = 0; x < width; ++x) { column_pixel(src, dst, pass, image.cols, x, half); }
             }
-            return out;
         }
 
-        cv::Mat resample_rows(const cv::Mat& image, int height, ImageProcessor::BicubicRounding rounding)
+        // Output rows [begin, end) of the row pass.
+        void resample_rows(const cv::Mat& image, cv::Mat& out, const BicubicPass& pass, int begin, int end)
         {
-            const auto pass    = bicubic_pass(image.rows, height, rounding);
             const int32_t half = 1 << (pass.precision - 1);
             const int values   = image.cols * 3;
-            cv::Mat out(height, image.cols, CV_8UC3);
             std::vector<int32_t> sums(values);
-            for (int y = 0; y < height; ++y)
+            for (int y = begin; y < end; ++y)
             {
                 std::fill(sums.begin(), sums.end(), half);
                 const int32_t* w = pass.weights.data() + static_cast<size_t>(y) * pass.taps;
@@ -145,7 +193,29 @@ namespace simaai::llima
                 uint8_t* dst = out.ptr<uint8_t>(y);
                 for (int i = 0; i < values; ++i) { dst[i] = clamp_shifted(sums[i], pass.precision); }
             }
-            return out;
+        }
+
+        // body(begin, end) over [0, rows) in stripes on OpenCV's worker threads: at most one stripe per
+        // thread and at least `grain` rows per stripe. Inside another parallel region OpenCV runs it serially.
+        template <class Body>
+        void for_row_stripes(int rows, int grain, const Body& body)
+        {
+            const int stripes = std::clamp(std::min(cv::getNumThreads(), rows / std::max(grain, 1)), 1, rows);
+            if (stripes == 1)
+            {
+                body(0, rows);
+                return;
+            }
+            cv::parallel_for_(
+                cv::Range(0, stripes),
+                [&](const cv::Range& range) {
+                    for (int s = range.start; s < range.end; ++s)
+                    {
+                        body(static_cast<int>(static_cast<int64_t>(rows) * s / stripes),
+                             static_cast<int>(static_cast<int64_t>(rows) * (s + 1) / stripes));
+                    }
+                },
+                stripes);
         }
     } // namespace
 
@@ -553,6 +623,11 @@ namespace simaai::llima
 
     void write_patches(const cv::Mat& image, const ByteTable& table, const PatchShape& shape, Eigen::bfloat16* out)
     {
+        // Rows of patches (or of merge groups) are independent: split them over the worker threads, at least about
+        // 64 K values written per stripe, so small images stay on one thread.
+        const auto patch_row_grain = [](size_t row_values) {
+            return static_cast<int>(std::max<size_t>(1, (size_t { 1 } << 16) / std::max<size_t>(row_values, 1)));
+        };
         using Layout = ImageProcessor::PatchLayout;
         const int p = shape.patch, m = shape.layout == Layout::Qwen ? shape.merge : 1;
         const int t = shape.layout == Layout::Qwen ? shape.temporal : 1;
@@ -567,59 +642,63 @@ namespace simaai::llima
             // One patch row of the image at a time; each patch's line is P * 3 contiguous values.
             const int columns   = image.cols / p;
             const size_t values = static_cast<size_t>(p) * p * 3;
-            for (int py_patch = 0; py_patch < image.rows / p; ++py_patch)
-            {
-                for (int column = 0; column < columns; ++column)
+            for_row_stripes(image.rows / p, patch_row_grain(values * columns), [&](int begin, int end) {
+                for (int py_patch = begin; py_patch < end; ++py_patch)
                 {
-                    Eigen::bfloat16* dst = out + (static_cast<size_t>(py_patch) * columns + column) * values;
-                    for (int py = 0; py < p; ++py)
+                    for (int column = 0; column < columns; ++column)
                     {
-                        const uint8_t* src    = image.ptr<uint8_t>(py_patch * p + py) + column * p * 3;
-                        Eigen::bfloat16* line = dst + static_cast<size_t>(py) * p * 3;
-                        for (int i = 0; i < p * 3; i += 3)
+                        Eigen::bfloat16* dst = out + (static_cast<size_t>(py_patch) * columns + column) * values;
+                        for (int py = 0; py < p; ++py)
                         {
-                            line[i]     = table[0][src[i]];
-                            line[i + 1] = table[1][src[i + 1]];
-                            line[i + 2] = table[2][src[i + 2]];
+                            const uint8_t* src    = image.ptr<uint8_t>(py_patch * p + py) + column * p * 3;
+                            Eigen::bfloat16* line = dst + static_cast<size_t>(py) * p * 3;
+                            for (int i = 0; i < p * 3; i += 3)
+                            {
+                                line[i]     = table[0][src[i]];
+                                line[i + 1] = table[1][src[i + 1]];
+                                line[i + 2] = table[2][src[i + 2]];
+                            }
                         }
                     }
                 }
-            }
+            });
             return;
         }
         const int groups_x = image.cols / (p * m);
         const size_t row   = static_cast<size_t>(3) * t * p * p;
-        for (int gy = 0; gy < image.rows / (p * m); ++gy)
-        {
-            for (int gx = 0; gx < groups_x; ++gx)
+        for_row_stripes(image.rows / (p * m), patch_row_grain(row * m * m * groups_x), [&](int begin, int end) {
+            for (int gy = begin; gy < end; ++gy)
             {
-                for (int my = 0; my < m; ++my)
+                for (int gx = 0; gx < groups_x; ++gx)
                 {
-                    for (int mx = 0; mx < m; ++mx)
+                    for (int my = 0; my < m; ++my)
                     {
-                        Eigen::bfloat16* dst =
-                            out + ((static_cast<size_t>(gy) * groups_x + gx) * m * m + my * m + mx) * row;
-                        const int y0 = (gy * m + my) * p, x0 = (gx * m + mx) * p;
-                        for (int c = 0; c < 3; ++c)
+                        for (int mx = 0; mx < m; ++mx)
                         {
-                            const auto& values     = table[c];
-                            Eigen::bfloat16* plane = dst + static_cast<size_t>(c) * t * p * p;
-                            for (int py = 0; py < p; ++py)
+                            Eigen::bfloat16* dst =
+                                out + ((static_cast<size_t>(gy) * groups_x + gx) * m * m + my * m + mx) * row;
+                            const int y0 = (gy * m + my) * p, x0 = (gx * m + mx) * p;
+                            for (int c = 0; c < 3; ++c)
                             {
-                                const uint8_t* src    = image.ptr<uint8_t>(y0 + py) + x0 * 3 + c;
-                                Eigen::bfloat16* line = plane + py * p;
-                                for (int px = 0; px < p; ++px) { line[px] = values[src[px * 3]]; }
-                            }
-                            // The frame repeated over the temporal steps.
-                            for (int step = 1; step < t; ++step)
-                            {
-                                std::copy(plane, plane + p * p, plane + static_cast<size_t>(step) * p * p);
+                                const auto& values     = table[c];
+                                Eigen::bfloat16* plane = dst + static_cast<size_t>(c) * t * p * p;
+                                for (int py = 0; py < p; ++py)
+                                {
+                                    const uint8_t* src    = image.ptr<uint8_t>(y0 + py) + x0 * 3 + c;
+                                    Eigen::bfloat16* line = plane + py * p;
+                                    for (int px = 0; px < p; ++px) { line[px] = values[src[px * 3]]; }
+                                }
+                                // The frame repeated over the temporal steps.
+                                for (int step = 1; step < t; ++step)
+                                {
+                                    std::copy(plane, plane + p * p, plane + static_cast<size_t>(step) * p * p);
+                                }
                             }
                         }
                     }
                 }
             }
-        }
+        });
     }
 
 
@@ -690,13 +769,78 @@ namespace simaai::llima
     }
 
 
+    BicubicPlan bicubic_plan(cv::Size source, cv::Size target, ImageProcessor::BicubicRounding rounding)
+    {
+        if (source.width <= 0 || source.height <= 0 || target.width <= 0 || target.height <= 0)
+        {
+            throw std::invalid_argument("bicubic_plan needs positive sizes");
+        }
+        BicubicPlan plan;
+        plan.source = source;
+        plan.target = target;
+        if (target.width != source.width)
+        {
+            plan.columns      = bicubic_pass(source.width, target.width, rounding);
+            const bool narrow = std::all_of(plan.columns.weights.begin(), plan.columns.weights.end(), [](int32_t w) {
+                return w >= std::numeric_limits<int16_t>::min() && w <= std::numeric_limits<int16_t>::max();
+            });
+            if (narrow)
+            {
+                const int taps          = plan.columns.taps;
+                plan.column_taps_padded = (taps + 7) / 8 * 8;
+                plan.column_weights.assign(static_cast<size_t>(target.width) * plan.column_taps_padded, 0);
+                for (int x = 0; x < target.width; ++x)
+                {
+                    // Weights past the pass's own `end` are already 0; past the image the scalar kernel runs.
+                    for (int j = 0; j < taps; ++j)
+                    {
+                        plan.column_weights[static_cast<size_t>(x) * plan.column_taps_padded + j] =
+                            static_cast<int16_t>(plan.columns.weights[static_cast<size_t>(x) * taps + j]);
+                    }
+                }
+            }
+        }
+        if (target.height != source.height) { plan.rows = bicubic_pass(source.height, target.height, rounding); }
+        return plan;
+    }
+
+
+    cv::Mat resize_bicubic(const cv::Mat& image, const BicubicPlan& plan)
+    {
+        if (image.type() != CV_8UC3) { throw std::invalid_argument("resize_bicubic needs a CV_8UC3 image"); }
+        if (image.size() != plan.source)
+        {
+            throw std::invalid_argument("resize_bicubic: the image is not the plan's size");
+        }
+        // About 64 K multiply-adds per stripe at least, so small images stay on one thread.
+        constexpr int64_t grain_work = 1 << 16;
+        cv::Mat out                  = image;
+        if (plan.target.width != out.cols)
+        {
+            cv::Mat columns(out.rows, plan.target.width, CV_8UC3);
+            const int64_t row_work = static_cast<int64_t>(plan.target.width) * plan.columns.taps * 3;
+            for_row_stripes(out.rows,
+                            static_cast<int>(std::max<int64_t>(1, grain_work / std::max<int64_t>(row_work, 1))),
+                            [&](int begin, int end) { resample_columns(out, columns, plan, begin, end); });
+            out = columns;
+        }
+        if (plan.target.height != out.rows)
+        {
+            cv::Mat rows(plan.target.height, out.cols, CV_8UC3);
+            const int64_t row_work = static_cast<int64_t>(out.cols) * 3 * plan.rows.taps;
+            for_row_stripes(plan.target.height,
+                            static_cast<int>(std::max<int64_t>(1, grain_work / std::max<int64_t>(row_work, 1))),
+                            [&](int begin, int end) { resample_rows(out, rows, plan.rows, begin, end); });
+            out = rows;
+        }
+        return out;
+    }
+
+
     cv::Mat resize_bicubic(const cv::Mat& image, cv::Size size, ImageProcessor::BicubicRounding rounding)
     {
         if (image.type() != CV_8UC3) { throw std::invalid_argument("resize_bicubic needs a CV_8UC3 image"); }
-        cv::Mat out = image;
-        if (size.width != out.cols) { out = resample_columns(out, size.width, rounding); }
-        if (size.height != out.rows) { out = resample_rows(out, size.height, rounding); }
-        return out;
+        return resize_bicubic(image, bicubic_plan(image.size(), size, rounding));
     }
 
 } // namespace simaai::llima
