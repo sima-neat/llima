@@ -132,7 +132,7 @@ output_directory/sima_files/
 | `-o, --output` | 編譯後檔案的輸出目錄。預設為模型名稱。 |
 | `-c, --configuration_file` | Python 腳本，用於設定每個層級的精確度（例如，用於混合精確度）。 |
 | `--max_num_tokens` | 最大上下文長度。必須是 1024 的倍數。預設值：4096。 |
-| `--resume` | 透過略過現有檔案來恢復中斷的建置程序。對於動作模型，恢復的建置必須與原建置具有相同的選項、檢查點檔案內容與工具版本；若有差異則會拒絕。保留的 fixture 會與從 `--data` 重新讀取的請求進行比較。 |
+| `--resume` | 透過略過現有檔案來恢復中斷的建置程序。對於動作模型，恢復的建置必須與原建置具有相同的選項、檢查點檔案內容與工具版本；若有差異則會拒絕。保留的 fixture 會與從 `--data` 重新讀取的請求進行比較。重新寫入的引擎合約檔案（`policy_contract.json`、`vla_config.json`）內容必須相同。 |
 | `-j, --jobs` | 並行編譯作業的數量。預設值：實體 CPU 核心的數量。 |
 | `--log_level` | 日誌記錄層級（DEBUG、INFO、WARNING、ERROR）。預設值：WARNING。 |
 | `--input_height` | 輸入圖片的高度，以像素為單位。必須與 `--input_width` 一起提供。對於 Qwen 2 VL、Qwen 3 VL、Qwen3.5 和 Gemma 4 而言，這是必需的；對於覆寫 SigLIP2 模型已設定的大小而言，則是可選的。 |

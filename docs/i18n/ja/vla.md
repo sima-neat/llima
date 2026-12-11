@@ -124,6 +124,7 @@ DiT ブロックには INT4 の重みを推奨します。
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` が LeRobot データセットを指していません。 | データセットのルートディレクトリを渡してください。 |
 | `resume would change the package written from other inputs: ...` | 元のビルドと異なるオプション、チェックポイントファイル、またはツールバージョンで `--resume` が指定されました。 | 同じものを渡すか、`--resume` なしで再ビルドしてください。 |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 保持されたフィクスチャの記録元とサンプルが異なるデータセットで `--resume` が指定されました。 | フィクスチャの記録元のデータセットを渡すか、`--resume` なしで再ビルドしてください。 |
+| `resume would rewrite <file> with another <key>: ...` | `--resume` によって、エンジンの契約ファイル（`policy_contract.json`、`vla_config.json`）が再開元のビルドと異なる内容で書き込まれようとしました。たとえば、保持されたフィクスチャが記録していないデータセットのエピソードによってロボットのレストポーズが変わった場合です。 | 同じチェックポイント、オプション、データセットを渡すか、`--resume` なしで再ビルドしてください。 |
 | `... the group size must divide the input channels` | 事前量子化されたチェックポイントが、LLiMa が読めないグループサイズを使っています。 | 128 または 256 入力チャネルのグループで量子化してください。 |
 
 ## 次のステップ

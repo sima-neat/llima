@@ -160,7 +160,7 @@ The `llima-compile` tool accepts various arguments to customize the compilation 
 | `-o, --output` | Output directory for compiled files. Defaults to the model name. |
 | `-c, --configuration_file` | Python script to configure precision per layer (e.g., for mixed-precision). |
 | `--max_num_tokens` | Max context length. Must be a multiple of 1024. Default: 4096. |
-| `--resume` | Resume interrupted builds by skipping existing files. For an action model, the resumed build must have the options, checkpoint file contents and tool versions of the build it resumes; a difference is refused. Kept fixtures are compared with the requests read again from `--data`. |
+| `--resume` | Resume interrupted builds by skipping existing files. For an action model, the resumed build must have the options, checkpoint file contents and tool versions of the build it resumes; a difference is refused. Kept fixtures are compared with the requests read again from `--data`. The engine's contract files it rewrites (`policy_contract.json`, `vla_config.json`) must come out the same. |
 | `-j, --jobs` | Number of parallel compilation jobs. Default: Number of physical CPU cores. |
 | `--log_level` | Logging level (DEBUG, INFO, WARNING, ERROR). Default: WARNING. |
 | `--input_height` | Input image height in pixels. Must be provided with `--input_width`. Required for Qwen 2 VL, Qwen 3 VL, Qwen3.5, and Gemma 4; optional for overriding a SigLIP2 model's configured size. |

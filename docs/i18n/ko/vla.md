@@ -120,6 +120,7 @@ DiT 블록에는 INT4 가중치를 권장합니다.
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data`가 LeRobot 데이터셋을 가리키지 않습니다. | 데이터셋의 루트 디렉터리를 전달하세요. |
 | `resume would change the package written from other inputs: ...` | 원래 빌드와 다른 옵션, 체크포인트 파일 또는 도구 버전으로 `--resume`이 지정되었습니다. | 같은 것을 전달하거나 `--resume` 없이 다시 빌드하세요. |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 유지된 픽스처를 기록한 데이터셋과 샘플이 다른 데이터셋으로 `--resume`이 지정되었습니다. | 픽스처를 기록한 데이터셋을 전달하거나 `--resume` 없이 다시 빌드하세요. |
+| `resume would rewrite <file> with another <key>: ...` | `--resume`이 엔진의 계약 파일(`policy_contract.json`, `vla_config.json`)을 재개하는 빌드와 다른 내용으로 쓰려고 했습니다. 예를 들어 유지된 픽스처가 기록하지 않은 데이터셋 에피소드 때문에 로봇의 휴지 자세가 바뀐 경우입니다. | 같은 체크포인트, 옵션, 데이터셋을 전달하거나 `--resume` 없이 다시 빌드하세요. |
 | `... the group size must divide the input channels` | 사전 양자화된 체크포인트가 LLiMa가 읽을 수 없는 그룹 크기를 사용합니다. | 입력 채널 128개 또는 256개 그룹으로 양자화하세요. |
 
 ## 다음 단계

@@ -119,6 +119,7 @@ DiT 區塊建議使用 INT4 權重；請參閱
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` 未指向 LeRobot 資料集。 | 傳入資料集的根目錄。 |
 | `resume would change the package written from other inputs: ...` | 以與原建置不同的選項、檢查點檔案或工具版本指定了 `--resume`。 | 傳入相同的內容，或不使用 `--resume` 重新建置。 |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 以樣本與保留 fixture 的記錄來源不同的資料集指定了 `--resume`。 | 傳入記錄 fixture 時使用的資料集，或不使用 `--resume` 重新建置。 |
+| `resume would rewrite <file> with another <key>: ...` | `--resume` 會以不同於所恢復建置的內容寫入引擎的合約檔案（`policy_contract.json`、`vla_config.json`），例如機器人的靜止姿勢因某個未被任何保留 fixture 記錄的資料集 episode 而改變。 | 傳入相同的檢查點、選項與資料集，或不使用 `--resume` 重新建置。 |
 | `... the group size must divide the input channels` | 預先量化的檢查點使用了 LLiMa 無法讀取的群組大小。 | 以 128 或 256 個輸入通道為一組進行量化。 |
 
 ## 後續步驟

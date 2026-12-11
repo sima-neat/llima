@@ -126,6 +126,7 @@ hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.jso
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` не вказує на набір даних LeRobot. | Передайте кореневий каталог набору даних. |
 | `resume would change the package written from other inputs: ...` | `--resume` передано з іншими параметрами, файлами контрольної точки або версіями інструментів, ніж у збірки, яку він продовжує. | Передайте ті самі або зберіть заново без `--resume`. |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | `--resume` передано набір даних, зразки якого відрізняються від тих, з яких записано збережені фікстури. | Передайте набір даних, з якого записано фікстури, або зберіть заново без `--resume`. |
+| `resume would rewrite <file> with another <key>: ...` | `--resume` записав би файл контракту рушія (`policy_contract.json`, `vla_config.json`) з іншим вмістом, ніж у збірці, яку він продовжує, наприклад позу спокою робота, змінену епізодом набору даних, який не записано в жодній збереженій фікстурі. | Передайте ту саму контрольну точку, параметри й набір даних або зберіть заново без `--resume`. |
 | `... the group size must divide the input channels` | Попередньо квантована контрольна точка використовує розмір групи, який LLiMa не може прочитати. | Квантуйте з групами по 128 або 256 вхідних каналів. |
 
 ## Наступні кроки
