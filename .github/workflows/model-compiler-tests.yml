@@ -15,6 +15,13 @@ on:
         description: AWS region containing the model-input cache bucket.
         required: true
         type: string
+      graph_base_ref:
+        description: >-
+          Branch whose published compiler is the graph regression baseline.
+          Empty runs graph validation candidate-only.
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -342,6 +349,8 @@ jobs:
       - name: Run native graph generation and validation
         if: ${{ github.event_name == 'push' }}
         shell: bash
+        env:
+          GRAPH_BASE_REF: ${{ inputs.graph_base_ref }}
         run: |
           set -euo pipefail
           junit_report="${RUNNER_TEMP}/compiler-graph-regression-junit.xml"
@@ -373,18 +382,9 @@ jobs:
           base_revision=""
           package_spec=""
           base_package_version=""
-          if [[ "${GITHUB_REF_TYPE}" == "branch" &&
-                "${GITHUB_REF_NAME}" != "develop" &&
-                "${GITHUB_REF_NAME}" != "main" &&
-                "${GITHUB_REF_NAME}" != release* &&
-                "${GITHUB_REF_NAME}" != *-prep ]]; then
+          if [[ -n "${GRAPH_BASE_REF}" ]]; then
             validation_mode="compare"
-            # A platform-line PR (base *-prep) compares against that line's
-            # compiler: develop may already carry graph changes the line lacks.
-            base_ref="develop"
-            if [[ "${GITHUB_BASE_REF:-}" == *-prep ]]; then
-              base_ref="${GITHUB_BASE_REF}"
-            fi
+            base_ref="${GRAPH_BASE_REF}"
             base_revision="${base_ref}@latest"
             package_spec="llima/compiler@${base_ref}"
           fi
