@@ -388,6 +388,9 @@ class OpenFly(ActionFamily):
     def prefix_delta_chunk_rows(self) -> int | None:
         return PREFIX_DELTA_CHUNK_ROWS
 
+    def fused_graph_forms(self) -> bool:
+        return True
+
     def prefix_segments(self) -> list[PrefixSegment]:
         """[memory slot][system constant][image rows][language: instruction and the fixed text after
         it, last]. Causal (att = 1) as the Qwen3.5 language model attends. The memory slot (with

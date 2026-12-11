@@ -146,6 +146,11 @@ class ActionFamily(ABC):
         the whole prefix (the cost of a chunk grows with the cube of its rows)."""
         return None
 
+    def fused_graph_forms(self) -> bool:
+        """The backbone's and the expert's graphs take forms with fewer device operations for the
+        same function (VlmConfig.fused_graph_forms). False (the default) keeps their graphs."""
+        return False
+
     @abstractmethod
     def prefix_outputs(self) -> list[str]:
         """What the head reads from the prefix ("kv", "hidden")."""

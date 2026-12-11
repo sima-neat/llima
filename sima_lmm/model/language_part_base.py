@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import math
 import numpy as np
 
 from sima_lmm.model.base import BaseModel
@@ -111,6 +112,17 @@ class LanguagePartBaseModel(BaseModel):
         lora_rank = None
         if self.cfg.lm_cfg.lora_cfg is not None:
             lora_rank = self.cfg.lm_cfg.get_lora_rank(base_name, "q_proj")
+        attn_cfg = self.cfg.lm_cfg.attn_cfg
+        fused = getattr(self.cfg, "fused_graph_forms", False)
+        # q and its output gate interleave per head in the projection's rows; its rows permuted
+        # to [q of all heads | gate of all heads] give both by one aligned channel slice each.
+        gate_rows = attn_cfg.attn_output_gate and fused and lora_rank is None
+        permute = {}
+        if gate_rows:
+            order = np.arange(2 * attn_cfg.num_attention_heads * attn_cfg.head_dim).reshape(
+                attn_cfg.num_attention_heads, 2, attn_cfg.head_dim).transpose(1, 0, 2).reshape(-1)
+            permute = {key: (lambda value: value[order])
+                       for key in ("weight_process_func", "scale_process_func", "bias_process_func")}
         q_proj = graph.linear(
             f"{base_name}.q_proj",
             rms_norm,
@@ -118,6 +130,7 @@ class LanguagePartBaseModel(BaseModel):
             q_size=self._q_size,
             kv_size=self._kv_size,
             lora_rank=lora_rank,
+            **permute,
         )
 
         q_norm_name = None
@@ -130,7 +143,12 @@ class LanguagePartBaseModel(BaseModel):
             q_proj = graph.rms_norm(q_norm_name, q_proj)
 
         gate_out = None
-        if self.cfg.lm_cfg.attn_cfg.attn_output_gate:
+        if gate_rows:
+            width = attn_cfg.num_attention_heads * attn_cfg.head_dim
+            gate_out = graph.slice(q_proj, start=width, stop=2 * width, axis=3)
+            reshape1 = graph.split_heads(graph.slice(q_proj, start=0, stop=width, axis=3),
+                                         attn_cfg.num_attention_heads)
+        elif self.cfg.lm_cfg.attn_cfg.attn_output_gate:
             q_fused = graph.split_heads(q_proj, self.cfg.lm_cfg.attn_cfg.num_attention_heads)
             head_dim = self.cfg.lm_cfg.attn_cfg.head_dim
             gate_out = graph.slice(q_fused, start=head_dim, stop=2 * head_dim, axis=3)
@@ -142,15 +160,19 @@ class LanguagePartBaseModel(BaseModel):
         else:
             reshape1 = q_proj
 
+        scale = None if self.cfg.model_type == VlmArchType.VLM_GEMMA4 else self._head_dim**-0.5
+        # RoPE is linear: a power-of-two score scale goes into the q norm's weight exactly.
+        fold = (fused and scale is not None and q_norm_name is not None
+                and self.cfg.lm_cfg.arch != LlmArchType.OLMOE and math.log2(scale).is_integer())
         if q_norm_name and self.cfg.lm_cfg.arch != LlmArchType.OLMOE:
-            reshape1 = graph.rms_norm(q_norm_name, reshape1)
+            reshape1 = graph.rms_norm(q_norm_name, reshape1, scale=scale if fold else None)
 
         rotary_emb = self._build_rotary_emb(graph, reshape1, freq_real, freq_imag)
 
-        if self.cfg.model_type != VlmArchType.VLM_GEMMA4:
+        if scale is not None and not fold:
             rotary_emb = graph.mul(
                 rotary_emb,
-                graph.constant([self._head_dim**-0.5]),
+                graph.constant([scale]),
             )
         if gate_out is not None:
             return rotary_emb, gate_out

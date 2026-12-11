@@ -2,7 +2,7 @@ import json
 import math
 import re
 from dataclasses import dataclass, asdict, field, InitVar
-from typing import Any
+from typing import Any, ClassVar
 import numpy as np
 from pathlib import Path
 
@@ -1195,6 +1195,10 @@ class VlmConfig(BaseConfig):
     lm_cfg: LanguageModelConfig = field(default_factory=LanguageModelConfig)
     pipeline_cfg: PipelineConfig = field(default_factory=PipelineConfig)
     audio_cfg: AudioModelConfig | None = None
+    # Graph builders take forms with fewer device operations for the same function (exact or
+    # constants regrouped); set by the model that compiles the graphs, not part of the
+    # configuration document. False keeps the long-standing graphs.
+    fused_graph_forms: ClassVar[bool] = False
 
     @staticmethod
     def load(vlm_cfg: dict) -> "VlmConfig":

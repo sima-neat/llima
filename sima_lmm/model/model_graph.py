@@ -557,12 +557,13 @@ class ModelGraph(SimaBuilder):
 
     def rms_norm(
         self, name: str | None, data: NodeOrHandle, *,
-        epsilon: float | None = None, weight_offset: float | None = None,
+        epsilon: float | None = None, weight_offset: float | None = None, scale: float | None = None,
     ) -> NodeOrHandle:
         """Normalize channel RMS with source weights, or unit weights when name is None.
 
         Omitted epsilon selects the language configuration's epsilon and weight
-        offset. Explicit epsilon uses zero weight offset unless overridden.
+        offset. Explicit epsilon uses zero weight offset unless overridden. ``scale``
+        multiplies the weight (offset included).
         """
         if epsilon is None:
             cfg = getattr(getattr(self.model, "cfg", None), "lm_cfg", None)
@@ -578,6 +579,8 @@ class ModelGraph(SimaBuilder):
             if name is None
             else self.parameter(name + ".weight") + weight_offset
         )
+        if scale is not None:
+            weight = (weight * np.float32(scale)).astype(weight.dtype)
         return self.create_rms_norm_node(data, float(np.float32(epsilon)), weight)
 
     def activation(self, data: NodeOrHandle, name: str) -> NodeOrHandle:

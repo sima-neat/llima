@@ -341,6 +341,7 @@ class ActionModel(BaseModel):
         )
         backbone.model_name = model_name
         backbone.gated_delta_chunk_rows = family.prefix_delta_chunk_rows()
+        backbone.fused_graph_forms = family.fused_graph_forms()
 
         segments = limit_instruction(family.prefix_segments(), options.max_instruction_tokens)
         fields = family.head_config(options.layers_per_graph)
@@ -363,6 +364,7 @@ class ActionModel(BaseModel):
             expert = VlmConfig.from_hf_config(ModelFormat.FORMAT_HF, Path("action_expert"), expert_hf_config)
             expert.pipeline_cfg.max_num_tokens = context
             expert.pipeline_cfg.set_quantize_kv_cache(False)
+            expert.fused_graph_forms = family.fused_graph_forms()
 
         cfg = VlaConfig(
             family=name,
