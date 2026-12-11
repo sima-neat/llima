@@ -1,7 +1,8 @@
 # GenAI with LLiMa
 
 LLiMa is the GenAI toolkit in Model Compiler for compiling, testing,
-benchmarking, deploying, and running LLM, VLM, and ASR models on Modalix.
+benchmarking, deploying, and running LLM, VLM, ASR, and robot-policy (VLA) models
+on Modalix.
 
 LLiMa supports three input formats:
 
@@ -56,6 +57,11 @@ capabilities:
 | [Qwen 3 VL](https://huggingface.co/collections/Qwen/qwen3-vl) | VLM | [2b](https://huggingface.co/simaai/Qwen3-VL-2B-Instruct-GPTQ-a16w4), [4b](https://huggingface.co/simaai/Qwen3-VL-4B-Instruct-GPTQ-a16w4), [8b](https://huggingface.co/simaai/Qwen3-VL-8B-Instruct-GPTQ-a16w4) |
 | [LFM 2](https://huggingface.co/collections/LiquidAI/lfm2-vl) | VLM | [450m](https://huggingface.co/simaai/LFM2-VL-450M-a16w4), [1.6b](https://huggingface.co/simaai/LFM2-VL-1.6B-a16w4), [3b](https://huggingface.co/simaai/LFM2-VL-3B-a16w4) |
 | [Whisper](https://huggingface.co/openai/whisper-small) | ASR | [small](https://huggingface.co/simaai/whisper-small-a16w8) |
+| SmolVLA (LeRobot) | VLA | See [Robot Policies (VLA)](vla.md) |
+| π0.5 (LeRobot) | VLA | See [Robot Policies (VLA)](vla.md) |
+| GR00T N1.6 (Isaac-GR00T) | VLA | See [Robot Policies (VLA)](vla.md) |
+| GR00T N1.7 (Isaac-GR00T) | VLA | See [Robot Policies (VLA)](vla.md) |
+| OpenFly (drone navigation) | VLA | See [Robot Policies (VLA)](vla.md#drone-navigation-openfly) |
 
 ## Limitations
 

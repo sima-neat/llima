@@ -77,6 +77,67 @@ output_directory/
     └── ...
 ```
 
+각 MPK 아카이브에는 컴파일된 프로그램과 그 설명이 들어 있습니다. LLiMa는 컴파일에 사용한 스크립트의 사본을
+아카이브에 남기지 않습니다.
+
+### 액션 모델(VLA)
+
+`llima-compile`은 vision-language-action 로봇 정책도 컴파일합니다. 지원되는 정책, DevKit에서의
+요청당 시간과 정확도, 컴파일 방법은 [로봇 정책(VLA)](vla.md)을 참조하세요.
+
+명령줄 플래그가 없는 옵션은 Python API로 설정합니다:
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # --max_instruction_tokens; default: the trained instruction length
+    embodiment=None,                         # --embodiment, GR00T and OpenFly only
+    camera_size=None,                        # --camera_size as (height, width), GR00T and OpenFly only
+)
+```
+
+`options`를 `action_options`로 `gen_files`에 전달합니다.
+
+`max_instruction_tokens`는 정책이 학습된 길이(π0.5: 200)보다 적은 지시문 토큰을 예약합니다.
+토큰이 적을수록 모든 요청이 빨라집니다. LIBERO의 π0.5에서 200개 대신 64개를 쓰면 DevKit에서
+요청당 시간이 약 9% 줄어듭니다. 그 대신 템플릿과 상태를 포함해 한도보다 긴 프롬프트는 거부되며
+잘리지 않으므로, 가장 긴 지시문이 들어가는 한도를 고르세요. 기본값은 학습된 길이를 유지하며,
+더 긴 지시문은 학습 때와 같이 잘라냅니다.
+
+모델 디렉터리에는 다음이 추가됩니다:
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── npy_files/source_*.npy   # with a motion prior: the tables of vla_config.json's flow_source
+├── fixtures/                # with --data: requests and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
+흐름이 모션 사전 분포(motion prior)에서 시작하는 정책(OpenFly)은 표준 정규 분포 샘플 대신
+`vla_config.json`에 `flow_source` 항목을 가집니다. 이 항목에는 `type` `"template_mixture"`, 사전 분포의
+그래프(`unit`), `mean` `"length_yaw"`, 템플릿 수(`components`), 액션 레인
+(`lanes`), `noise_scale`, `max_normalized_length`, `max_abs_yaw`(라디안), 그리고 `tables`가 있으며,
+각 테이블은 `file`, `shape`, `dtype`을 가집니다. 테이블은 `logit_shift`, `length_scale`, `action_min`, `action_max`,
+`template_distance`, `template_yaw`, `template_z`, `noise_cholesky`이며, 컴파일된
+환경의 행만 포함합니다.
+
+에피소드 메모리가 있는 정책은 `units.json`에 `memory_encoder` 그래프를 가지며, 이 그래프는 각 요청 전에
+프롬프트의 메모리 행을 기록합니다. 또한 `policy_contract.json`에 `memory` 블록을 가집니다
+([컴파일된 정책이 기대하는 것](vla.md#what-a-compiled-policy-expects) 참조).
+
 ## 명령줄 인수
 
 `llima-compile` 도구는 컴파일 프로세스를 사용자 정의하기 위한 다양한 인수를 허용합니다. 다음 표에는 사용 가능한 옵션이 설명되어 있습니다.
@@ -87,7 +148,7 @@ output_directory/
 | `-o, --output` | 컴파일된 파일이 저장될 출력 디렉터리입니다. 기본값은 모델 이름입니다. |
 | `-c, --configuration_file` | 각 레이어별 정밀도를 구성하기 위한 Python 스크립트(예: 혼합 정밀도 사용 시). |
 | `--max_num_tokens` | 최대 컨텍스트 길이입니다. 1024의 배수여야 합니다. 기본값: 4096. |
-| `--resume` | 기존 파일을 건너뛰어 빌드를 재개하여 중단된 빌드를 이어갑니다. |
+| `--resume` | 기존 파일을 건너뛰어 빌드를 재개하여 중단된 빌드를 이어갑니다. 액션 모델의 경우 재개하는 빌드는 원래 빌드와 옵션, 체크포인트 파일 내용, 도구 버전이 같아야 하며, 다르면 거부됩니다. 유지되는 픽스처는 `--data`에서 다시 읽은 요청과 비교됩니다. 다시 쓰는 엔진의 계약 파일(`policy_contract.json`, `vla_config.json`)은 내용이 같아야 합니다. |
 | `-j, --jobs` | 동시에 실행되는 컴파일 작업의 수입니다. 기본값: 실제 CPU 코어의 수입니다. |
 | `--log_level` | 로그 기록 수준(DEBUG, INFO, WARNING, ERROR). 기본값: WARNING. |
 | `--input_height` | 픽셀 단위의 입력 이미지 높이입니다. `--input_width`와 함께 제공해야 합니다. Qwen 2 VL, Qwen 3 VL, Qwen3.5, Gemma 4 모델에 필수이며, SigLIP2 모델의 설정된 크기를 변경할 때 선택적으로 사용할 수 있습니다. |
@@ -114,6 +175,16 @@ output_directory/
 | `--lora_name` | 기본 모델과 함께 컴파일되는 LoRA 어댑터의 이름입니다. |
 | `--lora_path` | 기본 모델과 함께 컴파일할 때 사용할 LoRA 어댑터 디렉터리의 경로입니다. |
 | `--compile_lora`, `--no-compile_lora` | LoRA 경로가 제공될 때 어댑터 가중치 컴파일을 활성화하거나 비활성화합니다. 기본적으로 활성화되어 있습니다. |
+
+| 액션 모델 인수 | 설명 |
+|----|----|
+| `--data` | 정책을 학습시킨 LeRobot 데이터셋입니다. LLiMa는 빌드를 검증하기 위해 이 데이터셋에서 요청(픽스처)을 기록합니다. |
+| `--num_fixtures` | `--data`에서 기록할 요청 수입니다. 기본값: 8. |
+| `--embodiment` | 컴파일할 엠바디먼트 또는 환경으로, GR00T와 OpenFly용입니다. GR00T는 이 인수가 없으면 체크포인트에 기록된 것을 사용하고, OpenFly는 이 인수가 필수입니다. 다른 모델에서는 거부됩니다. |
+| `--camera_size` | 카메라 프레임 크기 `HxW`(높이 x 너비)로, 컴파일된 이미지 크기가 카메라를 따르는 GR00T와 OpenFly용입니다. 기본값: `--data`에서 읽습니다. 다른 모델에서는 거부됩니다. |
+| `--max_instruction_tokens` | 컴파일할 지시문 행 수로, 최대 학습된 길이까지입니다. 더 긴 프롬프트는 실행 시 거부되며 잘리지 않습니다. 정책 전용입니다. |
+
+각 정책 계열에 필요한 사항은 [로봇 정책(VLA)](vla.md)을 참조하세요.
 
 DFlash에서는 사전 채움 그룹 크기가 블록 크기보다 커야 하며, 컨텍스트 길이는 그룹 크기로 나누어떨어져야 합니다:
 
@@ -154,11 +225,15 @@ LLM 추론은 두 개의 뚜렷한 단계로 구성되며, 컴파일러는 각 �
 - `model_properties`: 다음 항목이 포함된 딕셔너리:
   - `"num_hidden_layers"`: 언어 레이어 수
   - `"is_draft_model"`: 추측 디코딩 초안 모델을 설정할 때 `True`
+  - `"model_type"`: 모델 유형. 예: `"vlm-paligemma"` 또는 `"vla-pi05"`
+  - `"layer_types"`: 각 언어 레이어의 어텐션 유형. 예: `"full_attention"`
+  - `"part_layers"`: 액션 모델 전용. [Quantizing a VLA for LLiMa](quantizing_vla.md) 참조
 
 - `layer`: 다음 항목이 포함된 사전:
   - `"part"`: `"PRE"`, `"CACHE"`, `"POST"`와 같은 논리적 구성 요소
     `"VISION"`, `"DRAFT_FC"` 또는 `"PER_LAYER"`. Mixture-of-Experts 모델은
-    `"ROUTER"`, `"EXPERT"`, `"WEIGHTEDSUM"`을 추가합니다.
+    `"ROUTER"`, `"EXPERT"`, `"WEIGHTEDSUM"`을 추가합니다. 액션 모델은
+    `"ACTION_EXPERT"` 같은 헤드 파트를 추가하며, 그 `"index"`는 그래프의 첫 번째 레이어입니다.
   - `"is_group"`: 다중 토큰/그룹 변형의 경우 `True`이고, 그렇지 않은 경우 `False`입니다.
   - `"index"`: 해당 컴파일러 단위의 인덱스입니다. `"PRE"` 및 `"POST"`의 경우
     일반적으로 트랜스포머 레이어에 해당합니다. `"CACHE"`의 경우 트랜스포머 레이어가 아닌 캐시 또는 토큰 위치 변형을 식별합니다.
@@ -178,6 +253,12 @@ LLM 추론은 두 개의 뚜렷한 단계로 구성되며, 컴파일러는 각 �
   - `"A_BF16_W_INT4"`: 높은 양자화 수준 - 허용 가능한 품질, 가장 작은 크기, 가장 빠른 속도
 
 - `"compile"`: 이 레이어의 컴파일을 건너뛰려면 `False`로 설정합니다(선택 사항, 기본값: `True`).
+
+- `"node_precision"`: 이 레이어의 개별 가중치 프로젝션 정밀도로, 역할별로 지정합니다(선택 사항). 역할은
+  체크포인트에서 프로젝션 가중치 이름의 마지막 부분(예: `"out_proj"` 또는 `"down_proj"`)이며,
+  값은 `"BF16"`입니다. 예를 들어 `{"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}`는
+  MLP의 다운 프로젝션을 BF16으로 유지하고 레이어의 나머지 가중치는 INT8로 양자화합니다. 알 수 없는 역할을 지정하면
+  레이어가 가진 역할을 표시하며 컴파일이 중단됩니다. 재개된 컴파일은 같은 `node_precision`을 사용해야 합니다.
 
 - `"lora"`: 이 레이어에 대한 LoRA 모드(선택 사항, 기본값: `"LORA_DISABLED"`)
   - `"LORA_DISABLED"`: 이 레이어에서는 LoRA를 지원하지 않습니다. 구성 파일이 제공되지 않을 때 기본적으로 적용되며, 그 결과 어댑터 오버헤드가 없는 표준 모델이 생성됩니다.

@@ -65,7 +65,9 @@ namespace simaai::llima
         image_token_id_(image_token_id), pad_token_id_(pad_token_id), audio_token_id_(audio_token_id)
     {
         std::lock_guard execution_lock(RuntimeContext::get_instance().execution_mutex);
-        if (cfg_.pipeline_cfg.max_num_tokens == 0 || cfg_.pipeline_cfg.max_num_tokens % MaxNumTokensAlignment)
+        // A prefix holds one input group and has no decode context to align.
+        if (cfg_.prefix) { validate_prefix_config(); }
+        else if (cfg_.pipeline_cfg.max_num_tokens == 0 || cfg_.pipeline_cfg.max_num_tokens % MaxNumTokensAlignment)
         {
             throw std::runtime_error("max_num_tokens must be a positive multiple of 1024");
         }
@@ -107,6 +109,7 @@ namespace simaai::llima
         // Define and load the models in parallel.
         define_models();
         MlaModelWithBuffer::load_all_models(elf_dir_ / cfg_.language_model_name, files_.get());
+        fit_linear_state_ports();
 
         // Resolve the MoE host round-trip handles once (buffers allocated above).
         if (cfg_.lm_cfg.is_moe()) { init_moe_host_cache(); }

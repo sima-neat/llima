@@ -1,6 +1,6 @@
 # GenAI з використанням LLiMa
 
-LLiMa — це набір інструментів GenAI у Model Compiler, призначений для компіляції, тестування, проведення тестів продуктивності й розгортання моделей LLM, VLM та ASR, а також для їх запуску на платформі Modalix.
+LLiMa — це набір інструментів GenAI у Model Compiler, призначений для компіляції, тестування, проведення тестів продуктивності й розгортання моделей LLM, VLM, ASR і робототехнічних політик (VLA), а також для їх запуску на платформі Modalix.
 
 LLiMa підтримує три формати вхідних даних:
 
@@ -51,6 +51,11 @@ LLiMa runtime встановлюється нативно в Modalix як час
 | [ Qwen 3 VL ](https://huggingface.co/collections/Qwen/qwen3-vl) | VLM | [2b](https://huggingface.co/simaai/Qwen3-VL-2B-Instruct-GPTQ-a16w4), [4b](https://huggingface.co/simaai/Qwen3-VL-4B-Instruct-GPTQ-a16w4), [8b](https://huggingface.co/simaai/Qwen3-VL-8B-Instruct-GPTQ-a16w4) |
 | [LFM 2](https://huggingface.co/collections/LiquidAI/lfm2-vl) | VLM | [450m](https://huggingface.co/simaai/LFM2-VL-450M-a16w4), [1.6b](https://huggingface.co/simaai/LFM2-VL-1.6B-a16w4), [3b](https://huggingface.co/simaai/LFM2-VL-3B-a16w4). |
 | [Whisper](https://huggingface.co/openai/whisper-small) | ASR | [small](https://huggingface.co/simaai/whisper-small-a16w8) |
+| SmolVLA (LeRobot) | VLA | Див. [Робототехнічні політики (VLA)](vla.md) |
+| π0.5 (LeRobot) | VLA | Див. [Робототехнічні політики (VLA)](vla.md) |
+| GR00T N1.6 (Isaac-GR00T) | VLA | Див. [Робототехнічні політики (VLA)](vla.md) |
+| GR00T N1.7 (Isaac-GR00T) | VLA | Див. [Робототехнічні політики (VLA)](vla.md) |
+| OpenFly (навігація дронів) | VLA | Див. [Робототехнічні політики (VLA)](vla.md#drone-navigation-openfly) |
 
 ## Обмеження
 

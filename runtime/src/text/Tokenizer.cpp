@@ -1,4 +1,5 @@
 #include "Tokenizer.hpp"
+#include "text/TokenizerVocab.hpp"
 
 #include <fstream>
 #include <iterator>
@@ -77,6 +78,13 @@ namespace simaai::llima
                 return static_cast<uint32_t>(id);
             }
 
+            [[nodiscard]] size_t vocab_size() const
+            {
+                size_t size = 0;
+                tokenizers_get_vocab_size(handle_, &size);
+                return size;
+            }
+
         private:
 
             TokenizerHandle handle_ { nullptr };
@@ -129,6 +137,8 @@ namespace simaai::llima
                 }
                 return text;
             }
+
+            [[nodiscard]] size_t vocab_size() const { return static_cast<size_t>(llama_vocab_n_tokens(vocab_)); }
 
             [[nodiscard]] std::string id_to_token(uint32_t id) const override
             {
@@ -193,6 +203,13 @@ namespace simaai::llima
     std::unique_ptr<Tokenizer> Tokenizer::from_gguf(const std::filesystem::path& gguf_file_name)
     {
         return std::make_unique<GgufTokenizer>(gguf_file_name);
+    }
+
+    size_t get_vocab_size(const Tokenizer& tokenizer)
+    {
+        if (const auto* hf = dynamic_cast<const HfTokenizer*>(&tokenizer)) { return hf->vocab_size(); }
+        if (const auto* gguf = dynamic_cast<const GgufTokenizer*>(&tokenizer)) { return gguf->vocab_size(); }
+        throw std::invalid_argument("The vocabulary size is known only for tokenizers from from_hf_json or from_gguf");
     }
 
 } // namespace simaai::llima

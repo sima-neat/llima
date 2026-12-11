@@ -70,6 +70,9 @@ modalix:~$ ssh sima@192.168.1.20
 modalix:~$ llima run <model_name>
 ```
 
+對於動作模型，`llima-deploy` 也會複製 `fixtures/`，即以 `--data` 編譯時記錄的請求；`llima run`
+會以這些請求檢查策略（請參閱 [LLiMa CLI](runtime.md) 中的「在 DevKit 上檢查機器人策略」）。
+
 ## 推測式解碼模型
 
 當提供 `llima-compile` 參數 `--draft_model_path` 時，其輸出內容將包含目標和草稿編譯器的輸出，且這些輸出都位於同一個父目錄下。使用單一指令部署該父目錄：

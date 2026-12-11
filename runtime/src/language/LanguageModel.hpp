@@ -117,6 +117,7 @@ namespace simaai::llima
         friend struct LanguageAssets;
         friend struct LanguageWorkspace;
         friend class VisionLanguageModel;
+        friend class ActionModel;
         friend class RequestScope;
         friend class LayerExecutor;
         friend struct LanguageModelTestAccess;
@@ -331,6 +332,42 @@ namespace simaai::llima
                                               GenerationPerformanceResult* performance_result);
         void initialize();
         void finalize();
+
+        // Prefix-only mode (action-model backbones): one group, layers [0, k), no decode programs.
+        void validate_prefix_config() const;
+        // Rows and RoPE positions of one prefix. Rows of input_embeds that neither token_ids nor a
+        // queued producer writes keep earlier contents and must be masked.
+        struct PrefixInputs
+        {
+            std::span<const uint32_t> token_ids; // Embedded at token_row.
+            uint16_t token_row = 0;
+            // Per row of the width, 1 for a real token and 0 for padding; empty keeps the RoPE rows.
+            // Plain RoPE positions the rows at cumsum(valid) - 1; M-RoPE also needs `image`.
+            std::span<const uint8_t> valid;
+            std::span<const uint8_t> image; // Per row, 1 for an image row; empty: no image rows.
+        };
+        // Writes the embeddings of `ids` at prefix row `row`; rows the requests never rewrite (fixed
+        // tokens) are written once.
+        void write_prefix_embeddings(std::span<const uint32_t> ids, uint16_t row);
+        // The [width, width] additive prefix attention mask, mapped for writing in place. Rows start
+        // every row_bytes (MLA rows are padded to 16 bytes); flush_prefix_mask() publishes the writes.
+        struct PrefixMaskView
+        {
+            std::span<std::byte> bytes;
+            size_t row_bytes;
+        };
+        PrefixMaskView map_prefix_mask();
+        void flush_prefix_mask();
+        // Stages the inputs and queues layers [0, k); the caller runs the MLA queue.
+        void queue_prefix(const PrefixInputs& inputs);
+        // Output bindings that let an image encoder write its rows starting at `row`.
+        std::map<uint8_t, MlaBufferSlice> make_prefix_image_outputs(uint32_t row);
+        [[nodiscard]] uint16_t get_prefix_width() const { return cfg_.pipeline_cfg.input_token_group_size; }
+        // The last layer of a prefix that keeps only K/V runs its pre stage alone.
+        [[nodiscard]] bool is_prefix_kv_only_layer(uint8_t layer) const
+        {
+            return cfg_.prefix && !cfg_.prefix->keeps_hidden() && layer + 1 == cfg_.lm_cfg.num_hidden_layers;
+        }
         void define_buffer_freq_table(const std::string& name, LayerType layer_type);
         [[nodiscard]] bool has_linear_attention_layers() const;
         [[nodiscard]] const LinearAttentionConfig& get_linear_attn_cfg() const;
@@ -379,6 +416,8 @@ namespace simaai::llima
         void define_state_models_iter(uint16_t num_tokens, uint8_t layer_idx);
         void define_conv_models_iter(uint16_t num_tokens, uint8_t layer_idx);
         void define_linear_models_iter(uint16_t num_tokens, uint8_t layer_idx);
+        // After load: prefix-only linear-attention programs compiled without state ports bind without them.
+        void fit_linear_state_ports();
         void define_models();
         void define_per_layer_models();
 

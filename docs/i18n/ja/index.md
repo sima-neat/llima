@@ -1,6 +1,6 @@
 # GenAIとLLiMa
 
-LLiMaは、Model CompilerにおけるGenAIツールキットであり、LLM、VLM、およびASRモデルのコンパイル、テスト、ベンチマーク、デプロイを行い、Modalix上で実行するために使用されます。
+LLiMaは、Model CompilerにおけるGenAIツールキットであり、LLM、VLM、ASR、およびロボットポリシー（VLA）モデルのコンパイル、テスト、ベンチマーク、デプロイを行い、Modalix上で実行するために使用されます。
 
 LLiMaは、次の3つの入力形式をサポートしています。
 
@@ -8,9 +8,9 @@ LLiMaは、次の3つの入力形式をサポートしています。
 - **GGUFファイル** — GGUF形式でパッケージ化されたLLMモデル
 - **圧縮テンソルモデル** — 事前量子化された、GPTQ / AWQ スタイルのセーフテンソルモデル
 
-SiMa.aiは、GenAIの事前コンパイルされたモデルを[のHugging Face、つまり](https://huggingface.co/simaai)に公開しています。適切なモデルがすでに存在する場合は、そこから始めてください。
+SiMa.aiは、事前コンパイル済みのGenAIモデルも[Hugging Face](https://huggingface.co/simaai)で公開しています。適切なモデルがすでに存在する場合は、そこから始めてください。
 
-具体的なGenAIのデモについては、[の](https://developer.sima.ai/examples)を参照してください。
+具体的なGenAIのデモについては、[サンプル](https://developer.sima.ai/examples)を参照してください。
 
 ## LLiMa 入手可能性
 
@@ -48,6 +48,11 @@ LLiMa 自体の変更を行うコントリビューターは、リポジトリ�
 | [ Qwen 3 VL ](https://huggingface.co/collections/Qwen/qwen3-vl) | VLM | [2b](https://huggingface.co/simaai/Qwen3-VL-2B-Instruct-GPTQ-a16w4), [4b](https://huggingface.co/simaai/Qwen3-VL-4B-Instruct-GPTQ-a16w4), [8b](https://huggingface.co/simaai/Qwen3-VL-8B-Instruct-GPTQ-a16w4) |
 | [LFM 2](https://huggingface.co/collections/LiquidAI/lfm2-vl) | VLM | [450m](https://huggingface.co/simaai/LFM2-VL-450M-a16w4)、[1.6b](https://huggingface.co/simaai/LFM2-VL-1.6B-a16w4)、[3b](https://huggingface.co/simaai/LFM2-VL-3B-a16w4) |
 | [Whisper](https://huggingface.co/openai/whisper-small) | ASR | [small](https://huggingface.co/simaai/whisper-small-a16w8) |
+| SmolVLA (LeRobot) | VLA | [ロボットポリシー（VLA）](vla.md)を参照 |
+| π0.5 (LeRobot) | VLA | [ロボットポリシー（VLA）](vla.md)を参照 |
+| GR00T N1.6 (Isaac-GR00T) | VLA | [ロボットポリシー（VLA）](vla.md)を参照 |
+| GR00T N1.7 (Isaac-GR00T) | VLA | [ロボットポリシー（VLA）](vla.md)を参照 |
+| OpenFly（ドローンナビゲーション） | VLA | [ロボットポリシー（VLA）](vla.md#drone-navigation-openfly)を参照 |
 
 ## 制限事項
 

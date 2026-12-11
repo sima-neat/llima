@@ -7,7 +7,7 @@ from afe.ir.defines import get_expected_tensor_value
 from sima_lmm.model.base import TensorTessellateParameters, LayerConfiguration
 from sima_lmm.model.language_part_base import LanguagePartBaseModel
 from sima_lmm.model.model_graph import ModelGraph
-from sima_lmm.config.vlm_config import LlmArchType, VlmArchType
+from sima_lmm.config.vlm_config import LlmArchType
 
 
 _BMM2_REDUCTION_SPLIT_THRESHOLD = 2048
@@ -132,7 +132,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
 
         # Shape of the attention mask
         if (
-            (self.cfg.model_type == VlmArchType.VLM_PALIGEMMA and self.num_tokens > 1)
+            (self.cfg.attention_mask_input and self.num_tokens > 1)
             or self._is_speculative_decoding
             or self._uses_group_future_token_mask
         ):
@@ -151,7 +151,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
         if quantize_kv_cache:
             input_specs["cached_keys_scale"] = kv_scale_shape
         if (
-            self.cfg.model_type == VlmArchType.VLM_PALIGEMMA
+            self.cfg.attention_mask_input
             and self.num_tokens > 1
             or self._cache_mask_size > 1
             and self.num_tokens == 1
@@ -194,7 +194,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
 
         if self.num_tokens > 1:
             if (
-                self.cfg.model_type == VlmArchType.VLM_PALIGEMMA
+                self.cfg.attention_mask_input
                 or self._is_speculative_decoding
                 or self._uses_group_future_token_mask
             ):
@@ -302,7 +302,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
             idx += 1
 
         # attn_mask
-        if (self.cfg.model_type == VlmArchType.VLM_PALIGEMMA and self.num_tokens > 1) or\
+        if (self.cfg.attention_mask_input and self.num_tokens > 1) or\
                 (self._cache_mask_size > 1 and self.num_tokens == 1) or\
                 self._is_speculative_decoding or self._uses_group_future_token_mask:
             attn_mask_tessellate_params = TensorTessellateParameters(

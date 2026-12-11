@@ -1,6 +1,6 @@
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
@@ -8,7 +8,7 @@ from afe.apis.defines import TensorDRAMLayout
 from afe.ir.defines import get_expected_tensor_value
 from sima_lmm.model.base import (
     BaseModel, EvalMode, FileGenMode, TensorTessellateParameters, GenConfiguration,
-    LayerConfiguration
+    LayerConfiguration, layer_configuration
 )
 from sima_lmm.model.gemma4_vision_model import Gemma4VisionLayerModel
 from sima_lmm.model.qwen_vision_model import QwenVisionLayerModel
@@ -68,21 +68,42 @@ def _resize_siglip2_position_embeddings(
     return resized.reshape(target_height * target_width, embedding_dim).astype(source_dtype)
 
 
+# SigLIP2 towers that take pre-patchified input, resize their position grid to the compiled
+# grid and pixel-unshuffle before the projector.
+_SIGLIP2_UNSHUFFLE_TYPES = (VlmArchType.VLM_LFM2_VL, VlmArchType.VLM_EAGLE)
+
+
+def projector_base_name(model_type: VlmArchType) -> str:
+    """Parameter prefix of the multimodal projector, compiled into the last vision graph."""
+    if model_type == VlmArchType.VLM_LFM2_VL:
+        return "model.multi_modal_projector"
+    if model_type == VlmArchType.VLM_SMOLVLM:
+        return "model.connector.modality_projection"
+    return "multi_modal_projector"
+
+
 @dataclass
 class VisionModel(BaseModel):
-    """Vision model implementation."""
+    """Vision model implementation.
+
+    Attributes:
+        output_scale: Factor folded into the multimodal projector's last linear (weights and
+            bias, before quantization), so the projected tokens come out scaled.
+    """
+
+    output_scale: float = field(default=1.0, kw_only=True)
 
     enable_filter_sharing = False
 
-    def run_model(self, eval_mode: EvalMode, ifms: list[np.ndarray]) -> list[np.ndarray]:
+    def run_model(
+        self, eval_mode: EvalMode, ifms: list[np.ndarray], networks: dict | None = None
+    ) -> list[np.ndarray]:
         layer_ifms = ifms
         deepstack_outputs: dict[int, np.ndarray] = {}
         deepstack_indexes = self.cfg.vm_cfg.deepstack_visual_indexes
 
         for layer_idx in range(self.cfg.num_vision_layers):
-            layer_outputs = list(
-                self._get_part_model(layer_idx).run_model(eval_mode, layer_ifms)
-            )
+            layer_outputs = list(self._get_part_model(layer_idx).run_model(eval_mode, layer_ifms, networks))
             if (
                 self.cfg.model_type == VlmArchType.VLM_QWEN3_VL
                 and layer_idx in deepstack_indexes
@@ -120,7 +141,6 @@ class VisionModel(BaseModel):
             resume: Generate the files if missing.
         """
         precision = gen_config["precision"]
-        lora_mode = gen_config.get("lora", None)
 
         # Create a list of all models to compile
         model_list = list()
@@ -131,10 +151,7 @@ class VisionModel(BaseModel):
                 case _:
                     # Not a part of this model
                     continue
-            curr_cfg = {"precision": curr_precision}
-            if lora_mode:
-                curr_cfg["lora"] = lora_mode[layer_id]
-            model_list.append((part_model, curr_cfg))
+            model_list.append((part_model, layer_configuration(gen_config, layer_id, curr_precision)))
 
         # Finished creating model_list.  Compile these models.
         self.gen_files_from_model_list(model_list, gen_mode, num_processes, log_level, resume)
@@ -158,6 +175,11 @@ class VisionModel(BaseModel):
             "include_embeddings": include_embeddings,
             "include_mm_proj": include_mm_proj,
         }
+        if self.output_scale != 1.0 and self.cfg.model_type in (
+            VlmArchType.VLM_QWEN2_5_VL, VlmArchType.VLM_QWEN3_VL, VlmArchType.VLM_QWEN3_5_VL,
+            VlmArchType.VLM_GEMMA4,
+        ):
+            raise NotImplementedError(f"A projector output scale is not implemented for {self.cfg.model_type}")
 
         # Dispatch based on model type
         if self.cfg.model_type in (
@@ -169,7 +191,7 @@ class VisionModel(BaseModel):
         elif self.cfg.model_type == VlmArchType.VLM_GEMMA4:
             return Gemma4VisionLayerModel(**kwargs)
         else:
-            return StandardVisionLayerModel(**kwargs)
+            return StandardVisionLayerModel(**kwargs, output_scale=self.output_scale)
 
 
 @dataclass
@@ -184,6 +206,8 @@ class StandardVisionLayerModel(BaseModel):
     layer_idx: int
     include_embeddings: bool
     include_mm_proj: bool
+    # Factor folded into the multimodal projector's last linear.
+    output_scale: float = field(default=1.0, kw_only=True)
 
     def generate_graph(
         self,
@@ -191,7 +215,7 @@ class StandardVisionLayerModel(BaseModel):
         quantizable: bool
     ):
         if self.include_embeddings:
-            if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
+            if self.cfg.model_type in _SIGLIP2_UNSHUFFLE_TYPES:
                 patch_dim = 3 * (self.cfg.vm_cfg.patch_size ** 2)
                 input_shape = (1, 1, self.cfg.vm_cfg.seq_len, patch_dim)
             else:
@@ -219,14 +243,8 @@ class StandardVisionLayerModel(BaseModel):
                 vision_output = graph.slice(
                     vision_output, start=1, stop=llava_o_shape[2], axis=2
                 )
-            if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
-                projector_base_name = "model.multi_modal_projector"
-            elif self.cfg.model_type == VlmArchType.VLM_SMOLVLM:
-                projector_base_name = "model.connector.modality_projection"
-            else:
-                projector_base_name = "multi_modal_projector"
             vision_output = self._build_mm_projector(
-                graph, projector_base_name, vision_output
+                graph, projector_base_name(self.cfg.model_type), vision_output
             )
 
         outputs = [vision_output]
@@ -273,8 +291,8 @@ class StandardVisionLayerModel(BaseModel):
     def _build_patch_embeddings(self, graph: ModelGraph, base_name: str, input_node: Node) -> Node:
         node_name = f"{base_name}.patch_embedding"
 
-        if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
-            # LFM2: input is already pre-patchified (1, 1, seq_len, patch_dim) — FC projection only.
+        if self.cfg.model_type in _SIGLIP2_UNSHUFFLE_TYPES:
+            # LFM2, Eagle: input is already pre-patchified (1, 1, seq_len, patch_dim) — FC projection only.
             embeddings = graph.linear(node_name, input_node)
         else:
             if isinstance(self.cfg.vm_cfg.image_size, list):
@@ -307,7 +325,7 @@ class StandardVisionLayerModel(BaseModel):
 
         # Position embedding — LFM2 may need bilinear resize if resolution differs from pretraining.
         position_embedding_weight = self.get_hf_param(f"{base_name}.position_embedding.weight")
-        if self.cfg.model_type == VlmArchType.VLM_LFM2_VL:
+        if self.cfg.model_type in _SIGLIP2_UNSHUFFLE_TYPES:
             if isinstance(self.cfg.vm_cfg.num_patches, list):
                 target_h, target_w = self.cfg.vm_cfg.num_patches
             else:
@@ -374,8 +392,8 @@ class StandardVisionLayerModel(BaseModel):
                 tokens = graph.split_concat(
                     spatial, axis=2, split_axis=1, split_block=grid, split_repeat=1
                 )
-                last = graph.linear(f"{base_name}.proj", tokens)
-            case VlmArchType.VLM_LFM2_VL:
+                last = graph.linear(f"{base_name}.proj", tokens, scale=self.output_scale)
+            case VlmArchType.VLM_LFM2_VL | VlmArchType.VLM_EAGLE:
                 # NHWC: (1, 1, seq_len, hidden) → (1, num_patches_h, num_patches_w, hidden)
                 if isinstance(self.cfg.vm_cfg.num_patches, list):
                     num_patches_h = self.cfg.vm_cfg.num_patches[0]
@@ -388,10 +406,13 @@ class StandardVisionLayerModel(BaseModel):
                     split_repeat=1
                 )
                 factor = self.cfg.mm_cfg.downsample_factor
-                unshuffled = graph.space_to_depth(reshaped, factor)
+                unshuffled = graph.space_to_depth(
+                    reshaped, factor, channel_major=self.cfg.mm_cfg.unshuffle_channel_major
+                )
                 projector_input = unshuffled
                 if self.cfg.mm_cfg.projector_use_layernorm:
-                    epsilon = float(np.float32(self.cfg.vm_cfg.layer_norm_eps))
+                    epsilon = self.cfg.mm_cfg.projector_layer_norm_eps
+                    epsilon = float(np.float32(self.cfg.vm_cfg.layer_norm_eps if epsilon is None else epsilon))
                     projector_input = graph.layer_norm(
                         f"{base_name}.layer_norm",
                         projector_input,
@@ -400,11 +421,11 @@ class StandardVisionLayerModel(BaseModel):
                     )
                 fc1 = graph.linear(f"{base_name}.linear_1", projector_input)
                 act = graph.activation(fc1, self.cfg.mm_cfg.hidden_act)
-                last = graph.linear(f"{base_name}.linear_2", act)
+                last = graph.linear(f"{base_name}.linear_2", act, scale=self.output_scale)
             case VlmArchType.VLM_LLAVA:
                 fc1 = graph.linear(f"{base_name}.linear_1", input_node)
                 act = graph.activation(fc1, self.cfg.mm_cfg.hidden_act)
-                last = graph.linear(f"{base_name}.linear_2", act)
+                last = graph.linear(f"{base_name}.linear_2", act, scale=self.output_scale)
             case VlmArchType.VLM_GEMMA3:
                 # NHWC layout, split on axis W, concat on axis H
                 reshape1 = graph.split_concat(
@@ -427,9 +448,10 @@ class StandardVisionLayerModel(BaseModel):
                     norm,
                     reshape_str="io->oihw",
                     src_weight_name="multi_modal_projector.mm_input_projection_weight",
+                    scale=self.output_scale,
                 )
             case VlmArchType.VLM_PALIGEMMA:
-                last = graph.linear(f"{base_name}.linear", input_node)
+                last = graph.linear(f"{base_name}.linear", input_node, scale=self.output_scale)
             case _:
                 raise ValueError(
                     f"Multi-modal projection for {self.cfg.model_type} is not supported."

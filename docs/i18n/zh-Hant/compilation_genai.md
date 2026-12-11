@@ -78,6 +78,64 @@ output_directory/
     └── ...
 ```
 
+每個 MPK 封存檔包含編譯後的程式及其描述；LLiMa 不會在其中保留執行編譯的指令碼副本。
+
+### 動作模型（VLA）
+
+`llima-compile` 也能編譯視覺-語言-動作（vision-language-action）機器人策略。關於支援的策略、
+它們在 DevKit 上每個請求的時間與準確度，以及如何編譯，請參閱[機器人策略（VLA）](vla.md)。
+
+沒有命令列旗標的選項透過 Python API 設定：
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # --max_instruction_tokens; default: the trained instruction length
+    embodiment=None,                         # --embodiment, GR00T and OpenFly only
+    camera_size=None,                        # --camera_size as (height, width), GR00T and OpenFly only
+)
+```
+
+將 `options` 作為 `action_options` 傳給 `gen_files`。
+
+`max_instruction_tokens` 為指令保留比策略訓練時（π0.5：200）更少的權杖。權杖越少，每個請求就越快：
+以 LIBERO 上的 π0.5 為例，用 64 取代 200，在 DevKit 上每個請求的時間約減少 9%。此時超過上限的提示
+（含範本與狀態）會被拒絕，絕不截斷，因此請選擇能容納最長指令的上限。預設值保留訓練時的長度，
+並如訓練時一樣截斷較長的指令。
+
+模型目錄會新增：
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── npy_files/source_*.npy   # with a motion prior: the tables of vla_config.json's flow_source
+├── fixtures/                # with --data: requests and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
+流程從運動先驗（motion prior）開始的策略（OpenFly），其 `vla_config.json` 中有一個 `flow_source`
+項目，取代標準常態分布的取樣：`type` 為 `"template_mixture"`、先驗的圖（`unit`）、`mean` 為
+`"length_yaw"`、範本數量（`components`）、動作通道（`lanes`）、`noise_scale`、`max_normalized_length`、
+`max_abs_yaw`（弧度），以及 `tables`，其中每個表格都有自己的 `file`、`shape` 與 `dtype`：
+`logit_shift`、`length_scale`、`action_min`、`action_max`、`template_distance`、`template_yaw`、
+`template_z` 與 `noise_cholesky`，僅包含所編譯環境的列。
+
+具有回合記憶（episode memory）的策略，在 `units.json` 中有一個 `memory_encoder` 圖，它會在每個請求之前
+寫入提示中的記憶列，並在 `policy_contract.json` 中有一個 `memory` 區塊
+（請參閱[編譯後的策略需要什麼](vla.md#what-a-compiled-policy-expects)）。
+
 ## 命令列參數
 
 `llima-compile` 工具接受各種參數，以便自訂編譯程序。以下表格描述了可用的選項：
@@ -88,7 +146,7 @@ output_directory/
 | `-o, --output` | 編譯後檔案的輸出目錄。預設為模型名稱。 |
 | `-c, --configuration_file` | Python 腳本，用於設定每個層級的精確度（例如，用於混合精確度）。 |
 | `--max_num_tokens` | 最大上下文長度。必須是 1024 的倍數。預設值：4096。 |
-| `--resume` | 透過略過現有檔案來恢復中斷的建置程序。 |
+| `--resume` | 透過略過現有檔案來恢復中斷的建置程序。對於動作模型，恢復的建置必須與原建置具有相同的選項、檢查點檔案內容與工具版本；若有差異則會拒絕。保留的 fixture 會與從 `--data` 重新讀取的請求進行比較。重新寫入的引擎合約檔案（`policy_contract.json`、`vla_config.json`）內容必須相同。 |
 | `-j, --jobs` | 並行編譯作業的數量。預設值：實體 CPU 核心的數量。 |
 | `--log_level` | 日誌記錄層級（DEBUG、INFO、WARNING、ERROR）。預設值：WARNING。 |
 | `--input_height` | 輸入圖片的高度，以像素為單位。必須與 `--input_width` 一起提供。對於 Qwen 2 VL、Qwen 3 VL、Qwen3.5 和 Gemma 4 而言，這是必需的；對於覆寫 SigLIP2 模型已設定的大小而言，則是可選的。 |
@@ -115,6 +173,16 @@ output_directory/
 | `--lora_name` | 與基礎模型一同編譯的 LoRA 配接器的名稱。 |
 | `--lora_path` | 用於與基礎模型一起編譯的 LoRA 轉接器目錄的路徑。 |
 | `--compile_lora`, `--no-compile_lora` | 當提供 LoRA 路徑時，啟用或停用配接器權重編譯。預設為啟用。 |
+
+| 動作模型參數 | 描述 |
+|----|----|
+| `--data` | 策略訓練時所用的 LeRobot 資料集；LLiMa 會從中記錄請求（fixtures），用來檢查建置結果。 |
+| `--num_fixtures` | 從 `--data` 記錄的請求數量。預設值：8。 |
+| `--embodiment` | 要編譯的實體（embodiment）或環境，適用於 GR00T 與 OpenFly。未提供時，GR00T 會採用檢查點所記錄的實體；OpenFly 則必須提供。其他模型會拒絕此選項。 |
+| `--camera_size` | 攝影機影格大小 `HxW`（高 x 寬），適用於 GR00T 與 OpenFly，其編譯後的影像大小取決於攝影機。預設值：從 `--data` 讀取。其他模型會拒絕此選項。 |
+| `--max_instruction_tokens` | 要編譯的指令列數，最多為訓練時的長度；較長的提示會在執行時被拒絕，絕不截斷。僅適用於策略。 |
+
+各策略系列需要什麼，請參閱[機器人策略（VLA）](vla.md)。
 
 使用 DFlash 時，預填群組大小必須大於區塊大小，且上下文長度必須能被群組大小整除：
 
@@ -155,11 +223,15 @@ LLM 推論包含兩個不同的階段，編譯器會為每個階段產生最佳�
 - `model_properties`：包含以下項目的字典：
   - `"num_hidden_layers"`：語言層數
   - `"is_draft_model"`：設定推測性解碼草稿模型時為 `True`
+  - `"model_type"`：模型類型，例如 `"vlm-paligemma"` 或 `"vla-pi05"`
+  - `"layer_types"`：每個語言層的注意力類型，例如 `"full_attention"`
+  - `"part_layers"`：僅限動作模型；請參閱[為 LLiMa 量化 VLA](quantizing_vla.md)
 
 - `layer`：包含以下詞彙的字典：
   - `"part"`：邏輯元件，例如 `"PRE"`、`"CACHE"`、`"POST"`。
     `"VISION"`、`"DRAFT_FC"` 或 `"PER_LAYER"`。Mixture-of-Experts 模型會新增
-    `"ROUTER"`、`"EXPERT"` 和 `"WEIGHTEDSUM"`。
+    `"ROUTER"`、`"EXPERT"` 和 `"WEIGHTEDSUM"`。動作模型會新增其頭部元件，
+    例如 `"ACTION_EXPERT"`，其 `"index"` 是該圖的第一層。
   - `"is_group"`：對於多個詞彙/群組的變體，其值為`True`，否則為`False`。
   - `"index"`：該編譯單元的索引。對於 `"PRE"` 和 `"POST"`，
     通常對應於一個轉換器層。對於 `"CACHE"`，它會識別
@@ -180,6 +252,11 @@ LLM 推論包含兩個不同的階段，編譯器會為每個階段產生最佳�
   - `"A_BF16_W_INT4"`：高量化程度——品質可接受，檔案大小最小，速度最快。
 
 - `"compile"`：設定為 `False`，以跳過編譯此層級（可選，預設值：`True`）。
+
+- `"node_precision"`：此層中個別權重投影的精確度，依角色指定（可選）。角色是該投影在檢查點中權重名稱的
+  最後一部分，例如 `"out_proj"` 或 `"down_proj"`；值為 `"BF16"`。例如，`{"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}`
+  會讓 MLP 的下投影保持 BF16，並將此層的其他權重量化為 INT8。未知的角色會停止編譯，並列出此層具有的角色。
+  繼續（resume）的編譯必須使用相同的 `node_precision`。
 
 - `"lora"`：此層的 LoRA 模式（可選，預設值：`"LORA_DISABLED"`）
   - `"LORA_DISABLED"`：此層不支援 LoRA。當未提供任何設定檔時，預設會使用此設定，結果是產生一個標準模型，且沒有額外的配接器開銷。

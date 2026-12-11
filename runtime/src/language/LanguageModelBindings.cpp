@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstddef>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -9,6 +10,7 @@
 
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
+#include "language/LinearLayerPorts.hpp"
 #include "language/RopeUtils.hpp"
 
 
@@ -44,7 +46,8 @@ namespace simaai::llima
         const bool define_post     = !post_model_map.contains(pre_post_key);
         if (!define_pre && !define_cache && !define_post) { return; }
 
-        const auto pre        = define_attention_pre(pre_post_key, token_idx, define_pre);
+        const auto pre = define_attention_pre(pre_post_key, token_idx, define_pre);
+        if (is_prefix_kv_only_layer(layer_idx)) { return; }
         const auto layer_type = cfg_.lm_cfg.layer_types[layer_idx];
         const MlaBufferSlice cache_output { &get_buffer(fmt::format("n{}_buffer3", num_tokens)),
                                             { 0, 0 },
@@ -171,7 +174,12 @@ namespace simaai::llima
             if (buffer) { inputs[port] = MlaBufferSlice { buffer, begin, shape }; }
         };
         ports.bind_layer(workspace_->attention_binding_buffers.at(layer_idx), cfg_, layer_type, window, bind);
-        if (ports.mask)
+        if (ports.mask && cfg_.prefix)
+        {
+            // The whole [width, width] prefix mask, with its padded rows.
+            inputs[*ports.mask] = MlaBufferSlice { &get_buffer("prefix_attention_mask") };
+        }
+        else if (ports.mask)
         {
             const char* name = "future_token_mask";
             if (ports.mask_kind == CacheMaskLayout::Group)
@@ -248,9 +256,12 @@ namespace simaai::llima
         // Bind the residual output or the final layer's prediction outputs.
         std::vector<MlaBufferSlice> post_ofms;
         std::string post_elf_path;
-        if (layer_idx < cfg_.lm_cfg.num_hidden_layers - 1)
+        if (layer_idx < cfg_.lm_cfg.num_hidden_layers - 1 || cfg_.prefix)
         {
-            post_ofms.emplace_back(&get_buffer(fmt::format("n{}_buffer1", num_tokens)));
+            // A prefix keeps its last hidden state (before the final norm) in prefix_hidden.
+            const bool prefix_output = layer_idx == cfg_.lm_cfg.num_hidden_layers - 1;
+            post_ofms.emplace_back(
+                &get_buffer(prefix_output ? std::string("prefix_hidden") : fmt::format("n{}_buffer1", num_tokens)));
             post_elf_path = reserve_elf(fmt::format("n{}_post_layer{}", num_tokens, layer_idx));
         }
         else
@@ -452,27 +463,46 @@ namespace simaai::llima
             (cfg_.lm_cfg.is_dflash_target() && num_tokens == cfg_.lm_cfg.get_single_num_tokens());
         const bool uses_linear_valid_mask = (num_tokens > 1 && !is_dflash_target_verify);
 
+        // A prefix-only model reads a zero state (each prefix is a whole sequence); the outputs below land
+        // in the layer's state buffers, which no prefix reads.
+        const auto inputs =
+            linear_layer_inputs(layer_idx == 0 && cfg_.pipeline_cfg.quantize_embeddings, uses_linear_valid_mask);
         std::vector<MlaBufferSlice> linear_ifms;
         std::vector<MlaBufferSlice> linear_ofms;
-        if (layer_idx) { linear_ifms.emplace_back(&get_buffer(fmt::format("n{}_buffer1", num_tokens))); }
-        else
+        for (const auto input : inputs)
         {
-            linear_ifms.emplace_back();
-            if (cfg_.pipeline_cfg.quantize_embeddings)
+            if (cfg_.prefix && !linear_prefix_zero_buffer(input).empty())
             {
-                linear_ifms.emplace_back(MlaBufferSlice { nullptr, { 0, 0 }, { num_tokens, 1 } });
+                linear_ifms.emplace_back(&get_buffer(std::string(linear_prefix_zero_buffer(input))));
+                continue;
+            }
+            switch (input)
+            {
+                case LinearInput::Rows:
+                    if (layer_idx) { linear_ifms.emplace_back(&get_buffer(fmt::format("n{}_buffer1", num_tokens))); }
+                    else { linear_ifms.emplace_back(); }
+                    break;
+                case LinearInput::InputScale:
+                    linear_ifms.emplace_back(MlaBufferSlice { nullptr, { 0, 0 }, { num_tokens, 1 } });
+                    break;
+                case LinearInput::ConvState:
+                    linear_ifms.emplace_back(
+                        MlaBufferSlice { &get_buffer(fmt::format("linear_conv_cache_history_l{}", layer_idx)),
+                                         { tail_begin, 0 },
+                                         { conv_tail_size, linear_cfg.get_conv_dim() } });
+                    break;
+                case LinearInput::ValidMask:
+                    linear_ifms.emplace_back(
+                        MlaBufferSlice { &get_buffer("linear_valid_mask"), { 0, 0 }, { num_tokens, 1 } });
+                    break;
+                case LinearInput::DeltaState:
+                    linear_ifms.emplace_back(
+                        MlaBufferSlice { &get_buffer(fmt::format("linear_delta_state_history_l{}", layer_idx)),
+                                         { 0, 0 },
+                                         { 1, linear_cfg.get_recurrent_state_size() } });
+                    break;
             }
         }
-        linear_ifms.emplace_back(MlaBufferSlice { &get_buffer(fmt::format("linear_conv_cache_history_l{}", layer_idx)),
-                                                  { tail_begin, 0 },
-                                                  { conv_tail_size, linear_cfg.get_conv_dim() } });
-        if (uses_linear_valid_mask)
-        {
-            linear_ifms.emplace_back(MlaBufferSlice { &get_buffer("linear_valid_mask"), { 0, 0 }, { num_tokens, 1 } });
-        }
-        linear_ifms.emplace_back(MlaBufferSlice { &get_buffer(fmt::format("linear_delta_state_history_l{}", layer_idx)),
-                                                  { 0, 0 },
-                                                  { 1, linear_cfg.get_recurrent_state_size() } });
 
         linear_ofms.emplace_back(&get_buffer(fmt::format("n{}_buffer1", num_tokens)));
         linear_ofms.emplace_back(MlaBufferSlice {
@@ -490,8 +520,50 @@ namespace simaai::llima
             linear_ofms.emplace_back(&get_buffer(fmt::format("linear_delta_resolver_value_l{}", layer_idx)));
             linear_ofms.emplace_back(&get_buffer(fmt::format("linear_delta_resolver_decay_mask_l{}", layer_idx)));
         }
+        if (cfg_.prefix && !is_dflash_target_verify)
+        {
+            // A prefix reads no state: its programs may be compiled without the state ports (both inputs and
+            // both outputs), the hidden rows, the input scale and the valid mask keeping their order.
+            workspace_->linear_optional_ports[model_key] = linear_prefix_state_ports(inputs);
+        }
         define_model(workspace_->stages.linear, model_key,
                      reserve_elf(fmt::format("n{}_layer{}_linear", num_tokens, layer_idx)), linear_ifms, linear_ofms);
+    }
+
+
+    void LanguageModel::fit_linear_state_ports()
+    {
+        for (const auto& [key, optional] : workspace_->linear_optional_ports)
+        {
+            auto& model             = workspace_->stages.linear.at(key);
+            const auto elf_ifms     = model.get_port_bytes(false).size();
+            const auto elf_ofms     = model.get_port_bytes(true).size();
+            const auto program_name = get_elf_name(fmt::format("n{}_layer{}_linear", key.width, key.layer));
+            // A program whose ELF names no ports binds in the caller's order, with every port.
+            if ((elf_ifms == 0 && elf_ofms == 0)
+                || has_optional_ports(program_name, model.ifms_.size(), model.ofms_.size(), optional, elf_ifms,
+                                      elf_ofms))
+            {
+                continue;
+            }
+            // The cache-slot bindings point into the port lists: forget this program's, then record them again.
+            for (auto& [name, bindings] : workspace_->cache_bindings)
+            {
+                std::erase_if(bindings, [&](MlaBuffer** binding) {
+                    const auto* at = reinterpret_cast<const std::byte*>(binding);
+                    for (const auto* slices : { &model.ifms_, &model.ofms_ })
+                    {
+                        const auto* begin = reinterpret_cast<const std::byte*>(slices->data());
+                        if (at >= begin && at < begin + slices->size() * sizeof(MlaBufferSlice)) { return true; }
+                    }
+                    return false;
+                });
+            }
+            drop_optional_ports(model.ifms_, optional.ifms);
+            drop_optional_ports(model.ofms_, optional.ofms);
+            model.record_cache_bindings(workspace_->cache_bindings);
+            logger_->info("{} has no state ports: binding its rows and valid mask only", program_name);
+        }
     }
 
 
@@ -720,6 +792,8 @@ namespace simaai::llima
     {
         const uint16_t single_num_tokens = cfg_.lm_cfg.get_single_num_tokens();
         const uint16_t group_num_tokens  = cfg_.pipeline_cfg.input_token_group_size;
+        // A prefix has no decode programs.
+        if (cfg_.prefix) { return { group_num_tokens }; }
         std::vector<uint16_t> widths { single_num_tokens };
         if (use_group_token_models_ && group_num_tokens != single_num_tokens) { widths.emplace_back(group_num_tokens); }
         return widths;

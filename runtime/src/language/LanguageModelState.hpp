@@ -4,6 +4,7 @@
 #include "language/AttentionCache.hpp"
 #include "language/EmbeddingOffload.hpp"
 #include "language/LanguageModel.hpp"
+#include "mla/ElfPortOrder.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
 #include <stdexcept>
@@ -272,6 +273,9 @@ namespace simaai::llima
 
         // Addresses of buffer pointers in bindings stay stable for the workspace lifetime.
         std::map<std::string, std::vector<MlaBuffer**>> cache_bindings;
+
+        // Prefix-only linear-attention programs: the state ports each may be compiled without.
+        std::map<LayerProgramKey, OptionalPorts> linear_optional_ports;
     };
 
     // Stop-token IDs and total token limit, including the prompt.

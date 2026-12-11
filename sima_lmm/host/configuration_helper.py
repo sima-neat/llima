@@ -6,6 +6,8 @@ from typing import Any
 
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.config.vlm_config import VlmConfig
+from sima_lmm.model.action.vla_config import ACTION_HEAD_PARTS, VlaConfig
 from sima_lmm.model import (
     FileGenPrecision, VisionLanguageModel, LoraGenMode, GenConfiguration, LayerConfiguration
 )
@@ -40,6 +42,8 @@ _ENCODE_LAYER_PART: dict[str, tuple[bool, str]] = {
     "single_expert": (False, "EXPERT"),
     "group_weightedsum": (True, "WEIGHTEDSUM"),
     "single_weightedsum": (False, "WEIGHTEDSUM"),
+    # Action-model head graphs; index is the first layer or block inside the graph.
+    **{part: (False, name) for part, name in ACTION_HEAD_PARTS.items()},
 }
 
 
@@ -87,7 +91,7 @@ def _decode_layer_configuration(c: dict) -> LayerConfiguration | None:
         _abort(f"Layer configuration returned a {type(c)}; expected a dict")
 
     c_keys = set(c.keys())
-    c_keys.difference_update({"compile", "precision", "lora"})
+    c_keys.difference_update({"compile", "precision", "lora", "node_precision"})
     if c_keys:
         _abort(f"Layer configuration returned unexpected keys: {str(c_keys)}")
 
@@ -121,21 +125,41 @@ def _decode_layer_configuration(c: dict) -> LayerConfiguration | None:
             f"Layer configuration returned unrecognized value '{lora_flag}' in 'lora'"
         )
 
+    node_flag = c.get("node_precision", {})
+    if not isinstance(node_flag, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in node_flag.items()
+    ):
+        _abort(
+            "Layer configuration returned 'node_precision' that is not a dict of role name to "
+            "precision name"
+        )
+    node_value = {}
+    for role, value in node_flag.items():
+        try:
+            node_value[role] = FileGenPrecision(value)
+        except ValueError:
+            _abort(
+                f"Layer configuration returned unrecognized value '{value}' in 'node_precision' for '{role}'"
+            )
+
     if not compile_flag:
         return None
 
-    return {
+    decoded: LayerConfiguration = {
         "precision": precision_value,
         "lora": lora_value,
     }
+    if node_value:
+        decoded["node_precision"] = node_value
+    return decoded
 
 
 def _fetch_configuration(
-    configuration_path: str | Path, num_hidden_layers: int, layer_ids: list[LayerID],
-    is_draft_model: bool = False,
+    configuration_path: str | Path, model_properties: dict[str, Any], layer_ids: list[LayerID],
 ) -> GenConfiguration:
     """
     Read configuration from the file at configuration_path.
+    model_properties is passed unchanged to get_layer_configuration.
     Returns the configuration as a mapping from LayerID to FileGenPrecision for
     layers to be compiled.
     """
@@ -147,12 +171,9 @@ def _fetch_configuration(
             "get_layer_configuration(model_properties, layer) as a function"
         )
 
-    model_properties = {
-        "num_hidden_layers": num_hidden_layers,
-        "is_draft_model": is_draft_model,
-    }
     precision_configuration = {}
     lora_configuration = {}
+    node_configuration = {}
     for layer_id in layer_ids:
         encoded_layer_id = _encode_layer_id(layer_id)
         try:
@@ -168,8 +189,28 @@ def _fetch_configuration(
         if layer_configuration is not None:
             precision_configuration[layer_id] = layer_configuration["precision"]
             lora_configuration[layer_id] = layer_configuration["lora"]
+            if "node_precision" in layer_configuration:
+                node_configuration[layer_id] = layer_configuration["node_precision"]
 
-    return {"precision": precision_configuration, "lora": lora_configuration}
+    configuration: GenConfiguration = {"precision": precision_configuration, "lora": lora_configuration}
+    if node_configuration:
+        configuration["node_precision"] = node_configuration
+    return configuration
+
+
+def model_properties(cfg: VlmConfig | VlaConfig) -> dict[str, Any]:
+    """
+    Describe the model to get_layer_configuration.
+    """
+    if isinstance(cfg, VlaConfig):
+        return cfg.model_properties()
+    speculative_cfg = cfg.lm_cfg.speculative_decoding_cfg
+    return {
+        "num_hidden_layers": cfg.lm_cfg.num_hidden_layers,
+        "is_draft_model": speculative_cfg is not None and speculative_cfg.is_draft,
+        "model_type": str(cfg.model_type),
+        "layer_types": list(cfg.lm_cfg.layer_types or []),
+    }
 
 
 def read_configuration_file(
@@ -178,16 +219,33 @@ def read_configuration_file(
     """
     Read parameters for each layer from a configuration file.
     """
-    num_hidden_layers = model.cfg.lm_cfg.num_hidden_layers
-    layer_ids = model.cfg.get_layer_ids()
-    speculative_cfg = model.cfg.lm_cfg.speculative_decoding_cfg
-    configurations = _fetch_configuration(
-        configuration_path,
-        num_hidden_layers,
-        layer_ids,
-        is_draft_model=speculative_cfg is not None and speculative_cfg.is_draft,
+    return _fetch_configuration(
+        configuration_path, model_properties(model.cfg), model.cfg.get_layer_ids()
     )
-    return configurations
+
+
+def read_episode_instruction(model: Any, configuration_path: Path):
+    """The configuration file's optional get_episode_instruction(model_properties, episode) for
+    a model that records episodes as fixtures, bound to the model's properties; None when the file
+    does not define it. ``episode`` is {"index", "environment", "dataset", "instruction" (the
+    dataset's), "length"}; the function returns the instruction to record, or None to keep the
+    dataset's."""
+    module = _import_file("private__configuration_file", configuration_path)
+    function = getattr(module, "get_episode_instruction", None)
+    if function is None:
+        return None
+    if not callable(function):
+        _abort(f"Configuration file {configuration_path}: get_episode_instruction must be a function")
+    properties = model_properties(model.cfg)
+
+    def episode_instruction(episode: dict[str, Any]) -> str | None:
+        try:
+            return function(properties, dict(episode))
+        except Exception as exc:
+            raise ValueError(f"episode {episode['index']}: get_episode_instruction in {configuration_path} "
+                             f"failed: {exc}") from exc
+
+    return episode_instruction
 
 
 def default_configuration(
@@ -235,5 +293,7 @@ def read_configuration_file_lora(
     """
     if layer_ids is None:
         layer_ids = _get_lora_layer_ids(num_layers)
-    configurations = _fetch_configuration(configuration_path, num_layers, layer_ids)
+    configurations = _fetch_configuration(
+        configuration_path, {"num_hidden_layers": num_layers, "is_draft_model": False}, layer_ids
+    )
     return configurations

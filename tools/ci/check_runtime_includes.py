@@ -11,6 +11,8 @@ PUBLIC_COMPONENTS = {
     "VisionLanguageModel.hpp": "vlm",
     "Chat.hpp": "vlm",
     "ImageProcessor.hpp": "vlm",
+    "ActionModel.hpp": "action",
+    "CameraRecipe.hpp": "action",
     "WhisperModel.hpp": "whisper",
     "VlmConfig.hpp": "package",
     "WhisperConfig.hpp": "package",
@@ -38,8 +40,9 @@ DEPENDENCIES = {
     "text": set(),
     "language": {"package", "text", "mla"},
     "vlm": {"language", "package", "text", "mla"},
+    "action": {"vlm", "language", "package", "text", "mla"},
     "whisper": {"package", "text", "mla"},
-    "frontends": {"vlm", "whisper", "package", "text"},
+    "frontends": {"vlm", "whisper", "action", "package", "text"},
     "bindings": {"frontends", "vlm", "whisper", "text"},
 }
 EXCEPTIONS = {
@@ -51,7 +54,11 @@ EXCEPTIONS = {
         "Startup reads image-processor environment settings.",
 }
 # HTTP owns uploaded files for as long as a streaming response uses them.
-PRIVATE_FRONTEND_UTILITIES = {("runtime/src/frontends/Web.cpp", "runtime/src/AudioDecode.hpp")}
+# `llima run` checks an action model through one private entry point; the check is a CLI tool, not C++ API.
+PRIVATE_FRONTEND_UTILITIES = {
+    ("runtime/src/frontends/Web.cpp", "runtime/src/AudioDecode.hpp"),
+    ("runtime/src/frontends/ActionCheck.cpp", "runtime/src/action/PolicyRun.hpp"),
+}
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 
 

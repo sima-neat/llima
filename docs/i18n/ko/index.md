@@ -1,6 +1,6 @@
 # GenAI와 LLiMa
 
-LLiMa는 Model Compiler 내의 GenAI 도구 모음으로, LLM, VLM 및 ASR 모델을 컴파일, 테스트, 벤치마크 및 배포하고 Modalix에서 실행하는 데 사용됩니다.
+LLiMa는 Model Compiler 내의 GenAI 도구 모음으로, LLM, VLM, ASR 및 로봇 정책(VLA) 모델을 컴파일, 테스트, 벤치마크 및 배포하고 Modalix에서 실행하는 데 사용됩니다.
 
 LLiMa는 세 가지 입력 형식을 지원합니다.
 
@@ -48,6 +48,11 @@ LLiMa 자체를 수정하는 기여자는 저장소 구조, 개발 환경, 테�
 | [ Qwen 3 VL ](https://huggingface.co/collections/Qwen/qwen3-vl) | VLM | [2b](https://huggingface.co/simaai/Qwen3-VL-2B-Instruct-GPTQ-a16w4), [4b](https://huggingface.co/simaai/Qwen3-VL-4B-Instruct-GPTQ-a16w4), [8b](https://huggingface.co/simaai/Qwen3-VL-8B-Instruct-GPTQ-a16w4) |
 | [LFM 2](https://huggingface.co/collections/LiquidAI/lfm2-vl) | VLM | [450m](https://huggingface.co/simaai/LFM2-VL-450M-a16w4), [1.6b](https://huggingface.co/simaai/LFM2-VL-1.6B-a16w4), [3b](https://huggingface.co/simaai/LFM2-VL-3B-a16w4) |
 | [Whisper](https://huggingface.co/openai/whisper-small) | ASR | [small](https://huggingface.co/simaai/whisper-small-a16w8) |
+| SmolVLA (LeRobot) | VLA | [로봇 정책(VLA)](vla.md) 참조 |
+| π0.5 (LeRobot) | VLA | [로봇 정책(VLA)](vla.md) 참조 |
+| GR00T N1.6 (Isaac-GR00T) | VLA | [로봇 정책(VLA)](vla.md) 참조 |
+| GR00T N1.7 (Isaac-GR00T) | VLA | [로봇 정책(VLA)](vla.md) 참조 |
+| OpenFly (드론 내비게이션) | VLA | [로봇 정책(VLA)](vla.md#drone-navigation-openfly) 참조 |
 
 ## 제한 사항
 
@@ -59,4 +64,4 @@ LLiMa 자체를 수정하는 기여자는 저장소 구조, 개발 환경, 테�
 | GGUF 모델 | GGUF 형식은 LLM에만 적용됩니다. VLM은 Hugging Face의 safetensors 형식으로 컴파일해야 합니다. 성능은 Hugging Face safetensor 컴파일에 비해 저하될 수 있다는 점에 유의하십시오. |
 | 압축된 텐서 모델 | 지원되는 LLM 및 VLM은 llm-compressor를 사용하여 생성된 사전 양자화된 safetensor 모델(GPTQ/AWQ)을 사용할 수 있습니다. 모델은 대칭 양자화를 사용하고 지원되는 compressed-tensors 레이아웃을 사용해야 합니다. 이러한 모델은 높은 성능을 유지하면서 표준 INT4 양자화보다 더 나은 정확도를 달성할 수 있습니다. |
 | Gemma3 VLM | 수정된 SigLip 448 비전 인코더를 지원합니다. |
-| 라마 3.2 비전 | 비전 모델은 지원되지 않습니다. |
+| LLAMA 3.2 Vision | 비전 모델은 지원되지 않습니다. |

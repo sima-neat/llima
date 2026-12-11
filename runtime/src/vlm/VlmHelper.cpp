@@ -507,47 +507,10 @@ namespace simaai::llima
 
     void VlmHelper::init_image_processor(FileProvider& files)
     {
-        // preprocessor_config.json is OPTIONAL — models without it use
-        // processor_config.json instead. Probe with exists() (GetPath() would
-        // throw on the missing file) so the choice does not pull the wrong file.
-        const bool use_preprocessor = files.exists("devkit/preprocessor_config.json");
-        auto json_root              = nlohmann::json::parse(
-            *files.open_stream(use_preprocessor ? "devkit/preprocessor_config.json" : "devkit/processor_config.json"));
-        const auto& json = json_root.contains("image_processor") ? json_root["image_processor"] : json_root;
-
-        bool do_pad_to_square;
-        if (json.contains("do_pad") && json["do_pad"].is_boolean()) { do_pad_to_square = json["do_pad"]; }
-        else if (vlm_cfg_.model_type.starts_with("vlm-lfm2") || vlm_cfg_.model_type.starts_with("vlm-qwen"))
-        {
-            do_pad_to_square = true;
-        }
-        else { do_pad_to_square = false; }
-
-        bool do_center_crop;
-        if (json.contains("do_center_crop") && json["do_center_crop"].is_boolean())
-        {
-            do_center_crop = json["do_center_crop"];
-        }
-        else { do_center_crop = false; }
-
-        // If resample is not set in the config file, then use INTER_CUBIC by default.
-        int resample = json.value("resample", 3);
-        cv::InterpolationFlags interpolation;
-        switch (resample)
-        {
-            case 1: interpolation = cv::INTER_LANCZOS4; break;
-            case 2: interpolation = cv::INTER_LINEAR; break;
-            case 3: interpolation = cv::INTER_CUBIC; break;
-            default: throw std::runtime_error(fmt::format("Unsupported resample type: {}", resample));
-        }
-
-        double rescale_factor          = json.value("rescale_factor", 1.0 / 255.0);
-        std::vector<double> image_mean = json["image_mean"];
-        std::vector<double> image_std  = json["image_std"];
-
-        image_processor_ptr_ =
-            std::make_unique<ImageProcessor>(vlm_cfg_, do_pad_to_square, do_center_crop, interpolation, rescale_factor,
-                                             std::move(image_mean), std::move(image_std));
+        auto settings        = read_image_processor_settings(vlm_cfg_, files);
+        image_processor_ptr_ = std::make_unique<ImageProcessor>(
+            vlm_cfg_, settings.do_pad_to_square, settings.do_center_crop, settings.interpolation,
+            settings.rescale_factor, std::move(settings.image_mean), std::move(settings.image_std));
     }
 
 

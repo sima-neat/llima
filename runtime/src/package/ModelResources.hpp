@@ -7,6 +7,7 @@
 #include "Utils.hpp"
 #include "VlmConfig.hpp"
 #include "WhisperConfig.hpp"
+#include "package/ModelConfigs.hpp"
 #include <filesystem>
 #include <map>
 #include <memory>
@@ -55,10 +56,21 @@ namespace simaai::llima
         ModelResources(const std::filesystem::path& path, std::shared_ptr<FileProvider> provider) :
             elf_dir(path / "elf_files"), devkit_dir(path / "devkit"), files(std::move(provider))
         {
+            check_one_model(*files);
             constexpr bool language = std::is_same_v<T_Config, VlmConfig>;
-            const char* name        = language ? "devkit/vlm_config.json" : "devkit/whisper_config.json";
-            cfg                     = nlohmann::json::parse(*files->open_stream(name)).template get<T_Config>();
-            logger                  = make_component_logger(language ? "VLM" : "Whisper");
+            config_name             = language ? "devkit/vlm_config.json" : "devkit/whisper_config.json";
+            // An action-model package embeds its backbone configuration in vla_config.json.
+            const bool action_model = language && !files->exists(config_name) && files->exists(ActionConfigName);
+            nlohmann::json action_document;
+            if (action_model)
+            {
+                config_name     = ActionConfigName;
+                action_document = nlohmann::json::parse(*files->open_stream(config_name));
+                config_document = action_document.at("backbone");
+            }
+            else { config_document = nlohmann::json::parse(*files->open_stream(config_name)); }
+            cfg    = config_document.template get<T_Config>();
+            logger = make_component_logger(language ? (action_model ? "VLA" : "VLM") : "Whisper");
             if constexpr (language)
             {
                 // Normalize legacy metadata once, before sharing the configuration.
@@ -76,10 +88,16 @@ namespace simaai::llima
                                 LayerType::FullAttention);
                     }
                 }
+                if (action_model) { cfg.set_prefix(action_document.at("prefix").template get<PrefixConfig>()); }
             }
         }
 
+        static constexpr const char* ActionConfigName = "devkit/vla_config.json";
+
         T_Config cfg;
+        // The parsed configuration document; for an action model, its embedded backbone document.
+        nlohmann::json config_document;
+        std::string config_name;
         std::filesystem::path elf_dir;
         std::filesystem::path devkit_dir;
         std::shared_ptr<FileProvider> files;
