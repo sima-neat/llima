@@ -79,6 +79,8 @@ set_tests_properties(
         TIMEOUT 30
 )
 
+add_test(runtime.gemma4_audio_preprocessing "./sima_lmm_gemma4_audio_preprocessing_test")
+set_tests_properties(runtime.gemma4_audio_preprocessing PROPERTIES LABELS "devkit;runtime;gemma4" TIMEOUT 30)
 add_test(
     runtime.gemma4_mtp_helpers
     "./sima_lmm_gemma4_mtp_helpers_test"

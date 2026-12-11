@@ -246,6 +246,9 @@ class GraphRegressionCase:
 _ROPE_TABLE_TRANSITION: RegressionMode = "informative"
 
 GRAPH_REGRESSION_CASES = (
+    GraphRegressionCase(
+        "models--google--gemma-4-E2B-it", "audio", (240, 240), mode="informative"
+    ),
     *(
         GraphRegressionCase(
             "models--HuggingFaceTB--SmolVLM2-256M-Video-Instruct", component, mode="informative"

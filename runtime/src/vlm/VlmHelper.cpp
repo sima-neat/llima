@@ -8,6 +8,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "AudioDecode.hpp"
 #include "Utils.hpp"
 #include "vlm/VlmHelper.hpp"
 
@@ -101,6 +102,15 @@ namespace simaai::llima
                 init_image_token_id(tokenizer_config_json);
                 init_pad_token_id(tokenizer_config_json);
                 init_image_processor(files);
+            }
+            if (supports_audio())
+            {
+                audio_token_       = tokenizer_config_json.at("audio_token").get<std::string>();
+                audio_begin_token_ = tokenizer_config_json.at("boa_token").get<std::string>();
+                audio_end_token_   = tokenizer_config_json.at("eoa_token").get<std::string>();
+                audio_token_id_    = tokenizer_ptr_->token_to_id(audio_token_);
+                init_pad_token_id(tokenizer_config_json);
+                audio_processor_ptr_ = std::make_unique<Gemma4AudioPreprocessor>(*vlm_cfg_.audio_cfg, files);
             }
         }
         else
@@ -220,7 +230,7 @@ namespace simaai::llima
             }
 
             // Preprocess images.
-            if (load_images && chat.get_images().empty())
+            if (load_images)
             {
                 // Images are embedded in the messages.
                 for (const auto& message : chat.get_messages())
@@ -253,22 +263,79 @@ namespace simaai::llima
                     }
                 }
             }
-            else if (load_images)
-            {
-                for (const auto& image_file_name : chat.get_images())
-                {
-                    image_tensors.emplace_back(image_processor_ptr_->preprocess(image_file_name));
-                }
-            }
             if (load_images && image_tensors.size() != num_images)
             {
                 throw std::invalid_argument("Chat template image placeholders do not match image inputs");
             }
         }
 
+        std::vector<AudioInput> audio_tensors;
+        size_t audio_cursor = 0;
+        for (const auto& message : chat.get_messages())
+        {
+            const auto& content = message.at("content");
+            if (!content.is_array()) { continue; }
+            for (const auto& item : content)
+            {
+                if (item.at("type") != "audio") { continue; }
+                if (!vlm_cfg_.supports_audio())
+                {
+                    throw std::invalid_argument("This model has no compiled audio frontend");
+                }
+                const auto& source  = item.at("audio");
+                const size_t budget = audio_processor_ptr_->max_samples();
+                ArrayXf samples;
+                if (source.is_string())
+                {
+                    const auto path = source.get<std::string>();
+                    if (!std::filesystem::is_regular_file(path))
+                    {
+                        throw std::invalid_argument("Audio file does not exist");
+                    }
+                    samples = load_audio(path, budget);
+                }
+                else if (source.is_object() && source.contains("data") && source["data"].is_string()
+                         && source.contains("format") && (source["format"] == "wav" || source["format"] == "mp3"))
+                {
+                    const auto encoded = source["data"].get<std::string>();
+                    if (encoded.empty() || encoded.size() % 4
+                        || encoded.find_first_not_of(
+                               "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+                               != std::string::npos)
+                    {
+                        throw std::invalid_argument("input_audio.data must contain valid base64 audio");
+                    }
+                    const auto bytes = decode_base64(encoded);
+                    samples          = load_audio(std::span<const uint8_t>(bytes), budget);
+                }
+                else { throw std::invalid_argument("Audio input requires a path or base64 data with wav/mp3 format"); }
+                auto features = audio_processor_ptr_->preprocess(samples);
+                const auto at = formatted_prompt.find(audio_token_, audio_cursor);
+                if (at == std::string::npos)
+                {
+                    throw std::invalid_argument("Audio attachment has no prompt placeholder");
+                }
+                std::string expanded = audio_begin_token_;
+                for (uint32_t i = 0; i < features.num_tokens; ++i) { expanded += audio_token_; }
+                expanded += audio_end_token_;
+                formatted_prompt.replace(at, audio_token_.size(), expanded);
+                audio_cursor = at + expanded.size();
+                audio_tensors.push_back(std::move(features));
+            }
+        }
+        if (vlm_cfg_.supports_audio() && formatted_prompt.find(audio_token_, audio_cursor) != std::string::npos)
+        {
+            throw std::invalid_argument("Audio placeholder has no matching attachment");
+        }
+
         // Encode the formatted prompt to token ids.
         auto add_special_tokens = !formatted_prompt.starts_with(bos_token_);
         auto input_token_ids    = tokenizer_ptr_->encode(formatted_prompt, add_special_tokens);
+
+        if (!audio_tensors.empty() && input_token_ids.size() >= vlm_cfg_.pipeline_cfg.max_num_tokens)
+        {
+            throw std::invalid_argument("Audio and text exceed the compiled context length");
+        }
 
         uint16_t stable_prefix_token_count = 0;
         const auto& messages               = chat.get_messages();
@@ -303,8 +370,12 @@ namespace simaai::llima
                     static_cast<uint16_t>(std::distance(stable_token_ids.begin(), mismatch.first));
             }
         }
-        return { std::move(formatted_prompt), std::move(input_token_ids), stable_prefix_token_count,
-                 std::move(image_tensors), num_images };
+        return { std::move(formatted_prompt),
+                 std::move(input_token_ids),
+                 stable_prefix_token_count,
+                 std::move(image_tensors),
+                 num_images,
+                 std::move(audio_tensors) };
     }
 
 

@@ -9,9 +9,12 @@ from tests.compilation.helpers.paths import require_readable_path
 def _from_hf_cache(**kwargs) -> VisionLanguageModel:
     """Load native graphs with either the candidate or the published baseline API."""
     factory = VisionLanguageModel.from_hf_cache
-    if "onnx_path" in inspect.signature(factory).parameters:
+    parameters = inspect.signature(factory).parameters
+    if "onnx_path" in parameters:
         # Older develop wheels require this path even when generating native graphs.
         kwargs["onnx_path"] = kwargs["sima_path"].parent / "unused"
+    if "max_audio_duration" not in parameters:
+        kwargs.pop("max_audio_duration", None)
     return factory(**kwargs)
 
 
@@ -22,6 +25,7 @@ def load_hf_model(
     *,
     max_num_tokens: int = 1024,
     image_resolution: tuple[int, int] | None = None,
+    max_audio_duration: int | None = None,
 ) -> VisionLanguageModel:
     model_path = require_readable_path(
         model_inputs_path / model_folder,
@@ -33,6 +37,7 @@ def load_hf_model(
         sima_path=output_path / "sima",
         max_num_tokens=max_num_tokens,
         system_prompt=None,
+        max_audio_duration=max_audio_duration,
         image_resolution=(
             list(image_resolution) if image_resolution is not None else None
         ),
