@@ -7,7 +7,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sima_lmm.model.action.vla_config import POLICY_CONTRACT_FILE_NAME
+from sima_lmm.host.configuration_helper import default_configuration
+from sima_lmm.model.action.vla_config import POLICY_CONTRACT_FILE_NAME, VLA_CONFIG_FILE_NAME
+from sima_lmm.model.base import FileGenMode
 from tests.compilation.helpers.lerobot_dataset import write_dataset
 from tests.compilation.helpers.tiny_pi05 import VOCAB, build_model, write_package
 
@@ -37,6 +39,43 @@ def test_resume_refuses_changed_options(tmp_path, monkeypatch):
         write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch, resume=True)
     # Without resume, the build starts over with the new options.
     write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch)
+
+
+def _record_passes(model, monkeypatch) -> list:
+    """Replace every pass's work with a record of it."""
+    calls = []
+
+    def devkit(precision, resume=False):
+        calls.append("devkit")
+        model.sima_devkit_path.mkdir(parents=True, exist_ok=True)
+        (model.sima_devkit_path / VLA_CONFIG_FILE_NAME).write_text("{}")
+
+    monkeypatch.setattr(model, "gen_devkit_files", devkit)
+    monkeypatch.setattr(model, "_gen_graphs", lambda mode, *_: calls.append(mode))
+    monkeypatch.setattr(model, "gen_fixtures", lambda precision, resume=False: calls.append("fixtures"))
+    monkeypatch.setattr(model, "write_units", lambda precision: calls.append("units"))
+    return calls
+
+
+@pytest.mark.parametrize("mode", [FileGenMode.FP_TO_QUANT, FileGenMode.MODEL_SDK_COMPILE])
+def test_a_resumed_graph_pass_refuses_changed_options(tmp_path, monkeypatch, mode):
+    # The graphs and MPKs of a resumed build were compiled with the recorded options.
+    write_package(build_model(tmp_path, monkeypatch, num_steps=3), monkeypatch)
+    model = build_model(tmp_path, monkeypatch, num_steps=2)
+    calls = _record_passes(model, monkeypatch)
+    with pytest.raises(ValueError, match=r"num_steps was 3, is now 2\. Pass the same options"):
+        model.gen_files(mode, gen_config=default_configuration(model), resume=True)
+    assert calls == []
+
+
+def test_the_default_mode_runs_every_pass_in_order(tmp_path, monkeypatch):
+    model = build_model(tmp_path, monkeypatch)
+    calls = _record_passes(model, monkeypatch)
+    model.gen_files(gen_config=default_configuration(model))
+    # A float checkpoint has no stored-code graph: every graph is built float, then quantized.
+    assert calls == [
+        "devkit", FileGenMode.SOURCE_TO_FP, FileGenMode.FP_TO_QUANT, "fixtures", FileGenMode.MODEL_SDK_COMPILE, "units"
+    ]
 
 
 def _files(directory):

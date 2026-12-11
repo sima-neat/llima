@@ -13,6 +13,7 @@ from sima_lmm.host.configuration_helper import default_configuration
 from sima_lmm.model.action import pi05
 from sima_lmm.model.action.action_model import ActionModel
 from sima_lmm.model.action.family import ActionCompileOptions
+from sima_lmm.model.base import FileGenMode
 
 WIDTH, HEADS, KV_HEADS, HEAD_DIM, MLP, DEPTH = 32, 2, 1, 16, 64, 2
 VOCAB = 64
@@ -178,7 +179,7 @@ def build_model(tmp_path, monkeypatch, **options) -> ActionModel:
 
 def write_package(model: ActionModel, monkeypatch, resume: bool = False):
     configuration = default_configuration(model)
-    model.gen_devkit_files(configuration["precision"], resume=resume)
+    model.gen_files(FileGenMode.DEVKIT, gen_config=configuration, resume=resume)
     model.gen_fixtures(configuration["precision"], resume=resume)  # as the float pass does
     model.sima_mpk_path.mkdir(parents=True, exist_ok=True)
     for part in model.head_parts():
