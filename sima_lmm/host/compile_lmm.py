@@ -444,6 +444,8 @@ def main():
     family = find_action_family(args.model_path) if args.model_path.is_dir() else None
     action_options = None
     if family is not None:
+        if args.num_fixtures is not None and args.data is None:
+            parser.error("--num_fixtures needs --data: the requests are recorded from the dataset")
         try:
             camera_size = None
             if args.camera_size is not None:
