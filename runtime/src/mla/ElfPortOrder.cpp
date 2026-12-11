@@ -52,11 +52,11 @@ namespace simaai::llima
                 if (!*file_) { throw std::runtime_error(fmt::format("{}: cannot read the ELF", program_)); }
             }
 
-            template <typename T>
-            T get(uint64_t offset) const
+            template <typename T_Value>
+            T_Value get(uint64_t offset) const
             {
-                T value;
-                read(offset, &value, sizeof(T));
+                T_Value value;
+                read(offset, &value, sizeof(T_Value));
                 return value;
             }
 

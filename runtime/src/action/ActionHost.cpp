@@ -119,8 +119,8 @@ namespace simaai::llima::action
     void check_tokenizer_vocabulary(size_t tokenizer_tokens, size_t embedding_rows)
     {
         // Checkpoints pad embedding tables to an alignment, far below this bound (Qwen: 271 rows).
-        constexpr size_t MaxPaddingRows = 1024;
-        if (tokenizer_tokens > embedding_rows || tokenizer_tokens + MaxPaddingRows < embedding_rows)
+        constexpr size_t max_padding_rows = 1024;
+        if (tokenizer_tokens > embedding_rows || tokenizer_tokens + max_padding_rows < embedding_rows)
         {
             throw std::runtime_error(fmt::format("The tokenizer has {} tokens for an embedding table of {} rows; "
                                                  "devkit/tokenizer.json does not belong to this model",

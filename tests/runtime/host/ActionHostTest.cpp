@@ -204,28 +204,28 @@ namespace
             { PrefixSegment::Kind::Image, 1, "", 256, 0, false },
             { PrefixSegment::Kind::Language, 0, "", 200, 0, false },
         };
-        const auto wide       = make_prefix_layout(pi05, 712, std::vector<uint8_t> { 1, 1 }, 10);
-        const auto joint_wide = make_head_mask(wide, MaskKind::Joint, SuffixAttention::Causal, 50, 50, 762);
-        constexpr size_t Row  = 1536;
-        std::vector<std::byte> device(50 * Row, std::byte { 0xAB });
-        write_mask_rows(joint_wide, 762, device, Row);
+        const auto wide            = make_prefix_layout(pi05, 712, std::vector<uint8_t> { 1, 1 }, 10);
+        const auto joint_wide      = make_head_mask(wide, MaskKind::Joint, SuffixAttention::Causal, 50, 50, 762);
+        constexpr size_t row_bytes = 1536;
+        std::vector<std::byte> device(50 * row_bytes, std::byte { 0xAB });
+        write_mask_rows(joint_wide, 762, device, row_bytes);
         for (size_t query = 0; query < 50; ++query)
         {
-            const auto* row = reinterpret_cast<const Eigen::bfloat16*>(device.data() + query * Row);
+            const auto* row = reinterpret_cast<const Eigen::bfloat16*>(device.data() + query * row_bytes);
             for (size_t key = 0; key < 762; ++key)
             {
                 const bool expected = key < 712 ? key < 522 : key - 712 <= query;
                 require((static_cast<float>(row[key]) == 0.0f) == expected, "Padded joint mask row");
             }
-            for (size_t byte = 762 * 2; byte < Row; ++byte)
+            for (size_t byte = 762 * 2; byte < row_bytes; ++byte)
             {
-                require(device[query * Row + byte] == std::byte { 0xAB }, "The row gap was written");
+                require(device[query * row_bytes + byte] == std::byte { 0xAB }, "The row gap was written");
             }
         }
         require_throws<std::logic_error>([&] { write_mask_rows(joint_wide, 762, device, 1524 - 2); },
                                          "Rows narrower than the mask were accepted");
         require_throws<std::logic_error>(
-            [&] { write_mask_rows(joint_wide, 762, std::span(device).first(49 * Row), Row); },
+            [&] { write_mask_rows(joint_wide, 762, std::span(device).first(49 * row_bytes), row_bytes); },
             "A buffer short of a row was accepted");
     }
 
@@ -245,7 +245,7 @@ namespace
         cfg.lm_cfg.attn_cfg.head_dim                   = 12;
         cfg.lm_cfg.rope_cfg.rope_dimension_count       = 12;
         cfg.lm_cfg.rope_cfg.rope_scaling.mrope_section = std::vector<size_t> { 2, 2, 2 };
-        constexpr size_t Half                          = 6;
+        constexpr size_t half                          = 6;
         std::vector<uint8_t> valid(16, 0);
         std::vector<uint8_t> image(16, 0);
         for (const int row : { 0, 1, 2, 3, 4, 5, 6, 7, 10, 11 }) { valid[row] = 1; }
@@ -254,7 +254,7 @@ namespace
         {
             cfg.lm_cfg.rope_cfg.rope_full_width = full_width;
             const size_t dim                    = rope_table_width(cfg, LayerType::FullAttention);
-            require(dim == (full_width ? 2 * Half : Half), "The M-RoPE table width follows rope_full_width");
+            require(dim == (full_width ? 2 * half : half), "The M-RoPE table width follows rope_full_width");
             RopeTable master;
             for (size_t pos = 0; pos < 32; ++pos)
             {
@@ -273,7 +273,7 @@ namespace
                 {
                     for (size_t c = 0; c < dim; ++c)
                     {
-                        const size_t d = c % Half; // the frequency of channel c
+                        const size_t d = c % half; // the frequency of channel c
                         float expected = 0.0f;
                         if (row < 2) { expected = static_cast<float>(row * 16 + c); }
                         else if (row >= 10 && row < 12) { expected = static_cast<float>((row - 5) * 16 + c); }
@@ -294,7 +294,7 @@ namespace
         }
         cfg.lm_cfg.rope_cfg.rope_full_width = false;
         RopeTable master;
-        for (size_t value = 0; value < 32 * Half; ++value)
+        for (size_t value = 0; value < 32 * half; ++value)
         {
             master.re.emplace_back(static_cast<float>(value));
             master.im.emplace_back(static_cast<float>(value));
@@ -463,7 +463,7 @@ namespace
     // inputs bind the backbone's global_freq_real/imag, whose rows are rope_table_width() wide.
     void test_rope_width_compat()
     {
-        constexpr size_t Context = 16, HeadDim = 16;
+        constexpr size_t context = 16, head_dim = 16;
         ActionConfig config;
         config.horizon              = 2;
         config.action_lanes         = 4;
@@ -476,31 +476,31 @@ namespace
             auto rope = nlohmann::json::parse(R"({"rope_theta": 10000.0, "rope_local_base_freq": 10000.0})");
             if (full_width_package) { rope["rope_full_width"] = true; }
             VlmConfig cfg;
-            cfg.pipeline_cfg.max_num_tokens            = Context;
-            cfg.lm_cfg.attn_cfg.head_dim               = HeadDim;
+            cfg.pipeline_cfg.max_num_tokens            = context;
+            cfg.lm_cfg.attn_cfg.head_dim               = head_dim;
             cfg.lm_cfg.rope_cfg                        = rope.get<RopeConfig>();
-            cfg.lm_cfg.rope_cfg.rope_dimension_count   = HeadDim;
+            cfg.lm_cfg.rope_cfg.rope_dimension_count   = head_dim;
             cfg.lm_cfg.rope_cfg.rope_scaling.factor    = 1.0;
             cfg.lm_cfg.rope_cfg.rope_scaling.rope_type = "default";
             const std::string style = full_width_package ? "full-width package" : "package without rope_full_width";
             const size_t width      = rope_table_width(cfg, LayerType::FullAttention);
-            require(width == (full_width_package ? HeadDim : HeadDim / 2), style + ": RoPE table width");
+            require(width == (full_width_package ? head_dim : head_dim / 2), style + ": RoPE table width");
             // The host table the prefix rows are copied from (upload_rope_rows takes the buffer's width).
             const auto& rc   = cfg.lm_cfg.rope_cfg;
-            const auto table = calc_freq_real_imag(Context, "default", rc.rope_theta, HeadDim, HeadDim, rc.rope_scaling,
-                                                   rc.rope_full_width);
-            require(table.re.size() == Context * width && table.im.size() == Context * width,
+            const auto table = calc_freq_real_imag(context, "default", rc.rope_theta, head_dim, head_dim,
+                                                   rc.rope_scaling, rc.rope_full_width);
+            require(table.re.size() == context * width && table.im.size() == context * width,
                     style + ": the host RoPE table is not as wide as the buffers");
             const auto backbone = [&](const std::string& name) -> std::optional<std::vector<size_t>> {
                 if (name == "global_freq_real" || name == "global_freq_imag")
                 {
-                    return std::vector<size_t> { Context, width };
+                    return std::vector<size_t> { context, width };
                 }
                 return std::nullopt;
             };
             for (const bool joint : { true, false })
             {
-                for (const size_t compiled : { HeadDim / 2, HeadDim })
+                for (const size_t compiled : { head_dim / 2, head_dim })
                 {
                     Unit step { "expert", "elf_files/expert.elf", UnitPhase::Step, {}, {} };
                     const uint32_t c = static_cast<uint32_t>(compiled);
@@ -763,11 +763,11 @@ namespace
         contract["actions"].erase("relative");
 
         // Action statistics: [dim], or one [dim] row per returned step (nested).
-        using json_array                    = nlohmann::ordered_json;
+        using JsonArray                     = nlohmann::ordered_json;
         contract["normalization"]["action"] = {
             { "mode", "quantiles" },
-            { "q01", json_array::array({ json_array::array({ 0, 0, 0 }), json_array::array({ 1, 1, 1 }) }) },
-            { "q99", json_array::array({ json_array::array({ 1, 1, 1 }), json_array::array({ 2, 2, 2 }) }) }
+            { "q01", JsonArray::array({ JsonArray::array({ 0, 0, 0 }), JsonArray::array({ 1, 1, 1 }) }) },
+            { "q99", JsonArray::array({ JsonArray::array({ 1, 1, 1 }), JsonArray::array({ 2, 2, 2 }) }) }
         };
         write_json(root / "devkit/policy_contract.json", contract);
         {
@@ -775,16 +775,16 @@ namespace
             require(stats.rows == 2 && stats.low == std::vector<float> { 0, 0, 0, 1, 1, 1 },
                     "Per-step action statistics");
         }
-        contract["normalization"]["action"]["q01"].push_back(json_array::array({ 2, 2, 2 }));
-        contract["normalization"]["action"]["q99"].push_back(json_array::array({ 3, 3, 3 }));
+        contract["normalization"]["action"]["q01"].push_back(JsonArray::array({ 2, 2, 2 }));
+        contract["normalization"]["action"]["q99"].push_back(JsonArray::array({ 3, 3, 3 }));
         write_json(root / "devkit/policy_contract.json", contract);
         require_throws<std::runtime_error>([&] { load_action_config(files); },
                                            "Statistics rows other than the returned horizon were accepted");
-        contract["normalization"]["action"]["q01"] = json_array::array({ json_array::array({ 0, 0 }) });
+        contract["normalization"]["action"]["q01"] = JsonArray::array({ JsonArray::array({ 0, 0 }) });
         write_json(root / "devkit/policy_contract.json", contract);
         require_throws<std::runtime_error>([&] { load_action_config(files); }, "A short statistics row was accepted");
-        for (auto malformed : { json_array::array({ json_array::array({ 0, 0, 0 }), 1 }),
-                                json_array::array({ json_array::array({ 0, "x", 0 }) }), json_array::array({ "q" }) })
+        for (auto malformed : { JsonArray::array({ JsonArray::array({ 0, 0, 0 }), 1 }),
+                                JsonArray::array({ JsonArray::array({ 0, "x", 0 }) }), JsonArray::array({ "q" }) })
         {
             contract["normalization"]["action"]["q01"] = malformed;
             write_json(root / "devkit/policy_contract.json", contract);
@@ -833,21 +833,21 @@ namespace
         contract["normalization"]["action"]["no_range"] = { 0, 1, 0 };
         refused("A no_range of numbers was accepted", "normalization.action.no_range");
         contract["normalization"]["action"]["no_range"] =
-            json_array::array({ json_array::array({ false, true, false }), json_array::array({ false, true, false }) });
+            JsonArray::array({ JsonArray::array({ false, true, false }), JsonArray::array({ false, true, false }) });
         refused("Rows of no_range for one row of bounds were accepted", "normalization.action.no_range");
         contract["normalization"]["action"]["min"] =
-            json_array::array({ json_array::array({ 0, 2, 0 }), json_array::array({ 0, 0, 5 }) });
+            JsonArray::array({ JsonArray::array({ 0, 2, 0 }), JsonArray::array({ 0, 0, 5 }) });
         contract["normalization"]["action"]["max"] =
-            json_array::array({ json_array::array({ 1, 2, 1 }), json_array::array({ 1, 1, 5 }) });
+            JsonArray::array({ JsonArray::array({ 1, 2, 1 }), JsonArray::array({ 1, 1, 5 }) });
         contract["normalization"]["action"]["no_range"] =
-            json_array::array({ json_array::array({ false, true, false }), json_array::array({ false, false, true }) });
+            JsonArray::array({ JsonArray::array({ false, true, false }), JsonArray::array({ false, false, true }) });
         write_json(root / "devkit/policy_contract.json", contract);
         require(load_action_config(files).action_normalization.no_range == std::vector<uint8_t> { 0, 1, 0, 0, 0, 1 },
                 "no_range [rows][dim]");
         contract["normalization"]["action"]["no_range"] = { false, true, false };
         refused("Flat no_range for rows of bounds was accepted", "normalization.action.no_range");
-        contract["normalization"]["action"]["no_range"] = json_array::array(
-            { json_array::array({ false, true, false }), json_array::array({ false, false, false }) });
+        contract["normalization"]["action"]["no_range"] =
+            JsonArray::array({ JsonArray::array({ false, true, false }), JsonArray::array({ false, false, false }) });
         refused("An unmasked dimension of a row without range was accepted", "dimension 2 of row 1");
         contract["normalization"]["state"]["no_range"] = { false, false, false };
         contract["normalization"].erase("action");
