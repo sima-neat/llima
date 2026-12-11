@@ -202,10 +202,9 @@ mixer with the next router, then flushes to read its scores. The final prefill
 router and audio head consume only the last valid row. The head flushes for
 sampling. The vocoder waits for four complete codec frames, including the first
 chunk. At the end of speech it pads any remaining frames and discards the padded
-spectra before generating PCM. New packages use one fused N4 ELF. Earlier packages
-use their separate N4 decoder stages.
+spectra before generating PCM. The runtime requires the fused N4 vocoder ELF.
 
-Earlier WP8 packages use host expert weighting and the original compact KV
+WP8 backbones use host expert weighting and the original compact KV
 updates. Runner supports immediate execution through `SIMA_LLIMA_RUN_DISABLE_QUEUE=1`.
 
 To compare queue modes on the devkit, set `SIMA_TEST_ZONOS_MODEL` to the

@@ -7,14 +7,6 @@ from sima_lmm.config.vlm_config import (
 )
 
 
-def split_zac_layers(frames):
-    return [
-        LayerID(f"zac_latent_n{frames}", 0),
-        *(LayerID(f"zac_stage_n{frames}", i) for i in range(5)),
-        LayerID(f"zac_head_n{frames}", 0),
-    ]
-
-
 def zonos_layer_ids(cfg):
     pipeline, lm = cfg.pipeline_cfg, cfg.lm_cfg
     if pipeline.input_token_group_size != 128:
@@ -46,9 +38,8 @@ def zonos_layer_ids(cfg):
 
 
 def zonos_part_width(unit):
-    if unit.part.startswith("zac_"):
-        kind, width = unit.part.rsplit("_n", 1)
-        return int(width), kind
+    if unit.part == "zac_fused_n4":
+        return 4, "zac_fused"
     mode, kind = unit.part.split("_", 1)
     return (128 if mode == "group" else 1), kind
 

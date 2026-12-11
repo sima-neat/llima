@@ -105,18 +105,9 @@ class ZonosNativePart(BaseModel):
         precision = layer_cfg["precision"]
         validate_precision(self.expert_idx, precision, self.model_name)
 
-        if self.kind.startswith("zac_"):
-            codec = ZacDecoderGraphs(
-                self.source, bf16=not quantizable, compiler_part=self
-            )
-            if self.kind == "zac_fused":
-                graph = codec.fused(self.rows)
-            elif self.kind == "zac_stage":
-                graph = codec.stage(self.layer_idx, self.rows)
-            elif self.kind == "zac_head":
-                graph = codec.head.build(self.rows * 16)
-            else:
-                graph = codec.latent(self.rows)
+        if self.kind == "zac_fused":
+            codec = ZacDecoderGraphs(self.source, bf16=not quantizable, compiler_part=self)
+            graph = codec.fused(self.rows)
         else:
             part = _CompilerBackbone(self, self.source, self.layer_idx, self.rows, quantizable)
             if self.expert_idx >= 0:

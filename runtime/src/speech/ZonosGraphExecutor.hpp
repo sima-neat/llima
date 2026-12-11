@@ -18,11 +18,11 @@ namespace simaai::llima
     using ZonosOutputs = std::vector<ZonosTensor>;
     using ZonosExecute = std::function<ZonosOutputs(const std::string&, const ZonosInputs&)>;
 
-    // All compiled codec ports carry BF16. Keep the stored bits between graphs.
+    // The fused codec exchanges BF16 spectra and streaming state with the host.
     using ZonosCodecTensor  = std::vector<uint16_t>;
     using ZonosCodecInputs  = std::map<std::string, std::span<const uint16_t>>;
     using ZonosCodecOutputs = std::vector<ZonosCodecTensor>;
-    using ZonosCodecExecute = std::function<ZonosCodecOutputs(const std::string&, const ZonosCodecInputs&)>;
+    using ZonosCodecExecute = std::function<ZonosCodecOutputs(const ZonosCodecInputs&)>;
 
     inline constexpr uint16_t zonos_pack_bf16(float value)
     {

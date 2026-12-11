@@ -3,9 +3,9 @@
 #include "speech/ZacWaveform.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <future>
-#include <iterator>
 #include <stdexcept>
 
 namespace simaai::llima
@@ -366,7 +366,6 @@ namespace simaai::llima
         };
         class Codec
         {
-            bool fused_n4_;
             ZonosCodecExecute exec_;
             ZonosWeights weights_;
             int books_, book_dim_, position_ = 0;
@@ -403,8 +402,8 @@ namespace simaai::llima
                   const ZonosWeights& w,
                   std::function<void(View)> callback,
                   ZonosWaveformMode mode) :
-                fused_n4_(c.value("fused_n4", false)), exec_(e), weights_(w),
-                books_(1 + c.at("residual_codebooks").get<int>()), book_dim_(c.at("codebook_dim")),
+                exec_(e), weights_(w), books_(1 + c.at("residual_codebooks").get<int>()),
+                book_dim_(c.at("codebook_dim")),
                 sem_(c.at("semantic_depth").get<int>(),
                      ZonosCodecTensor(c.at("semantic_history").get<int>() * c.at("semantic_width").get<int>())),
                 head_(
@@ -440,7 +439,6 @@ namespace simaai::llima
                 std::vector<ZonosCodecTensor> inputs(books_, ZonosCodecTensor(n * book_dim_));
                 ZonosCodecTensor ones(n, zonos_pack_bf16(1.f));
                 ZonosCodecInputs args;
-                const std::string latent = fused_n4_ ? "latent_" : "";
                 for (int b = 0; b < books_; ++b)
                 {
                     auto book = weights_("codec.quantizers." + std::to_string(b) + ".codebook");
@@ -451,67 +449,38 @@ namespace simaai::llima
                         auto row          = slice(book, size_t(frame.at(b)) * book_dim_, book_dim_);
                         std::transform(row.begin(), row.end(), inputs[b].begin() + r * book_dim_, zonos_pack_bf16);
                     }
-                    args[latent + "book" + std::to_string(b)] = inputs[b];
-                    if (b) { args[latent + "present" + std::to_string(b)] = ones; }
+                    args["latent_book" + std::to_string(b)] = inputs[b];
+                    if (b) { args["latent_present" + std::to_string(b)] = ones; }
                 }
-                for (size_t i = 0; i < sem_.size(); ++i) { args[latent + "tail" + std::to_string(i)] = sem_[i]; }
+                for (size_t i = 0; i < sem_.size(); ++i) { args["latent_tail" + std::to_string(i)] = sem_[i]; }
 
-                ZonosCodecOutputs spectrum;
-                if (fused_n4_)
+                for (size_t i = 0; i < stages_.size(); ++i)
                 {
-                    for (size_t i = 0; i < stages_.size(); ++i)
-                    {
-                        stages_[i].bind(args, "stage" + std::to_string(i) + "_", n << i, position_ << i);
-                    }
-                    for (size_t i = 0; i < head_.size(); ++i) { args["head_tail_" + std::to_string(i)] = head_[i]; }
+                    stages_[i].bind(args, "stage" + std::to_string(i) + "_", n << i, position_ << i);
+                }
+                for (size_t i = 0; i < head_.size(); ++i) { args["head_tail_" + std::to_string(i)] = head_[i]; }
 
-                    // Fused outputs follow the feature path: latent tails, stage KV updates, then head outputs.
-                    auto out =
-                        ZonosTiming::measure("codec.fused", [&] { return exec_(part(n, "zac_fused", 0), args); });
-                    size_t offset = 0;
-                    for (auto& tail : sem_) { tail = std::move(out.at(offset++)); }
-                    for (size_t i = 0; i < stages_.size(); ++i)
-                    {
-                        stages_[i].advance(n << i, out, offset);
-                        offset += stages_[i].kv.size();
-                    }
-                    spectrum.assign(std::make_move_iterator(out.begin() + offset), std::make_move_iterator(out.end()));
-                }
-                else
+                // The fused graph returns latent tails, stage KV updates, two spectra and head tails in that order.
+                auto out      = ZonosTiming::measure("codec.fused", [&] { return exec_(args); });
+                size_t offset = 0;
+                for (auto& tail : sem_) { tail = std::move(out.at(offset++)); }
+                for (size_t i = 0; i < stages_.size(); ++i)
                 {
-                    auto out =
-                        ZonosTiming::measure("codec.latent", [&] { return exec_(part(n, "zac_latent", 0), args); });
-                    auto x = std::move(out.at(0));
-                    for (size_t i = 0; i < sem_.size(); ++i) { sem_[i] = std::move(out.at(1 + i)); }
-                    for (size_t i = 0; i < stages_.size(); ++i)
-                    {
-                        const auto name = part(n, "zac_stage", i);
-                        ZonosTiming::Span stage_time(name);
-                        ZonosCodecInputs in { { "x", x } };
-                        stages_[i].bind(in, "", n << i, position_ << i);
-                        out = ZonosTiming::measure("codec.stage_graph", [&] { return exec_(name, in); });
-                        x   = std::move(out.at(0));
-                        stages_[i].advance(n << i, out, 1);
-                    }
-                    ZonosCodecInputs head_inputs { { "features", x } };
-                    for (size_t i = 0; i < head_.size(); ++i) { head_inputs["tail_" + std::to_string(i)] = head_[i]; }
-                    spectrum =
-                        ZonosTiming::measure("codec.head", [&] { return exec_(part(n, "zac_head", 0), head_inputs); });
+                    stages_[i].advance(n << i, out, offset);
+                    offset += stages_[i].kv.size();
                 }
-                for (size_t i = 0; i < head_.size(); ++i) { head_[i] = std::move(spectrum.at(2 + i)); }
+                std::array spectrum { std::move(out.at(offset)), std::move(out.at(offset + 1)) };
+                offset += spectrum.size();
+                for (auto& tail : head_) { tail = std::move(out.at(offset++)); }
                 if (valid < n)
                 {
                     // Discard padded spectral rows before overlap-add and resampling.
-                    for (size_t i = 0; i < 2; ++i)
-                    {
-                        auto& band = spectrum.at(i);
-                        band.resize(band.size() / n * valid);
-                    }
+                    for (auto& band : spectrum) { band.resize(band.size() / n * valid); }
                 }
                 if (mode_ == ZonosWaveformMode::Synchronous || position_ == 0)
                 {
                     auto pcm = ZonosTiming::measure("codec.waveform",
-                                                    [&] { return waveform_.push(spectrum.at(0), spectrum.at(1)); });
+                                                    [&] { return waveform_.push(spectrum[0], spectrum[1]); });
                     ZonosTiming::measure("codec.emit", [&] { emit_(pcm); });
                 }
                 else
@@ -521,7 +490,7 @@ namespace simaai::llima
                     pending_position_ = position_;
                     auto render       = [this, spectrum = std::move(spectrum), trace = ZonosTiming::enabled()] {
                         const auto start = trace ? ZonosTiming::Clock::now() : ZonosTiming::Clock::time_point {};
-                        auto pcm         = waveform_.push(spectrum.at(0), spectrum.at(1));
+                        auto pcm         = waveform_.push(spectrum[0], spectrum[1]);
                         auto elapsed = trace ? ZonosTiming::Clock::now() - start : ZonosTiming::Clock::duration::zero();
                         auto us      = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
                         return WaveformChunk { std::move(pcm), us };

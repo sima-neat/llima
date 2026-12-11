@@ -1,6 +1,7 @@
 """Read the GEN2 MPK interfaces for the ZONOS native graph runner."""
 
 import json
+import re
 import tarfile
 from math import prod
 from tempfile import NamedTemporaryFile, TemporaryDirectory
@@ -8,7 +9,7 @@ from pathlib import Path
 from shutil import copymode
 
 from sima_lmm.config.vlm_config import VlmConfig
-from sima_lmm.config.zonos import split_zac_layers, zonos_part_name
+from sima_lmm.config.zonos import zonos_part_name
 
 
 def _add_sdk_port_types(meta, graph_path):
@@ -97,19 +98,14 @@ def write_zonos_parts(sima_dir: Path, *, extract_elfs: bool = False):
     devkit = sima_dir / "devkit"
     cfg = VlmConfig.load(json.loads((devkit / "vlm_config.json").read_text()))
     prefix = f"{cfg.model_name}_language_"
-    archives = {
-        path.name.removeprefix(prefix).removesuffix("_mpk.tar.gz"): path
-        for path in sorted((sima_dir / "mpk").glob(f"{prefix}*_mpk.tar.gz"))
-    }
+    archives = {}
+    for path in sorted((sima_dir / "mpk").glob(f"{prefix}*_mpk.tar.gz")):
+        part = path.name.removeprefix(prefix).removesuffix("_mpk.tar.gz")
+        # A resumed build can still contain MPKs from the old split vocoder.
+        if re.fullmatch(r"n[124]_zac_(?:latent_layer0|stage_layer[0-4]|head_layer0)", part):
+            continue
+        archives[part] = path
     expected = {zonos_part_name(unit) for unit in cfg.get_layer_ids()}
-    legacy_codec = {zonos_part_name(unit) for width in (1, 2, 4) for unit in split_zac_layers(width)}
-    if "n4_zac_fused_layer0" in archives:
-        # A resumed build can contain split decoder MPKs from all three widths.
-        for name in legacy_codec:
-            archives.pop(name, None)
-    elif legacy_codec & archives.keys():
-        expected.remove("n4_zac_fused_layer0")
-        expected.update(legacy_codec)
     if expected != archives.keys():
         raise ValueError(
             f"Incomplete ZONOS package. Missing {sorted(expected - archives.keys())[:5]}, "

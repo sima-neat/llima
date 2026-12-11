@@ -21,6 +21,8 @@ namespace simaai::llima
 {
     namespace
     {
+        constexpr char FusedVocoderPart[] = "n4_zac_fused_layer0";
+
         using Json  = nlohmann::json;
         using Shape = std::vector<size_t>;
         using View  = std::span<const float>;
@@ -137,6 +139,11 @@ namespace simaai::llima
             voice_tables(files->open_stream("devkit/voices.safetensors")),
             tokenizer(Tokenizer::from_hf_json(*files->open_stream("devkit/tokenizer.json")))
         {
+            if (!specs.contains(FusedVocoderPart))
+            {
+                throw std::runtime_error(
+                    "ZONOS requires a model package with the fused N4 vocoder (n4_zac_fused_layer0)");
+            }
             const int abi = meta.value("backbone_abi", 1);
             if (abi != 1 && abi != 2) { throw std::runtime_error("Unknown ZONOS backbone ABI"); }
             resident        = abi == 2;
@@ -160,7 +167,6 @@ namespace simaai::llima
                     throw std::runtime_error("Mismatched ZONOS combine ABI in " + key);
                 }
             }
-            cfg["codec"]["fused_n4"] = specs.contains("n4_zac_fused_layer0");
             for (auto key : { "semantic_history", "head_history" }) { cfg["codec"][key] = meta.at(key); }
         }
         MlaBuffer* buffer(const std::string& slot, const Shape& shape)
@@ -702,7 +708,7 @@ namespace simaai::llima
         ZonosGraphExecutor engine(
             b.cfg, b.meta.at("pipeline"), [&](const std::string& name) { return b.tables.get(name); },
             [&](const std::string& name, const ZonosInputs& input) { return b.run(name, input); },
-            [&](const std::string& name, const ZonosCodecInputs& input) { return b.run_codec(name, input); },
+            [&](const ZonosCodecInputs& input) { return b.run_codec(FusedVocoderPart, input); },
             [&](const std::string& prefix, std::span<const int> selected, const ZonosExpertResult& consume) {
                 b.experts(prefix, selected, consume);
             },

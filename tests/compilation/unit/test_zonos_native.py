@@ -51,9 +51,8 @@ def test_zonos_package_ids_and_precision():
     assert all(precision[l] == FileGenPrecision.BF16 for l in units if l.expert_idx < 0)
 
 
-def test_zonos_deploy_selects_complete_legacy_or_fused_codec(tmp_path, monkeypatch):
+def test_zonos_deploy_requires_fused_codec(tmp_path, monkeypatch):
     from sima_lmm.config.layer_id import LayerID
-    from sima_lmm.config.zonos import split_zac_layers
     from sima_lmm.host.zonos_package import VlmConfig, write_zonos_parts
 
     (tmp_path / "mpk").mkdir()
@@ -94,16 +93,12 @@ def test_zonos_deploy_selects_complete_legacy_or_fused_codec(tmp_path, monkeypat
 
     backbone = "n1_norm_layer0"
     add_archive(backbone)
+    split_parts = ["latent_layer0", "head_layer0", *(f"stage_layer{i}" for i in range(5))]
+    legacy = [f"n{n}_zac_{part}" for n in (1, 2, 4) for part in split_parts]
+    for part in legacy:
+        add_archive(part)
     with pytest.raises(ValueError, match="Missing.*n4_zac_fused_layer0"):
         write_zonos_parts(tmp_path)
-
-    legacy = [zonos_part_name(unit) for n in (1, 2, 4) for unit in split_zac_layers(n)]
-    for part in legacy[:-1]:
-        add_archive(part)
-    with pytest.raises(ValueError, match="Missing.*n4_zac_head_layer0"):
-        write_zonos_parts(tmp_path)
-    add_archive(legacy[-1])
-    assert set(json.loads(write_zonos_parts(tmp_path).read_text())) == {*legacy, backbone}
 
     add_archive("n4_zac_fused_layer0", sdk_ports=True)
     parts = json.loads(write_zonos_parts(tmp_path, extract_elfs=True).read_text())
