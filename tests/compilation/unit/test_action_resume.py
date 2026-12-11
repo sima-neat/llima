@@ -166,6 +166,22 @@ def test_resume_refuses_a_contract_changed_by_a_dataset_value_no_fixture_records
     write_package(model, monkeypatch)  # without resume the contract is written again
 
 
+def test_a_refused_resume_leaves_the_devkit_files_as_they_were(tmp_path, monkeypatch):
+    write_package(build_model(tmp_path, monkeypatch), monkeypatch)
+    resumed = build_model(tmp_path, monkeypatch)
+    devkit = resumed.sima_devkit_path
+    names = [name for name in (VLA_CONFIG_FILE_NAME, POLICY_CONTRACT_FILE_NAME, "precision.json", "provenance.json")
+             if (devkit / name).is_file()]
+    assert {VLA_CONFIG_FILE_NAME, "provenance.json"} <= set(names)
+    before = {name: (devkit / name).read_bytes() for name in names}
+    # The pass removes the small files before it writes them again; this refusal comes in between.
+    to_json = type(resumed.cfg).to_json
+    monkeypatch.setattr(type(resumed.cfg), "to_json", lambda self, *args: {**to_json(self, *args), "changed": True})
+    with pytest.raises(ValueError, match=r"resume would rewrite \S*vla_config\.json with another changed"):
+        write_package(resumed, monkeypatch, resume=True)
+    assert {name: (devkit / name).read_bytes() for name in names} == before
+
+
 def test_fixtures_are_written_by_the_float_pass(tmp_path, monkeypatch):
     pytest.importorskip("av")
     from sima_lmm.host.configuration_helper import default_configuration

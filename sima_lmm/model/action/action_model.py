@@ -793,6 +793,20 @@ class ActionModel(BaseModel):
         if self.options.dataset is not None:
             contract["robot"] = self._robot_section(contract)
         self._check_resumed_file(resumed, POLICY_CONTRACT_FILE_NAME, contract)
+        # A refused or interrupted resume leaves these files of the build it continues as they were.
+        kept = {name: (self.sima_devkit_path / name).read_bytes()
+                for name in (VLA_CONFIG_FILE_NAME, POLICY_CONTRACT_FILE_NAME, "precision.json", "provenance.json")
+                if resume and (self.sima_devkit_path / name).is_file()}
+        try:
+            self._write_devkit_files(precision, resume, options, contract, resumed)
+        except BaseException:
+            for name, data in kept.items():
+                (self.sima_devkit_path / name).write_bytes(data)
+            raise
+
+    def _write_devkit_files(self, precision: dict[LayerID, FileGenPrecision], resume: bool, options: dict[str, Any],
+                            contract: dict[str, Any], resumed: dict[str, Any]) -> None:
+        """The devkit pass after its checks: removes the small files and writes them again."""
         staged = {p.name for p in self.hf_model.hf_cache.iterdir() if p.is_file()}
         for path in self.sima_devkit_path.iterdir():
             if path.name in staged or path.name in (VLA_CONFIG_FILE_NAME, "precision.json", "provenance.json"):
