@@ -71,12 +71,28 @@ def get_layer_configuration(model_properties, layer):
 
 Значення `layer["part"]`:
 
-- `"VISION"`, `"PRE"`, `"CACHE"` і `"POST"` основи (графи префікса, `is_group` дорівнює `True`);
+- `"VISION"`, `"PRE"`, `"CACHE"`, `"POST"` основи та, для шарів Gated DeltaNet,
+  `"LINEAR"` (графи префікса, `is_group` дорівнює `True`);
 - частини голови дій `"ACTION_EXPERT"`, `"CONTEXT_LAYER"`, `"KV_PRODUCER"`, `"STATE_ENCODER"`,
-  `"ACTION_ENCODER"`, `"DIT_BLOCK"` і `"ACTION_DECODER"`.
+  `"MEMORY_ENCODER"`, `"SOURCE_PRIOR"`, `"ACTION_ENCODER"`, `"DIT_BLOCK"` і `"ACTION_DECODER"`.
 
 `index` частини голови — це перший шар або блок у графі, тож конфігурація
 працює й тоді, коли змінюється кількість шарів на граф.
+
+Шар може зберігати окремі вагові проєкції з вищою точністю, ніж решта його графа,
+за допомогою `node_precision` — відображення назви ролі на точність (лише `"BF16"`). Наприклад, ваги INT8 в
+експерті дій, окрім його низхідних проєкцій MLP:
+
+``` python
+def get_layer_configuration(model_properties, layer):
+    if layer["part"] == "ACTION_EXPERT":
+        return {"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}
+    return {"precision": "A_BF16_W_INT8"}
+```
+
+Роль, якої граф не має, зупиняє компіляцію з переліком ролей, які він має. Відновлена компіляція має
+використовувати той самий `node_precision`; див.
+[довідник файлу конфігурації](compilation_genai.md#configuration-file).
 
 ## Попередньо квантовані контрольні точки
 

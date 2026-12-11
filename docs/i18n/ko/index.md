@@ -52,6 +52,7 @@ LLiMa 자체를 수정하는 기여자는 저장소 구조, 개발 환경, 테�
 | π0.5 (LeRobot) | VLA | [로봇 정책(VLA)](vla.md) 참조 |
 | GR00T N1.6 (Isaac-GR00T) | VLA | [로봇 정책(VLA)](vla.md) 참조 |
 | GR00T N1.7 (Isaac-GR00T) | VLA | [로봇 정책(VLA)](vla.md) 참조 |
+| OpenFly (드론 내비게이션) | VLA | [로봇 정책(VLA)](vla.md#drone-navigation-openfly) 참조 |
 
 ## 제한 사항
 

@@ -54,6 +54,7 @@ LLiMa 執行階段會原生安裝在 Modalix 上，作為 Neat 執行階段的�
 | π0.5 (LeRobot) | VLA | 請參閱[機器人策略（VLA）](vla.md) |
 | GR00T N1.6 (Isaac-GR00T) | VLA | 請參閱[機器人策略（VLA）](vla.md) |
 | GR00T N1.7 (Isaac-GR00T) | VLA | 請參閱[機器人策略（VLA）](vla.md) |
+| OpenFly（無人機導航） | VLA | 請參閱[機器人策略（VLA）](vla.md#drone-navigation-openfly) |
 
 ## 限制事項
 

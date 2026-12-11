@@ -70,12 +70,28 @@ VLA의 경우 `model_properties`에는 다음이 들어 있습니다:
 
 `layer["part"]` 값은 다음과 같습니다:
 
-- 백본의 `"VISION"`, `"PRE"`, `"CACHE"`, `"POST"`(프리픽스 그래프, `is_group`은 `True`);
+- 백본의 `"VISION"`, `"PRE"`, `"CACHE"`, `"POST"` 및 Gated DeltaNet 레이어의 경우
+  `"LINEAR"`(프리픽스 그래프, `is_group`은 `True`);
 - 액션 헤드 파트 `"ACTION_EXPERT"`, `"CONTEXT_LAYER"`, `"KV_PRODUCER"`, `"STATE_ENCODER"`,
-  `"ACTION_ENCODER"`, `"DIT_BLOCK"`, `"ACTION_DECODER"`.
+  `"MEMORY_ENCODER"`, `"SOURCE_PRIOR"`, `"ACTION_ENCODER"`, `"DIT_BLOCK"`, `"ACTION_DECODER"`.
 
 헤드 파트의 `index`는 그래프 안의 첫 번째 레이어 또는 블록이므로, 그래프당 레이어 수가
 바뀌어도 설정이 그대로 동작합니다.
+
+레이어는 `node_precision`(역할 이름에서 정밀도로의 매핑, `"BF16"`만 가능)으로 개별 가중치 프로젝션을
+그래프의 나머지보다 높은 정밀도로 유지할 수 있습니다. 예를 들어 액션 엑스퍼트에서 MLP 다운
+프로젝션만 제외하고 INT8 가중치를 사용하려면:
+
+``` python
+def get_layer_configuration(model_properties, layer):
+    if layer["part"] == "ACTION_EXPERT":
+        return {"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}
+    return {"precision": "A_BF16_W_INT8"}
+```
+
+그래프에 없는 역할을 지정하면 그래프가 가진 역할을 표시하며 컴파일이 중단됩니다. 재개된 컴파일은
+같은 `node_precision`을 사용해야 합니다.
+[설정 파일 레퍼런스](compilation_genai.md#configuration-file)를 참조하세요.
 
 ## 사전 양자화된 체크포인트
 

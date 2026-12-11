@@ -58,6 +58,19 @@ NVMe가 아닌 스토리지는 읽기 속도가 느려 성능이 저하될 수 �
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+### 디버깅: MLA 프로그램의 입력과 출력 저장하기
+
+`SIMA_LLIMA_RUN_SAVE_INOUTS=1`을 설정하면 엔진은 실행하는 각 MLA 프로그램의 모든 입력과 출력을
+`debug/model_io/<program>/ifm<i>/<n>.bin` 및 `.../ofm<i>/<n>.bin`에 실행마다 파일 하나씩 기록합니다
+(`SIMA_LLIMA_RUN_SAVE_INOUT_DIR`로 다른 디렉터리를 지정할 수 있습니다). `SIMA_LLIMA_RUN_SAVE_INOUT_FILTER`는
+저장 대상을 일부 프로그램으로 제한합니다. 값은 프로그램 이름(확장자를 뺀 ELF 파일 이름)의 일부를 쉼표로
+구분한 목록이며, 그중 하나가 이름에 포함된 프로그램이 저장됩니다(대소문자 구분). 예를 들어 첫 번째
+레이어의 프로그램과 메모리 인코더만 저장하려면:
+
+``` console
+modalix:~$ SIMA_LLIMA_RUN_SAVE_INOUTS=1 SIMA_LLIMA_RUN_SAVE_INOUT_FILTER=layer0_,memory_encoder llima run <model>
+```
+
 ## 대화형 명령어
 
 CLI 모드에서 `llima run`을 실행하면 프롬프트에서 다음 명령어를 사용하십시오.
@@ -132,10 +145,44 @@ Raise the precision of a part of the policy and compile again (see "Quantizing a
 [Quantizing a VLA for LLiMa](quantizing_vla.md)를 참조하세요. 정밀도에 기준이 없는 정책은 대신
 `REPORT ONLY`로 끝납니다.
 
+에피소드 기억이 있는 정책은 전체 에피소드를 기록합니다. `llima run`은 각 에피소드를 순서대로 재생하며,
+모든 단계를 그 이전에 로봇이 실행한 액션과 함께 실행하고 에피소드마다 한 행을 출력합니다.
+이산적인 결정(정지하거나, 몇 개의 템플릿 궤적 중 하나에서 각 응답을 시작하는 것)도 내리는 정책은
+로봇 단위 응답에서 그 결정을 확인합니다.
+
+``` console
+2 episodes, every step in order with its recorded history
+episode    steps    cosine   mean error  worst step  events   stop  template  end point
+e00            4   0.99871      0.01012         s02   1.000    4/4       3/4      0.081
+e01            4   0.99902      0.00987         s05   1.000    4/4       4/4      0.064
+mean         0.99886      0.01000
+bar         >= 0.995      <= 0.03
+Robot action units (instruction text and state as sent by a robot): mean error 0.01130
+Decisions of the robot-unit answers against the floating-point policy (the reference)
+stop       8 of 8 requests stop where the reference does (lane 3 above 0.7, ties within 0.02 agree); report only
+template   7 of 8 requests start from the reference's template; report only
+           s01: template 2, the reference's 0 (recorded margin at the request frames 0.114)
+end point  8 of 8 requests end within 0.5 robot units of the reference (mean 0.052, max 0.081 at s02); report only
+Latency p50 58.5 ms, p90 60.3 ms (20 requests after 1 warm-up)
+PASS
+```
+
+| 리포트 항목 | 의미 |
+|----|----|
+| `events` | 에피소드별로, 엔진이 실행된 액션에서 잘라 낸 기억 이벤트가 기록된 이벤트와 같은 단계의 비율입니다. |
+| `stop` | 응답이 기준과 같은 웨이포인트에서 정지하는 요청 수입니다. 정지 레인이 정책의 임계값을 넘으면 정지로 봅니다. 임계값의 동률 범위 안에 있는 값은 어느 쪽이든 일치로 간주합니다. |
+| `template` | 기준과 같은 템플릿 궤적에서 시작하는 요청 수입니다. 불일치마다 기준의 상위 두 템플릿 간 마진이 함께 표시됩니다. 마진이 작으면 기준 자체도 동률에 가까웠다는 뜻입니다. |
+| `end point` | 응답의 마지막 웨이포인트와 기준의 마지막 웨이포인트 사이의 거리로, 위치 레인에 대해 로봇 단위로 계산합니다. 에피소드 열은 해당 에피소드에서 가장 큰 거리입니다. |
+| `report only` 또는 `bar N of M` | 결정 확인이 실행을 실패시킬 수 있는지 여부입니다. `report only` 확인은 출력되지만 종료 상태를 바꾸지 않습니다. |
+
+열과 줄은 컴파일이 정책에 대해 기록한 결정에 대해서만 나타납니다. 기준이 있는 결정 확인이 기준에
+미치지 못하면 `FAIL:` 줄이 추가되고(예: `FAIL: 7 of 8 requests stop where the reference does, the bar is 8`)
+종료 상태는 `1`입니다.
+
 | 종료 상태 | 의미 |
 |----|----|
-| `0` | 평균이 기준 안에 있거나 정책에 기준이 없습니다. |
-| `1` | 평균이 기준을 벗어났습니다. |
+| `0` | 평균이 기준 안에 있거나 정책에 기준이 없으며, 기준이 있는 모든 결정 확인이 기준을 충족합니다. |
+| `1` | 평균이 기준을 벗어났거나, 기준이 있는 결정 확인이 기준에 미치지 못합니다. |
 | `2` | 확인을 실행할 수 없었습니다: 기록된 요청이 없거나, 액션 모델이 받지 않는 옵션이거나, 로드 오류입니다. |
 
 `llima run`은 먼저 실행 중인 `llima run` 세션을 중지합니다. 정책에 대해서는 `--mode web`과 채팅 옵션이

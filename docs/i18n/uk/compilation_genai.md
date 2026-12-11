@@ -102,7 +102,9 @@ options = ActionCompileOptions(
     num_steps=None,                          # default: the checkpoint's denoising steps
     layers_per_graph=None,                   # default: the whole action expert in one graph
     dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
-    max_instruction_tokens=None,             # default: the trained instruction length
+    max_instruction_tokens=None,             # --max_instruction_tokens; default: the trained instruction length
+    embodiment=None,                         # --embodiment, GR00T and OpenFly only
+    camera_size=None,                        # --camera_size as (height, width), GR00T and OpenFly only
 )
 ```
 
@@ -125,9 +127,22 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── npy_files/source_*.npy   # with a motion prior: the tables of vla_config.json's flow_source
 ├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
+
+Політика, потік якої стартує з апріорного розподілу руху (OpenFly), має у
+`vla_config.json` запис `flow_source` замість вибірок зі стандартного нормального розподілу: `type` `"template_mixture"`, граф
+апріорного розподілу (`unit`), `mean` `"length_yaw"`, кількість шаблонів (`components`), смуги дій
+(`lanes`), `noise_scale`, `max_normalized_length`, `max_abs_yaw` (у радіанах) і `tables`, кожна зі
+своїми `file`, `shape` і `dtype`: `logit_shift`, `length_scale`, `action_min`, `action_max`,
+`template_distance`, `template_yaw`, `template_z` і `noise_cholesky`, лише рядки скомпільованого
+середовища.
+
+Політика з епізодичною пам’яттю має в `units.json` граф `memory_encoder`, який записує
+рядки пам’яті промпту перед кожним запитом, а в `policy_contract.json` — блок `memory`
+(див. [Що очікує скомпільована політика](vla.md#what-a-compiled-policy-expects)).
 
 ## Аргументи командного рядка
 
@@ -166,6 +181,16 @@ output_directory/sima_files/
 | `--lora_name` | Назва для адаптера LoRA, який компілюється разом із базовою моделлю. |
 | `--lora_path` | Шлях до каталогу адаптера LoRA, який використовуватиметься для компіляції разом із базовою моделлю. |
 | `--compile_lora`, `--no-compile_lora` | Увімкніть або вимкніть компіляцію ваг адаптера, коли вказано шляхи до LoRA. За замовчуванням увімкнено. |
+
+| Аргумент моделі дій | Опис |
+|----|----|
+| `--data` | Набір даних LeRobot, на якому навчали політику; LLiMa записує з нього запити (фікстури) для перевірки збірки. |
+| `--num_fixtures` | Кількість запитів, записаних із `--data`. За замовчуванням: 8. |
+| `--embodiment` | Втілення (embodiment) або середовище для компіляції, для GR00T і OpenFly. Якщо його не задано, GR00T бере те, що записано в контрольній точці; OpenFly його вимагає. Для інших моделей відхиляється. |
+| `--camera_size` | Розмір кадру камери `HxW` (висота x ширина), для GR00T і OpenFly, у яких розмір скомпільованого зображення відповідає камері. За замовчуванням: зчитується з `--data`. Для інших моделей відхиляється. |
+| `--max_instruction_tokens` | Кількість рядків інструкції для компіляції, не більше довжини з навчання; довший промпт відхиляється під час виконання і ніколи не обрізається. Лише для політик. |
+
+Див. [Робототехнічні політики (VLA)](vla.md), щоб дізнатися, що потрібно кожному сімейству політик.
 
 Для DFlash розмір групи попереднього заповнення має перевищувати розмір блока, а довжина контексту має бути кратною розміру групи:
 
@@ -236,6 +261,12 @@ LLM процес обчислень складається з двох окре�
   - `"A_BF16_W_INT4"`: Високе квантування – прийнятна якість, найменший розмір, найвища швидкість.
 
 - `"compile"`: Встановіть значення `False`, щоб пропустити компіляцію цього шару (необов’язково, за замовчуванням: `True`).
+
+- `"node_precision"`: точність окремих вагових проєкцій цього шару за роллю (необов’язково). Роль — це
+  остання частина назви ваги проєкції в контрольній точці, наприклад `"out_proj"` або `"down_proj"`;
+  значення — `"BF16"`. Наприклад, `{"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}`
+  залишає низхідну проєкцію MLP у BF16 і квантує інші ваги шару до INT8. Невідома роль
+  зупиняє компіляцію з переліком ролей, які має шар. Відновлена компіляція має використовувати той самий `node_precision`.
 
 - `"lora"`: режим LoRA для цього шару (необов’язково, за замовчуванням: `"LORA_DISABLED"`).
   - `"LORA_DISABLED"`: Для цього шару не передбачено підтримки LoRA. Це значення за замовчуванням, яке використовується, коли не надано файл конфігурації, в результаті чого створюється стандартна модель без додаткових накладних витрат, пов’язаних з адаптером.

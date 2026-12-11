@@ -68,12 +68,26 @@ def get_layer_configuration(model_properties, layer):
 
 `layer["part"]` 的值為：
 
-- 骨幹的 `"VISION"`、`"PRE"`、`"CACHE"` 與 `"POST"`（前綴圖，`is_group` 為 `True`）；
+- 骨幹的 `"VISION"`、`"PRE"`、`"CACHE"`、`"POST"`，以及 Gated DeltaNet 層的
+  `"LINEAR"`（前綴圖，`is_group` 為 `True`）；
 - 動作頭部元件 `"ACTION_EXPERT"`、`"CONTEXT_LAYER"`、`"KV_PRODUCER"`、`"STATE_ENCODER"`、
-  `"ACTION_ENCODER"`、`"DIT_BLOCK"` 與 `"ACTION_DECODER"`。
+  `"MEMORY_ENCODER"`、`"SOURCE_PRIOR"`、`"ACTION_ENCODER"`、`"DIT_BLOCK"` 與 `"ACTION_DECODER"`。
 
 頭部元件的 `index` 是圖中的第一層或第一個區塊，因此即使每個圖的層數改變，
 設定仍然有效。
+
+透過 `node_precision`（角色名稱對應到精度，僅限 `"BF16"`），一個層可以讓個別權重投影保持比其所在圖
+其他部分更高的精度。例如，動作專家使用 INT8 權重，但其 MLP 下投影除外：
+
+``` python
+def get_layer_configuration(model_properties, layer):
+    if layer["part"] == "ACTION_EXPERT":
+        return {"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}
+    return {"precision": "A_BF16_W_INT8"}
+```
+
+若指定的角色不存在於該圖中，編譯會停止，並列出該圖具有的角色。繼續（resume）的編譯必須使用相同的
+`node_precision`；請參閱[設定檔參考](compilation_genai.md#configuration-file)。
 
 ## 預先量化的檢查點
 

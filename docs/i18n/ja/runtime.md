@@ -58,6 +58,19 @@ NVMe 以外のストレージでは、読み取り速度の低下が性能に影
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+### デバッグ: MLA プログラムの入力と出力を保存する
+
+`SIMA_LLIMA_RUN_SAVE_INOUTS=1` を指定すると、エンジンは実行する各 MLA プログラムのすべての入力と出力を
+`debug/model_io/<program>/ifm<i>/<n>.bin` と `.../ofm<i>/<n>.bin` に、実行ごとに 1 ファイルずつ書き込みます
+（`SIMA_LLIMA_RUN_SAVE_INOUT_DIR` で別のディレクトリを指定できます）。`SIMA_LLIMA_RUN_SAVE_INOUT_FILTER` は
+保存対象を一部のプログラムに限定します。値はプログラム名の一部（拡張子を除いた ELF ファイル名）のカンマ区切りの
+リストで、いずれかの部分が名前に含まれるプログラムが保存されます（大文字と小文字を区別します）。たとえば、
+最初のレイヤーのプログラムとメモリエンコーダーだけを保存するには次のようにします:
+
+``` console
+modalix:~$ SIMA_LLIMA_RUN_SAVE_INOUTS=1 SIMA_LLIMA_RUN_SAVE_INOUT_FILTER=layer0_,memory_encoder llima run <model>
+```
+
 ## インタラクティブなコマンド
 
 CLIモードで`llima run`が起動したら、プロンプトで次のコマンドを使用してください。
@@ -132,10 +145,44 @@ Raise the precision of a part of the policy and compile again (see "Quantizing a
 [LLiMa 向けの VLA の量子化](quantizing_vla.md) を参照してください。精度に基準がないポリシーは、
 代わりに `REPORT ONLY` で終わります。
 
+エピソードの記憶を持つポリシーでは、エピソード全体が記録されます。`llima run` は各エピソードを順に再生し、
+各ステップにはそれ以前にロボットが実行したアクションを与え、エピソードごとに 1 行を出力します。
+離散的な判断も行うポリシー（停止する、または各回答を少数のテンプレート軌道のいずれかから始める）では、
+ロボット単位の回答に対してその判断も確認されます:
+
+``` console
+2 episodes, every step in order with its recorded history
+episode    steps    cosine   mean error  worst step  events   stop  template  end point
+e00            4   0.99871      0.01012         s02   1.000    4/4       3/4      0.081
+e01            4   0.99902      0.00987         s05   1.000    4/4       4/4      0.064
+mean         0.99886      0.01000
+bar         >= 0.995      <= 0.03
+Robot action units (instruction text and state as sent by a robot): mean error 0.01130
+Decisions of the robot-unit answers against the floating-point policy (the reference)
+stop       8 of 8 requests stop where the reference does (lane 3 above 0.7, ties within 0.02 agree); report only
+template   7 of 8 requests start from the reference's template; report only
+           s01: template 2, the reference's 0 (recorded margin at the request frames 0.114)
+end point  8 of 8 requests end within 0.5 robot units of the reference (mean 0.052, max 0.081 at s02); report only
+Latency p50 58.5 ms, p90 60.3 ms (20 requests after 1 warm-up)
+PASS
+```
+
+| レポート項目 | 意味 |
+|----|----|
+| `events` | エピソードごとに、エンジンが実行済みアクションから区切ったメモリイベントが記録されたものと一致するステップの割合。 |
+| `stop` | 回答が基準と同じウェイポイントで停止するリクエスト（停止レーンがポリシーのしきい値を上回る）。しきい値のタイ幅内の値は、どちらの場合も一致とみなします。 |
+| `template` | 基準と同じテンプレート軌道から始まるリクエスト。不一致はそれぞれ、基準の上位 2 つのテンプレート間のマージンとともに表示されます。マージンが小さい場合、基準自体がほぼ同点だったことを意味します。 |
+| `end point` | 回答の最後のウェイポイントと基準の最後のウェイポイントとの、位置レーン上のロボット単位での距離。エピソードの列はそのエピソード内の最大距離です。 |
+| `report only` または `bar N of M` | 判断の確認が実行を失敗させうるかどうか。`report only` の確認は表示されますが、終了ステータスは変わりません。 |
+
+列と行は、コンパイルがそのポリシーについて記録した判断に対してのみ表示されます。基準を持つ判断の確認が
+基準に届かない場合は `FAIL:` 行が追加され（例:
+`FAIL: 7 of 8 requests stop where the reference does, the bar is 8`）、終了ステータスは `1` になります。
+
 | 終了ステータス | 意味 |
 |----|----|
-| `0` | 平均が基準内である、またはポリシーに基準がない。 |
-| `1` | 平均が基準外である。 |
+| `0` | 平均が基準内である、またはポリシーに基準がなく、かつ基準を持つすべての判断の確認がそれを満たす。 |
+| `1` | 平均が基準外である、または基準を持つ判断の確認が基準に届かない。 |
 | `2` | 確認を実行できなかった（記録されたリクエストがない、アクションモデルが受け付けないオプション、または読み込みエラー）。 |
 
 `llima run` は最初に、実行中の `llima run` セッションを停止します。ポリシーに対しては `--mode web` と

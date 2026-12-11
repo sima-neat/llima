@@ -98,7 +98,9 @@ options = ActionCompileOptions(
     num_steps=None,                          # default: the checkpoint's denoising steps
     layers_per_graph=None,                   # default: the whole action expert in one graph
     dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
-    max_instruction_tokens=None,             # default: the trained instruction length
+    max_instruction_tokens=None,             # --max_instruction_tokens; default: the trained instruction length
+    embodiment=None,                         # --embodiment, GR00T and OpenFly only
+    camera_size=None,                        # --camera_size as (height, width), GR00T and OpenFly only
 )
 ```
 
@@ -120,9 +122,22 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── npy_files/source_*.npy   # with a motion prior: the tables of vla_config.json's flow_source
 ├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
+
+フローがモーション事前分布から始まるポリシー（OpenFly）では、`vla_config.json` に標準正規分布からの
+サンプリングの代わりに `flow_source` エントリがあります: `type` `"template_mixture"`、事前分布の
+グラフ（`unit`）、`mean` `"length_yaw"`、テンプレート数（`components`）、アクションレーン
+（`lanes`）、`noise_scale`、`max_normalized_length`、`max_abs_yaw`（ラジアン）、そして `tables` です。
+テーブルはそれぞれ `file`、`shape`、`dtype` を持ちます: `logit_shift`、`length_scale`、`action_min`、`action_max`、
+`template_distance`、`template_yaw`、`template_z`、`noise_cholesky` で、いずれもコンパイルした
+環境の行だけを含みます。
+
+エピソードメモリを持つポリシーには、`units.json` に `memory_encoder` グラフがあり、各リクエストの前に
+プロンプトのメモリ行を書き込みます。また、`policy_contract.json` に `memory` ブロックがあります
+（[コンパイル済みポリシーが期待するもの](vla.md#what-a-compiled-policy-expects)を参照）。
 
 ## コマンドライン引数
 
@@ -161,6 +176,16 @@ output_directory/sima_files/
 | `--lora_name` | ベースモデルと同時にコンパイルされている LoRA アダプターの名前。 |
 | `--lora_path` | ベースモデルと組み合わせてコンパイルするために、LoRAアダプターディレクトリへのパスを指定してください。 |
 | `--compile_lora`, `--no-compile_lora` | LoRA のパスが指定された場合に、アダプターの重みをコンパイルするかどうかを設定します。デフォルトでは有効になっています。 |
+
+| アクションモデルの引数 | 説明 |
+|----|----|
+| `--data` | ポリシーの学習に使われた LeRobot データセット。LLiMa はそこからリクエスト（フィクスチャ）を記録し、ビルドを検証します。 |
+| `--num_fixtures` | `--data` から記録するリクエストの数。デフォルト: 8。 |
+| `--embodiment` | コンパイルするエンボディメントまたは環境（GR00T と OpenFly 用）。GR00T では省略するとチェックポイントに記録されたものを使い、OpenFly では必須です。その他のモデルでは拒否されます。 |
+| `--camera_size` | カメラフレームのサイズ `HxW`（高さ x 幅）。コンパイルされる画像サイズがカメラに従う GR00T と OpenFly 用です。デフォルト: `--data` から読み取ります。その他のモデルでは拒否されます。 |
+| `--max_instruction_tokens` | コンパイルする指示の行数で、学習時の長さが上限です。これより長いプロンプトは実行時に拒否され、切り詰められることはありません。ポリシー専用です。 |
+
+各ポリシーファミリーに必要なものについては、[ロボットポリシー（VLA）](vla.md)を参照してください。
 
 DFlash では、プリフィルのグループサイズがブロックサイズを超え、コンテキスト長を割り切れる必要があります:
 
@@ -230,6 +255,12 @@ LLM 推論は、2つの明確なフェーズで構成され、コンパイラは
   - `"A_BF16_W_INT4"`: 量子化レベルが高い - 許容できる品質、最も小さいサイズ、最も高速。
 
 - `"compile"`: このレイヤーのコンパイルをスキップするように設定します（オプション、デフォルト：`True`）。設定を`False`にすると、コンパイルがスキップされます。
+
+- `"node_precision"`: このレイヤーの個々の重みプロジェクションの精度をロールごとに指定します（オプション）。ロールは
+  チェックポイント内のプロジェクションの重み名の最後の部分で、`"out_proj"` や `"down_proj"` などです。
+  値は `"BF16"` です。たとえば `{"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}`
+  は MLP のダウンプロジェクションを BF16 のまま保ち、レイヤーのその他の重みを INT8 に量子化します。未知のロールを指定すると、
+  そのレイヤーが持つロールを示してコンパイルが停止します。再開したコンパイルでは同じ `node_precision` を使う必要があります。
 
 - `"lora"`：このレイヤーのLoRAモード（オプション、デフォルト：`"LORA_DISABLED"`）
   - `"LORA_DISABLED"`: このレイヤーではLoRAはサポートされていません。これは、設定ファイルが提供されていない場合のデフォルト設定であり、その結果、アダプターのオーバーヘッドがない標準的なモデルになります。

@@ -58,6 +58,18 @@ modalix:~$ llima run <model> [options]
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+### 偵錯：儲存 MLA 程式的輸入與輸出
+
+設定 `SIMA_LLIMA_RUN_SAVE_INOUTS=1` 時，引擎會將其執行的每個 MLA 程式的每個輸入與輸出寫入
+`debug/model_io/<program>/ifm<i>/<n>.bin` 與 `.../ofm<i>/<n>.bin`，每次執行一個檔案
+（`SIMA_LLIMA_RUN_SAVE_INOUT_DIR` 可指定其他目錄）。`SIMA_LLIMA_RUN_SAVE_INOUT_FILTER` 將此功能限制在部分
+程式：以逗號分隔的程式名稱片段清單（程式名稱為不含副檔名的 ELF 檔名）；只要程式名稱中出現其中一個片段
+（區分大小寫），該程式就會被儲存。例如，只儲存第一層的程式與記憶編碼器：
+
+``` console
+modalix:~$ SIMA_LLIMA_RUN_SAVE_INOUTS=1 SIMA_LLIMA_RUN_SAVE_INOUT_FILTER=layer0_,memory_encoder llima run <model>
+```
+
 ## 互動式指令
 
 一旦在命令列介面 (CLI) 模式下啟動 `llima run`，請在提示字元處使用以下指令：
@@ -129,10 +141,42 @@ Raise the precision of a part of the policy and compile again (see "Quantizing a
 
 請參閱[為 LLiMa 量化 VLA](quantizing_vla.md)。精度沒有門檻的策略則改以 `REPORT ONLY` 結束。
 
+具有回合記憶的策略會記錄完整的回合：`llima run` 依序重播每個回合，每個步驟都帶有機器人在其之前執行的
+動作，並為每個回合印出一列。若策略還會做出離散決策（例如停止，或從少數幾條範本軌跡之一開始每個回答），
+則會針對機器人單位的回答檢查這些決策：
+
+``` console
+2 episodes, every step in order with its recorded history
+episode    steps    cosine   mean error  worst step  events   stop  template  end point
+e00            4   0.99871      0.01012         s02   1.000    4/4       3/4      0.081
+e01            4   0.99902      0.00987         s05   1.000    4/4       4/4      0.064
+mean         0.99886      0.01000
+bar         >= 0.995      <= 0.03
+Robot action units (instruction text and state as sent by a robot): mean error 0.01130
+Decisions of the robot-unit answers against the floating-point policy (the reference)
+stop       8 of 8 requests stop where the reference does (lane 3 above 0.7, ties within 0.02 agree); report only
+template   7 of 8 requests start from the reference's template; report only
+           s01: template 2, the reference's 0 (recorded margin at the request frames 0.114)
+end point  8 of 8 requests end within 0.5 robot units of the reference (mean 0.052, max 0.081 at s02); report only
+Latency p50 58.5 ms, p90 60.3 ms (20 requests after 1 warm-up)
+PASS
+```
+
+| 報告項目 | 意義 |
+|----|----|
+| `events` | 每個回合中，引擎從已執行動作切分出的記憶事件與記錄的事件相同的步驟比例。 |
+| `stop` | 回答在與參考相同的航點停止的請求：停止通道高於策略的閾值。數值落在閾值的平手區間內時，任一結果都視為一致。 |
+| `template` | 與參考從相同範本軌跡開始的請求。每個不一致都會列出參考在其兩個最佳範本之間的差距：差距小表示參考本身就接近平手。 |
+| `end point` | 回答的最後一個航點與參考的最後一個航點之間，在位置通道上的距離，以機器人單位表示。回合欄位為該回合中的最大距離。 |
+| `report only` 或 `bar N of M` | 該決策檢查是否會讓執行失敗：`report only` 的檢查會印出，但不會改變結束狀態。 |
+
+只有編譯時為該策略記錄的決策，才會出現對應的欄位與行。具有門檻的決策檢查未達標時，會加上一行 `FAIL:`，
+例如 `FAIL: 7 of 8 requests stop where the reference does, the bar is 8`，且結束狀態為 `1`。
+
 | 結束狀態 | 意義 |
 |----|----|
-| `0` | 平均值在門檻內，或策略沒有門檻。 |
-| `1` | 平均值超出門檻。 |
+| `0` | 平均值在門檻內，或策略沒有門檻，且每個具有門檻的決策檢查都達標。 |
+| `1` | 平均值超出門檻，或某個具有門檻的決策檢查未達標。 |
 | `2` | 無法執行檢查：沒有記錄的請求、動作模型不接受的選項，或載入錯誤。 |
 
 `llima run` 會先停止正在執行的 `llima run` 工作階段。對策略使用 `--mode web` 與聊天選項會被拒絕。

@@ -55,6 +55,7 @@ LLiMa runtime встановлюється нативно в Modalix як час
 | π0.5 (LeRobot) | VLA | Див. [Робототехнічні політики (VLA)](vla.md) |
 | GR00T N1.6 (Isaac-GR00T) | VLA | Див. [Робототехнічні політики (VLA)](vla.md) |
 | GR00T N1.7 (Isaac-GR00T) | VLA | Див. [Робототехнічні політики (VLA)](vla.md) |
+| OpenFly (навігація дронів) | VLA | Див. [Робототехнічні політики (VLA)](vla.md#drone-navigation-openfly) |
 
 ## Обмеження
 

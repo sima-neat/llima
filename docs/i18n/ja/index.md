@@ -52,6 +52,7 @@ LLiMa 自体の変更を行うコントリビューターは、リポジトリ�
 | π0.5 (LeRobot) | VLA | [ロボットポリシー（VLA）](vla.md)を参照 |
 | GR00T N1.6 (Isaac-GR00T) | VLA | [ロボットポリシー（VLA）](vla.md)を参照 |
 | GR00T N1.7 (Isaac-GR00T) | VLA | [ロボットポリシー（VLA）](vla.md)を参照 |
+| OpenFly（ドローンナビゲーション） | VLA | [ロボットポリシー（VLA）](vla.md#drone-navigation-openfly)を参照 |
 
 ## 制限事項
 

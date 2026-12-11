@@ -97,7 +97,9 @@ options = ActionCompileOptions(
     num_steps=None,                          # default: the checkpoint's denoising steps
     layers_per_graph=None,                   # default: the whole action expert in one graph
     dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
-    max_instruction_tokens=None,             # default: the trained instruction length
+    max_instruction_tokens=None,             # --max_instruction_tokens; default: the trained instruction length
+    embodiment=None,                         # --embodiment, GR00T and OpenFly only
+    camera_size=None,                        # --camera_size as (height, width), GR00T and OpenFly only
 )
 ```
 
@@ -119,9 +121,22 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── npy_files/source_*.npy   # with a motion prior: the tables of vla_config.json's flow_source
 ├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
+
+흐름이 모션 사전 분포(motion prior)에서 시작하는 정책(OpenFly)은 표준 정규 분포 샘플 대신
+`vla_config.json`에 `flow_source` 항목을 가집니다. 이 항목에는 `type` `"template_mixture"`, 사전 분포의
+그래프(`unit`), `mean` `"length_yaw"`, 템플릿 수(`components`), 액션 레인
+(`lanes`), `noise_scale`, `max_normalized_length`, `max_abs_yaw`(라디안), 그리고 `tables`가 있으며,
+각 테이블은 `file`, `shape`, `dtype`을 가집니다. 테이블은 `logit_shift`, `length_scale`, `action_min`, `action_max`,
+`template_distance`, `template_yaw`, `template_z`, `noise_cholesky`이며, 컴파일된
+환경의 행만 포함합니다.
+
+에피소드 메모리가 있는 정책은 `units.json`에 `memory_encoder` 그래프를 가지며, 이 그래프는 각 요청 전에
+프롬프트의 메모리 행을 기록합니다. 또한 `policy_contract.json`에 `memory` 블록을 가집니다
+([컴파일된 정책이 기대하는 것](vla.md#what-a-compiled-policy-expects) 참조).
 
 ## 명령줄 인수
 
@@ -160,6 +175,16 @@ output_directory/sima_files/
 | `--lora_name` | 기본 모델과 함께 컴파일되는 LoRA 어댑터의 이름입니다. |
 | `--lora_path` | 기본 모델과 함께 컴파일할 때 사용할 LoRA 어댑터 디렉터리의 경로입니다. |
 | `--compile_lora`, `--no-compile_lora` | LoRA 경로가 제공될 때 어댑터 가중치 컴파일을 활성화하거나 비활성화합니다. 기본적으로 활성화되어 있습니다. |
+
+| 액션 모델 인수 | 설명 |
+|----|----|
+| `--data` | 정책을 학습시킨 LeRobot 데이터셋입니다. LLiMa는 빌드를 검증하기 위해 이 데이터셋에서 요청(픽스처)을 기록합니다. |
+| `--num_fixtures` | `--data`에서 기록할 요청 수입니다. 기본값: 8. |
+| `--embodiment` | 컴파일할 엠바디먼트 또는 환경으로, GR00T와 OpenFly용입니다. GR00T는 이 인수가 없으면 체크포인트에 기록된 것을 사용하고, OpenFly는 이 인수가 필수입니다. 다른 모델에서는 거부됩니다. |
+| `--camera_size` | 카메라 프레임 크기 `HxW`(높이 x 너비)로, 컴파일된 이미지 크기가 카메라를 따르는 GR00T와 OpenFly용입니다. 기본값: `--data`에서 읽습니다. 다른 모델에서는 거부됩니다. |
+| `--max_instruction_tokens` | 컴파일할 지시문 행 수로, 최대 학습된 길이까지입니다. 더 긴 프롬프트는 실행 시 거부되며 잘리지 않습니다. 정책 전용입니다. |
+
+각 정책 계열에 필요한 사항은 [로봇 정책(VLA)](vla.md)을 참조하세요.
 
 DFlash에서는 사전 채움 그룹 크기가 블록 크기보다 커야 하며, 컨텍스트 길이는 그룹 크기로 나누어떨어져야 합니다:
 
@@ -228,6 +253,12 @@ LLM 추론은 두 개의 뚜렷한 단계로 구성되며, 컴파일러는 각 �
   - `"A_BF16_W_INT4"`: 높은 양자화 수준 - 허용 가능한 품질, 가장 작은 크기, 가장 빠른 속도
 
 - `"compile"`: 이 레이어의 컴파일을 건너뛰려면 `False`로 설정합니다(선택 사항, 기본값: `True`).
+
+- `"node_precision"`: 이 레이어의 개별 가중치 프로젝션 정밀도로, 역할별로 지정합니다(선택 사항). 역할은
+  체크포인트에서 프로젝션 가중치 이름의 마지막 부분(예: `"out_proj"` 또는 `"down_proj"`)이며,
+  값은 `"BF16"`입니다. 예를 들어 `{"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}`는
+  MLP의 다운 프로젝션을 BF16으로 유지하고 레이어의 나머지 가중치는 INT8로 양자화합니다. 알 수 없는 역할을 지정하면
+  레이어가 가진 역할을 표시하며 컴파일이 중단됩니다. 재개된 컴파일은 같은 `node_precision`을 사용해야 합니다.
 
 - `"lora"`: 이 레이어에 대한 LoRA 모드(선택 사항, 기본값: `"LORA_DISABLED"`)
   - `"LORA_DISABLED"`: 이 레이어에서는 LoRA를 지원하지 않습니다. 구성 파일이 제공되지 않을 때 기본적으로 적용되며, 그 결과 어댑터 오버헤드가 없는 표준 모델이 생성됩니다.

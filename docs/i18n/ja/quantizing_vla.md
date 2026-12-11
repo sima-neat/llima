@@ -70,12 +70,28 @@ VLA の場合、`model_properties` には次が含まれます:
 
 `layer["part"]` の値は次のとおりです:
 
-- バックボーンの `"VISION"`、`"PRE"`、`"CACHE"`、`"POST"`（プレフィックスのグラフ、`is_group` は `True`）;
+- バックボーンの `"VISION"`、`"PRE"`、`"CACHE"`、`"POST"`、および Gated DeltaNet レイヤーでは
+  `"LINEAR"`（プレフィックスのグラフ、`is_group` は `True`）;
 - アクションヘッドのパーツ `"ACTION_EXPERT"`、`"CONTEXT_LAYER"`、`"KV_PRODUCER"`、`"STATE_ENCODER"`、
-  `"ACTION_ENCODER"`、`"DIT_BLOCK"`、`"ACTION_DECODER"`。
+  `"MEMORY_ENCODER"`、`"SOURCE_PRIOR"`、`"ACTION_ENCODER"`、`"DIT_BLOCK"`、`"ACTION_DECODER"`。
 
 ヘッドパーツの `index` はグラフ内の最初のレイヤーまたはブロックなので、グラフあたりの
 レイヤー数が変わっても設定はそのまま使えます。
+
+`node_precision`（ロール名から精度への対応。精度は `"BF16"` のみ）を使うと、レイヤーの個々の
+重みプロジェクションをグラフの他の部分より高い精度に保てます。たとえば、アクションエキスパートの重みを
+MLP のダウンプロジェクションを除いて INT8 にするには次のようにします:
+
+``` python
+def get_layer_configuration(model_properties, layer):
+    if layer["part"] == "ACTION_EXPERT":
+        return {"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}
+    return {"precision": "A_BF16_W_INT8"}
+```
+
+グラフにないロールを指定すると、グラフが持つロールを示してコンパイルが停止します。再開したコンパイルでは
+同じ `node_precision` を使う必要があります。
+[設定ファイルのリファレンス](compilation_genai.md#configuration-file)を参照してください。
 
 ## 事前量子化済みチェックポイント
 

@@ -97,7 +97,9 @@ options = ActionCompileOptions(
     num_steps=None,                          # default: the checkpoint's denoising steps
     layers_per_graph=None,                   # default: the whole action expert in one graph
     dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
-    max_instruction_tokens=None,             # default: the trained instruction length
+    max_instruction_tokens=None,             # --max_instruction_tokens; default: the trained instruction length
+    embodiment=None,                         # --embodiment, GR00T and OpenFly only
+    camera_size=None,                        # --camera_size as (height, width), GR00T and OpenFly only
 )
 ```
 
@@ -118,9 +120,21 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── npy_files/source_*.npy   # with a motion prior: the tables of vla_config.json's flow_source
 ├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
+
+流程從運動先驗（motion prior）開始的策略（OpenFly），其 `vla_config.json` 中有一個 `flow_source`
+項目，取代標準常態分布的取樣：`type` 為 `"template_mixture"`、先驗的圖（`unit`）、`mean` 為
+`"length_yaw"`、範本數量（`components`）、動作通道（`lanes`）、`noise_scale`、`max_normalized_length`、
+`max_abs_yaw`（弧度），以及 `tables`，其中每個表格都有自己的 `file`、`shape` 與 `dtype`：
+`logit_shift`、`length_scale`、`action_min`、`action_max`、`template_distance`、`template_yaw`、
+`template_z` 與 `noise_cholesky`，僅包含所編譯環境的列。
+
+具有回合記憶（episode memory）的策略，在 `units.json` 中有一個 `memory_encoder` 圖，它會在每個請求之前
+寫入提示中的記憶列，並在 `policy_contract.json` 中有一個 `memory` 區塊
+（請參閱[編譯後的策略需要什麼](vla.md#what-a-compiled-policy-expects)）。
 
 ## 命令列參數
 
@@ -159,6 +173,16 @@ output_directory/sima_files/
 | `--lora_name` | 與基礎模型一同編譯的 LoRA 配接器的名稱。 |
 | `--lora_path` | 用於與基礎模型一起編譯的 LoRA 轉接器目錄的路徑。 |
 | `--compile_lora`, `--no-compile_lora` | 當提供 LoRA 路徑時，啟用或停用配接器權重編譯。預設為啟用。 |
+
+| 動作模型參數 | 描述 |
+|----|----|
+| `--data` | 策略訓練時所用的 LeRobot 資料集；LLiMa 會從中記錄請求（fixtures），用來檢查建置結果。 |
+| `--num_fixtures` | 從 `--data` 記錄的請求數量。預設值：8。 |
+| `--embodiment` | 要編譯的實體（embodiment）或環境，適用於 GR00T 與 OpenFly。未提供時，GR00T 會採用檢查點所記錄的實體；OpenFly 則必須提供。其他模型會拒絕此選項。 |
+| `--camera_size` | 攝影機影格大小 `HxW`（高 x 寬），適用於 GR00T 與 OpenFly，其編譯後的影像大小取決於攝影機。預設值：從 `--data` 讀取。其他模型會拒絕此選項。 |
+| `--max_instruction_tokens` | 要編譯的指令列數，最多為訓練時的長度；較長的提示會在執行時被拒絕，絕不截斷。僅適用於策略。 |
+
+各策略系列需要什麼，請參閱[機器人策略（VLA）](vla.md)。
 
 使用 DFlash 時，預填群組大小必須大於區塊大小，且上下文長度必須能被群組大小整除：
 
@@ -228,6 +252,11 @@ LLM 推論包含兩個不同的階段，編譯器會為每個階段產生最佳�
   - `"A_BF16_W_INT4"`：高量化程度——品質可接受，檔案大小最小，速度最快。
 
 - `"compile"`：設定為 `False`，以跳過編譯此層級（可選，預設值：`True`）。
+
+- `"node_precision"`：此層中個別權重投影的精確度，依角色指定（可選）。角色是該投影在檢查點中權重名稱的
+  最後一部分，例如 `"out_proj"` 或 `"down_proj"`；值為 `"BF16"`。例如，`{"precision": "A_BF16_W_INT8", "node_precision": {"down_proj": "BF16"}}`
+  會讓 MLP 的下投影保持 BF16，並將此層的其他權重量化為 INT8。未知的角色會停止編譯，並列出此層具有的角色。
+  繼續（resume）的編譯必須使用相同的 `node_precision`。
 
 - `"lora"`：此層的 LoRA 模式（可選，預設值：`"LORA_DISABLED"`）
   - `"LORA_DISABLED"`：此層不支援 LoRA。當未提供任何設定檔時，預設會使用此設定，結果是產生一個標準模型，且沒有額外的配接器開銷。
