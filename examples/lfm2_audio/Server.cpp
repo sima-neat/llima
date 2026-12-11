@@ -164,14 +164,16 @@ int main(int argc, char** argv)
                         error(response, 415, "Expected application/json");
                         return;
                     }
-                    const auto body = Json::parse(req.body);
-                    job->text       = body.at("text").get<std::string>();
-                    job->task       = body.value("task", std::string("interleaved"));
-                    if (body.contains("max_steps") && !body.at("max_steps").is_number_integer())
+                    const auto body      = Json::parse(req.body);
+                    job->text            = body.at("text").get<std::string>();
+                    job->task            = body.value("task", std::string("interleaved"));
+                    const auto max_steps = body.value("max_steps", Json(320));
+                    if (!max_steps.is_number_integer()) { throw std::invalid_argument("max_steps must be an integer"); }
+                    if (max_steps < 1 || max_steps > 512)
                     {
-                        throw std::invalid_argument("max_steps must be an integer");
+                        throw std::invalid_argument("max_steps must be between 1 and 512");
                     }
-                    job->max_steps = body.value("max_steps", 320u);
+                    job->max_steps = max_steps.get<uint32_t>();
                     if (job->text.empty() || job->text.size() > 2048)
                     {
                         throw std::invalid_argument("Text must contain 1 to 2048 bytes");
@@ -179,10 +181,6 @@ int main(int argc, char** argv)
                     if (job->task != "interleaved" && job->task != "tts")
                     {
                         throw std::invalid_argument("Text task must be interleaved or tts");
-                    }
-                    if (!job->max_steps || job->max_steps > 512)
-                    {
-                        throw std::invalid_argument("max_steps must be between 1 and 512");
                     }
                 }
             }

@@ -51,7 +51,9 @@ def main():
     simple("/api/speech?id=nan", struct.pack("<f", float("nan")), "application/octet-stream", 400)
     simple("/api/speech?id=oversized", b"\0" * (4 * (health["max_input_samples"] + 1)), "application/octet-stream", 413)
     simple("/api/text?id=origin", b'{"text":"hi"}', "application/json", 403, {"Origin": "http://unrelated.invalid"})
-    simple("/api/text?id=bad-limit", b'{"text":"hi","max_steps":0}', "application/json", 400)
+    for trial, limit in enumerate((0, -1, 513, 4294967297, -4294967295, 2**64 - 1)):
+        simple(f"/api/text?id=bad-limit-{trial}", json.dumps(dict(text="hi", max_steps=limit)).encode(),
+               "application/json", 400)
     simple("/api/text?id=fractional-limit", b'{"text":"hi","max_steps":1.5}', "application/json", 400)
     simple("/api/text?id=wrong-type", b'{"text":"hi"}', "text/plain", 415)
     connection, response = open_request("/api/text?id=step-limit",
