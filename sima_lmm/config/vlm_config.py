@@ -1398,6 +1398,17 @@ class VlmConfig(BaseConfig):
         return self.model_type == VlmArchType.VLM_PALIGEMMA
 
     @property
+    def lm_head_in_last_layer(self) -> bool:
+        """Whether the last layer's post graph also applies the final norm and the LM head."""
+        return True
+
+    @property
+    def linear_valid_mask_on_input(self) -> bool:
+        """Whether a Gated DeltaNet layer's valid mask zeroes the masked rows' mixer input
+        (as Transformers does) rather than leaving the recurrent state unchanged on them."""
+        return False
+
+    @property
     def is_supported_multimodal(self) -> bool:
         return (
             self.is_multimodal
