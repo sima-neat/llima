@@ -779,10 +779,31 @@ class ActionModel(BaseModel):
         dataset = LeRobotDataset(Path(self.options.dataset))
         return robot_contract(dataset, contract["state"]["key"], contract["actions"]["key"])
 
+    def _dataset_rename(self) -> dict[str, str]:
+        """Dataset key -> model key: the checkpoint's rename_observations_processor map."""
+        if not (self.checkpoint / "policy_preprocessor.json").is_file():
+            return {}
+        return lerobot.processor_config(
+            self.checkpoint, "policy_preprocessor", "rename_observations_processor").get("rename_map") or {}
+
+    def check_fixture_requests(self) -> None:
+        """Refuse kept fixtures whose requests are not those the dataset given now yields (read
+        again with the same selection as write_fixtures)."""
+        from sima_lmm.model.action.fixtures import LeRobotDataset, camera_map, check_recorded_requests
+
+        contract = json.loads((self.sima_devkit_path / POLICY_CONTRACT_FILE_NAME).read_text())
+        dataset = LeRobotDataset(Path(self.options.dataset))
+        cameras = camera_map(dataset, [camera["key"] for camera in contract["cameras"]], self._dataset_rename())
+        frames = dataset.frames(self.options.num_fixtures, contract["state"]["key"], cameras)
+        check_recorded_requests(self.fixtures_path, [
+            (frame.episode, frame.frame, frame.images, frame.state, frame.task) for frame in frames])
+
     def gen_fixtures(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False):
         """fixtures/ from options.dataset (none without one), written in the float pass. A resumed
-        build keeps complete fixtures: gen_files has checked that they were written with its options."""
+        build keeps complete fixtures: gen_files has checked that they were written with its options,
+        and their requests are read again from the dataset given now and compared."""
         if resume and self.options.dataset is not None and (self.fixtures_path / FIXTURES_FILE_NAME).is_file():
+            self.check_fixture_requests()
             return
         if self.fixtures_path.exists():
             shutil.rmtree(self.fixtures_path)
@@ -801,10 +822,7 @@ class ActionModel(BaseModel):
         dataset = LeRobotDataset(dataset_path)
         precisions = [entry["precision"] for entry in json.loads(
             (self.sima_devkit_path / "precision.json").read_text())]
-        rename = {}
-        if (self.checkpoint / "policy_preprocessor.json").is_file():
-            rename = lerobot.processor_config(
-                self.checkpoint, "policy_preprocessor", "rename_observations_processor").get("rename_map") or {}
+        rename = self._dataset_rename()
         reference = self.family.float_reference(self.cfg, lambda name: float_param(self.hf_model, name))
         if reference is not None:
             return write_fixtures(ReferenceRun(self, reference), dataset, self.fixtures_path, count,

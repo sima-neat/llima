@@ -121,6 +121,7 @@ DiT ブロックには INT4 の重みを推奨します。
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | SmolVLM バックボーンのファイルがダウンロードされていません。 | メッセージに表示される `hf download` コマンドを実行してください。 |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` が LeRobot データセットを指していません。 | データセットのルートディレクトリを渡してください。 |
 | `resume would change the package written from other inputs: ...` | 元のビルドと異なるオプション、チェックポイントファイル、またはツールバージョンで `--resume` が指定されました。 | 同じものを渡すか、`--resume` なしで再ビルドしてください。 |
+| `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 保持されたフィクスチャの記録元とサンプルが異なるデータセットで `--resume` が指定されました。 | フィクスチャの記録元のデータセットを渡すか、`--resume` なしで再ビルドしてください。 |
 | `... the group size must divide the input channels` | 事前量子化されたチェックポイントが、LLiMa が読めないグループサイズを使っています。 | 128 または 256 入力チャネルのグループで量子化してください。 |
 
 ## 次のステップ

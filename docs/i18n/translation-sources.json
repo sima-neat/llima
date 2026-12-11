@@ -1,6 +1,6 @@
 {
   "ja": {
-    "docs/compilation_genai.md": "b3f8f69f2b62b22f10c1dfb9af99c7e988d4fd516a072a67f76f92e35af72fc5",
+    "docs/compilation_genai.md": "454b653d75dfba8ee8a8ae4ec6a56143008d6469fb82a7f43b68a6882f9cffd2",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "30d1a2fc1a21cdb631175644e751304fa217a12f4e646bd739d9bc48f1b34714",
     "docs/index.md": "7f0243b73d96c7ecf1587fcaf42268088defea6cad80bb772eb47a16eb51e964",
@@ -8,10 +8,10 @@
     "docs/quantizing_vla.md": "e3281809131f02c553ea3ed0859ec6b9c083436fa71708cdba244138e41c0e1a",
     "docs/runtime.md": "0e9e9af879bdffaf5e40b12f9a0c86267eb6175d8c9c9d431e77868671d599ff",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "26e56488212bd7793467a8f6ca694f65c72e7bb151a4742b1cfd5f0bfe5071ea"
+    "docs/vla.md": "b35242ff7d5d934157d50e65327b1e18b32f6c6dc39d739575cd4866812341f9"
   },
   "ko": {
-    "docs/compilation_genai.md": "b3f8f69f2b62b22f10c1dfb9af99c7e988d4fd516a072a67f76f92e35af72fc5",
+    "docs/compilation_genai.md": "454b653d75dfba8ee8a8ae4ec6a56143008d6469fb82a7f43b68a6882f9cffd2",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "30d1a2fc1a21cdb631175644e751304fa217a12f4e646bd739d9bc48f1b34714",
     "docs/index.md": "7f0243b73d96c7ecf1587fcaf42268088defea6cad80bb772eb47a16eb51e964",
@@ -19,10 +19,10 @@
     "docs/quantizing_vla.md": "e3281809131f02c553ea3ed0859ec6b9c083436fa71708cdba244138e41c0e1a",
     "docs/runtime.md": "0e9e9af879bdffaf5e40b12f9a0c86267eb6175d8c9c9d431e77868671d599ff",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "26e56488212bd7793467a8f6ca694f65c72e7bb151a4742b1cfd5f0bfe5071ea"
+    "docs/vla.md": "b35242ff7d5d934157d50e65327b1e18b32f6c6dc39d739575cd4866812341f9"
   },
   "uk": {
-    "docs/compilation_genai.md": "b3f8f69f2b62b22f10c1dfb9af99c7e988d4fd516a072a67f76f92e35af72fc5",
+    "docs/compilation_genai.md": "454b653d75dfba8ee8a8ae4ec6a56143008d6469fb82a7f43b68a6882f9cffd2",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "30d1a2fc1a21cdb631175644e751304fa217a12f4e646bd739d9bc48f1b34714",
     "docs/index.md": "7f0243b73d96c7ecf1587fcaf42268088defea6cad80bb772eb47a16eb51e964",
@@ -30,10 +30,10 @@
     "docs/quantizing_vla.md": "e3281809131f02c553ea3ed0859ec6b9c083436fa71708cdba244138e41c0e1a",
     "docs/runtime.md": "0e9e9af879bdffaf5e40b12f9a0c86267eb6175d8c9c9d431e77868671d599ff",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "26e56488212bd7793467a8f6ca694f65c72e7bb151a4742b1cfd5f0bfe5071ea"
+    "docs/vla.md": "b35242ff7d5d934157d50e65327b1e18b32f6c6dc39d739575cd4866812341f9"
   },
   "zh-Hant": {
-    "docs/compilation_genai.md": "b3f8f69f2b62b22f10c1dfb9af99c7e988d4fd516a072a67f76f92e35af72fc5",
+    "docs/compilation_genai.md": "454b653d75dfba8ee8a8ae4ec6a56143008d6469fb82a7f43b68a6882f9cffd2",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "30d1a2fc1a21cdb631175644e751304fa217a12f4e646bd739d9bc48f1b34714",
     "docs/index.md": "7f0243b73d96c7ecf1587fcaf42268088defea6cad80bb772eb47a16eb51e964",
@@ -41,6 +41,6 @@
     "docs/quantizing_vla.md": "e3281809131f02c553ea3ed0859ec6b9c083436fa71708cdba244138e41c0e1a",
     "docs/runtime.md": "0e9e9af879bdffaf5e40b12f9a0c86267eb6175d8c9c9d431e77868671d599ff",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
-    "docs/vla.md": "26e56488212bd7793467a8f6ca694f65c72e7bb151a4742b1cfd5f0bfe5071ea"
+    "docs/vla.md": "b35242ff7d5d934157d50e65327b1e18b32f6c6dc39d739575cd4866812341f9"
   }
 }

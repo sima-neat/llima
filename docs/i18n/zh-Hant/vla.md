@@ -117,6 +117,7 @@ DiT 區塊建議使用 INT4 權重；請參閱
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | 尚未下載 SmolVLM 骨幹檔案。 | 執行訊息中顯示的 `hf download` 指令。 |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` 未指向 LeRobot 資料集。 | 傳入資料集的根目錄。 |
 | `resume would change the package written from other inputs: ...` | 以與原建置不同的選項、檢查點檔案或工具版本指定了 `--resume`。 | 傳入相同的內容，或不使用 `--resume` 重新建置。 |
+| `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 以樣本與保留 fixture 的記錄來源不同的資料集指定了 `--resume`。 | 傳入記錄 fixture 時使用的資料集，或不使用 `--resume` 重新建置。 |
 | `... the group size must divide the input channels` | 預先量化的檢查點使用了 LLiMa 無法讀取的群組大小。 | 以 128 或 256 個輸入通道為一組進行量化。 |
 
 ## 後續步驟

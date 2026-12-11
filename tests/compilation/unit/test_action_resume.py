@@ -127,6 +127,25 @@ def test_resume_keeps_the_dataset_options(tmp_path, monkeypatch):
         write_package(build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=3), monkeypatch, resume=True)
 
 
+def test_resume_refuses_fixtures_recorded_from_an_edited_dataset(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    import pandas as pd
+
+    data = write_dataset(tmp_path / "ds", cameras=CAMERAS, state=4, actions=3)
+    write_package(build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2), monkeypatch)
+    # A data file edited in place under unchanged metadata: the last frame's state.
+    path = data / "data" / "chunk-000" / "file-000.parquet"
+    rows = pd.read_parquet(path)
+    last = rows.index[-1]
+    rows.at[last, "observation.state"] = np.asarray(rows.at[last, "observation.state"]) + 1.0
+    rows.to_parquet(path)
+    model = build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2)
+    with pytest.raises(ValueError, match=r"fixture s01 \(episode 1, frame 3\) was recorded from another dataset: "
+                                         r"its state differs\. Pass the dataset the fixtures were recorded from"):
+        write_package(model, monkeypatch, resume=True)
+    write_package(model, monkeypatch)  # without resume the fixtures are recorded again
+
+
 def test_fixtures_are_written_by_the_float_pass(tmp_path, monkeypatch):
     pytest.importorskip("av")
     from sima_lmm.host.configuration_helper import default_configuration

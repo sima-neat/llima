@@ -374,6 +374,31 @@ def write_fixtures(host, dataset: LeRobotDataset, out: Path, count: int, envelop
     return samples
 
 
+def check_recorded_requests(out: Path, requests: list[tuple[int, int, dict[str, np.ndarray], np.ndarray, str]]) -> None:
+    """Refuse the fixtures under ``out`` unless their requests are ``requests``, read again from the
+    dataset given now: (episode, frame, images, state, instruction) per fixture, in order."""
+    samples = json.loads((out / FIXTURES_FILE_NAME).read_text())["samples"]
+    again = ". Pass the dataset the fixtures were recorded from, or rebuild without resume"
+    if len(samples) != len(requests):
+        raise ValueError(f"{out} holds {len(samples)} fixtures; the dataset given now gives {len(requests)} requests"
+                         + again)
+    for sample, (episode, frame, images, state, task) in zip(samples, requests):
+        request = out / sample["id"] / "request"
+        if (sample["episode"], sample["frame"]) != (episode, frame):
+            differs = f"the dataset now gives episode {episode}, frame {frame}"
+        elif (request / "instruction.txt").read_text() != task:
+            differs = "its instruction differs"
+        elif not np.array_equal(np.load(request / "state.npy"), np.asarray(state, np.float32)):
+            differs = "its state differs"
+        else:
+            changed = [key for key, image in images.items() if not (request / f"{key}.npy").is_file()
+                       or not np.array_equal(np.load(request / f"{key}.npy"), image)]
+            differs = f"its {changed[0]} image differs" if changed else None
+        if differs:
+            raise ValueError(f"fixture {sample['id']} (episode {sample['episode']}, frame {sample['frame']}) was "
+                             f"recorded from another dataset: {differs}" + again)
+
+
 def _cosine(a: np.ndarray, b: np.ndarray) -> float:
     a, b = np.ravel(a).astype(np.float64), np.ravel(b).astype(np.float64)
     norm = np.linalg.norm(a) * np.linalg.norm(b)
