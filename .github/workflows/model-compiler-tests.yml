@@ -213,14 +213,15 @@ jobs:
           set -euo pipefail
           test_stage="${RUNNER_TEMP}/llima-compiler-tests"
           junit_report="${RUNNER_TEMP}/compiler-unit-junit.xml"
-          expected_test_count=468
+          expected_test_count=760
 
           rm -rf "${test_stage}"
           mkdir -p "${test_stage}"
           tar -C "${VULCAN_WORKSPACE}" -cf - \
             pytest.ini \
             tests/__init__.py \
-            tests/compilation |
+            tests/compilation \
+            tests/data |
             tar -C "${test_stage}" -xf -
           echo "LLIMA_TEST_STAGE=${test_stage}" >> "${GITHUB_ENV}"
 
