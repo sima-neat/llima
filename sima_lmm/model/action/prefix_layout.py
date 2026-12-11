@@ -1,7 +1,7 @@
 """Prefix segments of an action model, and the attention masks and positions they imply.
 
 A prefix is a list of segments (camera images, instruction tokens, state, constant
-token rows). Each segment carries the LeRobot/openpi ``att`` flag: tokens attend to
+token rows, rows a head part writes). Each segment carries the LeRobot/openpi ``att`` flag: tokens attend to
 every valid token whose cumulative ``att`` is not larger than theirs, so ``att = 0``
 everywhere is a bidirectional prefix and a trailing ``att = 1`` segment (a state
 token) sees the whole prefix while nothing before it sees it. Padding rows (unused
@@ -13,7 +13,7 @@ for host reference runs and fixtures; the run-time engine implements the same ru
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -25,8 +25,11 @@ class SegmentKind:
     LANGUAGE = "language"
     STATE = "state"
     CONSTANT = "constant"
+    # Rows a head part computes each request (its key names the part); the LAST n rows of a
+    # request are valid (embeds_valid), the rows before them are masked.
+    EMBEDS = "embeds"
 
-    ALL = (IMAGE, LANGUAGE, STATE, CONSTANT)
+    ALL = (IMAGE, LANGUAGE, STATE, CONSTANT, EMBEDS)
 
 
 class SuffixAttention:
@@ -45,8 +48,13 @@ class ExpertAttention:
     JOINT = "joint"
     # Attends only to the prefix K/V, projected by the expert's own k/v projections.
     CROSS = "cross"
+    # Sees only the suffix rows, through a recurrent mixer started from a zero state (a
+    # Gated DeltaNet layer); it reads no prefix K/V and takes no mask.
+    SUFFIX = "suffix"
 
-    ALL = (JOINT, CROSS)
+    ALL = (JOINT, CROSS, SUFFIX)
+    # The kinds that read the prefix, each through its own attention mask.
+    PREFIX = (JOINT, CROSS)
 
 
 class PrefixTokenMask:
@@ -69,7 +77,8 @@ class PrefixSegment:
         kind: One of SegmentKind.
         rows: Number of prefix rows.
         att: LeRobot/openpi attention flag of every row in the segment (0 or 1).
-        key: Feature key (camera slot, "observation.language", "observation.state").
+        key: Feature key (camera slot, "observation.language", "observation.state"); for an
+            EMBEDS segment the head part that writes it.
         tokens: CONSTANT only: the token ids whose embeddings fill the rows.
     """
     kind: str
@@ -89,6 +98,8 @@ class PrefixSegment:
             raise ValueError("Token ids are required for constant segments and only for them")
         if self.tokens and len(self.tokens) != self.rows:
             raise ValueError(f"Constant segment has {len(self.tokens)} token ids for {self.rows} rows")
+        if self.kind == SegmentKind.EMBEDS and not self.key:
+            raise ValueError("An embeds segment needs the key of the head part that writes it")
 
     def to_json(self) -> dict:
         document = {"kind": self.kind, "rows": self.rows, "att": self.att}
@@ -118,6 +129,7 @@ def prefix_pad(
     *,
     language_tokens: int,
     missing: Collection[str] = (),
+    embeds_valid: Mapping[str, int] | None = None,
 ) -> np.ndarray:
     """Per-row validity of one request, bool [P].
 
@@ -125,7 +137,17 @@ def prefix_pad(
         segments: The compiled prefix.
         language_tokens: Number of valid instruction tokens (after truncation).
         missing: Keys of image segments whose camera is absent in this request.
+        embeds_valid: Embeds segment key -> its valid rows in this request (the last n; a
+            missing key counts 0).
     """
+    embeds_valid = {} if embeds_valid is None else dict(embeds_valid)
+    embeds = {segment.key: segment.rows for segment in segments if segment.kind == SegmentKind.EMBEDS}
+    unknown = set(embeds_valid) - set(embeds)
+    if unknown:
+        raise ValueError(f"Valid rows given for {sorted(unknown)}; the prefix has embeds segments {sorted(embeds)}")
+    for key, count in embeds_valid.items():
+        if not 0 <= count <= embeds[key]:
+            raise ValueError(f"Embeds segment {key} has {embeds[key]} rows; {count} valid rows given")
     pad = []
     for segment in segments:
         valid = np.ones(segment.rows, bool)
@@ -137,8 +159,24 @@ def prefix_pad(
                     f"The instruction has {language_tokens} tokens; the model was compiled for 1..{segment.rows}"
                 )
             valid[language_tokens:] = False
+        elif segment.kind == SegmentKind.EMBEDS:
+            valid[:segment.rows - embeds_valid.get(segment.key, 0)] = False
         pad.append(valid)
     return np.concatenate(pad)
+
+
+def check_contiguous(segments: Sequence[PrefixSegment]) -> None:
+    """Refuse a layout whose valid rows can be non-contiguous in some request (a mixed layer's
+    recurrence needs masked rows only before the first valid row and after the last): an embeds
+    segment (valid at its end) only first, the language segment (valid at its start) only last.
+    A camera that may be absent is the engine's check (the contract says which are optional)."""
+    for index, segment in enumerate(segments):
+        if segment.kind == SegmentKind.EMBEDS and index != 0:
+            raise ValueError(f"Embeds segment {segment.key!r} is segment {index}; with mixed layers it must be "
+                             "the first, so its masked rows lead the prefix")
+        if segment.kind == SegmentKind.LANGUAGE and index != len(segments) - 1:
+            raise ValueError(f"The language segment is segment {index} of {len(segments)}; with mixed layers it "
+                             "must be the last, so its masked rows trail the prefix")
 
 
 def make_att_2d_masks(pad: np.ndarray, att: np.ndarray) -> np.ndarray:
@@ -186,7 +224,7 @@ def expert_mask(pad: np.ndarray, horizon: int, attention: str, suffix_attention:
     if attention == ExpertAttention.CROSS:
         return prefix.copy()
     if attention != ExpertAttention.JOINT:
-        raise ValueError(f"Unknown expert attention {attention!r}; expected one of {ExpertAttention.ALL}")
+        raise ValueError(f"Unknown expert attention {attention!r}; expected one of {ExpertAttention.PREFIX}")
     return np.concatenate([prefix, suffix_mask(horizon, suffix_attention)], axis=1)
 
 

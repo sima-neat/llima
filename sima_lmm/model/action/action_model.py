@@ -13,6 +13,7 @@ import dataclasses
 import hashlib
 import importlib.metadata
 import json
+import math
 import logging
 import os
 import shutil
@@ -20,6 +21,7 @@ import tempfile
 from dataclasses import dataclass, field, fields as dataclass_fields
 from functools import cached_property
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -28,7 +30,9 @@ from sima_lmm.config.layer_id import LayerID
 from sima_lmm.config.vlm_config import ModelFormat, VlmConfig
 from sima_lmm.logging import sima_log_info
 from sima_lmm.utils import llima_versions
-from sima_lmm.model.base import BaseModel, EvalMode, FileGenMode, FileGenPrecision, GenConfiguration
+from sima_lmm.model.base import (
+    BaseModel, EvalMode, FileGenMode, FileGenPrecision, GenConfiguration, layer_configuration,
+)
 from sima_lmm.model.vision_language_model import VisionLanguageModel
 from sima_lmm.model.vision_model import VisionModel, projector_base_name
 from sima_lmm.model.action import lerobot
@@ -43,17 +47,23 @@ from sima_lmm.model.action.heads import head_type
 from sima_lmm.model.action.mpk_ports import graph_output_nodes, traced_ports
 from sima_lmm.model.action.conditioning import FlowSource
 from sima_lmm.model.action.source_prior import SourcePriorModel
+from sima_lmm.model.action.memory_encoder import EventMemoryEncoderModel
 from sima_lmm.model.action.state_encoder import StateEncoderModel
 from sima_lmm.model.action.prefix_layout import SegmentKind, instruction_rows, limit_instruction
 from sima_lmm.model.action.family import (
-    ActionCompileOptions, ActionFamily, find_action_family, load_action_family, read_policy_config,
+    ActionCompileOptions, ActionFamily, check_family_options, family_options, find_action_family, load_action_family,
+    read_policy_config,
 )
 from sima_lmm.model.action.vla_config import (
-    ACTION_HEAD_PARTS, POLICY_CONTRACT_FILE_NAME, Bind, UNITS_FILE_NAME, UNITS_SCHEMA, VLA_CONFIG_FILE_NAME,
-    PrefixConfig, PrefixVlmConfig, StepTable, VlaConfig, align_prefix, prefix_context,
+    ACTION_HEAD_PARTS, MEMORY_ENCODER_LAYER, POLICY_CONTRACT_FILE_NAME, STATE_ENCODER_LAYER, Bind, UNITS_FILE_NAME,
+    UNITS_SCHEMA, VLA_CONFIG_FILE_NAME, PrefixConfig, PrefixVlmConfig, StepTable, VlaConfig, align_prefix,
+    prefix_alignment, prefix_context,
 )
 
 _DTYPE_OF_ELEMENT_SIZE = {1: "int8", 2: "bfloat16", 4: "float32"}
+
+# Graphs an embeds segment may name (its key), built from the family's prefix_writer(key).
+PREFIX_WRITERS: dict[str, type[ActionHeadPart]] = {MEMORY_ENCODER_LAYER: EventMemoryEncoderModel}
 
 
 def _port_dtype(size: int, shape: tuple[int, ...], is_input: bool) -> str | None:
@@ -74,7 +84,9 @@ _ROOT_CONFIG_TYPE = "sima"
 
 # How the compiler's command line spells an option, for messages.
 _OPTION_FLAGS = {"dataset": "--data", "num_fixtures": "--num_fixtures", "quantize_embeddings": "--quantize_embeddings",
-                 "precision": "the precisions (configuration file)", "tokenizer": "the staged tokenizer"}
+                 "precision": "the precisions (configuration file)", "tokenizer": "the staged tokenizer",
+                 "node_precision": "the per-node precisions (configuration file)",
+                 "configuration": "the configuration file (-c) the fixtures' instructions come from"}
 
 
 # What transformers records in tokenizer_config.json about how a tokenizer was loaded, not what
@@ -215,6 +227,11 @@ class ActionModel(BaseModel):
         policy: The checkpoint's config.json.
         options: The compile options the package is written with.
         backbone: The backbone as a VLM (vision and prefix graphs, embeddings, tokenizer).
+        episode_instruction: For a family that records episodes, the instruction to record for
+            an episode (the compile hook's get_episode_instruction); None keeps the dataset's.
+        configuration_file: The configuration file (llima-compile -c) episode_instruction was
+            read from; its digest is recorded with the fixtures, so a resume does not keep fixtures
+            recorded with another one.
     """
     cfg: VlaConfig
     family: ActionFamily = field(kw_only=True)
@@ -222,6 +239,9 @@ class ActionModel(BaseModel):
     policy: dict[str, Any] = field(default_factory=dict, kw_only=True)
     options: ActionCompileOptions = field(default_factory=ActionCompileOptions, kw_only=True)
     backbone: VisionLanguageModel = field(init=False)
+    episode_instruction: Callable[[dict[str, Any]], str | None] | None = field(
+        default=None, kw_only=True, repr=False, compare=False)
+    configuration_file: Path | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def __post_init__(self):
         self.backbone = VisionLanguageModel(
@@ -260,7 +280,8 @@ class ActionModel(BaseModel):
         if name is None:
             raise ValueError(f"{checkpoint} is not a supported action-model checkpoint")
         policy = read_policy_config(checkpoint)
-        if options.camera_size is None and options.dataset is not None:
+        check_family_options(name, options)
+        if options.camera_size is None and options.dataset is not None and "camera_size" in family_options(name):
             from sima_lmm.model.action.fixtures import dataset_camera_size
 
             options = dataclasses.replace(options, camera_size=dataset_camera_size(Path(options.dataset)))
@@ -291,13 +312,15 @@ class ActionModel(BaseModel):
             ModelFormat.FORMAT_HF, staging, backbone_config, image_resolution=resolution
         )
         backbone.model_name = model_name
+        backbone.gated_delta_chunk_rows = family.prefix_delta_chunk_rows()
 
         segments = limit_instruction(family.prefix_segments(), options.max_instruction_tokens)
         fields = family.head_config(options.layers_per_graph)
         head = head_type(fields["type"]).config(fields)
         # The prefix is one group of the segment rows, rounded to the width the compiler
         # takes; the context adds the rows the head places after the prefix.
-        tokens = align_prefix(sum(segment.rows for segment in segments))
+        tokens = align_prefix(sum(segment.rows for segment in segments),
+                              prefix_alignment(backbone.lm_cfg.layer_types, family.prefix_layers()))
         if head.suffix_rows >= tokens:
             raise ValueError(f"The head's horizon ({head.suffix_rows} rows) must be smaller than the prefix "
                              f"({tokens} rows)")
@@ -353,14 +376,8 @@ class ActionModel(BaseModel):
     @cached_property
     def _head_parts(self) -> tuple[ActionHeadPart, ...]:
         kwargs = {"sima_path": self.sima_path, "hf_model": self.hf_model}
-        parts: list[ActionHeadPart] = []
-        if self.cfg.prefix.has_state:
-            lanes = int(self.family.policy_contract()["state"]["padded_size"])
-            parts.append(StateEncoderModel(
-                self.cfg.backbone, f"{self.model_name}_state_encoder", lanes=lanes,
-                width=self.cfg.backbone.lm_cfg.hidden_size, row=self.cfg.prefix.first_row(SegmentKind.STATE),
-                **kwargs,
-            ))
+        parts: list[ActionHeadPart] = [self._prefix_writer(part, row, kwargs)
+                                       for part, row in self.cfg.prefix.writers()]
         if self.cfg.flow_source is not None:
             spec = self.family.source_prior()
             if spec is None:
@@ -372,10 +389,36 @@ class ActionModel(BaseModel):
             ))
         return tuple(parts + head_type(self.cfg.head.type).parts(self.cfg, self.model_name, **kwargs))
 
+    def _prefix_writer(self, part: str, row: int, kwargs: dict[str, Any]) -> ActionHeadPart:
+        """The graph that writes prefix rows from ``row`` on: the state encoder for the state row,
+        else the part an embeds segment names, described by the family's prefix_writer(part)."""
+        width = self.cfg.backbone.lm_cfg.hidden_size
+        name = f"{self.model_name}_{part}"
+        if part == STATE_ENCODER_LAYER:
+            lanes = int(self.family.policy_contract()["state"]["padded_size"])
+            return StateEncoderModel(self.cfg.backbone, name, lanes=lanes, width=width, row=row, **kwargs)
+        spec = self.family.prefix_writer(part)
+        if part not in PREFIX_WRITERS or spec is None:
+            raise ValueError(f"The prefix has an embeds segment {part!r} but the {self.cfg.family} family "
+                             "describes no such prefix writer")
+        writer = PREFIX_WRITERS[part](self.cfg.backbone, name, spec=spec, width=width, row=row, **kwargs)
+        if writer.output_shapes()[0][-2] != self._segment_rows(row):
+            raise ValueError(f"{part} writes {writer.output_shapes()[0][-2]} rows; its segment has "
+                             f"{self._segment_rows(row)}")
+        return writer
+
+    def _segment_rows(self, row: int) -> int:
+        first = 0
+        for segment in self.cfg.prefix.segments:
+            if first == row:
+                return segment.rows
+            first += segment.rows
+        raise ValueError(f"No prefix segment starts at row {row}")
+
     def head_parts(self) -> list[ActionHeadPart]:
-        """Every action-head graph in execution order: the prefix's state encoder, if the
-        prefix has a state row, the flow source's prior, if any, then the head's graphs (see
-        heads.HEAD_TYPES). Built once."""
+        """Every action-head graph in execution order: the prefix writers (the state encoder of
+        a state row, the parts of embeds segments) in segment order, the flow source's prior, if
+        any, then the head's graphs (see heads.HEAD_TYPES). Built once."""
         return list(self._head_parts)
 
     def head_part(self, layer_id: LayerID) -> ActionHeadPart:
@@ -394,6 +437,10 @@ class ActionModel(BaseModel):
             return [f"{language}.layers.{index}.self_attn.{p}" for p in ("q_proj", "k_proj", "v_proj")]
         if part == "group_post":
             return ([f"{language}.layers.{index}.self_attn.o_proj"]
+                    + [f"{language}.layers.{index}.mlp.{p}" for p in ("gate_proj", "up_proj", "down_proj")])
+        if part == "group_linear":
+            return ([f"{language}.layers.{index}.linear_attn.{p}"
+                     for p in ("in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj")]
                     + [f"{language}.layers.{index}.mlp.{p}" for p in ("gate_proj", "up_proj", "down_proj")])
         if part == "vision":
             vision = self.hf_model.vision_model_param_base_name
@@ -484,15 +531,20 @@ class ActionModel(BaseModel):
         resume: bool = False,
     ):
         precision = gen_config["precision"]
+        nodes = gen_config.get("node_precision")
         if gen_mode == FileGenMode.DEVKIT:
-            return self.gen_devkit_files(precision=precision, resume=resume)
+            return self.gen_devkit_files(precision=precision, resume=resume, node_precision=nodes)
+        if resume:
+            # Compiled graph and MPK names carry neither the options nor the precisions: a resumed
+            # pass checks them before it reuses any.
+            self.check_resume(self.options_record(precision, nodes))
         if not (self.sima_devkit_path / VLA_CONFIG_FILE_NAME).is_file():
-            self.gen_devkit_files(precision=precision, resume=False)
+            self.gen_devkit_files(precision=precision, resume=False, node_precision=nodes)
         for mode, selected in self.graph_passes(gen_mode, precision):
             self._gen_graphs(mode, {**gen_config, "precision": selected}, log_level, num_processes, resume)
         if gen_mode in (FileGenMode.SOURCE_TO_FP, FileGenMode.SOURCE_TO_QUANT):
             # The float pass: the fixtures' reference may run this pass's float graphs.
-            self.gen_fixtures(precision, resume)
+            self.gen_fixtures(precision, resume, node_precision=nodes)
         if gen_mode == FileGenMode.MODEL_SDK_COMPILE:
             self.write_units(precision)
 
@@ -531,7 +583,7 @@ class ActionModel(BaseModel):
             gen_mode, gen_config=gen_config, log_level=log_level, num_processes=num_processes, resume=resume
         )
         head_parts = [
-            (part, {"precision": precision[part.layer_id]})
+            (part, layer_configuration(gen_config, part.layer_id, precision[part.layer_id]))
             for part in self.head_parts() if part.layer_id in precision
         ]
         self.gen_files_from_model_list(head_parts, gen_mode, num_processes, log_level, resume)
@@ -637,7 +689,8 @@ class ActionModel(BaseModel):
             contract["instruction"] = {**instruction, "max_tokens": limit, "truncation": "none"}
         return contract
 
-    def options_record(self, precision: dict[LayerID, FileGenPrecision]) -> dict[str, Any]:
+    def options_record(self, precision: dict[LayerID, FileGenPrecision],
+                       node_precision: dict[LayerID, dict[str, FileGenPrecision]] | None = None) -> dict[str, Any]:
         """Every input besides the checkpoint that shapes the written package, as recorded in
         provenance.json. Directories are recorded by name and content digest, never by path."""
         record: dict[str, Any] = {}
@@ -652,9 +705,22 @@ class ActionModel(BaseModel):
         if self.options.dataset is not None:
             dataset = Path(self.options.dataset)
             record["dataset"] = {"name": dataset.name, "info": _sha256(dataset / "meta" / "info.json")}
+            # The configuration file's hook decides the instructions the fixtures record.
+            if self.configuration_file is not None:
+                record["configuration"] = _sha256(Path(self.configuration_file))
         record["quantize_embeddings"] = bool(self.cfg.backbone.pipeline_cfg.quantize_embeddings)
+        # Compiled graph names do not carry the chunk size: a resume must not mix chunk sizes.
+        chunk_rows = self.family.prefix_delta_chunk_rows()
+        if chunk_rows is not None:
+            record["prefix_delta_chunk_rows"] = chunk_rows
         record["precision"] = {f"{layer.part}_{layer.part_idx}": value.value
                                for layer, value in sorted(precision.items(), key=lambda item: str(item[0]))}
+        # Compiled graph names do not carry per-node precisions either.
+        nodes = {f"{layer.part}_{layer.part_idx}": {role: FileGenPrecision(p).value for role, p in sorted(roles.items())}
+                 for layer, roles in sorted((node_precision or {}).items(), key=lambda item: str(item[0]))
+                 if layer in precision and roles}
+        if nodes:
+            record["node_precision"] = nodes
         return record
 
     def check_resume(self, record: dict[str, Any]):
@@ -695,13 +761,14 @@ class ActionModel(BaseModel):
     def _versions() -> dict[str, str]:
         return {**llima_versions(), "model_sdk": _version("sima_frontend")}
 
-    def gen_devkit_files(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False):
+    def gen_devkit_files(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False,
+                         node_precision: dict[LayerID, dict[str, FileGenPrecision]] | None = None):
         """devkit/ (vla_config.json, policy_contract.json, provenance.json, embeddings,
         tokenizer, precision.json), npy_files/ step tables and policy/."""
         # Resume skips compiled graphs and the large embedding tables only: every small file
         # derived from the checkpoint and the options is rewritten on every run, and the
         # options must be those of the build it resumes.
-        options = self.options_record(precision)
+        options = self.options_record(precision, node_precision)
         if resume:
             self.check_resume(options)
         self.sima_devkit_path.mkdir(parents=True, exist_ok=True)
@@ -719,6 +786,10 @@ class ActionModel(BaseModel):
         if self.cfg.flow_source is not None:
             for name, table in self.cfg.flow_source.tables.items():
                 np.save(self.sima_path / FlowSource.table_file(name), table)
+        for part in self._head_parts:
+            for name, table in getattr(part, "host_tables", dict)().items():
+                self.npy_path.mkdir(parents=True, exist_ok=True)
+                np.save(self.npy_path / f"{name}.npy", table)
 
         def wrap(backbone_document: dict[str, Any]) -> dict[str, Any]:
             return self.cfg.to_json(backbone_document, self._versions())
@@ -742,16 +813,26 @@ class ActionModel(BaseModel):
 
     def _robot_section(self, contract: dict[str, Any]) -> dict[str, Any]:
         """The policy contract's robot section, from options.dataset's metadata and states."""
-        from sima_lmm.model.action.fixtures import LeRobotDataset, robot_contract
+        from sima_lmm.model.action.fixtures import LeRobotDataset, robot_contract, robot_keys
 
         dataset = LeRobotDataset(Path(self.options.dataset))
-        return robot_contract(dataset, contract["state"]["key"], contract["actions"]["key"])
+        return robot_contract(dataset, *robot_keys(dataset, contract, self._dataset_rename()))
 
-    def gen_fixtures(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False):
+    def _dataset_rename(self) -> dict[str, str]:
+        """Dataset key -> model key: the family's dataset_rename, then the checkpoint's
+        rename_observations_processor map (it wins)."""
+        rename = dict(self.family.dataset_rename())
+        if (self.checkpoint / "policy_preprocessor.json").is_file():
+            rename.update(lerobot.processor_config(
+                self.checkpoint, "policy_preprocessor", "rename_observations_processor").get("rename_map") or {})
+        return rename
+
+    def gen_fixtures(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False,
+                     node_precision: dict[LayerID, dict[str, FileGenPrecision]] | None = None):
         """fixtures/ from options.dataset (none without one), written in the float pass. A resumed
         build keeps complete fixtures: resume requires the options they were written with."""
         if resume:
-            self.check_resume(self.options_record(precision))
+            self.check_resume(self.options_record(precision, node_precision))
             if self.options.dataset is not None and (self.fixtures_path / FIXTURES_FILE_NAME).is_file():
                 return
         if self.fixtures_path.exists():
@@ -761,9 +842,14 @@ class ActionModel(BaseModel):
             sima_log_info("Wrote %d fixtures to %s", len(samples), self.fixtures_path)
 
     def write_fixtures(self, dataset_path: Path, count: int) -> list[dict[str, Any]]:
-        """Replay ``count`` frames of a LeRobot dataset through the FP32 reference and write the
+        """Replay ``count`` requests of a LeRobot dataset through the FP32 reference and write the
         fixtures. The reference is the family's float model, or without one the floating-point
-        graphs (generated for the run when this pass made none, and removed after)."""
+        graphs (generated for the run when this pass made none, and removed after).
+
+        A family that records episodes (ActionFamily.episode_recording) gets the first requests of
+        as many episodes as ``count`` requests need, the last one cut to the remainder; each
+        episode's instruction is the dataset's unless ``episode_instruction`` (the compile hook's
+        get_episode_instruction, set by llima-compile -c) returns another."""
         from sima_lmm.model.action.checkpoint import float_param
         from sima_lmm.model.action.fixtures import LeRobotDataset, envelope_of, write_fixtures
         from sima_lmm.model.action.host_engine import HostActionModel, ReferenceRun
@@ -771,18 +857,21 @@ class ActionModel(BaseModel):
         dataset = LeRobotDataset(dataset_path)
         precisions = [entry["precision"] for entry in json.loads(
             (self.sima_devkit_path / "precision.json").read_text())]
-        rename = {}
-        if (self.checkpoint / "policy_preprocessor.json").is_file():
-            rename = lerobot.processor_config(
-                self.checkpoint, "policy_preprocessor", "rename_observations_processor").get("rename_map") or {}
+        recording = self.family.episode_recording()
+        options: dict[str, Any] = {"rename": self._dataset_rename()}
+        if recording is not None:
+            options.update(episodes=True, requests=recording.requests, every=recording.every,
+                           instruction_column=recording.instruction_column,
+                           episode_instruction=self.episode_instruction, total=count)
+            count = math.ceil(count / recording.requests)
         reference = self.family.float_reference(self.cfg, lambda name: float_param(self.hf_model, name))
         if reference is not None:
             return write_fixtures(ReferenceRun(self, reference), dataset, self.fixtures_path, count,
-                                  envelope_of(precisions), rename=rename)
+                                  envelope_of(precisions), **options)
         generated = self._generate_float_graphs()
         try:
             return write_fixtures(HostActionModel(self, EvalMode.FP32), dataset, self.fixtures_path, count,
-                                  envelope_of(precisions), rename=rename)
+                                  envelope_of(precisions), **options)
         finally:
             for path in generated:
                 path.unlink(missing_ok=True)

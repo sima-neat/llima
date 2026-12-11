@@ -205,6 +205,10 @@ def _read_json(path: Path) -> Any:
         raise FileNotFoundError(f"GR00T checkpoint file missing: {path}") from None
 
 
+# Family-specific compile options GR00T reads (family.FAMILY_OPTIONS).
+OPTIONS = frozenset({"embodiment", "camera_size"})
+
+
 def matches(config: dict[str, Any]) -> bool:
     """Whether a checkpoint config.json describes a GR00T policy."""
     return config.get("model_type") in VERSIONS
@@ -754,8 +758,8 @@ def _embodiment_tag(checkpoint: Path, modalities: dict[str, Any], requested: str
         return next(iter(modalities))
     raise _error(
         f"the checkpoint has several embodiments ({', '.join(sorted(modalities))}) and does not "
-        "record which one it was fine-tuned on; choose one with "
-        "ActionCompileOptions(embodiment=...) in LLiMa's Python API"
+        "record which one it was fine-tuned on; choose one with llima-compile --embodiment or "
+        "ActionCompileOptions(embodiment=...)"
     )
 
 

@@ -6,6 +6,7 @@ from abc import abstractmethod
 from typing import ClassVar
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.model.action.vla_config import Bind
 from sima_lmm.model.base import BaseModel
 
 
@@ -39,6 +40,12 @@ class ActionHeadPart(BaseModel):
     @abstractmethod
     def linears(self) -> list[str]:
         """Canonical module names of the linears the graph compiles."""
+
+    @property
+    def writes_prefix(self) -> bool:
+        """A prefix writer: an output binds the prefix's input rows, so the part runs before the
+        prefix (at its begin row) although its phase is "request"."""
+        return Bind.INPUT_EMBEDS in self.outputs().values()
 
     def begins(self) -> dict[str, int | str]:
         """Port -> the first row it reads or writes (a row, or Bind.BEGIN_PREFIX_VALID); others start at 0."""

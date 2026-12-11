@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import copy
 from dataclasses import asdict, dataclass, field
-from typing import Any, Protocol
+from typing import Any, ClassVar, Protocol
 
 import numpy as np
 
@@ -19,7 +19,7 @@ from sima_lmm.config.layer_id import LayerID
 from sima_lmm.config.vlm_config import VlmConfig, group_cache_model_indices
 from sima_lmm.model.action.conditioning import Conditioning, EulerSchedule, FlowSource
 from sima_lmm.model.action.prefix_layout import (
-    ExpertAttention, PrefixSegment, PrefixTokenMask, SegmentKind, SuffixAttention, prefix_rows,
+    ExpertAttention, PrefixSegment, PrefixTokenMask, SegmentKind, SuffixAttention, check_contiguous, prefix_rows,
 )
 
 VLA_CONFIG_FILE_NAME = "vla_config.json"
@@ -39,10 +39,21 @@ UNITS_SCHEMA = 1
 # (32) = +1.3 %. The cheaper cache graph does not pay for the larger post-layer and expert
 # graphs, so 8 stays.
 PREFIX_WIDTH_ALIGNMENT = 8
+# A prefix group through Gated DeltaNet layers: their group graphs take 1, 4, 8, 16 or a
+# multiple of 32 rows.
+LINEAR_PREFIX_WIDTH_ALIGNMENT = 32
+LINEAR_ATTENTION = "linear_attention"
 
 
-def align_prefix(rows: int) -> int:
-    return -(-rows // PREFIX_WIDTH_ALIGNMENT) * PREFIX_WIDTH_ALIGNMENT
+def align_prefix(rows: int, alignment: int = PREFIX_WIDTH_ALIGNMENT) -> int:
+    return -(-rows // alignment) * alignment
+
+
+def prefix_alignment(layer_types: list[str], num_layers: int) -> int:
+    """Row alignment of a prefix over backbone layers [0, num_layers) of these types."""
+    if LINEAR_ATTENTION in layer_types[:num_layers]:
+        return LINEAR_PREFIX_WIDTH_ALIGNMENT
+    return PREFIX_WIDTH_ALIGNMENT
 
 
 # Prefix outputs the head reads: the per-layer K/V caches, or the hidden state after the
@@ -66,6 +77,9 @@ class Bind:
     PREFIX_HIDDEN = "backbone:prefix_hidden"
     # Rows of a port bound here start at the first row after the valid prefix tokens.
     BEGIN_PREFIX_VALID = "prefix_valid"
+    # Rows of a port bound here start at the position after the last valid prefix token's
+    # (multimodal RoPE positions an image by its grid, so this is below the valid row count).
+    BEGIN_PREFIX_NEXT_POSITION = "prefix_next_position"
 
     @staticmethod
     def before_prefix_valid(rows: int) -> str:
@@ -101,9 +115,9 @@ class Bind:
         """An attention mask, named by what it masks: an expert layer's attention
         (``mask:joint``, ``mask:cross``, as head.expert_layers[].attention) or the prefix
         tokens a cross-attention sees (``mask:valid``, ``mask:image``, ``mask:text``)."""
-        if name not in ExpertAttention.ALL + PrefixTokenMask.ALL:
+        if name not in ExpertAttention.PREFIX + PrefixTokenMask.ALL:
             raise ValueError(
-                f"Unknown attention mask {name!r}; expected one of {ExpertAttention.ALL + PrefixTokenMask.ALL}"
+                f"Unknown attention mask {name!r}; expected one of {ExpertAttention.PREFIX + PrefixTokenMask.ALL}"
             )
         return f"mask:{name}"
 
@@ -148,6 +162,7 @@ class ActionPart:
     CONTEXT_LAYER = "CONTEXT_LAYER"
     KV_PRODUCER = "KV_PRODUCER"
     STATE_ENCODER = "STATE_ENCODER"
+    MEMORY_ENCODER = "MEMORY_ENCODER"
     SOURCE_PRIOR = "SOURCE_PRIOR"
     ACTION_ENCODER = "ACTION_ENCODER"
     DIT_BLOCK = "DIT_BLOCK"
@@ -160,6 +175,7 @@ ACTION_HEAD_PARTS: dict[str, str] = {
     "context_layer": ActionPart.CONTEXT_LAYER,
     "kv_producer": ActionPart.KV_PRODUCER,
     "state_encoder": ActionPart.STATE_ENCODER,
+    "memory_encoder": ActionPart.MEMORY_ENCODER,
     "source_prior": ActionPart.SOURCE_PRIOR,
     "action_encoder": ActionPart.ACTION_ENCODER,
     "dit_block": ActionPart.DIT_BLOCK,
@@ -168,6 +184,7 @@ ACTION_HEAD_PARTS: dict[str, str] = {
 ACTION_EXPERT_LAYER = "action_expert"
 KV_PRODUCER_LAYER = "kv_producer"
 STATE_ENCODER_LAYER = "state_encoder"
+MEMORY_ENCODER_LAYER = "memory_encoder"
 SOURCE_PRIOR_LAYER = "source_prior"
 
 
@@ -203,10 +220,33 @@ class ActionHead(Protocol):
 @dataclass
 class PrefixVlmConfig(VlmConfig):
     """A backbone compiled prefix-only: its multi-token attention takes the prefix mask
-    (built from the action model's prefix segments) as an input."""
+    (built from the action model's prefix segments) as an input.
+
+    ``gated_delta_chunk_rows``: rows per delta-rule chunk of the Gated DeltaNet layers (None:
+    one chunk). A compile setting of the graphs, not part of the configuration document."""
+
+    gated_delta_chunk_rows: ClassVar[int | None] = None
 
     @property
     def attention_mask_input(self) -> bool:
+        return True
+
+    @property
+    def linear_state_ports(self) -> bool:
+        """The prefix runs every Gated DeltaNet layer from a zero state and nothing reads its final
+        states, so those graphs take only their rows and the valid mask and return only their rows
+        (the engine binds the ports each graph has)."""
+        return False
+
+    @property
+    def lm_head_in_last_layer(self) -> bool:
+        """The prefix's last layer gives its hidden state; the head never reads logits."""
+        return False
+
+    @property
+    def linear_valid_mask_on_input(self) -> bool:
+        """Masked prefix rows (padding, absent rows inside the prefix) enter a Gated DeltaNet
+        layer as zero rows, as in the Transformers implementation the policies are trained with."""
         return True
 
     def set_prefix_width(self, tokens: int, context: int | None = None) -> None:
@@ -249,6 +289,7 @@ class PrefixConfig:
         unknown = set(self.outputs) - set(PREFIX_OUTPUTS)
         if unknown or not self.outputs:
             raise ValueError(f"Prefix outputs must be a non-empty subset of {PREFIX_OUTPUTS}, got {self.outputs}")
+        self.writers()
 
     @property
     def rows(self) -> int:
@@ -267,6 +308,29 @@ class PrefixConfig:
     def has_state(self) -> bool:
         """The prefix holds a state row (computed by the state encoder graph)."""
         return any(segment.kind == SegmentKind.STATE for segment in self.segments)
+
+    @property
+    def has_embeds(self) -> bool:
+        """The prefix holds rows a head part writes besides the state row."""
+        return any(segment.kind == SegmentKind.EMBEDS for segment in self.segments)
+
+    def writers(self) -> list[tuple[str, int]]:
+        """(LayerID part, first row) of every graph that writes prefix rows (a prefix writer),
+        in segment order: the state encoder for the state row, an embeds segment's key for it."""
+        found, row = [], 0
+        for segment in self.segments:
+            if segment.kind == SegmentKind.STATE:
+                found.append((STATE_ENCODER_LAYER, row))
+            elif segment.kind == SegmentKind.EMBEDS:
+                if segment.key not in ACTION_HEAD_PARTS:
+                    raise ValueError(f"Embeds segment {segment.key!r} names no head part; expected one of "
+                                     f"{sorted(ACTION_HEAD_PARTS)}")
+                found.append((segment.key, row))
+            row += segment.rows
+        parts = [part for part, _ in found]
+        if len(set(parts)) != len(parts):
+            raise ValueError(f"Prefix writers must be distinct, got {parts}")
+        return found
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -299,6 +363,8 @@ class ExpertHeadConfig:
         expert_layers: Per layer: the backbone layer whose K/V it reads and how it attends.
         suffix_attention: One of SuffixAttention.
         time_embedding: Sinusoidal time-embedding settings (dim, min_period, max_period).
+        suffix_state_lanes: Values of the state row placed before the action rows of the
+            suffix (``state_proj``), 0 for no state row.
     """
     type: str
     num_layers: int
@@ -310,6 +376,7 @@ class ExpertHeadConfig:
     expert_layers: list[dict[str, Any]]
     suffix_attention: str = SuffixAttention.BIDIRECTIONAL
     time_embedding: dict[str, Any] | None = None
+    suffix_state_lanes: int = 0
 
     def __post_init__(self):
         if self.type != ActionHeadType.EXPERT:
@@ -327,16 +394,25 @@ class ExpertHeadConfig:
         for layer in self.expert_layers:
             if layer.get("attention") not in ExpertAttention.ALL:
                 raise ValueError(f"Unknown expert layer attention in {layer}")
+            if (layer["attention"] == ExpertAttention.SUFFIX) == ("kv_layer" in layer):
+                raise ValueError(f"Only a {ExpertAttention.SUFFIX!r} expert layer reads no prefix K/V: {layer}")
+        if self.suffix_state_lanes < 0:
+            raise ValueError(f"suffix_state_lanes must be >= 0, got {self.suffix_state_lanes}")
         if not 0 < self.action_dim <= self.action_lanes:
             raise ValueError(f"action_dim {self.action_dim} must be in 1..action_lanes ({self.action_lanes})")
 
     @property
+    def suffix_tokens(self) -> int:
+        """Rows of the head's graphs: the optional state row, then the horizon's action rows."""
+        return self.horizon + (1 if self.suffix_state_lanes else 0)
+
+    @property
     def suffix_rows(self) -> int:
         joint = any(layer["attention"] == ExpertAttention.JOINT for layer in self.expert_layers)
-        return self.horizon if joint else 0
+        return self.suffix_tokens if joint else 0
 
     def prefix_kv_layers(self) -> list[int]:
-        return [int(layer["kv_layer"]) for layer in self.expert_layers]
+        return [int(layer["kv_layer"]) for layer in self.expert_layers if "kv_layer" in layer]
 
     def graph_layers(self) -> list[tuple[int, int]]:
         """[first, end) layers of each head graph, in execution order."""
@@ -368,6 +444,8 @@ class ExpertHeadConfig:
 
     def to_json(self) -> dict[str, Any]:
         document = asdict(self)
+        if not self.suffix_state_lanes:
+            del document["suffix_state_lanes"]
         document["graphs"] = [[first, end] for first, end in self.graph_layers()]
         return document
 
@@ -424,14 +502,17 @@ class VlaConfig:
         backbone_layers = self.backbone.lm_cfg.num_hidden_layers
         if not 0 < self.prefix.num_layers <= backbone_layers:
             raise ValueError(f"Prefix layers {self.prefix.num_layers} outside 1..{backbone_layers}")
-        if "hidden" in self.prefix.outputs and self.prefix.num_layers == backbone_layers:
-            raise ValueError(
-                "The prefix hidden state of the backbone's last layer is not supported; "
-                "compile fewer prefix layers"
-            )
+        layer_types = self.backbone.lm_cfg.layer_types
         for layer in self.head.prefix_kv_layers():
             if not 0 <= layer < self.prefix.num_layers:
                 raise ValueError(f"The head reads K/V of backbone layer {layer}, which the prefix does not compile")
+            if layer < len(layer_types) and layer_types[layer] == LINEAR_ATTENTION:
+                raise ValueError(f"The head reads K/V of backbone layer {layer}, which has no attention K/V")
+        alignment = prefix_alignment(layer_types, self.prefix.num_layers)
+        if alignment != PREFIX_WIDTH_ALIGNMENT:
+            if self.prefix.tokens % alignment:
+                raise ValueError(f"The prefix width {self.prefix.tokens} must be a multiple of {alignment} rows")
+            check_contiguous(self.prefix.segments)
         pipeline = self.backbone.pipeline_cfg
         if (pipeline.input_token_group_size, pipeline.input_token_group_offsets) != (self.prefix.tokens, [0]):
             raise ValueError("The backbone must be one prefix group of the compiled prefix width")
@@ -465,14 +546,17 @@ class VlaConfig:
         """Every graph of the model: vision, prefix-only backbone groups, head graphs."""
         pipeline = self.backbone.pipeline_cfg
         k = self.prefix.num_layers
-        layers = [LayerID("group_pre", i) for i in range(k)]
+        types = self.backbone.lm_cfg.layer_types
+        linear = [i for i in range(k) if i < len(types) and types[i] == LINEAR_ATTENTION]
+        attention = [i for i in range(k) if i not in linear]
+        layers = [LayerID("group_pre", i) for i in attention]
         post = k if "hidden" in self.prefix.outputs else k - 1
-        layers += [LayerID("group_post", i) for i in range(post)]
+        layers += [LayerID("group_post", i) for i in attention if i < post]
+        layers += [LayerID("group_linear", i) for i in linear]
         layers.append(LayerID("group_cache", group_cache_model_indices(pipeline)[0]))
         if self.backbone.vm_cfg is not None and self.backbone.is_supported_multimodal:
             layers += [LayerID("vision", n) for n in range(self.backbone.num_vision_layers)]
-        if self.prefix.has_state:
-            layers.append(LayerID(STATE_ENCODER_LAYER, 0))
+        layers += [LayerID(part, 0) for part, _ in self.prefix.writers()]
         if self.flow_source is not None:
             layers.append(LayerID(SOURCE_PRIOR_LAYER, 0))
         return layers + self.head.layer_ids()
@@ -485,7 +569,7 @@ class VlaConfig:
             "model_type": self.model_type,
             "layer_types": list(self.backbone.lm_cfg.layer_types[: self.prefix.num_layers]),
             "part_layers": {
-                **({ActionPart.STATE_ENCODER: [[0, 1]]} if self.prefix.has_state else {}),
+                **{ACTION_HEAD_PARTS[part]: [[0, 1]] for part, _ in self.prefix.writers()},
                 **({ActionPart.SOURCE_PRIOR: [[0, 1]]} if self.flow_source is not None else {}),
                 **self.head.part_layers(),
             },
@@ -493,8 +577,10 @@ class VlaConfig:
 
     @property
     def schema(self) -> int:
-        """VLA_CONFIG_SCHEMA_FLOW_SOURCE for a package an older engine cannot run, else VLA_CONFIG_SCHEMA."""
-        return VLA_CONFIG_SCHEMA if self.flow_source is None else VLA_CONFIG_SCHEMA_FLOW_SOURCE
+        """VLA_CONFIG_SCHEMA_FLOW_SOURCE for a package an older engine cannot run (a flow source
+        or an embeds segment), else VLA_CONFIG_SCHEMA."""
+        newer = self.flow_source is not None or self.prefix.has_embeds
+        return VLA_CONFIG_SCHEMA_FLOW_SOURCE if newer else VLA_CONFIG_SCHEMA
 
     def flow_source_unit(self, model_name: str) -> str:
         """Model name of the prior graph a flow source reads."""

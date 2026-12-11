@@ -16,12 +16,12 @@ from time import monotonic
 from sima_lmm.config.layer_id import LayerID
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.host.configuration_helper import (
-    _abort, default_configuration, read_configuration_file
+    _abort, default_configuration, read_configuration_file, read_episode_instruction
 )
 from sima_lmm.host.compile_lora_adapter import compile_lora_adapter
 from sima_lmm.model import FileGenMode, FileGenPrecision, VisionLanguageModel
 from sima_lmm.model.action.action_model import ActionModel
-from sima_lmm.model.action.family import ActionCompileOptions, find_action_family
+from sima_lmm.model.action.family import ActionCompileOptions, check_family_options, find_action_family
 
 def _print_precisions(precision: dict[LayerID, FileGenPrecision], for_quantize: bool):
     """
@@ -87,6 +87,9 @@ def gen_files(
             configuration = default_configuration(model)
         else:
             configuration = read_configuration_file(model, configuration_path)
+            if model.family.episode_recording() is not None:
+                model.episode_instruction = read_episode_instruction(model, configuration_path)
+                model.configuration_file = configuration_path
         configuration = model.resolve_precisions(configuration, from_hook=configuration_path is not None)
         _gen_model_files(
             model, configuration, file_gen_mode, configuration_path, num_processes, log_level, resume
@@ -382,7 +385,26 @@ def main():
     )
     group.add_argument(
         "--num_fixtures", type=int, metavar="N",
-        help="Fixtures written from --data, spread over its episodes (default: 8)"
+        help="Fixtures (requests) written from --data, spread over its episodes (default: 8); a "
+             "policy with an episode memory records whole episodes from their first request, as many "
+             "as N requests need"
+    )
+    group.add_argument(
+        "--embodiment", metavar="NAME",
+        help="Embodiment (or environment) to compile, for families trained on several. Families "
+             "that record one take it when the option is absent; families that record none "
+             "require it. Refused for families without embodiments"
+    )
+    group.add_argument(
+        "--max_instruction_tokens", type=int, metavar="N",
+        help="Prefix rows reserved for the instruction, at most the trained length (default: the "
+             "trained length); a longer prompt is refused at run time, never cut"
+    )
+    group.add_argument(
+        "--camera_size", metavar="HxW",
+        help="Camera images' height x width, for families whose compiled image size follows the "
+             "camera (default: read from --data; one of the two is then required). Refused for "
+             "families with a fixed image size"
     )
 
     group = parser.add_argument_group("Advanced options")
@@ -392,7 +414,9 @@ def main():
     )
     group.add_argument(
         "-c", "--configuration_file", type=Path,
-        help="Configuration file with layer-specific compilation options"
+        help="Configuration file with layer-specific compilation options; for an action model that "
+             "records episodes as fixtures it may also define get_episode_instruction(model_properties, "
+             "episode), the instruction to record for an episode (default: the dataset's)"
     )
 
     args = parser.parse_args()
@@ -417,16 +441,25 @@ def main():
     if args.configuration_file is not None and not args.configuration_file.is_file():
         parser.error(f"Configuration file not found or not a regular file: {args.configuration_file}")
 
-    action_model = args.model_path.is_dir() and find_action_family(args.model_path) is not None
+    family = find_action_family(args.model_path) if args.model_path.is_dir() else None
     action_options = None
-    if action_model:
+    if family is not None:
         try:
+            camera_size = None
+            if args.camera_size is not None:
+                height, sep, width = args.camera_size.lower().partition("x")
+                if not (sep and height.isdigit() and width.isdigit()):
+                    raise ValueError(f"--camera_size must be HxW, got {args.camera_size!r}")
+                camera_size = (int(height), int(width))
             fixtures = {} if args.num_fixtures is None else {"num_fixtures": args.num_fixtures}
-            action_options = ActionCompileOptions(dataset=args.data, **fixtures)
+            action_options = ActionCompileOptions(dataset=args.data, embodiment=args.embodiment,
+                                                  camera_size=camera_size,
+                                                  max_instruction_tokens=args.max_instruction_tokens, **fixtures)
+            check_family_options(family, action_options)
         except ValueError as exc:
             parser.error(str(exc))
     else:
-        for option in ("data", "num_fixtures"):
+        for option in ("data", "num_fixtures", "embodiment", "camera_size", "max_instruction_tokens"):
             if getattr(args, option) is not None:
                 parser.error(f"--{option} applies to action-model checkpoints only")
         for name, default in (("max_num_tokens", 4096), ("language_group_size", 128),

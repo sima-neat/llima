@@ -3,7 +3,9 @@
 A family is a module ``sima_lmm.model.action.<family>`` with
 
 * ``matches(policy_config: dict) -> bool``: whether a checkpoint's config.json is this family;
-* ``load(checkpoint: Path, options: ActionCompileOptions) -> ActionFamily``.
+* ``load(checkpoint: Path, options: ActionCompileOptions) -> ActionFamily``;
+* optionally ``OPTIONS: frozenset[str]``, the family-specific options (FAMILY_OPTIONS) it reads;
+  the others are refused for its checkpoints.
 
 The returned object answers everything the generic compiler needs (ActionFamily). Versions
 inside a family are configuration; nothing outside the family module names a family.
@@ -29,7 +31,10 @@ if TYPE_CHECKING:
     from sima_lmm.model.action.source_prior import SourcePriorSpec
 
 # Family modules in sima_lmm.model.action, tried in order.
-FAMILY_MODULES: tuple[str, ...] = ("pi05", "smolvla", "gr00t")
+FAMILY_MODULES: tuple[str, ...] = ("pi05", "smolvla", "gr00t", "openfly")
+
+# ActionCompileOptions fields that only some families read (each family module's OPTIONS).
+FAMILY_OPTIONS: tuple[str, ...] = ("embodiment", "camera_size")
 
 
 @dataclass(frozen=True)
@@ -41,16 +46,21 @@ class ActionCompileOptions:
             SentencePiece tokenizer.model). None reads it from the local Hugging Face cache.
         num_steps: Euler steps to compile; None keeps the checkpoint's.
         layers_per_graph: Head layers per compiled graph; None takes the family default.
-        embodiment: Embodiment to compile, for checkpoints trained on several; None takes
-            the one the checkpoint records.
+        embodiment: Embodiment to compile, for families whose checkpoints are trained on
+            several (an environment for some); whether None is accepted (the checkpoint's
+            recorded or only embodiment) or refused is the family's rule. Refused for families
+            without embodiments.
         dataset: LeRobot dataset (v3) whose frames are replayed through the float model to
             write fixtures and the policy contract's robot section; None writes neither.
-        num_fixtures: Fixtures written from ``dataset``, spread over its episodes.
+        num_fixtures: Fixtures (requests) written from ``dataset``, spread over its episodes; for
+            a family that records episodes (ActionFamily.episode_recording), the first requests
+            of as many episodes as they need, the last episode cut to the remainder.
         max_instruction_tokens: Prefix rows reserved for the instruction; None keeps the
             trained length. Fewer rows make the prefix and every step faster; a prompt longer
             than this is then refused, never cut (see limit_instruction).
         camera_size: Camera images' (height, width), for families whose compiled image size
             depends on it; None reads it from ``dataset`` (ActionModel.from_checkpoint).
+            Refused for families with a fixed image size.
 
     Every option shapes the written package, so provenance.json records them all and a
     resumed build refuses options that differ from the build it resumes.
@@ -67,8 +77,36 @@ class ActionCompileOptions:
     def __post_init__(self):
         if self.num_fixtures <= 0:
             raise ValueError("The number of fixtures must be positive")
+        if self.max_instruction_tokens is not None and self.max_instruction_tokens <= 0:
+            raise ValueError(f"max_instruction_tokens must be positive, got {self.max_instruction_tokens}")
+        if self.camera_size is not None and (len(self.camera_size) != 2 or min(self.camera_size) <= 0):
+            raise ValueError(f"camera_size must be a positive (height, width), got {self.camera_size}")
         if self.dataset is not None and not (Path(self.dataset) / "meta" / "info.json").is_file():
             raise ValueError(f"{self.dataset} is not a LeRobot dataset (no meta/info.json)")
+
+
+@dataclass(frozen=True)
+class EpisodeRecording:
+    """How a policy with an episode memory has its fixtures recorded from a dataset: as episodes,
+    each ``requests`` consecutive requests from the episode's first frame, ``every`` steps apart,
+    each carrying the actions executed since the previous request.
+
+    Attributes:
+        requests: Requests per recorded episode.
+        every: Executed steps between two requests; None = the action horizon.
+        instruction_column: A per-frame text column of the dataset holding the episode's
+            instruction (its value at the episode's first frame); None = the LeRobot task
+            (meta/tasks.parquet through task_index).
+    """
+    requests: int
+    every: int | None = None
+    instruction_column: str | None = None
+
+    def __post_init__(self):
+        if self.requests <= 0:
+            raise ValueError(f"requests per recorded episode must be positive, got {self.requests}")
+        if self.every is not None and self.every <= 0:
+            raise ValueError(f"steps between recorded requests must be positive, got {self.every}")
 
 
 class ActionFamily(ABC):
@@ -86,6 +124,11 @@ class ActionFamily(ABC):
     @abstractmethod
     def prefix_layers(self) -> int:
         """Backbone layers the prefix runs."""
+
+    def prefix_delta_chunk_rows(self) -> int | None:
+        """Rows per delta-rule chunk of the prefix's Gated DeltaNet layers; None = one chunk over
+        the whole prefix (the cost of a chunk grows with the cube of its rows)."""
+        return None
 
     @abstractmethod
     def prefix_outputs(self) -> list[str]:
@@ -141,6 +184,22 @@ class ActionFamily(ABC):
 
     def source_prior(self) -> SourcePriorSpec | None:
         """The prior graph a flow source reads; None (default) without a flow source."""
+        return None
+
+    def episode_recording(self) -> EpisodeRecording | None:
+        """How fixtures are recorded for a policy with an episode memory (llima-compile --data);
+        None (default) records single requests spread over the dataset."""
+        return None
+
+    def dataset_rename(self) -> dict[str, str]:
+        """Dataset key -> model key for the family's own published datasets, whose camera, state
+        and action columns are named otherwise (llima-compile --data; a dataset already in the
+        model's names is read as it is). {} (default): same names."""
+        return {}
+
+    def prefix_writer(self, part: str) -> Any | None:
+        """The description (spec) of the graph that writes the embeds segment keyed ``part``
+        (memory_encoder: a MemoryEncoderSpec); None (default) without such a segment."""
         return None
 
     @abstractmethod
@@ -201,12 +260,30 @@ def family_of(policy: dict[str, Any]) -> str | None:
     return None
 
 
+def family_options(name: str) -> frozenset[str]:
+    """The family-specific options (FAMILY_OPTIONS) a family reads."""
+    if name not in FAMILY_MODULES:
+        raise ValueError(f"Unknown action-model family {name!r}; known: {', '.join(FAMILY_MODULES)}")
+    return frozenset(getattr(importlib.import_module(f"sima_lmm.model.action.{name}"), "OPTIONS", ()))
+
+
+def check_family_options(name: str, options: ActionCompileOptions) -> None:
+    """Refuse a family-specific option the family does not read (it would be silently ignored)."""
+    unused = [option for option in FAMILY_OPTIONS
+              if getattr(options, option) is not None and option not in family_options(name)]
+    if unused:
+        raise ValueError(
+            f"{', '.join(unused)} {'does' if len(unused) == 1 else 'do'} not apply to {name} checkpoints "
+            f"(llima-compile {', '.join('--' + option for option in unused)})"
+        )
+
+
 def load_action_family(
     name: str, checkpoint: Path, policy: dict[str, Any], options: ActionCompileOptions
 ) -> ActionFamily:
-    """A family module's load(checkpoint, policy, options); policy = the checkpoint's config.json."""
-    if name not in FAMILY_MODULES:
-        raise ValueError(f"Unknown action-model family {name!r}; known: {', '.join(FAMILY_MODULES)}")
+    """A family module's load(checkpoint, policy, options); policy = the checkpoint's config.json.
+    Family-specific options the family does not read are refused."""
+    check_family_options(name, options)
     return importlib.import_module(f"sima_lmm.model.action.{name}").load(Path(checkpoint), policy, options)
 
 

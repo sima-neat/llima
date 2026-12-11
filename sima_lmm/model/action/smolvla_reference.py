@@ -167,8 +167,8 @@ class SmolVlaReference:
         times = torch.from_numpy(embedding.astype(np.float32)).expand(horizon, -1)
         h = self.linear("action_time_mlp_out",
                         F.silu(self.linear("action_time_mlp_in", torch.cat([actions, times], dim=1), True)), True)
-        tables = {kind: self.rope_tables(expert_positions(pad, horizon, kind)) for kind in ExpertAttention.ALL}
-        masks = {kind: expert_mask(pad, horizon, kind, head.suffix_attention) for kind in ExpertAttention.ALL}
+        tables = {kind: self.rope_tables(expert_positions(pad, horizon, kind)) for kind in ExpertAttention.PREFIX}
+        masks = {kind: expert_mask(pad, horizon, kind, head.suffix_attention) for kind in ExpertAttention.PREFIX}
         for i, layer in enumerate(head.expert_layers):
             p, kv, kind = f"{EXPERT}.layers.{i}", layer["kv_layer"], layer["attention"]
             cos, sin = tables[kind]

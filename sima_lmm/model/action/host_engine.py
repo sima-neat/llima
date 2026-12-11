@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass, field
+from collections.abc import Mapping
 from typing import Any
 
 import numpy as np
@@ -24,7 +25,7 @@ from sima_lmm.model.action.prefix_layout import (
     prefix_pad, prefix_positions, prefix_token_mask,
 )
 from sima_lmm.model.action.conditioning import flow_start
-from sima_lmm.model.action.vla_config import POLICY_CONTRACT_FILE_NAME, VLA_CONFIG_FILE_NAME, STATE_ENCODER_LAYER, Bind
+from sima_lmm.model.action.vla_config import POLICY_CONTRACT_FILE_NAME, VLA_CONFIG_FILE_NAME, Bind
 from sima_lmm.model.action.mrope import mrope_tables
 from sima_lmm.utils import calc_freq_real_imag
 
@@ -162,8 +163,8 @@ def lane_state(state_norm: np.ndarray, contract: dict[str, Any]) -> np.ndarray:
 
 
 def assemble_prefix(
-    cfg, missing: set[str], image_rows, language_rows: np.ndarray, state_row: np.ndarray | None,
-    constant_rows=None,
+    cfg, missing: set[str], image_rows, language_rows: np.ndarray, written: Mapping[int, np.ndarray] | None = None,
+    constant_rows=None, embeds_valid: Mapping[str, int] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The prefix input of one request: (hidden [T, width], pad [T], att [T]).
 
@@ -172,10 +173,16 @@ def assemble_prefix(
         missing: Keys of absent cameras.
         image_rows: Camera key -> its image rows [rows, width] (called for present cameras).
         language_rows: The instruction's token rows [valid tokens, width].
-        state_row: The state row [width], for a prefix with a state segment.
+        written: First row -> the rows a prefix writer computed there (the state row, an embeds
+            segment), [rows, width].
         constant_rows: Token ids -> their embedding rows, for constant segments.
+        embeds_valid: Embeds segment key -> its valid rows (the last n; the rows before them are zeroed).
     """
     width, tokens_compiled = cfg.backbone.lm_cfg.hidden_size, cfg.prefix.tokens
+    written = {} if written is None else written
+    pad = np.zeros(tokens_compiled, bool)
+    pad[: cfg.prefix.rows] = prefix_pad(cfg.prefix.segments, language_tokens=len(language_rows), missing=missing,
+                                        embeds_valid=embeds_valid)
     hidden = np.zeros((tokens_compiled, width), np.float32)
     row = 0
     for segment in cfg.prefix.segments:
@@ -184,17 +191,16 @@ def assemble_prefix(
             hidden[row:row + segment.rows] = rows.reshape(segment.rows, width)
         elif segment.kind == SegmentKind.LANGUAGE:
             hidden[row:row + len(language_rows)] = language_rows
-        elif segment.kind == SegmentKind.STATE:
-            if state_row is None:
-                raise ValueError("The prefix has a state row but no state row was computed")
-            hidden[row] = np.asarray(state_row, np.float32).reshape(width)
+        elif segment.kind in (SegmentKind.STATE, SegmentKind.EMBEDS):
+            if row not in written:
+                raise ValueError(f"The prefix's {segment.kind} rows at {row} were not computed")
+            rows = np.asarray(written[row], np.float32).reshape(segment.rows, width)
+            hidden[row:row + segment.rows] = np.where(pad[row:row + segment.rows, None], rows, np.float32(0))
         elif segment.kind == SegmentKind.CONSTANT:
             if constant_rows is None:
                 raise ValueError("The prefix has constant rows but no token embeddings were given")
             hidden[row:row + segment.rows] = np.asarray(constant_rows(segment.tokens), np.float32)
         row += segment.rows
-    pad = np.zeros(tokens_compiled, bool)
-    pad[: cfg.prefix.rows] = prefix_pad(cfg.prefix.segments, language_tokens=len(language_rows), missing=missing)
     att = np.zeros(tokens_compiled, np.int32)
     att[: cfg.prefix.rows] = prefix_att(cfg.prefix.segments)
     return hidden, pad, att
@@ -209,12 +215,31 @@ def _segment_rows(cfg, pad: np.ndarray):
 
 
 def mrope_rows(cfg, pad: np.ndarray, tokens: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Qwen-VL multimodal RoPE tables of the prefix rows, [T, head_dim] each.
+    """Qwen-VL multimodal RoPE tables of the prefix rows, [T, head_dim] each (see mrope_layout)."""
+    return mrope_layout(cfg, pad, tokens)[:2]
+
+
+def mrope_layout(cfg, pad: np.ndarray, tokens: np.ndarray) -> tuple[np.ndarray, np.ndarray, int]:
+    """Qwen-VL multimodal RoPE tables of the prefix rows, [T, head_dim] each, and the position
+    after the last valid row.
 
     Valid rows take the positions Qwen-VL gives the unpadded sequence (text rows one
     position each, an image its temporal/height/width grid); padding rows are zero (masked).
     """
     image = -1  # placeholder id of image rows in the sequence mrope_tables walks
+    ids, grids = valid_row_ids(cfg, pad, tokens, image)
+    real, imag, next_position = mrope_tables(cfg.backbone, ids, grids, image)
+    if real.shape[0] != int(pad.sum()):
+        raise ValueError(f"M-RoPE covers {real.shape[0]} rows; the prefix has {int(pad.sum())} valid rows")
+    row_real = np.zeros((pad.size, real.shape[1]), np.float32)
+    row_imag = np.zeros_like(row_real)
+    row_real[pad], row_imag[pad] = real, imag
+    return row_real, row_imag, int(next_position)
+
+
+def valid_row_ids(cfg, pad: np.ndarray, tokens: np.ndarray, image: int) -> tuple[list[int], list[tuple[int, int, int]]]:
+    """The token id of each valid prefix row, in order (``image`` for image rows, 0 for rows a
+    prefix writer computes), and each present image's (1, rows, columns) patch grid."""
     ids: list[int] = []
     grids = []
     vision = cfg.backbone.vm_cfg
@@ -233,13 +258,7 @@ def mrope_rows(cfg, pad: np.ndarray, tokens: np.ndarray) -> tuple[np.ndarray, np
             ids += [next(language) for _ in range(int(valid.sum()))]
         else:
             ids += [0] * int(valid.sum())
-    real, imag, _ = mrope_tables(cfg.backbone, ids, grids, image)
-    if real.shape[0] != int(pad.sum()):
-        raise ValueError(f"M-RoPE covers {real.shape[0]} rows; the prefix has {int(pad.sum())} valid rows")
-    row_real = np.zeros((pad.size, real.shape[1]), np.float32)
-    row_imag = np.zeros_like(row_real)
-    row_real[pad], row_imag[pad] = real, imag
-    return row_real, row_imag
+    return ids, grids
 
 
 def deepstack_rows(cfg, missing: set[str], deepstack: dict[str, list[np.ndarray]]) -> list[np.ndarray]:
@@ -264,8 +283,8 @@ def deepstack_rows(cfg, missing: set[str], deepstack: dict[str, list[np.ndarray]
 def head_mask(cfg, pad: np.ndarray, name: str) -> np.ndarray:
     """The additive attention mask a head port bound to mask:<name> reads."""
     head = cfg.head
-    if name in ExpertAttention.ALL:
-        return additive_mask(expert_mask(pad, head.horizon, name, head.suffix_attention))
+    if name in ExpertAttention.PREFIX:
+        return additive_mask(expert_mask(pad, head.suffix_tokens, name, head.suffix_attention))
     if name in PrefixTokenMask.ALL:
         return additive_mask(prefix_token_mask(cfg.prefix.segments, pad, name))
     raise ValueError(f"Unknown mask {name!r}")
@@ -283,6 +302,11 @@ def image_processor_of(model, contract: dict[str, Any]) -> Any:
 
 def _buffer_name(bind: str) -> str:
     return bind.partition(":")[2]
+
+
+def _writes_prefix(part) -> bool:
+    """A prefix writer (ActionHeadPart.writes_prefix): an output binds the prefix's input rows."""
+    return Bind.INPUT_EMBEDS in part.outputs().values()
 
 
 # ---------------------------------------------------------------------- the model
@@ -351,7 +375,21 @@ class PolicyContract:
             for dim, index in enumerate(relative):
                 if index >= 0:
                     actions[:, dim] += np.float32(state[index])
+        if "stop" in spec:
+            actions[stop_mask(actions, spec["stop"])[:, None] & _lane_mask(actions, spec["stop"])] = 0.0
         return actions, actions_norm
+
+
+def stop_mask(actions: np.ndarray, stop: dict[str, Any]) -> np.ndarray:
+    """The contract's stop rule (actions.stop): the rows whose stop lane, in robot units, is above
+    the threshold; their zero_lanes are set to 0."""
+    return np.asarray(actions)[:, int(stop["lane"])] > np.float32(stop["threshold"])
+
+
+def _lane_mask(actions: np.ndarray, stop: dict[str, Any]) -> np.ndarray:
+    lanes = np.zeros(np.asarray(actions).shape[1], bool)
+    lanes[list(stop["zero_lanes"])] = True
+    return lanes[None, :]
 
 
 @dataclass
@@ -421,12 +459,21 @@ class HostActionModel:
 
     # ------------------------------------------------------------------ backbone
 
-    def prefix(self, images: dict[str, np.ndarray], tokens: np.ndarray, state_row: np.ndarray | None = None
+    def vision_rows(self, key: str, image: np.ndarray) -> np.ndarray:
+        """The vision graph's rows of one camera image [rows, width] (the features a memory anchor reads)."""
+        camera = {camera["key"]: camera for camera in self.contract["cameras"]}[key]
+        vision = VisionModel(self.cfg.backbone, self.model.backbone.vision_model_name, sima_path=self.model.sima_path)
+        features = vision.run_model(self.eval_mode, [camera_input(image, camera, self.image_processor)], self._networks)
+        return np.asarray(features[0], np.float32).reshape(-1, self.cfg.backbone.lm_cfg.hidden_size)
+
+    def prefix(self, images: dict[str, np.ndarray], tokens: np.ndarray,
+               written: Mapping[int, np.ndarray] | None = None, embeds_valid: Mapping[str, int] | None = None
                ) -> tuple[dict[str, Any], np.ndarray]:
         """Run vision and the prefix layers; return the backbone buffers and the prefix pad.
 
         Args:
-            state_row: The state encoder's output, for a prefix with a state segment.
+            written: The prefix writers' outputs by first row (assemble_prefix).
+            embeds_valid: Valid rows of each embeds segment.
         """
         cfg, backbone = self.cfg, self.model.backbone
         tokens_compiled = cfg.prefix.tokens
@@ -442,8 +489,9 @@ class HostActionModel:
             deepstack[key] = features[1:]
             return features[0]
 
-        hidden, pad, att = assemble_prefix(cfg, missing, image_rows, self.embed(tokens), state_row,
-                                           constant_rows=lambda ids: self.embed(np.asarray(ids)))
+        hidden, pad, att = assemble_prefix(cfg, missing, image_rows, self.embed(tokens), written,
+                                           constant_rows=lambda ids: self.embed(np.asarray(ids)),
+                                           embeds_valid=embeds_valid)
         mask = additive_mask(make_att_2d_masks(pad, att))[None, None]
         rope = cfg.backbone.lm_cfg.rope_cfg
         table_rows = cfg.backbone.pipeline_cfg.max_num_tokens
@@ -456,20 +504,32 @@ class HostActionModel:
             asdict(rope.rope_scaling), 0,
         )
         if rope.rope_scaling.mrope_section:
-            row_real, row_imag = mrope_rows(cfg, pad, tokens)
+            row_real, row_imag, next_position = mrope_layout(cfg, pad, tokens)
         else:
             positions = prefix_positions(pad)
             row_real, row_imag = freq_real[0, 0][positions], freq_imag[0, 0][positions]
+            next_position = int(pad.sum())
         injections = deepstack_rows(cfg, missing, deepstack)
         language = backbone.language_model
         num_tokens = tokens_compiled
         cache_index = group_cache_model_indices(cfg.backbone.pipeline_cfg)[0]
         cache_model = language._get_part_model("cache", num_tokens, token_idx=cache_index)
         x = hidden[None, None]
-        buffers: dict[str, Any] = {"global_freq_real": freq_real[0, 0], "global_freq_imag": freq_imag[0, 0]}
+        buffers: dict[str, Any] = {"global_freq_real": freq_real[0, 0], "global_freq_imag": freq_imag[0, 0],
+                                   Bind.BEGIN_PREFIX_NEXT_POSITION: next_position}
         layers = cfg.prefix.num_layers
         post_layers = layers if "hidden" in cfg.prefix.outputs else layers - 1
+        layer_types = cfg.backbone.lm_cfg.layer_types
+        gated = cfg.backbone.lm_cfg.attn_cfg.attn_output_gate
         for i in range(layers):
+            if i < len(layer_types) and layer_types[i] == "linear_attention":
+                # A Gated DeltaNet layer over the whole prefix from a zero state; masked rows
+                # enter it as zero rows (PrefixVlmConfig.linear_valid_mask_on_input). The graph
+                # has no state ports (PrefixVlmConfig.linear_state_ports).
+                x = language._get_part_model("linear_fused", num_tokens, layer_idx=i).run_model(
+                    self.eval_mode, [x, pad.astype(np.float32).reshape(1, 1, -1, 1)], self._networks)[0]
+                self._record(f"linear_layer{i}", [x])
+                continue
             pre = language._get_part_model("pre", num_tokens, layer_idx=i).run_model(
                 self.eval_mode, [x, row_real[None, None], row_imag[None, None]], self._networks
             )
@@ -478,7 +538,8 @@ class HostActionModel:
             if i >= post_layers:
                 continue
             attention = cache_model.run_model(self.eval_mode, [pre[0], pre[1], mask, pre[2]], self._networks)
-            inputs = [x, attention[0]] + ([injections[i][None, None]] if i < len(injections) else [])
+            inputs = [x, attention[0]] + ([pre[3]] if gated else []) \
+                + ([injections[i][None, None]] if i < len(injections) else [])
             x = language._get_part_model("post", num_tokens, layer_idx=i).run_model(
                 self.eval_mode, inputs, self._networks)[0]
             self._record(f"post_layer{i}", [x])
@@ -501,9 +562,18 @@ class HostActionModel:
             value = state.backbone[name]
             if begin is not None or bind in (Bind.FREQ_REAL, Bind.FREQ_IMAG):
                 # A row-indexed buffer (RoPE tables, prefix rows): rows from the begin, else from row 0.
+                # One row axis: the head's rows continue the prefix's text positions, which are
+                # equal on the three axes of multimodal RoPE, so a plain table holds them; a
+                # per-axis table would be read across its axes.
                 value = np.asarray(value)
-                value = value.reshape(-1, value.shape[-1])
-                start = Bind.begin_row(begin, state.pad)
+                if any(size != 1 for size in value.shape[:-2]):
+                    raise ValueError(f"{bind} has shape {value.shape}; a row-indexed buffer has one row axis "
+                                     "([rows, width])")
+                value = value.reshape(value.shape[-2:])
+                if begin == Bind.BEGIN_PREFIX_NEXT_POSITION:
+                    start = int(state.backbone.get(Bind.BEGIN_PREFIX_NEXT_POSITION))
+                else:
+                    start = Bind.begin_row(begin, state.pad)
                 value = value[start:start + shape[-2]]
         elif kind == "mask":
             value = state.masks(name, shape)
@@ -515,8 +585,15 @@ class HostActionModel:
         return lambda name, shape: head_mask(self.cfg, pad, name)
 
     def run(self, images: dict[str, np.ndarray], state: np.ndarray, instruction: str, noise: np.ndarray,
-            tokens: np.ndarray | None = None, state_norm: np.ndarray | None = None) -> HostResult:
-        """One request; tokens and state_norm given = model coordinates (as LeRobot made them)."""
+            tokens: np.ndarray | None = None, state_norm: np.ndarray | None = None,
+            inputs: Mapping[str, np.ndarray] | None = None, embeds_valid: Mapping[str, int] | None = None
+            ) -> HostResult:
+        """One request; tokens and state_norm given = model coordinates (as LeRobot made them).
+
+        Args:
+            inputs: Further request inputs by name (input:<name> binds of prefix writers).
+            embeds_valid: Valid rows of each embeds segment (absent: none).
+        """
         self._parts = {}
         if tokens is None:
             tokens, state_norm = self.policy.model_inputs(state, instruction)
@@ -526,7 +603,8 @@ class HostActionModel:
         dt = float(self.cfg.integrator.dt)
         lanes = self.cfg.head.action_lanes
         x = np.asarray(noise, np.float32).reshape(1, 1, self.cfg.head.horizon, lanes)
-        state_ = _RunState(inputs={"actions": x, "state": lane_state(state_norm, self.contract)}, tables=tables)
+        state_ = _RunState(inputs={**(inputs or {}), "actions": x, "state": lane_state(state_norm, self.contract)},
+                           tables=tables)
         parts = self.model.head_parts()
 
         def run_part(part):
@@ -537,17 +615,19 @@ class HostActionModel:
                 state_.buffers[_buffer_name(bind)] = value
             return outputs
 
-        # The state encoder feeds the prefix's state row, so it runs before the prefix.
-        encoders = [part for part in parts if part.PART == STATE_ENCODER_LAYER]
-        state_row = None
-        for part in encoders:
-            outputs = run_part(part)
-            self._record(part.model_name, outputs)
-            state_row = outputs[0]
-        backbone, pad = self.prefix(images, tokens, state_row)
+        # Prefix writers compute prefix input rows, so they run before the prefix.
+        written: dict[int, np.ndarray] = {}
+        for part in parts:
+            if part.PHASE == "request" and _writes_prefix(part):
+                outputs = run_part(part)
+                self._record(part.model_name, outputs)
+                for port, output in zip(part.outputs(), outputs):
+                    if part.outputs()[port] == Bind.INPUT_EMBEDS:
+                        written[part.begins()[port]] = np.asarray(output, np.float32).reshape(-1, output.shape[-1])
+        backbone, pad = self.prefix(images, tokens, written, embeds_valid)
         state_.backbone, state_.pad, state_.masks = backbone, pad, self._mask(pad)
         for part in parts:
-            if part.PHASE == "request" and part not in encoders:
+            if part.PHASE == "request" and not _writes_prefix(part):
                 self._record(part.model_name, run_part(part))
         if self.cfg.flow_source is not None:
             # The flow starts where the source puts the draws (conditioning.flow_start).
@@ -583,33 +663,60 @@ class ReferenceRun:
         self.model, self.cfg, self.reference = model, model.cfg, reference
         self.policy = PolicyContract(model)
         self.contract = self.policy.document
+        self._image_processor = None
 
-    def prefix_inputs(self, images: dict[str, np.ndarray], tokens: np.ndarray, state_norm: np.ndarray | None = None
+    def vision_rows(self, key: str, image: np.ndarray) -> np.ndarray:
+        """The reference vision's rows of one camera image [rows, width] (a memory anchor's features).
+        A Qwen-patchified camera gives the reference its patches and their grid."""
+        camera = {camera["key"]: camera for camera in self.contract["cameras"]}[key]
+        if camera.get("patchify") != "qwen":
+            return np.asarray(self.reference.vision(camera_input(image, camera)), np.float32)
+        if self._image_processor is None:
+            self._image_processor = image_processor_of(self.model, self.contract)
+        pixels = camera_input(image, camera, self._image_processor)
+        patch = int(self._image_processor.patch_size)
+        grid = (1, camera["height"] // patch, camera["width"] // patch)
+        return np.asarray(self.reference.vision(pixels.reshape(-1, pixels.shape[-1]), grid), np.float32)
+
+    def prefix_inputs(self, images: dict[str, np.ndarray], tokens: np.ndarray, state_norm: np.ndarray | None = None,
+                      inputs: Mapping[str, np.ndarray] | None = None, embeds_valid: Mapping[str, int] | None = None
                       ) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-        """(hidden [T, width], pad [T], att [T], vision and state rows) of one request."""
+        """(hidden [T, width], pad [T], att [T], vision, state and embeds rows) of one request.
+
+        The rows of an embeds segment come from the float reference's ``embeds(key, inputs)``."""
         cfg = self.cfg
         cameras = {camera["key"]: camera for camera in self.contract["cameras"]}
         missing = {key for key in cameras if key not in images}
         rows: dict[str, np.ndarray] = {}
 
         def image_rows(key: str) -> np.ndarray:
-            rows[f"vision:{key}"] = self.reference.vision(camera_input(images[key], cameras[key]))
+            rows[f"vision:{key}"] = self.vision_rows(key, images[key])
             return rows[f"vision:{key}"]
 
-        state_row = None
-        if cfg.prefix.has_state:
-            state_row = rows["state_row"] = self.reference.state(lane_state(state_norm, self.contract))
-        hidden, pad, att = assemble_prefix(cfg, missing, image_rows, self.reference.embed(tokens), state_row,
-                                           constant_rows=lambda ids: self.reference.embed(np.asarray(ids)))
+        written: dict[int, np.ndarray] = {}
+        first = 0
+        for segment in cfg.prefix.segments:
+            if segment.kind == SegmentKind.STATE:
+                written[first] = rows["state_row"] = self.reference.state(lane_state(state_norm, self.contract))
+            elif segment.kind == SegmentKind.EMBEDS:
+                written[first] = rows[f"embeds:{segment.key}"] = self.reference.embeds(segment.key, inputs or {})
+            first += segment.rows
+        hidden, pad, att = assemble_prefix(cfg, missing, image_rows, self.reference.embed(tokens), written,
+                                           constant_rows=lambda ids: self.reference.embed(np.asarray(ids)),
+                                           embeds_valid=embeds_valid)
         return hidden, pad, att, rows
 
     def run(self, images: dict[str, np.ndarray], state: np.ndarray, instruction: str, noise: np.ndarray,
-            tokens: np.ndarray | None = None, state_norm: np.ndarray | None = None) -> HostResult:
+            tokens: np.ndarray | None = None, state_norm: np.ndarray | None = None,
+            inputs: Mapping[str, np.ndarray] | None = None, embeds_valid: Mapping[str, int] | None = None
+            ) -> HostResult:
         if tokens is None:
             tokens, state_norm = self.policy.model_inputs(state, instruction)
         elif state_norm is not None:
             state_norm = self.policy.clip(np.asarray(state_norm, np.float32))  # normalization.clip, both modes
-        hidden, pad, att, rows = self.prefix_inputs(images, tokens, state_norm)
+        hidden, pad, att, rows = self.prefix_inputs(images, tokens, state_norm, inputs, embeds_valid)
+        if getattr(self.reference, "runs_valid_rows", False):
+            return self._run_valid_rows(hidden, pad, tokens, state, state_norm, noise, rows)
         backbone = self.reference.prefix(hidden, make_att_2d_masks(pad, att), prefix_positions(pad))
         dt = np.float32(self.cfg.integrator.dt)
         x = np.asarray(noise, np.float32).copy()
@@ -620,6 +727,36 @@ class ReferenceRun:
             x = rows["flow_source"] = flow_start(self.cfg.flow_source, source, x)
         for step in range(self.cfg.num_steps):
             x = x + dt * self.reference.velocity(x, step, backbone, pad)
+        actions, actions_norm = self.policy.actions(x, state)
+        parts = {**{name: [value] for name, value in rows.items()},
+                 **{name: [value] for name, value in backbone.items()}}
+        return HostResult(actions, actions_norm, np.asarray(tokens, np.int32),
+                          np.asarray(state_norm, np.float32), parts)
+
+    def _run_valid_rows(self, hidden, pad, tokens, state, state_norm, noise, rows) -> HostResult:
+        """A causal multimodal-RoPE reference (``runs_valid_rows``) run as the published policy runs
+        its unpadded sequence: the valid prefix rows alone with their Qwen-VL positions, the
+        flow source and the Euler steps of the expert from the next position."""
+        image = -1
+        ids, grids = valid_row_ids(self.cfg, pad, tokens, image)
+        merge = int(self.reference.vision_cfg["spatial_merge_size"])
+        grid = (grids[0][1] // merge, grids[0][2] // merge) if grids else None
+        positions = self.reference.mrope_positions(np.asarray(ids), image, grid)
+        valid = np.ones(len(ids), bool)
+        backbone = self.reference.prefix(hidden[pad], valid, positions)
+        lanes = lane_state(state_norm, self.contract)
+        x = np.asarray(noise, np.float32).copy()
+        if self.cfg.flow_source is not None:
+            source = self.reference.source(backbone, valid, lanes)
+            rows.update({name: np.asarray(value) for name, value in source.items()})
+            x = rows["flow_source"] = flow_start(self.cfg.flow_source, source, x)
+        integrator = self.cfg.integrator
+        dt = np.float32(integrator.dt)
+        times = integrator.times()
+        for step in range(self.cfg.num_steps):
+            velocity = self.reference.velocity(x, float(times[step]), backbone, valid, int(positions.max()) + 1,
+                                               lanes)["velocity"]
+            x = x + dt * velocity
         actions, actions_norm = self.policy.actions(x, state)
         parts = {**{name: [value] for name, value in rows.items()},
                  **{name: [value] for name, value in backbone.items()}}

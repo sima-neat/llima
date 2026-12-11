@@ -15,7 +15,12 @@ A joint layer attends to [prefix K/V of its backbone layer ; its own K/V]; the p
 inputs use the backbone's strided cache layout so the engine binds the backbone's cache
 buffers directly. A cross layer attends only to the prefix K/V projected by its own
 k/v projections (kv_producer.KvProducerModel, once per request), with query positions
-from zero.
+from zero. A suffix layer is a Gated DeltaNet layer over the suffix rows alone, from a
+zero state; it runs over the suffix padded at its end to a row count the mixer takes
+(causal, so the valid rows do not see the padding).
+
+With ``suffix_state_lanes`` the suffix is [state_proj(state) ; action rows]: the first
+graph places the state row first, the last drops it before ``action_out_proj``.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ import numpy as np
 from afe.apis.defines import TensorDRAMLayout
 
 from sima_lmm.model.base import LayerConfiguration, TensorTessellateParameters
+from sima_lmm.model.language_linear_model import GatedDeltaNetBuilder
 from sima_lmm.model.language_part_base import LanguagePartBaseModel
 from sima_lmm.model.model_graph import ModelGraph, Node
 from sima_lmm.model.action.checkpoint import float_param
@@ -47,6 +53,17 @@ ACTION_IN = "action_in_proj"
 ACTION_OUT = "action_out_proj"
 TIME_MLP_IN = "action_time_mlp_in"
 TIME_MLP_OUT = "action_time_mlp_out"
+STATE_PROJ = "state_proj"
+LINEAR_ATTENTION = "linear_attention"
+LINEAR_PROJECTIONS = ("in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj")
+
+
+def gated_delta_rows(rows: int) -> int:
+    """The smallest row count a Gated DeltaNet group graph takes (1, 4, 8, 16, k x 32) >= rows."""
+    for allowed in (1, 4, 8, 16):
+        if rows <= allowed:
+            return allowed
+    return -(-rows // 32) * 32
 # Step table of a concat_mlp head, read by its first graph.
 TIME_BIAS = "time_bias"
 
@@ -70,7 +87,7 @@ def concat_mlp_action_weight(load, vla: VlaConfig) -> np.ndarray:
 
 
 @dataclass
-class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
+class ActionExpertModel(GatedDeltaNetBuilder, LanguagePartBaseModel, ActionHeadPart):
     """Expert layers [first, end) of an action model (cfg is the expert's VlmConfig).
 
     Attributes:
@@ -97,6 +114,13 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         backbone_kv = (backbone.head_dim, backbone.num_key_value_heads)
         if self.joint_layers() and backbone_kv != (self._head_dim, self._kv_heads):
             raise ValueError("Joint expert layers need the backbone's K/V heads and head size")
+        types = self.cfg.lm_cfg.layer_types
+        for i in range(self.first, self.end):
+            linear = i < len(types) and types[i] == LINEAR_ATTENTION
+            if linear != (self._attention(i) == ExpertAttention.SUFFIX):
+                raise ValueError(f"Expert layer {i} ({types[i] if i < len(types) else 'full_attention'}) cannot "
+                                 f"attend as {self._attention(i)!r}: suffix layers are exactly the linear-attention "
+                                 "layers")
 
     # ------------------------------------------------------------------- shape
 
@@ -133,6 +157,19 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         return self.vla.head.horizon
 
     @property
+    def suffix_tokens(self) -> int:
+        """Rows of the graph: the optional state row, then the action rows."""
+        return self.vla.head.suffix_tokens
+
+    @property
+    def state_lanes(self) -> int:
+        return self.vla.head.suffix_state_lanes
+
+    @property
+    def gated_delta_tokens(self) -> int:
+        return gated_delta_rows(self.suffix_tokens)
+
+    @property
     def prefix_tokens(self) -> int:
         return self.vla.prefix.tokens
 
@@ -152,17 +189,23 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
     def cross_layers(self) -> list[int]:
         return [i for i in range(self.first, self.end) if self._attention(i) == ExpertAttention.CROSS]
 
+    def suffix_layers(self) -> list[int]:
+        return [i for i in range(self.first, self.end) if self._attention(i) == ExpertAttention.SUFFIX]
+
     def kv_layers(self) -> list[int]:
         """Backbone layers whose cache the joint layers of this graph read."""
         return [self._kv_layer(i) for i in self.joint_layers()]
 
     def input_specs(self) -> dict[str, tuple[int, ...]]:
         """Inputs in compiled order."""
-        width, lanes, horizon = self.cfg.lm_cfg.hidden_size, self.vla.head.action_lanes, self.horizon
+        width, lanes, horizon = self.cfg.lm_cfg.hidden_size, self.vla.head.action_lanes, self.suffix_tokens
         rope = self._head_dim  # head_dim-wide signed cos and sin, as the pre models take
         specs: dict[str, tuple[int, ...]] = {
-            "actions" if self.is_first else "hidden": (1, 1, horizon, lanes if self.is_first else width),
+            "actions" if self.is_first else "hidden": (1, 1, self.horizon if self.is_first else horizon,
+                                                       lanes if self.is_first else width),
         }
+        if self.is_first and self.state_lanes:
+            specs["state"] = (1, 1, 1, self.state_lanes)
         if self.adaptive:
             begin, end = adarms_rows(self.first, self.end, self.vla.head.num_layers)
             specs["adarms"] = (1, 1, end - begin, 3 * width)
@@ -181,7 +224,7 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
             if self._attention(i) == ExpertAttention.JOINT:
                 specs[f"cached_keys_l{self._kv_layer(i)}"] = kv
                 specs[f"cached_values_l{self._kv_layer(i)}"] = kv
-            else:
+            elif self._attention(i) == ExpertAttention.CROSS:
                 specs[f"cross_keys_l{i}"] = kv
                 specs[f"cross_values_l{i}"] = kv
         return specs
@@ -191,8 +234,9 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
 
     def output_shapes(self) -> list[tuple[int, ...]]:
         """Shapes of outputs(), in order."""
-        lanes = self.vla.head.action_lanes if self.is_last else self.cfg.lm_cfg.hidden_size
-        return [(1, 1, self.horizon, lanes)]
+        if self.is_last:
+            return [(1, 1, self.horizon, self.vla.head.action_lanes)]
+        return [(1, 1, self.suffix_tokens, self.cfg.lm_cfg.hidden_size)]
 
     # ------------------------------------------------- head part protocol (units.json)
 
@@ -204,6 +248,7 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         """Input port -> (shape, bind), in graph input order."""
         binds = {
             "actions": Bind.ACTIONS,
+            "state": Bind.STATE,
             "hidden": Bind.buffer(f"expert_hidden_l{self.first}"),
             "adarms": Bind.table(self.table_name),
             TIME_BIAS: Bind.table(TIME_BIAS),
@@ -233,7 +278,9 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         tokens take the RoPE rows after the valid prefix tokens (cross layers' start at 0)."""
         if not self.joint_layers():
             return {}
-        return {"freq_real": Bind.BEGIN_PREFIX_VALID, "freq_imag": Bind.BEGIN_PREFIX_VALID}
+        begin = Bind.BEGIN_PREFIX_NEXT_POSITION if self.vla.backbone.lm_cfg.rope_cfg.rope_scaling.mrope_section \
+            else Bind.BEGIN_PREFIX_VALID
+        return {"freq_real": begin, "freq_imag": begin}
 
     def finished_graph(self, quantizable: bool) -> ModelGraph:
         return self.build_graph(quantizable)
@@ -244,8 +291,13 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         names = []
         if self.is_first:
             names += [TIME_MLP_OUT] if self.vla.head.conditioning == Conditioning.CONCAT_MLP else [ACTION_IN]
+            names += [STATE_PROJ] if self.state_lanes else []
         for layer in range(self.first, self.end):
             base = EXPERT_LAYER.format(layer)
+            if self._attention(layer) == ExpertAttention.SUFFIX:
+                names += [f"{base}.linear_attn.{p}" for p in LINEAR_PROJECTIONS]
+                names += [f"{base}.mlp.{p}" for p in ("gate_proj", "up_proj", "down_proj")]
+                continue
             projections = ("q_proj", "k_proj", "v_proj", "o_proj") \
                 if self._attention(layer) == ExpertAttention.JOINT else ("q_proj", "o_proj")
             names += [f"{base}.self_attn.{p}" for p in projections]
@@ -291,9 +343,26 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         hidden = graph.activation(graph.add(folded, inputs[TIME_BIAS]), "silu")
         return graph.linear(TIME_MLP_OUT, hidden)
 
+    def _suffix_mixer(self, graph: ModelGraph, h: Node, base: str) -> Node:
+        """A suffix layer's Gated DeltaNet mixer from a zero state, over the suffix padded at
+        its end to gated_delta_tokens rows; the padding rows are dropped again."""
+        rows, padded = self.suffix_tokens, self.gated_delta_tokens
+        if padded > rows:
+            zeros = np.zeros((1, 1, padded - rows, self.cfg.lm_cfg.hidden_size), np.float32)
+            h = graph.concat([h, graph.constant(zeros)], 2)
+        mixed = self.build_gated_delta_mixer(
+            graph, f"{base}.linear_attn", h, conv_state=None, valid_mask=None, delta_state=None,
+        )[0]
+        return graph.slice(mixed, start=0, stop=rows, axis=2) if padded > rows else mixed
+
     def _layer(self, graph: ModelGraph, x: Node, index: int, row: int, inputs: dict[str, Node]) -> Node:
         base = EXPERT_LAYER.format(index)
         h, gate = self._norm(graph, x, f"{base}.input_layernorm", inputs, row)
+        if self._attention(index) == ExpertAttention.SUFFIX:
+            x = graph.add(x, self._gated(graph, self._suffix_mixer(graph, h, base), gate))
+            h, gate = self._norm(graph, x, f"{base}.post_attention_layernorm", inputs, row + 1)
+            return graph.add(x, self._gated(graph, self._build_mlp(graph, f"{base}.mlp", [h]), gate))
+        output_gate = None
         if self._attention(index) == ExpertAttention.JOINT:
             real, imag = inputs["freq_real"], inputs["freq_imag"]
             q = self._build_attn_query(graph, f"{base}.self_attn", h, real, imag)
@@ -309,8 +378,12 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
             )
             keys, values = inputs[f"cross_keys_l{index}"], inputs[f"cross_values_l{index}"]
             mask = inputs["attn_mask_cross"]
+        if isinstance(q, tuple):  # an attention output gate (attn_output_gate)
+            q, output_gate = q
         scores = graph.add(graph.matmul(q, keys, transpose_b=True), mask)
         attention = graph.merge_heads(graph.matmul(graph.softmax(scores, 3), values))
+        if output_gate is not None:
+            attention = graph.mul(attention, graph.sigmoid(output_gate))
         x = graph.add(x, self._gated(graph, graph.linear(f"{base}.self_attn.o_proj", attention), gate))
         h, gate = self._norm(graph, x, f"{base}.post_attention_layernorm", inputs, row + 1)
         return graph.add(x, self._gated(graph, self._build_mlp(graph, f"{base}.mlp", [h]), gate))
@@ -322,9 +395,13 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         inputs = {name: graph.read_once(node) if name in SHARED_INPUTS else node
                   for name, node in graph.inputs.items()}
         x = self._embed_actions(graph, inputs["actions"], inputs) if self.is_first else inputs["hidden"]
+        if self.is_first and self.state_lanes:
+            x = graph.concat([graph.linear(STATE_PROJ, inputs["state"]), x], 2)
         for offset, index in enumerate(range(self.first, self.end)):
             x = self._layer(graph, x, index, 2 * offset, inputs)
         if self.is_last:
+            if self.state_lanes:
+                x = graph.slice(x, start=1, stop=self.suffix_tokens, axis=2)
             h, _ = self._norm(graph, x, EXPERT_NORM, inputs, 2 * (self.end - self.first))
             x = graph.linear(ACTION_OUT, h)
         graph.finish([x])
@@ -346,8 +423,11 @@ class ActionExpertModel(LanguagePartBaseModel, ActionHeadPart):
         return params
 
     def describe(self) -> dict[str, Any]:
-        return {"first": self.first, "end": self.end, "kv_layers": self.kv_layers(),
-                "cross_layers": self.cross_layers()}
+        described = {"first": self.first, "end": self.end, "kv_layers": self.kv_layers(),
+                     "cross_layers": self.cross_layers()}
+        if self.suffix_layers():
+            described["suffix_layers"] = self.suffix_layers()
+        return described
 
 
 def expert_kv_producers(vla: VlaConfig, model_name: str, **model_kwargs) -> list[KvProducerModel]:

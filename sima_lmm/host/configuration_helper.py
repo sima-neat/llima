@@ -224,6 +224,30 @@ def read_configuration_file(
     )
 
 
+def read_episode_instruction(model: Any, configuration_path: Path):
+    """The configuration file's optional get_episode_instruction(model_properties, episode) for
+    a model that records episodes as fixtures, bound to the model's properties; None when the file
+    does not define it. ``episode`` is {"index", "environment", "dataset", "instruction" (the
+    dataset's), "length"}; the function returns the instruction to record, or None to keep the
+    dataset's."""
+    module = _import_file("private__configuration_file", configuration_path)
+    function = getattr(module, "get_episode_instruction", None)
+    if function is None:
+        return None
+    if not callable(function):
+        _abort(f"Configuration file {configuration_path}: get_episode_instruction must be a function")
+    properties = model_properties(model.cfg)
+
+    def episode_instruction(episode: dict[str, Any]) -> str | None:
+        try:
+            return function(properties, dict(episode))
+        except Exception as exc:
+            raise ValueError(f"episode {episode['index']}: get_episode_instruction in {configuration_path} "
+                             f"failed: {exc}") from exc
+
+    return episode_instruction
+
+
 def default_configuration(
     model: VisionLanguageModel
 ) -> GenConfiguration:
