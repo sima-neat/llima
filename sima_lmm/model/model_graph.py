@@ -221,6 +221,8 @@ class ModelGraph(SimaBuilder):
         self.quantizable = quantizable
         self.dtype = np.dtype(activation_dtype(quantizable))
         self._finished_net: AwesomeNet | None = None
+        # Role (the last part of the projection's source name, e.g. out_proj) -> conv node names.
+        self.weight_roles: dict[str, list[str]] = {}
         input_dtypes = {} if input_dtypes is None else input_dtypes
         unknown = input_dtypes.keys() - input_specs.keys()
         if unknown:
@@ -334,6 +336,8 @@ class ModelGraph(SimaBuilder):
             self.finish(outputs, transform_subnet=transform_subnet)
         elif outputs is not None or transform_subnet is not None:
             raise ValueError("Graph is already finished; call save() without outputs or transform_subnet")
+        if self.quantizable and isinstance(self.model, BaseModel):
+            self.model.write_node_precision(self.weight_roles)
         save_awesomenet(
             self._finished_net,
             self.model.model_name + (".fp32" if self.quantizable else ""),
@@ -1105,6 +1109,7 @@ class ModelGraph(SimaBuilder):
             scales=scales,
             c_block_size=c_block_size,
         )
+        self.weight_roles.setdefault(base_name.rsplit(".", 1)[-1], []).append(as_handle(conv).name)
         if padded_channels != output_channels:
             return self._create_channel_slice(conv, 0, output_channels)
         return conv

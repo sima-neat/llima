@@ -22,6 +22,7 @@ from afe.apis.defines import (
     QuantizationParams, TensorTessellateParameters, bfloat16_scheme, default_quantization,
     quantization_scheme, SkipCalibration
 )
+from afe.core.configs import QuantizationPrecision
 from afe.backends.backends import Backend
 from afe.apis.error_handling_variables import enable_verbose_error_messages
 from afe.apis.model import Model as SDKModel
@@ -127,6 +128,8 @@ GenConfiguration = TypedDict(
     "GenConfiguration", {
         "precision": dict[LayerID, FileGenPrecision],
         "lora": NotRequired[dict[LayerID, LoraGenMode]],
+        # Per layer: weight-convolution role -> precision, overriding the layer's precision.
+        "node_precision": NotRequired[dict[LayerID, dict[str, "FileGenPrecision"]]],
     }
 )
 
@@ -135,14 +138,33 @@ LayerConfiguration = TypedDict(
     "LayerConfiguration", {
         "precision": FileGenPrecision,
         "lora": NotRequired[LoraGenMode],
+        # Weight-convolution role (ModelGraph.weight_roles) -> precision for this graph.
+        "node_precision": NotRequired[dict[str, "FileGenPrecision"]],
     }
 )
 
 
-def _quantization_params(precision: FileGenPrecision) -> QuantizationParams:
+# Precisions a weight convolution can take apart from its graph's precision.
+NODE_PRECISIONS = {"BF16": QuantizationPrecision.BFLOAT_16}
+
+
+def layer_configuration(gen_config: GenConfiguration, layer_id: LayerID, precision) -> LayerConfiguration:
+    """One graph's configuration out of the per-layer configuration."""
+    cfg: LayerConfiguration = {"precision": precision}
+    if gen_config.get("lora"):
+        cfg["lora"] = gen_config["lora"][layer_id]
+    nodes = gen_config.get("node_precision", {}).get(layer_id)
+    if nodes:
+        cfg["node_precision"] = dict(nodes)
+    return cfg
+
+
+def _quantization_params(
+    precision: FileGenPrecision, node_precision: dict[str, FileGenPrecision] | None = None
+) -> QuantizationParams:
     """
     Get the quantization parameters to use for quantizing a model with
-    the given precision.
+    the given precision; node_precision maps graph node names to their own precision.
     """
     match precision:
         case FileGenPrecision.BF16:
@@ -156,11 +178,16 @@ def _quantization_params(precision: FileGenPrecision) -> QuantizationParams:
                 f"Model SDK files generation for precision={precision} is not implemented"
             )
 
-    return (
+    params = (
         default_quantization
             .with_activation_quantization(bfloat16_scheme())
             .with_weight_quantization(wq)
     )
+    if node_precision:
+        params = params.with_custom_quantization_configs({
+            node: {"quantization_precision": NODE_PRECISIONS[p.value]} for node, p in node_precision.items()
+        })
+    return params
 
 
 class EvalMode(str, Enum):
@@ -205,6 +232,8 @@ class BaseModel(ABC):
     sima_path: Path = field(default="sima_files", kw_only=True)
     hf_model: LocalHuggingFaceModel | GgufModel | None = field(default=None, kw_only=True)
     vlm_helper: VlmHelper | None = field(default=None, kw_only=True)
+    # The float pass's node_precision (role -> precision), set by gen_files for ModelGraph.save().
+    node_precision: dict = field(default_factory=dict, init=False, repr=False, compare=False)
     enable_filter_sharing: ClassVar[bool] = True
 
     def gen_files(
@@ -239,11 +268,18 @@ class BaseModel(ABC):
             match gen_mode:
                 case FileGenMode.SOURCE_TO_FP:
                     self.sima_model_sdk_path.mkdir(parents=True, exist_ok=True)
+                    # ModelGraph.save() resolves the roles and records the nodes they name.
+                    self.node_precision = layer_cfg.get("node_precision", {})
                     self.generate_graph(layer_cfg, quantizable=True)
                 case FileGenMode.FP_TO_QUANT:
                     self.sima_path.mkdir(parents=True, exist_ok=True)
                     self.quantize_model_sdk(layer_cfg, log_level=log_level)
                 case FileGenMode.SOURCE_TO_QUANT:
+                    if layer_cfg.get("node_precision"):
+                        raise ValueError(
+                            f"{self.model_name}: node_precision needs a graph LLiMa quantizes; this graph "
+                            "keeps the checkpoint's stored codes"
+                        )
                     self.sima_model_sdk_path.mkdir(parents=True, exist_ok=True)
                     self.generate_graph(layer_cfg, quantizable=False)
                 case FileGenMode.MODEL_SDK_COMPILE:
@@ -304,6 +340,11 @@ class BaseModel(ABC):
         return self.sima_model_sdk_path / f"{self.model_name}.fp32.sima"
 
     @property
+    def sdk_node_precision_file_name(self) -> Path:
+        """Per-node precisions the floating-point Model SDK file was written for (only if any)."""
+        return self.sima_model_sdk_path / f"{self.model_name}.node_precision.json"
+
+    @property
     def sdk_file_name(self) -> Path:
         """Path to the generated quantized Model SDK file."""
         return self.sima_model_sdk_path / f"{self.model_name}.sima"
@@ -359,18 +400,64 @@ class BaseModel(ABC):
             str(sima_model_sdk_path.name), str(sima_model_sdk_path.parent)
         )
 
-        quant_params = _quantization_params(layer_cfg["precision"])
+        quant_params = _quantization_params(
+            layer_cfg["precision"], self.recorded_node_precision(layer_cfg.get("node_precision", {}))
+        )
         quant_params.calibration_method = SkipCalibration()
         optimization_configs = afe.apis.loaded_net._update_optimization_configs_with_quant_config(
             quant_params
         )
+        # The per-node configurations are not part of the optimization configurations.
         calibrate_and_quantize_net = afe.driver.passes.calibration_quantization(
-            optimization_configs, system_backend=Backend.EV
+            optimization_configs, system_backend=Backend.EV,
+            custom_quantization_configs=quant_params.custom_quantization_configs,
         )
         net = calibrate_and_quantize_net(net, None).run()
         afe.ir.serializer.save_awesomenet(
             net, self.model_name, str(self.sima_model_sdk_path)
         )
+
+    def write_node_precision(self, roles: dict[str, list[str]]):
+        """Record, next to the floating-point file, the nodes that this graph's node_precision
+        (role -> precision) names; ``roles`` is the graph's weight-convolution role -> node names.
+        Writes nothing for a graph without node_precision."""
+        path = self.sdk_node_precision_file_name
+        path.unlink(missing_ok=True)
+        asked = self.node_precision
+        if not asked:
+            return
+        unknown = sorted(set(asked) - set(roles))
+        if unknown:
+            raise ValueError(
+                f"{self.model_name}: node_precision names unknown role(s) {', '.join(unknown)}; "
+                f"this graph's weight-convolution roles are {', '.join(sorted(roles))}"
+            )
+        for role, value in asked.items():
+            if FileGenPrecision(value).value not in NODE_PRECISIONS:
+                raise ValueError(
+                    f"{self.model_name}: node_precision {role}={FileGenPrecision(value).value} is not supported; "
+                    f"a node can take {', '.join(NODE_PRECISIONS)}"
+                )
+        record = {
+            "roles": {role: FileGenPrecision(value).value for role, value in sorted(asked.items())},
+            "nodes": {node: FileGenPrecision(asked[role]).value
+                      for role in sorted(asked) for node in roles[role]},
+        }
+        path.write_text(json.dumps(record, indent=1, sort_keys=True) + "\n")
+
+    def recorded_node_precision(self, asked: dict[str, FileGenPrecision]) -> dict[str, FileGenPrecision]:
+        """Node name -> precision for quantization, from the record the float pass wrote; the
+        record must be for the same roles and precisions as asked now."""
+        path = self.sdk_node_precision_file_name
+        recorded = json.loads(path.read_text()) if path.is_file() else {"roles": {}, "nodes": {}}
+        asked_roles = {role: FileGenPrecision(value).value for role, value in asked.items()}
+        if recorded["roles"] != asked_roles:
+            raise ValueError(
+                f"{self.model_name}: the floating-point graph was written for node_precision "
+                f"{recorded['roles'] or 'none'}, the quantization asks for {asked_roles or 'none'}; "
+                "regenerate the floating-point graph"
+            )
+        return {node: FileGenPrecision(value) for node, value in recorded["nodes"].items()}
 
     def get_mla_input_tessellate_params(self) -> dict[int, TensorTessellateParameters]:
         """

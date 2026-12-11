@@ -11,7 +11,7 @@ from sima_lmm.logging import sima_log_info, sima_log_warning
 
 from sima_lmm.gguf.gguf_conversion import GgufModel
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
-from sima_lmm.model.base import BaseModel, EvalMode, FileGenMode, GenConfiguration
+from sima_lmm.model.base import BaseModel, EvalMode, FileGenMode, GenConfiguration, layer_configuration
 from sima_lmm.model.language_pre_model import LanguagePreModel
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.language_moe_router_model import LanguageMoeRouterModel
@@ -107,7 +107,6 @@ class LanguageModel(BaseModel):
         num_tokens = self.cfg.pipeline_cfg.input_token_group_size
         single_model_num_tokens = self.cfg.lm_cfg.single_model_num_tokens
         precision = gen_config["precision"]
-        lora_mode = gen_config.get("lora", None)
 
         for layer_id, curr_precision in precision.items():
             part_model = None
@@ -217,10 +216,7 @@ class LanguageModel(BaseModel):
                 case _:
                     # Not a part of this model
                     continue
-            curr_cfg = {"precision": curr_precision}
-            if lora_mode:
-                curr_cfg["lora"] = lora_mode[layer_id]
-            model_list.append((part_model, curr_cfg))
+            model_list.append((part_model, layer_configuration(gen_config, layer_id, curr_precision)))
 
         speculative_cfg = self.cfg.lm_cfg.speculative_decoding_cfg
         if (

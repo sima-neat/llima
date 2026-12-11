@@ -8,7 +8,7 @@ from afe.apis.defines import TensorDRAMLayout
 from afe.ir.defines import get_expected_tensor_value
 from sima_lmm.model.base import (
     BaseModel, EvalMode, FileGenMode, TensorTessellateParameters, GenConfiguration,
-    LayerConfiguration
+    LayerConfiguration, layer_configuration
 )
 from sima_lmm.model.gemma4_vision_model import Gemma4VisionLayerModel
 from sima_lmm.model.qwen_vision_model import QwenVisionLayerModel
@@ -141,7 +141,6 @@ class VisionModel(BaseModel):
             resume: Generate the files if missing.
         """
         precision = gen_config["precision"]
-        lora_mode = gen_config.get("lora", None)
 
         # Create a list of all models to compile
         model_list = list()
@@ -152,10 +151,7 @@ class VisionModel(BaseModel):
                 case _:
                     # Not a part of this model
                     continue
-            curr_cfg = {"precision": curr_precision}
-            if lora_mode:
-                curr_cfg["lora"] = lora_mode[layer_id]
-            model_list.append((part_model, curr_cfg))
+            model_list.append((part_model, layer_configuration(gen_config, layer_id, curr_precision)))
 
         # Finished creating model_list.  Compile these models.
         self.gen_files_from_model_list(model_list, gen_mode, num_processes, log_level, resume)

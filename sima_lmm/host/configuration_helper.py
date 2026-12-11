@@ -91,7 +91,7 @@ def _decode_layer_configuration(c: dict) -> LayerConfiguration | None:
         _abort(f"Layer configuration returned a {type(c)}; expected a dict")
 
     c_keys = set(c.keys())
-    c_keys.difference_update({"compile", "precision", "lora"})
+    c_keys.difference_update({"compile", "precision", "lora", "node_precision"})
     if c_keys:
         _abort(f"Layer configuration returned unexpected keys: {str(c_keys)}")
 
@@ -125,13 +125,33 @@ def _decode_layer_configuration(c: dict) -> LayerConfiguration | None:
             f"Layer configuration returned unrecognized value '{lora_flag}' in 'lora'"
         )
 
+    node_flag = c.get("node_precision", {})
+    if not isinstance(node_flag, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in node_flag.items()
+    ):
+        _abort(
+            "Layer configuration returned 'node_precision' that is not a dict of role name to "
+            "precision name"
+        )
+    node_value = {}
+    for role, value in node_flag.items():
+        try:
+            node_value[role] = FileGenPrecision(value)
+        except ValueError:
+            _abort(
+                f"Layer configuration returned unrecognized value '{value}' in 'node_precision' for '{role}'"
+            )
+
     if not compile_flag:
         return None
 
-    return {
+    decoded: LayerConfiguration = {
         "precision": precision_value,
         "lora": lora_value,
     }
+    if node_value:
+        decoded["node_precision"] = node_value
+    return decoded
 
 
 def _fetch_configuration(
@@ -153,6 +173,7 @@ def _fetch_configuration(
 
     precision_configuration = {}
     lora_configuration = {}
+    node_configuration = {}
     for layer_id in layer_ids:
         encoded_layer_id = _encode_layer_id(layer_id)
         try:
@@ -168,8 +189,13 @@ def _fetch_configuration(
         if layer_configuration is not None:
             precision_configuration[layer_id] = layer_configuration["precision"]
             lora_configuration[layer_id] = layer_configuration["lora"]
+            if "node_precision" in layer_configuration:
+                node_configuration[layer_id] = layer_configuration["node_precision"]
 
-    return {"precision": precision_configuration, "lora": lora_configuration}
+    configuration: GenConfiguration = {"precision": precision_configuration, "lora": lora_configuration}
+    if node_configuration:
+        configuration["node_precision"] = node_configuration
+    return configuration
 
 
 def model_properties(cfg: VlmConfig | VlaConfig) -> dict[str, Any]:
