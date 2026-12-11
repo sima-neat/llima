@@ -376,9 +376,15 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "branch" &&
                 "${GITHUB_REF_NAME}" != "develop" &&
                 "${GITHUB_REF_NAME}" != "main" &&
-                "${GITHUB_REF_NAME}" != release* ]]; then
+                "${GITHUB_REF_NAME}" != release* &&
+                "${GITHUB_REF_NAME}" != *-prep ]]; then
             validation_mode="compare"
+            # A platform-line PR (base *-prep) compares against that line's
+            # compiler: develop may already carry graph changes the line lacks.
             base_ref="develop"
+            if [[ "${GITHUB_BASE_REF:-}" == *-prep ]]; then
+              base_ref="${GITHUB_BASE_REF}"
+            fi
             base_revision="${base_ref}@latest"
             package_spec="llima/compiler@${base_ref}"
           fi
