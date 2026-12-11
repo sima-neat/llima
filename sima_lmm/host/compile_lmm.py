@@ -20,6 +20,8 @@ from sima_lmm.host.configuration_helper import (
 )
 from sima_lmm.host.compile_lora_adapter import compile_lora_adapter
 from sima_lmm.model import FileGenMode, FileGenPrecision, VisionLanguageModel
+from sima_lmm.model.action.action_model import ActionModel
+from sima_lmm.model.action.family import ActionCompileOptions, find_action_family
 
 def _print_precisions(precision: dict[LayerID, FileGenPrecision], for_quantize: bool):
     """
@@ -54,8 +56,45 @@ def gen_files(
     log_level: int, image_resolution: list[int] | None, draft_model_path: Path | None,
     draft_output_path: Path | None, speculative_block_size: int | None = None,
     max_audio_duration: int | None = None,
+    action_options: ActionCompileOptions | None = None,
 ):
     enable_verbose_error_messages()
+    if model_path.is_dir() and find_action_family(model_path) is not None:
+        # Action models derive their prefix width, context and caches from the checkpoint.
+        not_applicable = [name for name, given in (
+            ("max_num_tokens", max_num_tokens is not None),
+            ("language_group_size", language_group_size is not None),
+            ("future_token_mask_size", future_token_mask_size is not None),
+            ("quantize_kv_cache", bool(quantize_kv_cache)),
+            ("return_logits", bool(return_logits)),
+            ("system_prompt", system_prompt is not None),
+            ("chat_template", chat_template is not None),
+            ("image_resolution", image_resolution is not None),
+            ("draft_model_path", draft_model_path is not None),
+            ("speculative_block_size", speculative_block_size is not None),
+            ("lora_path", lora_path is not None),
+        ) if given]
+        if not_applicable:
+            _abort(
+                f"{', '.join(not_applicable)} do not apply to action-model checkpoints: the prefix, "
+                "context and BF16 K/V cache come from the checkpoint"
+            )
+        model = ActionModel.from_checkpoint(
+            model_path, output_path / "sima_files", action_options or ActionCompileOptions(),
+            quantize_embeddings=bool(quantize_embeddings),
+        )
+        if configuration_path is None:
+            configuration = default_configuration(model)
+        else:
+            configuration = read_configuration_file(model, configuration_path)
+        configuration = model.resolve_precisions(configuration, from_hook=configuration_path is not None)
+        _gen_model_files(
+            model, configuration, file_gen_mode, configuration_path, num_processes, log_level, resume
+        )
+        return
+    if action_options is not None:
+        _abort(f"{model_path} is not an action-model checkpoint; action options do not apply")
+
     models = list()
 
     base_model = VisionLanguageModel.from_hf_cache(
@@ -111,27 +150,46 @@ def gen_files(
         )
 
     for model, gen_config in zip(models, configurations):
-        if file_gen_mode == FileGenMode.ALL:
-            modes = [FileGenMode.DEVKIT]
-            if (
-                isinstance(model.hf_model, LocalHuggingFaceModel)
-                and not model.hf_model.is_compressed_tensors_model()
-            ):
-                modes.extend([FileGenMode.SOURCE_TO_FP, FileGenMode.FP_TO_QUANT])
-            else:
-                modes.append(FileGenMode.SOURCE_TO_QUANT)
-            modes.append(FileGenMode.MODEL_SDK_COMPILE)
+        _gen_model_files(
+            model, gen_config, file_gen_mode, configuration_path, num_processes, log_level, resume,
+            check_selection=False,
+        )
+
+
+def _gen_model_files(
+    model, gen_config, file_gen_mode: FileGenMode, configuration_path: Path | None,
+    num_processes: int, log_level: int, resume: bool, check_selection: bool = True,
+):
+    """Run the compiler passes of one model."""
+    if check_selection and file_gen_mode != FileGenMode.DEVKIT and not gen_config["precision"]:
+        _abort(
+            f"Configuration {configuration_path or '(default)'} selects no components. "
+            "Return {'compile': True} for at least one component."
+        )
+    if file_gen_mode == FileGenMode.ALL:
+        modes = [FileGenMode.DEVKIT]
+        if (
+            isinstance(model.hf_model, LocalHuggingFaceModel)
+            and not model.hf_model.is_compressed_tensors_model()
+        ):
+            modes.extend([FileGenMode.SOURCE_TO_FP, FileGenMode.FP_TO_QUANT])
         else:
-            modes = [file_gen_mode]
+            modes.append(FileGenMode.SOURCE_TO_QUANT)
+        modes.append(FileGenMode.MODEL_SDK_COMPILE)
+    else:
+        modes = [file_gen_mode]
 
-        _print_precisions(gen_config["precision"], FileGenMode.SOURCE_TO_QUANT in modes or FileGenMode.FP_TO_QUANT in modes)
+    _print_precisions(gen_config["precision"], FileGenMode.SOURCE_TO_QUANT in modes or FileGenMode.FP_TO_QUANT in modes)
 
-        for mode in modes:
-            model.gen_files(
-                mode, gen_config=gen_config, log_level=log_level, num_processes=num_processes,
-                resume=resume
-            )
-            print(f"Generated mode={mode.name} files for {model.model_name}", flush=True)
+    for mode in modes:
+        model.gen_files(
+            mode, gen_config=gen_config, log_level=log_level, num_processes=num_processes,
+            resume=resume
+        )
+        print(f"Generated mode={mode.name} files for {model.model_name}", flush=True)
+    notice = model.package_notice() if FileGenMode.MODEL_SDK_COMPILE in modes else None
+    if notice:
+        print(notice, flush=True)
 
 def _safe_resolve(p: Path) -> Path:
     """
@@ -216,18 +274,18 @@ def main():
 
     group = parser.add_argument_group("Model compilation parameters")
     group.add_argument(
-        "--max_num_tokens", type=int, metavar="N", default=4096,
+        "--max_num_tokens", type=int, metavar="N", default=None,
         help="Maximum number of input tokens that the model will support; "
              "must be a multiple of 1024 (default: 4096)"
     )
     group.add_argument(
-        "--language_group_size", type=int, metavar="N", default=128,
+        "--language_group_size", type=int, metavar="N", default=None,
         help="Compile models for a multiple of this many tokens.  "
              "Reduces compiled code size at the cost of runtime overhead for padding tokens.  "
              "(default: 128)"
     )
     group.add_argument(
-        "--future_token_mask_size", type=int, metavar="N", default=128,
+        "--future_token_mask_size", type=int, metavar="N", default=None,
         help="Size of token mask.  "
              "Token masks reduce compiled code size at the cost of redundant computation by "
              "reusing models for generating multiple tokens.  "
@@ -247,18 +305,19 @@ def main():
         action="store_true", help=argparse.SUPPRESS,
     )
     group.add_argument(
-        "--quantize_embeddings", action=argparse.BooleanOptionalAction, default=True,
+        "--quantize_embeddings", action=argparse.BooleanOptionalAction, default=None,
         help=(
             "Quantizes embedding tables for LLMs and VLMs to reduce memory "
-            "consumption. This may result in a loss of accuracy. Enabled by default; disable with "
-            "--no-quantize_embeddings."
+            "consumption. This may result in a loss of accuracy. Enabled by default for LLMs and "
+            "VLMs (disable with --no-quantize_embeddings); off by default for action models."
         )
     )
     group.add_argument(
-        "--quantize_kv_cache", action=argparse.BooleanOptionalAction, default=True,
+        "--quantize_kv_cache", action=argparse.BooleanOptionalAction, default=None,
         help=(
             "Enables kv_cache quantization to reduce memory consumption. This may result in a loss"
-            " of accuracy. Enabled by default; disable with --no-quantize_kv_cache."
+            " of accuracy. Enabled by default; disable with --no-quantize_kv_cache. Action models"
+            " always use a BF16 cache."
         )
     )
     egroup = group.add_mutually_exclusive_group()
@@ -315,6 +374,17 @@ def main():
         help="Set to compile LoRA weights."
     )
 
+    group = parser.add_argument_group("Action models")
+    group.add_argument(
+        "--data", type=Path, metavar="DIR",
+        help="LeRobot dataset (v3) whose frames are replayed through the float model to write "
+             "fixtures and the policy contract's robot section"
+    )
+    group.add_argument(
+        "--num_fixtures", type=int, metavar="N",
+        help="Fixtures written from --data, spread over its episodes (default: 8)"
+    )
+
     group = parser.add_argument_group("Advanced options")
     group.add_argument(
         "--resume", action=argparse.BooleanOptionalAction, default=False,
@@ -346,6 +416,24 @@ def main():
             parser.error(f"{label} path must be a Hugging Face directory or a .gguf file: {path}")
     if args.configuration_file is not None and not args.configuration_file.is_file():
         parser.error(f"Configuration file not found or not a regular file: {args.configuration_file}")
+
+    action_model = args.model_path.is_dir() and find_action_family(args.model_path) is not None
+    action_options = None
+    if action_model:
+        try:
+            fixtures = {} if args.num_fixtures is None else {"num_fixtures": args.num_fixtures}
+            action_options = ActionCompileOptions(dataset=args.data, **fixtures)
+        except ValueError as exc:
+            parser.error(str(exc))
+    else:
+        for option in ("data", "num_fixtures"):
+            if getattr(args, option) is not None:
+                parser.error(f"--{option} applies to action-model checkpoints only")
+        for name, default in (("max_num_tokens", 4096), ("language_group_size", 128),
+                              ("future_token_mask_size", 128), ("quantize_embeddings", True),
+                              ("quantize_kv_cache", True)):
+            if getattr(args, name) is None:
+                setattr(args, name, default)
 
     if args.jobs is None:
         print(
@@ -437,6 +525,7 @@ def main():
             args.draft_model_path, draft_output_path,
             args.speculative_block_size,
             args.max_audio_duration,
+            action_options=action_options,
         )
     except (FileNotFoundError, NotADirectoryError, PermissionError) as exc:
         _abort(str(exc))
