@@ -158,9 +158,9 @@ jobs:
 
   resolve-sysroot:
     name: Resolve Sysroot
-    uses: sima-neat/.github/.github/workflows/resolve-sysroot.yml@6ddbe715f16d7677c6e5db99a862fe89be3311ec
+    uses: sima-neat/.github/.github/workflows/resolve-sysroot.yml@056e60bdbe8e15fff7c2a1c34dd046c53099b60f
     with:
-      shared_workflow_ref: 6ddbe715f16d7677c6e5db99a862fe89be3311ec
+      shared_workflow_ref: 056e60bdbe8e15fff7c2a1c34dd046c53099b60f
 
   resolve-vulcan-config:
     name: Resolve Vulcan Config
@@ -695,7 +695,7 @@ jobs:
 
       - name: Install exact root artifact
         env:
-          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_PASSWORD }}
+          DEVKIT_PASSWORD: ${{ secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}
           LLIMA_INSTALLER_RUNTIME_ONLY: "ON"
         run: |
           set -euo pipefail
