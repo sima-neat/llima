@@ -31,7 +31,7 @@ namespace simaai::llima
     struct PreprocessedChat;
     struct PreparedChat;
     class VisionModel;
-    class AudioModel;
+    class AudioEncoderModel;
 
     struct EncodedImageData;
     // Shared handle to reusable vision-encoder output.
@@ -161,7 +161,7 @@ namespace simaai::llima
 
         std::shared_ptr<LanguageRuntime> language_;
         std::unique_ptr<VisionModel> vision_model_;
-        std::unique_ptr<AudioModel> audio_model_;
+        std::unique_ptr<AudioEncoderModel> audio_model_;
         // ZMQ also uses the model configuration and chat benchmark metadata.
         friend class ZmqServer;
 

@@ -1,66 +1,258 @@
-#include "vlm/AudioModel.hpp"
-#include "language/RequestScope.hpp"
-#include "package/ModelResources.hpp"
+#include "AudioModel.hpp"
+#include "language/Lfm2AudioModel.hpp"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <stdexcept>
 
 namespace simaai::llima
 {
-    AudioModel::AudioModel(const std::filesystem::path& path, std::shared_ptr<FileProvider> files)
+    namespace
     {
-        const auto package = ModelResources<VlmConfig>::acquire(path, std::move(files));
-        const auto& config = package->cfg;
-        const auto& audio  = config.audio_cfg.value();
-        if (audio.hidden_size == 0 || audio.attention_chunk_size == 0 || audio.max_tokens == 0
-            || config.audio_model_name.size() != audio.num_hidden_layers || config.audio_model_name.empty())
+        using Clock = std::chrono::steady_clock;
+
+        double elapsed_ms(Clock::time_point start)
         {
-            throw std::invalid_argument("Incomplete Gemma audio encoder configuration");
+            return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
         }
 
-        frames_     = audio.num_frames();
-        max_tokens_ = audio.max_tokens;
-        const auto frontend =
-            nlohmann::json::parse(*package->files->open_stream("devkit/audio_preprocessor_config.json"));
-        const auto add_buffer = [&](std::string name, std::vector<size_t> shape) {
-            buffers_.try_emplace(name, name, std::move(shape), "bfloat16", true).first->second.allocate();
+        struct GenerationGuard
+        {
+            std::atomic_flag& active;
+            explicit GenerationGuard(std::atomic_flag& value) : active(value)
+            {
+                if (active.test_and_set()) { throw std::logic_error("AudioModel is already generating a response"); }
+            }
+            ~GenerationGuard() { active.clear(); }
         };
-        add_buffer("audio_features", { frames_, frontend.value("num_mel_bins", 128U) });
-        add_buffer("audio_mask", { frames_, 1 });
-        add_buffer("audio_hidden_0", { audio.padded_tokens(), audio.hidden_size });
-        add_buffer("audio_hidden_1", { audio.padded_tokens(), audio.hidden_size });
 
-        for (size_t i = 0; i < config.audio_model_name.size(); ++i)
+        struct ProfiledBackend : AudioGenerationBackend
         {
-            const auto& name = config.audio_model_name[i];
-            const bool last  = i + 1 == config.audio_model_name.size();
-            auto& input      = buffers_.at(i == 0 ? "audio_features" : fmt::format("audio_hidden_{}", (i - 1) % 2));
-            std::vector<MlaBufferSlice> outputs(last && config.pipeline_cfg.quantize_embeddings ? 2 : 1);
-            if (!last) { outputs[0] = MlaBufferSlice(&buffers_.at(fmt::format("audio_hidden_{}", i % 2))); }
-            layers_.push_back(std::make_unique<MlaModelWithBuffer>(
-                package->elf_dir / (name + "_stage1_mla.elf"),
-                std::vector<MlaBufferSlice> { &input, &buffers_.at("audio_mask") }, std::move(outputs)));
-            MlaModelWithBuffer::load_all_models(package->elf_dir / name, package->files.get());
+            Lfm2AudioModel& model;
+            Clock::time_point started;
+            AudioBackendTimings timings;
+            size_t forward_calls = 0;
+
+            ProfiledBackend(Lfm2AudioModel& value, Clock::time_point start) : model(value), started(start) {}
+            size_t hidden_size() const override { return model.hidden_size(); }
+            void record(const char* name, Clock::time_point begin, size_t tokens = 0)
+            {
+                if (timings.first_steps.size() < 64)
+                {
+                    timings.first_steps.push_back({ name, tokens, elapsed_ms(begin), elapsed_ms(started) });
+                }
+            }
+            void reset() override
+            {
+                const auto begin = Clock::now();
+                model.reset();
+                timings.reset_ms = elapsed_ms(begin);
+                record("reset", begin);
+            }
+            std::vector<float> forward(std::span<const float> values) override
+            {
+                const auto begin = Clock::now();
+                auto output      = model.forward(values);
+                timings.forward_ms += elapsed_ms(begin);
+                record(forward_calls++ ? "backbone" : "prefill", begin, values.size() / hidden_size());
+                return output;
+            }
+            std::vector<float> text_logits(std::span<const float> values) override
+            {
+                const auto begin = Clock::now();
+                auto output      = model.text_logits(values);
+                timings.text_head_ms += elapsed_ms(begin);
+                record("text_head", begin);
+                return output;
+            }
+            std::array<uint32_t, 8> audio_codes(std::span<const float> values,
+                                                const AudioSamplingOptions& options,
+                                                std::mt19937_64& random) override
+            {
+                const auto begin = Clock::now();
+                auto output      = model.audio_codes(values, options, random);
+                timings.depth_ms += elapsed_ms(begin);
+                record("depth", begin);
+                return output;
+            }
+            std::vector<float> text_embedding(uint32_t token) override { return model.text_embedding(token); }
+            std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes) override
+            {
+                return model.audio_embedding(codes);
+            }
+        };
+
+        AudioStopReason public_stop_reason(AudioGenerationEngine::StopReason reason)
+        {
+            using PrivateReason = AudioGenerationEngine::StopReason;
+            switch (reason)
+            {
+                case PrivateReason::EndOfSequence: return AudioStopReason::EndOfSequence;
+                case PrivateReason::TokenLimit: return AudioStopReason::TokenLimit;
+                case PrivateReason::Cancelled: return AudioStopReason::Cancelled;
+                case PrivateReason::CallbackStopped: return AudioStopReason::CallbackStopped;
+            }
+            throw std::logic_error("Unknown audio generation stop reason");
         }
+    } // namespace
+
+    struct AudioModel::Impl
+    {
+        Lfm2AudioModel model;
+        AudioModelInfo info;
+        size_t context_length;
+        std::atomic_flag active = ATOMIC_FLAG_INIT;
+
+        explicit Impl(const std::filesystem::path& root) : model(root)
+        {
+            nlohmann::json config;
+            std::ifstream(root / "audio_runtime.json") >> config;
+            info.name              = "LFM2.5-Audio-1.5B";
+            info.max_input_samples = config.at("options").at("audio_frames").get<size_t>() * 160 - 1;
+            context_length         = config.at("options").at("context_length");
+        }
+    };
+
+    const char* get_audio_stop_reason_name(AudioStopReason reason)
+    {
+        switch (reason)
+        {
+            case AudioStopReason::EndOfSequence: return "eos";
+            case AudioStopReason::TokenLimit: return "max_steps";
+            case AudioStopReason::Cancelled: return "cancelled";
+            case AudioStopReason::CallbackStopped: return "callback_stopped";
+        }
+        throw std::invalid_argument("Unknown audio stop reason");
     }
 
-    void AudioModel::run(const AudioInput& audio,
-                         std::map<uint8_t, MlaBufferSlice>& destinations,
-                         const RequestScope& request)
+    AudioModel::AudioModel(const std::filesystem::path& runtime_directory) :
+        impl_(std::make_unique<Impl>(runtime_directory))
+    {}
+    AudioModel::~AudioModel() = default;
+    const AudioModelInfo& AudioModel::get_info() const
     {
-        if (audio.features.size() != buffers_.at("audio_features").get_num_elems() || audio.mask.size() != frames_
-            || audio.num_tokens == 0 || audio.num_tokens > max_tokens_)
+        return impl_->info;
+    }
+
+    AudioResult AudioModel::generate(const AudioRequest& request, const AudioCallbacks& callbacks)
+    {
+        GenerationGuard guard(impl_->active);
+        const char* task;
+        const char* system;
+        switch (request.task)
         {
-            throw std::invalid_argument("Audio features do not match the compiled encoder");
+            case AudioTask::Interleaved:
+                task   = "interleaved";
+                system = "Respond with interleaved text and audio.";
+                break;
+            case AudioTask::Asr:
+                task   = "asr";
+                system = "Perform ASR.";
+                if (request.pcm.empty()) { throw std::invalid_argument("ASR requires input PCM"); }
+                break;
+            case AudioTask::Tts:
+                task   = "tts";
+                system = "Perform TTS. Use the UK male voice.";
+                if (!request.pcm.empty() || request.text.empty())
+                {
+                    throw std::invalid_argument("TTS requires text without input PCM");
+                }
+                break;
+            default: throw std::invalid_argument("Unknown audio task");
         }
-        buffers_.at("audio_features").upload(audio.features.data());
-        buffers_.at("audio_mask").upload(audio.mask.data());
-        for (size_t i = 0; i < layers_.size(); ++i)
+        if (request.text.empty() && request.pcm.empty()) { throw std::invalid_argument("Supply text or input PCM"); }
+        if (!request.max_new_tokens) { throw std::invalid_argument("max_new_tokens must be positive"); }
+        if (request.max_new_tokens >= impl_->context_length)
         {
-            if (request.is_cancelled()) { return; }
-            layers_[i]->run(nullptr, i + 1 == layers_.size() ? &destinations : nullptr);
+            throw std::invalid_argument("Generation limit leaves no room for the prompt in the compiled context");
         }
-        for (const auto& [port, slice] : destinations)
+        if (request.pcm.size() > impl_->info.max_input_samples)
         {
-            auto* buffer = slice.get_buf_ptr();
-            buffer->invalidate_cache(slice.get_byte_offset(), buffer->get_buf_len(slice.get_buf_shapes()));
+            throw std::invalid_argument("Input PCM exceeds the compiled duration");
         }
+        if (std::any_of(request.pcm.begin(), request.pcm.end(),
+                        [](float sample) { return !std::isfinite(sample) || std::abs(sample) > 1.f; }))
+        {
+            throw std::invalid_argument("PCM samples must be finite and between -1 and 1");
+        }
+
+        const auto started = Clock::now();
+        AudioResult result;
+        auto& model = impl_->model;
+        ProfiledBackend backend(model, started);
+        AudioGenerationEngine engine(backend);
+        std::stop_callback cancellation(request.stop, [&] { engine.stop(); });
+        auto ready = [&] {
+            return !request.stop.stop_requested() && (!callbacks.should_continue || callbacks.should_continue());
+        };
+        if (!ready())
+        {
+            result.stop_reason =
+                request.stop.stop_requested() ? AudioStopReason::Cancelled : AudioStopReason::CallbackStopped;
+            result.request_ms = elapsed_ms(started);
+            return result;
+        }
+        std::vector<AudioPromptMessage> messages { { "system", system, {} }, { "user", request.text, {} } };
+        if (!request.pcm.empty()) { messages.back().audio_embeddings = model.encode_pcm(request.pcm); }
+        result.audio_encode_ms   = elapsed_ms(started);
+        auto prompt              = model.make_prompt(messages, impl_->context_length - request.max_new_tokens);
+        result.prompt_prepare_ms = elapsed_ms(started) - result.audio_encode_ms;
+        std::vector<uint32_t> text;
+        auto emit_pcm = [&](const std::vector<float>& pcm) {
+            if (pcm.empty()) { return true; }
+            if (!result.first_pcm_ms) { result.first_pcm_ms = elapsed_ms(started); }
+            result.samples += pcm.size();
+            return !callbacks.pcm || callbacks.pcm(pcm);
+        };
+        result.stop_reason = AudioStopReason::Cancelled;
+        if (ready())
+        {
+            result.stop_reason = public_stop_reason(engine.generate(
+                request.task == AudioTask::Interleaved ? AudioGenerationEngine::Mode::Interleaved :
+                                                         AudioGenerationEngine::Mode::Sequential,
+                prompt, request.max_new_tokens, {}, audio_sampling_options_for_task(task),
+                [&](const AudioGeneratedToken& token) {
+                    if (!ready()) { return false; }
+                    bool accepted = true;
+                    if (token.is_audio)
+                    {
+                        if (std::all_of(token.codes.begin(), token.codes.end(), [](auto code) { return code < 2048; }))
+                        {
+                            ++result.audio_frames;
+                            if (!result.first_audio_codes_ms) { result.first_audio_codes_ms = elapsed_ms(started); }
+                            accepted = emit_pcm(model.decode_codes(std::span(&token.codes, 1)));
+                        }
+                    }
+                    else
+                    {
+                        text.push_back(token.text);
+                        result.text = model.decode_text(text);
+                        if (!result.ttft_visible_ms && result.text.find_first_not_of(" \t\r\n") != std::string::npos)
+                        {
+                            result.ttft_visible_ms = elapsed_ms(started);
+                        }
+                        accepted = !callbacks.text || callbacks.text(result.text);
+                    }
+                    return accepted && ready();
+                }));
+        }
+        else if (!request.stop.stop_requested()) { result.stop_reason = AudioStopReason::CallbackStopped; }
+        if (result.stop_reason != AudioStopReason::Cancelled && result.stop_reason != AudioStopReason::CallbackStopped)
+        {
+            if (!ready() || !emit_pcm(model.decode_codes({}, true)))
+            {
+                result.stop_reason = AudioStopReason::CallbackStopped;
+            }
+        }
+        if (request.stop.stop_requested()) { result.stop_reason = AudioStopReason::Cancelled; }
+        result.backend_profile            = std::move(backend.timings);
+        const auto decoding               = backend.forward_calls ? model.decode_timings() : AudioDecodeTimings {};
+        result.decoder_network_ms         = decoding.network_ms;
+        result.inverse_fft_overlap_cpu_ms = decoding.waveform_cpu_ms;
+        result.request_ms                 = elapsed_ms(started);
+        return result;
     }
 } // namespace simaai::llima

@@ -11,7 +11,7 @@
 #include "VisionLanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
 #include "language/RequestScope.hpp"
-#include "vlm/AudioModel.hpp"
+#include "vlm/AudioEncoderModel.hpp"
 #include "vlm/VisionModel.hpp"
 #include "vlm/VlmHelper.hpp"
 
@@ -155,7 +155,10 @@ namespace simaai::llima
             // (fetch -> load -> evict), one ELF on disk at a time.
             vision_model_ = std::make_unique<VisionModel>(model_path, language_->resources->files);
         }
-        if (supports_audio()) { audio_model_ = std::make_unique<AudioModel>(model_path, language_->resources->files); }
+        if (supports_audio())
+        {
+            audio_model_ = std::make_unique<AudioEncoderModel>(model_path, language_->resources->files);
+        }
         language_->model = std::make_unique<LanguageModel>(
             model_path, language_->helper.get_stop_token_ids(), language_->helper.get_image_token_id(),
             language_->helper.get_pad_token_id(), language_->streamer, language_->resources->files,
