@@ -256,7 +256,8 @@ class ActionModel(BaseModel):
             sima_path: Output sima_files directory; its parent also receives staging/.
             options: Compile options (see ActionCompileOptions).
             model_name: Prefix of the generated file names; default the directory name.
-            quantize_embeddings: Store the token embedding table as INT8 rows with scales.
+            quantize_embeddings: Store the token embedding table as INT8 rows with scales; refused
+                for a family whose prefix has a state row (SmolVLA).
         """
         checkpoint, sima_path = Path(checkpoint), Path(sima_path)
         name = find_action_family(checkpoint)
@@ -268,6 +269,11 @@ class ActionModel(BaseModel):
 
             options = dataclasses.replace(options, camera_size=dataset_camera_size(Path(options.dataset)))
         family = load_action_family(name, checkpoint, policy, options)
+        if quantize_embeddings and any(segment.kind == SegmentKind.STATE for segment in family.prefix_segments()):
+            flag = _OPTION_FLAGS["quantize_embeddings"]
+            raise ValueError(f"{flag} does not apply to {name}: its prefix has a state row, which the state encoder "
+                             f"writes as BF16 without the INT8 scale every quantized prefix row needs; compile "
+                             f"without {flag}")
         model_name = model_name or checkpoint.name
 
         # Staging plays the role of the Hugging Face source directory LLiMa copies config and

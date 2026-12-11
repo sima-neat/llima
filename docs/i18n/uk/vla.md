@@ -70,7 +70,8 @@ hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.jso
 Ширина префікса, контекст і кеш K/V визначаються контрольною точкою, тому
 `--max_num_tokens`, `--language_group_size`, `--future_token_mask_size` та
 `--quantize_kv_cache` не застосовуються. Таблиця вкладень токенів лишається BF16, якщо не задано
-`--quantize_embeddings`.
+`--quantize_embeddings`. SmolVLA відхиляє `--quantize_embeddings`: рядок стану її префікса
+не має масштабу INT8, тож компілюйте її без цього параметра.
 
 Вихідний каталог містить скомпільовані графи, конфігурацію LeRobot політики
 та файли процесора, а також фікстури.

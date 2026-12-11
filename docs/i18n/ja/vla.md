@@ -69,7 +69,9 @@ DiT ブロックには INT4 の重みを推奨します。
 プレフィックスの幅、コンテキスト、K/V キャッシュはチェックポイントから決まるため、
 `--max_num_tokens`、`--language_group_size`、`--future_token_mask_size`、
 `--quantize_kv_cache` は適用されません。トークン埋め込みテーブルは、
-`--quantize_embeddings` を指定しない限り BF16 のままです。
+`--quantize_embeddings` を指定しない限り BF16 のままです。SmolVLA は
+`--quantize_embeddings` を拒否します。プレフィックスの状態行に INT8 スケールがないため、
+このオプションなしでコンパイルしてください。
 
 出力ディレクトリには、コンパイル済みのグラフ、ポリシーの LeRobot 設定とプロセッサファイル、
 フィクスチャが含まれます。

@@ -66,7 +66,9 @@ DiT 블록에는 INT4 가중치를 권장합니다.
 프리픽스 너비, 컨텍스트, K/V 캐시는 체크포인트에서 정해지므로
 `--max_num_tokens`, `--language_group_size`, `--future_token_mask_size`,
 `--quantize_kv_cache`는 적용되지 않습니다. 토큰 임베딩 테이블은
-`--quantize_embeddings`를 지정하지 않으면 BF16으로 유지됩니다.
+`--quantize_embeddings`를 지정하지 않으면 BF16으로 유지됩니다. SmolVLA는
+`--quantize_embeddings`를 거부합니다. 프리픽스의 상태 행에 INT8 스케일이 없으므로 이 옵션 없이
+컴파일하세요.
 
 출력 디렉터리에는 컴파일된 그래프, 정책의 LeRobot 설정 및 프로세서 파일, 픽스처가 들어 있습니다.
 

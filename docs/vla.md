@@ -70,7 +70,8 @@ INT4 weights on the DiT blocks are the recommended choice; see the GR00T example
 The prefix width, context and K/V cache come from the checkpoint, so
 `--max_num_tokens`, `--language_group_size`, `--future_token_mask_size` and
 `--quantize_kv_cache` do not apply. The token embedding table stays BF16 unless
-`--quantize_embeddings` is given.
+`--quantize_embeddings` is given. SmolVLA refuses `--quantize_embeddings`: the state row of its
+prefix has no INT8 scale, so compile it without the option.
 
 The output directory holds the compiled graphs, the policy's LeRobot configuration
 and processor files, and the fixtures.
