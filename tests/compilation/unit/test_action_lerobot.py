@@ -2,9 +2,10 @@
 
 import json
 
+import numpy as np
 import pytest
 
-from sima_lmm.model.action import lerobot
+from sima_lmm.model.action import host_engine, lerobot
 from sima_lmm.model.action.image import PADDING_LEFT_TOP
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
@@ -66,3 +67,20 @@ def test_policy_files_need_both_pipelines(tmp_path):
 
 def test_siglip_processor_config_size():
     assert lerobot.siglip_processor_config(224, 256)["size"] == {"height": 224, "width": 256}
+
+
+def test_quantile10_statistics_reach_the_host_engine(tmp_path):
+    from safetensors.numpy import save_file
+
+    step = {"registry_name": "normalizer_processor", "state_file": "normalizer.safetensors",
+            "config": {"norm_map": {"STATE": "QUANTILE10"}}}
+    (tmp_path / "policy_preprocessor.json").write_text(json.dumps({"steps": [step]}))
+    stats = {f"observation.state.{name}": np.full(2, value, np.float32)
+             for name, value in (("q01", -9), ("q10", -1), ("q90", 3), ("q99", 9))}
+    save_file(stats, str(tmp_path / "normalizer.safetensors"))
+    spec = lerobot.normalization(tmp_path, "observation.state", "STATE",
+                                 processor="policy_preprocessor", registry_name="normalizer_processor")
+    assert spec["mode"] == "quantiles" and "q01" not in spec
+    assert (spec["q10"], spec["q90"]) == ([-1.0, -1.0], [3.0, 3.0])
+    assert host_engine.range_bounds(spec) == ("q10", "q90")
+    np.testing.assert_array_equal(host_engine.normalize(np.array([-1.0, 3.0]), spec), [-1.0, 1.0])

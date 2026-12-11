@@ -805,6 +805,36 @@ namespace
         write_json(root / "devkit/policy_contract.json", contract);
         require(load_action_config(files).action_normalization.rows == 1, "One row of action statistics");
         require(load_action_config(files).action_normalization.no_range.empty(), "No no_range field, no mask");
+        // LeRobot QUANTILE10: mode "quantiles" with q10/q90 when the contract has no q01.
+        contract["normalization"]["action"] = { { "mode", "quantiles" },
+                                                { "q10", { 0, 1, 2 } },
+                                                { "q90", { 3, 4, 5 } } };
+        write_json(root / "devkit/policy_contract.json", contract);
+        {
+            const auto stats = load_action_config(files).action_normalization;
+            require(stats.mode == NormalizationMode::Quantiles && stats.low == std::vector<float> { 0, 1, 2 }
+                        && stats.high == std::vector<float> { 3, 4, 5 },
+                    "q10/q90 quantile statistics");
+        }
+        contract["normalization"]["action"]["q01"] = { 0, 0, 0 };
+        contract["normalization"]["action"]["q99"] = { 1, 1, 1 };
+        write_json(root / "devkit/policy_contract.json", contract);
+        require(load_action_config(files).action_normalization.high == std::vector<float> { 1, 1, 1 },
+                "q01/q99 come first");
+        contract["normalization"]["action"] = { { "mode", "quantiles" },
+                                                { "min", { 0, 0, 0 } },
+                                                { "max", { 1, 1, 1 } } };
+        write_json(root / "devkit/policy_contract.json", contract);
+        try
+        {
+            load_action_config(files);
+            throw std::logic_error("Quantiles without q01/q99 or q10/q90 were accepted");
+        }
+        catch (const std::runtime_error& error)
+        {
+            require(std::string_view(error.what()).find("needs q01 and q99, or q10 and q90") != std::string_view::npos,
+                    "Quantiles without statistics name both pairs");
+        }
 
         // no_range: booleans of the bounds' shape; an unmasked dimension needs a range.
         contract["normalization"]["action"] = { { "mode", "min_max" },

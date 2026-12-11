@@ -75,7 +75,19 @@ namespace simaai::llima::action
             if (mode == "identity") { return result; }
             if (mode == "mean_std") { result.mode = NormalizationMode::MeanStd, low = "mean", high = "std"; }
             else if (mode == "min_max") { result.mode = NormalizationMode::MinMax, low = "min", high = "max"; }
-            else if (mode == "quantiles") { result.mode = NormalizationMode::Quantiles, low = "q01", high = "q99"; }
+            else if (mode == "quantiles")
+            {
+                // As host_engine.range_bounds: q01/q99 when present, else q10/q90 (LeRobot QUANTILE10).
+                result.mode    = NormalizationMode::Quantiles;
+                const bool q01 = json.contains("q01");
+                if (!q01 && !json.contains("q10"))
+                {
+                    fail(PolicyContractName,
+                         fmt::format("normalization.{}: mode \"quantiles\" needs q01 and q99, or q10 and q90", what));
+                }
+                low  = q01 ? "q01" : "q10";
+                high = q01 ? "q99" : "q90";
+            }
             else { fail(PolicyContractName, fmt::format("unsupported {} normalization mode \"{}\"", what, mode)); }
             const auto statistics = [&](const char* name, uint32_t& statistic_rows) {
                 const auto& values = get<nlohmann::ordered_json>(json, PolicyContractName, name);
