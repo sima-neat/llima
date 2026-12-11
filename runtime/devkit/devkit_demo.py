@@ -9,7 +9,14 @@ from pathlib import Path
 
 from sima_lmm.devkit import model_manager
 from sima_lmm.devkit.model_manager import ModelManager
-from sima_lmm.devkit.utils import CLI, WEB, ZMQServer, connect, disconnect
+from sima_lmm.devkit.utils import (
+    CLI,
+    WEB,
+    ActionCheck,
+    ZMQServer,
+    connect,
+    disconnect,
+)
 from sima_lmm.logging import (
     configure_runtime_logging,
     sima_log_exception,
@@ -85,6 +92,11 @@ def run_model(args: argparse.Namespace) -> int:
         )
     except RuntimeError as e:
         print(str(e), flush=True)
+        return 1
+    if (model_path / "devkit" / "vla_config.json").is_file():
+        return check_action_model(model_path, args)
+    if args.repeat is not None:
+        print("--repeat applies to action models only.", flush=True)
         return 1
     if not (model_path / "devkit").is_dir() or not (model_path / "elf_files").is_dir():
         print(
@@ -172,6 +184,40 @@ def run_model(args: argparse.Namespace) -> int:
         sima_log_info("Finalize done.")
 
     return 0
+
+
+# Options of the chat front ends, which an action model does not take.
+_CHAT_OPTIONS = {
+    "stt_model_path": "--stt_model_path",
+    "system_prompt": "--system_prompt",
+    "system_prompt_file": "--system_prompt_file",
+    "chat_template": "--chat_template",
+    "chat_template_file": "--chat_template_file",
+}
+ACTION_CHECK_REPEAT = 20
+
+
+def check_action_model(model_path: Path, args: argparse.Namespace) -> int:
+    """Check an action model on the device against its recorded requests (exit 0 pass, 1 fail, 2 not run)."""
+    if args.mode != DemoMode.CLI:
+        print("An action model has no web mode; `llima run <model>` checks it.", flush=True)
+        return 2
+    given = [flag for name, flag in _CHAT_OPTIONS.items() if getattr(args, name)]
+    if given:
+        print(f"{', '.join(given)} applies to chat models; an action model takes only --repeat.", flush=True)
+        return 2
+    repeat = ACTION_CHECK_REPEAT if args.repeat is None else args.repeat
+    if repeat < 1:
+        print("--repeat must be at least 1.", flush=True)
+        return 2
+
+    _init_logging(args.mode, args.log_level)
+    _kill_existing_llima_session()
+    connect(logging.INFO if args.log_level is None else args.log_level)
+    try:
+        return ActionCheck(model_path).run(repeat)
+    finally:
+        disconnect()
 
 
 def search_models(args: argparse.Namespace) -> int:
@@ -272,6 +318,12 @@ def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="Path to the file with chat template.",
+    )
+    run_parser.add_argument(
+        "--repeat",
+        type=int,
+        default=None,
+        help=f"Action models: requests timed for the latency (default {ACTION_CHECK_REPEAT}).",
     )
     run_parser.add_argument("--log_level", type=str, default=None, help="Logging level")
     run_parser.set_defaults(func=run_model)
