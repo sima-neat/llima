@@ -245,6 +245,25 @@ def test_a_resume_refuses_episodes_recorded_from_an_edited_dataset(tmp_path, mon
         model.gen_fixtures(config["precision"], resume=True)
 
 
+def test_a_resume_refuses_a_contract_changed_by_an_episode_that_is_not_recorded(tmp_path, monkeypatch):
+    """Episode 1 is too short to be recorded, but its first state is in the contract's rest pose:
+    edited in place, the kept fixtures still match and the rewritten contract would differ."""
+    import pandas as pd
+
+    data = _dataset(tmp_path, version="v3.0")
+    model, config = _compile(tmp_path, monkeypatch, data, num_fixtures=4, with_config=True)
+    model.gen_devkit_files(config["precision"], resume=True)  # the same dataset: the same contract
+    path = data / "data" / "chunk-000" / "file-000.parquet"
+    rows = pd.read_parquet(path)
+    first = rows.index[(rows["episode_index"] == 1) & (rows["frame_index"] == 0)][0]
+    rows.at[first, "observation.state"] = np.asarray(rows.at[first, "observation.state"]) + 1.0
+    rows.to_parquet(path)
+    model.gen_fixtures(config["precision"], resume=True)  # the recorded episodes are unchanged
+    with pytest.raises(ValueError, match=r"resume would rewrite \S*policy_contract\.json with another robot\.rest_pose: "
+                                         r".*or rebuild without resume"):
+        model.gen_devkit_files(config["precision"], resume=True)
+
+
 def test_an_instruction_that_does_not_fit_is_refused_naming_the_episode(tmp_path, monkeypatch):
     data = _dataset(tmp_path, captions=("go", "up", LONG))
     with pytest.raises(ValueError, match=rf"episode 2 \(environment {ENVIRONMENT}\): its instruction needs about "

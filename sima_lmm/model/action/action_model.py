@@ -220,6 +220,25 @@ def _precision_of_bits(bits: set[int]) -> FileGenPrecision | None:
     return None
 
 
+def _first_difference(was: Any, now: Any, key: str = "") -> str | None:
+    """The dotted key of the first value that differs between two parsed JSON documents (a list of
+    objects by index, as cameras[0].key), or None when they are equal."""
+    if json.dumps(was, sort_keys=True) == json.dumps(now, sort_keys=True):
+        return None
+    if isinstance(was, dict) and isinstance(now, dict):
+        for name in [*now, *(name for name in was if name not in now)]:
+            found = _first_difference(was.get(name), now.get(name), f"{key}.{name}" if key else name)
+            if found is not None:
+                return found
+    if (isinstance(was, list) and isinstance(now, list) and len(was) == len(now)
+            and any(isinstance(item, (dict, list)) for item in [*was, *now])):
+        for index, (old, new) in enumerate(zip(was, now)):
+            found = _first_difference(old, new, f"{key}[{index}]")
+            if found is not None:
+                return found
+    return key or "document"
+
+
 @dataclass
 class ActionModel(BaseModel):
     """An action model: prefix-only VLM backbone plus an action head.
@@ -786,6 +805,20 @@ class ActionModel(BaseModel):
                 + ", or rebuild without resume"
             )
 
+    def _check_resumed_file(self, resumed: dict[str, Any], name: str, document: dict[str, Any]) -> None:
+        """Refuse a resume that would rewrite a contract file of the engine with other contents: from
+        the same checkpoint, options and dataset these files come out the same, so a difference means
+        another input (a dataset value no kept fixture records, for example). Parsed contents are compared."""
+        if name not in resumed:
+            return
+        key = _first_difference(resumed[name], json.loads(json.dumps(document)))
+        if key is not None:
+            raise ValueError(
+                f"resume would rewrite {self.sima_devkit_path / name} with another {key}: the build it "
+                "resumes was written from other inputs. Pass the same checkpoint, options and dataset, "
+                "or rebuild without resume"
+            )
+
     def _provenance(self, options: dict[str, Any], precision: dict[LayerID, FileGenPrecision]) -> dict[str, Any]:
         return {
             "family": self.cfg.family,
@@ -816,15 +849,20 @@ class ActionModel(BaseModel):
             raise ValueError(f"{other[0]} belongs to another model compiled into this output directory; a "
                              "package directory holds one model: use an empty output directory")
         self.sima_devkit_path.mkdir(parents=True, exist_ok=True)
+        # The engine's contract files of the build a resume continues: they must come out the same.
+        resumed = {name: json.loads((self.sima_devkit_path / name).read_text())
+                   for name in (POLICY_CONTRACT_FILE_NAME, VLA_CONFIG_FILE_NAME)
+                   if resume and (self.sima_devkit_path / name).is_file()}
+        contract = check_policy_contract(self.policy_contract())
+        if self.options.dataset is not None:
+            contract["robot"] = self._robot_section(contract)
+        self._check_resumed_file(resumed, POLICY_CONTRACT_FILE_NAME, contract)
         staged = {p.name for p in self.hf_model.hf_cache.iterdir() if p.is_file()}
         for path in self.sima_devkit_path.iterdir():
             if path.name in staged or path.name in (VLA_CONFIG_FILE_NAME, "precision.json", "provenance.json"):
                 path.unlink()
         if self.policy_path.exists():
             shutil.rmtree(self.policy_path)
-        contract = check_policy_contract(self.policy_contract())
-        if self.options.dataset is not None:
-            contract["robot"] = self._robot_section(contract)
         (self.sima_devkit_path / POLICY_CONTRACT_FILE_NAME).write_text(json.dumps(contract, indent=2))
         self.cfg.step_tables = self._step_tables()
         if self.cfg.flow_source is not None:
@@ -836,7 +874,9 @@ class ActionModel(BaseModel):
                 np.save(self.npy_path / f"{name}.npy", table)
 
         def wrap(backbone_document: dict[str, Any]) -> dict[str, Any]:
-            return self.cfg.to_json(backbone_document, self._versions())
+            document = self.cfg.to_json(backbone_document, self._versions())
+            self._check_resumed_file(resumed, VLA_CONFIG_FILE_NAME, document)
+            return document
 
         self.backbone.gen_devkit_files(
             precision, resume, config_file_name=VLA_CONFIG_FILE_NAME, wrap_config=wrap,

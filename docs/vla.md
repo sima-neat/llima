@@ -256,6 +256,7 @@ frames yourself.
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | A recorded flight's instruction is longer than the compiled instruction rows. | Compile with a larger `--max_instruction_tokens`, or return a shorter instruction for that flight from `get_episode_instruction` in the `-c` file. |
 | `resume would change the package written from other inputs: ...` | `--resume` was given with other options, checkpoint files or tool versions than the build it resumes. | Pass the same ones, or rebuild without `--resume`. |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | `--resume` was given a dataset whose samples differ from those the kept fixtures were recorded from. | Pass the dataset the fixtures were recorded from, or rebuild without `--resume`. |
+| `resume would rewrite <file> with another <key>: ...` | `--resume` would write a contract file of the engine (`policy_contract.json`, `vla_config.json`) with other contents than the build it resumes, for example a robot rest pose changed by a dataset episode that no kept fixture records. | Pass the same checkpoint, options and dataset, or rebuild without `--resume`. |
 | `... the group size must divide the input channels` | A pre-quantized checkpoint uses a group size LLiMa cannot read. | Quantize with groups of 128 or 256 input channels. |
 
 ## Next steps

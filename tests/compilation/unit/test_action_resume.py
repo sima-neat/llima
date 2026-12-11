@@ -196,6 +196,26 @@ def test_resume_refuses_fixtures_recorded_from_an_edited_dataset(tmp_path, monke
     write_package(model, monkeypatch)  # without resume the fixtures are recorded again
 
 
+def test_resume_refuses_a_contract_changed_by_a_dataset_value_no_fixture_records(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    import pandas as pd
+
+    data = write_dataset(tmp_path / "ds", cameras=CAMERAS, state=4, actions=3)
+    write_package(build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2), monkeypatch)
+    # The fixtures record episode 0 frame 0 and episode 1 frame 3; episode 1's first state is in the
+    # rest pose only. Edited in place under unchanged metadata, the kept fixtures still match.
+    path = data / "data" / "chunk-000" / "file-000.parquet"
+    rows = pd.read_parquet(path)
+    first = rows.index[(rows["episode_index"] == 1) & (rows["frame_index"] == 0)][0]
+    rows.at[first, "observation.state"] = np.asarray(rows.at[first, "observation.state"]) + 1.0
+    rows.to_parquet(path)
+    model = build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2)
+    with pytest.raises(ValueError, match=r"resume would rewrite \S*policy_contract\.json with another robot\.rest_pose: "
+                                         r".*Pass the same checkpoint, options and dataset, or rebuild without resume"):
+        write_package(model, monkeypatch, resume=True)
+    write_package(model, monkeypatch)  # without resume the contract is written again
+
+
 def test_fixtures_are_written_by_the_float_pass(tmp_path, monkeypatch):
     pytest.importorskip("av")
     from sima_lmm.host.configuration_helper import default_configuration

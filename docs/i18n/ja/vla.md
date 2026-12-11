@@ -253,6 +253,7 @@ OpenFly のコントラクトには、さらに次のフィールドがありま
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | 記録された飛行の指示が、コンパイル済みの指示の行数より長くなっています。 | より大きな `--max_instruction_tokens` でコンパイルするか、`-c` ファイルの `get_episode_instruction` からその飛行に短い指示を返してください。 |
 | `resume would change the package written from other inputs: ...` | 元のビルドと異なるオプション、チェックポイントファイル、またはツールバージョンで `--resume` が指定されました。 | 同じものを渡すか、`--resume` なしで再ビルドしてください。 |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 保持されたフィクスチャの記録元とサンプルが異なるデータセットで `--resume` が指定されました。 | フィクスチャの記録元のデータセットを渡すか、`--resume` なしで再ビルドしてください。 |
+| `resume would rewrite <file> with another <key>: ...` | `--resume` によって、エンジンの契約ファイル（`policy_contract.json`、`vla_config.json`）が再開元のビルドと異なる内容で書き込まれようとしました。たとえば、保持されたフィクスチャが記録していないデータセットのエピソードによってロボットのレストポーズが変わった場合です。 | 同じチェックポイント、オプション、データセットを渡すか、`--resume` なしで再ビルドしてください。 |
 | `... the group size must divide the input channels` | 事前量子化されたチェックポイントが、LLiMa が読めないグループサイズを使っています。 | 128 または 256 入力チャネルのグループで量子化してください。 |
 
 ## 次のステップ
