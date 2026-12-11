@@ -99,14 +99,86 @@ PILLOW_BICUBIC = "pillow_bicubic"  # Pillow's Image.resize(BICUBIC) (22-bit weig
 ENCODER_RESIZES = (TORCH_BICUBIC, PILLOW_BICUBIC)
 
 
-def encoder_resize(image: np.ndarray, height: int, width: int, rule: str) -> np.ndarray:
-    """A uint8 HWC image resized to height x width by the named rule, each library called
-    directly (never through an image processor, whose resize backend changes between
-    library versions).
+def _cubic(x: np.ndarray) -> np.ndarray:
+    a = -0.5
+    x = np.abs(x)
+    near = ((a + 2.0) * x - (a + 3.0)) * x * x + 1.0
+    far = (((x - 5.0) * x + 8.0) * x - 4.0) * a
+    return np.where(x < 1.0, near, np.where(x < 2.0, far, 0.0))
 
-    torch's rule is its integer kernel, which exists only on CPUs with AVX2: elsewhere torch
-    falls back to a float path that rounds differently, so it is refused there.
-    """
+
+def _torch_bicubic_pass(size_in: int, size_out: int) -> tuple[int, np.ndarray, np.ndarray]:
+    """The weights of one axis of torch's uint8 antialiased bicubic: the precision P, the first
+    input sample per output and the integer weights (outputs x taps, 0 past each window). The
+    engine's specification and order (runtime/src/vlm/CameraTransform.hpp), in double: NumPy
+    evaluates each operation on its own, without fused multiply-add, and the sums run tap by
+    tap, so every value rounds as there."""
+    scale = size_in / size_out
+    stretch = max(scale, 1.0)
+    support = 2.0 * stretch
+    reciprocal = 1.0 / stretch
+    taps = min(size_in, int(np.ceil(support)) * 2 + 1)
+    center = (np.arange(size_out) + 0.5) * scale
+    first = np.maximum(np.trunc(center - support + 0.5).astype(np.int64), 0)
+    end = np.minimum(np.trunc(center + support + 0.5).astype(np.int64), size_in)
+    x = first[:, None] + np.arange(taps)[None, :]
+    inside = x < end[:, None]
+    weights = np.where(inside, _cubic(((x - center[:, None]) + 0.5) * reciprocal), 0.0)
+    total = np.zeros(size_out)
+    for j in range(taps):
+        total = total + weights[:, j]
+    normalized = total != 0.0
+    weights = np.where(normalized[:, None], weights / np.where(normalized, total, 1.0)[:, None], weights)
+    largest = max(0.0, float(weights[normalized].max(initial=0.0)))
+    precision = 0
+    while precision < 22 and int(0.5 + largest * (1 << (precision + 1))) < (1 << 15):
+        precision += 1
+    ints = np.trunc(weights * float(1 << precision) + np.where(weights < 0.0, -0.5, 0.5)).astype(np.int32)
+    return precision, first, ints
+
+
+def _torch_bicubic_axis(image: np.ndarray, size: int, axis: int) -> np.ndarray:
+    """One pass of the uint8 kernel along ``axis`` (0: rows, 1: columns) of an HWC image: int32
+    sums as the kernel's (they cannot overflow) starting at 2^(P - 1), an arithmetic shift by P,
+    clamped to uint8."""
+    size_in = image.shape[axis]
+    precision, first, weights = _torch_bicubic_pass(size_in, size)
+    # Taps past the input are 0-weighted; clip their index so the gather stays in range.
+    index = np.minimum(first[:, None] + np.arange(weights.shape[1])[None, :], size_in - 1)
+    shape = [1, 1, 1]
+    shape[axis] = size
+    out_shape = list(image.shape)
+    out_shape[axis] = size
+    sums = np.full(out_shape, 1 << (precision - 1), np.int32)
+    term = np.empty(out_shape, np.int32)
+    for j in range(weights.shape[1]):
+        np.multiply(np.take(image, index[:, j], axis=axis), weights[:, j].reshape(shape), out=term)
+        sums += term
+    np.right_shift(sums, precision, out=sums)
+    return np.clip(sums, 0, 255).astype(np.uint8)
+
+
+def torch_bicubic(image: np.ndarray, height: int, width: int) -> np.ndarray:
+    """torch.nn.functional.interpolate(mode="bicubic", align_corners=False, antialias=True) on a
+    uint8 HWC image as torch's integer kernel computes it on x86-64 with AVX2, on every host:
+    columns first, then rows, uint8 between the passes, an axis of the same size skipped. A port
+    of the engine's resize_bicubic (runtime/src/vlm/CameraTransform.cpp)."""
+    out = np.ascontiguousarray(image, np.uint8)
+    squeeze = out.ndim == 2
+    if squeeze:
+        out = out[:, :, None]
+    if width != out.shape[1]:
+        out = _torch_bicubic_axis(out, width, 1)
+    if height != out.shape[0]:
+        out = _torch_bicubic_axis(out, height, 0)
+    return out[:, :, 0] if squeeze else out
+
+
+def encoder_resize(image: np.ndarray, height: int, width: int, rule: str) -> np.ndarray:
+    """A uint8 HWC image resized to height x width by the named rule, never through an image
+    processor (whose resize backend changes between library versions). Pillow's rule is
+    Pillow's own call; torch's rule is torch_bicubic above, the same bytes as torch's integer
+    kernel on every host."""
     image = np.ascontiguousarray(image, np.uint8)
     if rule not in ENCODER_RESIZES:
         raise ValueError(f"Unknown encoder_resize {rule!r}; expected one of {ENCODER_RESIZES}")
@@ -116,13 +188,4 @@ def encoder_resize(image: np.ndarray, height: int, width: int, rule: str) -> np.
         from PIL import Image
 
         return np.asarray(Image.fromarray(image).resize((width, height), Image.Resampling.BICUBIC))
-    import torch
-    import torch.nn.functional as F
-
-    capability = torch.backends.cpu.get_cpu_capability()
-    if capability not in ("AVX2", "AVX512"):
-        raise RuntimeError(f"torch reports CPU capability {capability}: its uint8 bicubic is not the integer "
-                           "kernel the reference used (AVX2), so the resize would round differently")
-    tensor = torch.from_numpy(image).permute(2, 0, 1)[None]
-    resized = F.interpolate(tensor, size=(height, width), mode="bicubic", align_corners=False, antialias=True)
-    return resized[0].permute(1, 2, 0).numpy()
+    return torch_bicubic(image, height, width)
