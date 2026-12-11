@@ -164,9 +164,9 @@ def test_vision_evaluation_chains_layers_and_preserves_deepstack_order():
         scale,
         deepstack,
     ]
-    layers[0].run_model.assert_called_once_with(EvalMode.SDK, [image])
-    layers[1].run_model.assert_called_once_with(EvalMode.SDK, [hidden_0])
-    layers[2].run_model.assert_called_once_with(EvalMode.SDK, [hidden_1])
+    layers[0].run_model.assert_called_once_with(EvalMode.SDK, [image], None)
+    layers[1].run_model.assert_called_once_with(EvalMode.SDK, [hidden_0], None)
+    layers[2].run_model.assert_called_once_with(EvalMode.SDK, [hidden_1], None)
 
 
 def test_qwen2_layer_uses_its_source_block_and_attention_mode():

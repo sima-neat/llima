@@ -247,3 +247,29 @@ def calc_freq_real_imag(
     cos = np.cos(angles) * np.float32(attention_factor)
     sin = np.sin(angles) * np.float32(attention_factor)
     return expand_rope_tables(cos, sin, head_dim, rope_dimension_count, proportional)
+
+
+def llima_versions() -> dict[str, str]:
+    """Version of the LLiMa compiler that runs and the platform it targets.
+
+    An installed package reads the VERSION file written at build time; a source tree reads
+    deps/manifest.json, the file the build takes them from.
+    """
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    package = Path(__file__).parent
+    version_file = package / "VERSION"
+    if version_file.is_file():
+        info = yaml.safe_load(version_file.read_text()) or {}
+        version = ".".join(str(info[key]) for key in ("major", "minor", "patch"))
+        if info.get("git_hash"):
+            version += f"+{info['git_hash']}"
+        return {"llima": version, "platform": str(info.get("platform", ""))}
+    manifest = package.parent / "deps" / "manifest.json"
+    if not manifest.is_file():
+        raise FileNotFoundError(f"Cannot determine the LLiMa version: neither {version_file} nor {manifest} exists")
+    data = json.loads(manifest.read_text(encoding="utf-8"))
+    return {"llima": str(data["package-version"]), "platform": str(data["platform-version"])}

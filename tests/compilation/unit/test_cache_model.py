@@ -95,6 +95,7 @@ def test_group_sliding_attention_matches_sequential_windows(
     pipeline.set_future_token_mask_size(128)
     cfg = SimpleNamespace(
         model_type="gemma3",
+        attention_mask_input=False,
         lm_cfg=SimpleNamespace(
             attn_cfg=SimpleNamespace(
                 num_attention_heads=2, num_key_value_heads=1, sliding_window=window,
@@ -162,6 +163,7 @@ def test_gemma2_native_cache_softcapping(monkeypatch, quantizable):
     )
     cfg = SimpleNamespace(
         model_type="gemma2",
+        attention_mask_input=False,
         lm_cfg=SimpleNamespace(
             attn_cfg=attention,
             speculative_decoding_cfg=None,
