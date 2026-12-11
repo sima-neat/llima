@@ -116,3 +116,30 @@ model.remove_cache("assistant");
 聊天和 Whisper 以 `FinishReason::Cancelled` 回報取消。以權杖 ID 生成、評分和計時會擲出 `RequestCancelledError`。聊天輸出和效能摘要需要明確啟用。請透過 `GenerationOptions.images` 按預留位置的順序傳入新影像和已編碼的影像。
 
 在最後一次回呼中要求停止，仍會取消請求。取消的聊天結果不含文字或權杖 ID。已傳給回呼的文字會保留。Whisper 可以傳回目前為止產生的轉錄文字。
+
+## ZONOS3-Mini 語音合成
+
+在 Modalix devkit 上指定已部署的 ZONOS 模型目錄（內含 `devkit/zonos_parts.json` 和 `elf_files/`），啟動語音伺服器。
+
+```bash
+llima run /path/to/zonos --mode web
+```
+
+若要在同一個程序中提供語音和聊天服務，請使用 `llima run /path/to/chat --mode web --tts-model-path /path/to/zonos`。從另一個 shell 傳送請求；若使用遠端用戶端，請將 `localhost` 換成 devkit 的主機名稱。
+
+```bash
+curl --fail-with-body http://localhost:9998/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"zonos3-mini","input":"Good morning. Shall I open the blinds?","voice":"Liesel","response_format":"wav","seed":42,"zonos":{"speaking_rate":14,"loudness":-20,"fmax":16000}}' \
+  -o morning.wav
+```
+
+每個請求都從 `devkit/voices.json` 選擇一種預設語音。選用的 `zonos` 物件接受 `speaking_rate`（每秒 UTF-8 位元組數）、`loudness`（LUFS）和 `fmax`（Hz）。省略的控制項會使用模型專為未指定值保留的分組。選用欄位 `language` 和 `seed` 的預設值分別為 `en_us` 和 `0`。這些欄位與 `zonos` 都是 LLiMa 的擴充功能。預設回應是一個完整的 44.1 kHz 單聲道 PCM16 WAV 檔案。若要立即播放，請選擇 `"response_format":"pcm"`。伺服器會以 HTTP 區塊串流傳送不含標頭的 24 kHz 單聲道有號小端序 PCM16 音訊。`POST /stop` 會中斷進行中的合成。無效請求會收到 HTTP 400。如果語音超出模型的上下文，伺服器會對 WAV 請求傳回 HTTP 400，或提早關閉已開始的 PCM 串流。請將較長的文字拆成多個較短的請求。未載入語音模型的伺服器會對語音請求傳回 HTTP 503。
+
+C++ 應用程式可跨請求保留同一個 `ZonosModel`，並透過合成回呼接收其原生 44.1 kHz 音訊區塊。依預設，每次回呼結束後才會繼續解碼。若要讓波形重建與解碼同時進行，請使用 `synthesize_with_mode(ZonosWaveformMode::Pipelined, ...)`。回呼仍會在發出呼叫的執行緒上依序執行。首次請求會在初次需要各程式時載入它們。每段語音都會以全新的語音、注意力和編解碼器狀態開始。
+
+使用 `backbone_abi=2` 的套件會由 CPU 讀取各路由器的分數，並為每個有效列選出兩個專家。N128 預填時，區塊內被選到的每個專家都會對整個區塊執行一次。N1 解碼會將選出的兩個專家繫結到精簡的槽位。專家輸出、Full AttnRes 儲存區、GDN 狀態和注意力 KV 快取都保留在裝置記憶體中。執行階段會將加權合併、後續混合器及下一個路由器加入佇列，然後排空佇列以讀取路由器分數。預填的最後一個路由器和音訊輸出頭只取最後一個有效列。音訊輸出頭在取樣前會排空佇列。從第一個區塊起，聲碼器都會等到有四個完整的編解碼器音框才處理。語音結束時會補齊剩餘音框，並在產生 PCM 前丟棄補齊部分的頻譜。新套件使用單一融合式 N4 ELF。舊套件則使用各自獨立的 N4 解碼階段。
+
+較早的 WP8 套件在主機端對專家輸出加權，並使用原有的精簡 KV 更新。Runner 支援透過 `SIMA_LLIMA_RUN_DISABLE_QUEUE=1` 立即執行。
+
+若要在 devkit 上比較佇列模式，請將 `SIMA_TEST_ZONOS_MODEL` 設為已部署的模型目錄，安裝對應版本的執行階段和 CLI，再執行 `python -m pytest -s tests/runtime/test_zonos_queue.py`。測試會逐一比較兩種佇列模式的所有輸出樣本，並回報每種模式下對同一個模型物件發出第一個及第二個請求後，收到首段音訊所需的時間。

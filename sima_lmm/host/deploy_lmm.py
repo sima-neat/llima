@@ -85,11 +85,21 @@ def _validate_sima_files(src_sima_dir: Path) -> None:
 def _deploy_sima_files(src_sima_dir: Path, dst_dir: Path | str, rsh: str | None = None) -> None:
     """Deploy one direct sima_files directory to a runtime model directory."""
     src_devkit_dir = src_sima_dir / "devkit"
-    src_mpk_dir = src_sima_dir / "mpk"
+    rsh_args = ["-e", rsh] if rsh else []
 
     if (src_devkit_dir / "zonos_runtime.json").is_file():
         from sima_lmm.host.zonos_package import write_zonos_parts
-        write_zonos_parts(src_sima_dir)
+        manifest = write_zonos_parts(src_sima_dir, extract_elfs=True)
+        parts = json.loads(manifest.read_text())
+        paths = ["devkit/", *("elf_files/" + spec["elf"] for spec in parts.values())]
+        if (src_sima_dir / "npy_files").is_dir():
+            paths.append("npy_files/")
+        # --files-from disables the recursion implied by -a; recurse through the listed directories.
+        subprocess.run(
+            ["rsync", "-arP", "--mkpath", "--from0", "--files-from=-", *rsh_args, src_sima_dir, dst_dir],
+            input="\0".join(paths).encode(), check=True,
+        )
+        return
 
     # Extract the elf_files.
     src_elf_dir = src_sima_dir / "elf_files"
@@ -125,7 +135,6 @@ def _deploy_sima_files(src_sima_dir: Path, dst_dir: Path | str, rsh: str | None 
         src_dirs.append(src_npy_dir)
 
     # Use rsync to copy the data to the destination.
-    rsh_args = ["-e", rsh] if rsh else []
     cmd = ["rsync", "-aP", "--mkpath", *rsh_args, *src_dirs, dst_dir]
     subprocess.check_call(cmd)
 

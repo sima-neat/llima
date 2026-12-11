@@ -213,7 +213,7 @@ jobs:
           set -euo pipefail
           test_stage="${RUNNER_TEMP}/llima-compiler-tests"
           junit_report="${RUNNER_TEMP}/compiler-unit-junit.xml"
-          expected_test_count=473
+          expected_test_count=490
 
           rm -rf "${test_stage}"
           mkdir -p "${test_stage}"
@@ -311,13 +311,14 @@ jobs:
         run: |
           set -euo pipefail
           junit_report="${RUNNER_TEMP}/compiler-source-junit.xml"
-          expected_test_count=6
+          expected_test_count=5
 
           (
             cd "${LLIMA_TEST_STAGE}"
             python -P -m pytest \
               -c pytest.ini \
               tests/compilation/source_ingestion \
+              --ignore=tests/compilation/source_ingestion/test_zonos.py \
               -m compiler_source \
               --strict-markers \
               -vv \

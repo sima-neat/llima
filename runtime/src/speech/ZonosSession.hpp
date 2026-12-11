@@ -10,6 +10,8 @@
 namespace simaai::llima
 {
 
+    inline constexpr int ZacFramesPerChunk = 4;
+
     using ZonosRow = std::vector<int32_t>;
 
     struct ZonosLayout
@@ -52,6 +54,12 @@ namespace simaai::llima
         std::function<void()> flush;
     };
 
+    enum class ZonosOutput
+    {
+        DelayedRows,
+        AudioOnly
+    };
+
     class ZonosSession
     {
     public:
@@ -67,7 +75,8 @@ namespace simaai::llima
             int budget,
             const ZonosGraphCalls&,
             const std::function<bool()>& keep_running      = [] { return true; },
-            const std::function<float()>& exponential_draw = {}) const;
+            const std::function<float()>& exponential_draw = {},
+            ZonosOutput output                             = ZonosOutput::DelayedRows) const;
 
     private:
 

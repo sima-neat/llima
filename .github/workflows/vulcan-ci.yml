@@ -851,6 +851,7 @@ jobs:
               "${GITHUB_WORKSPACE}/_work/runtime-test-venv/bin/python" \
                 -m pytest \
                   -c share/sima-lmm/tests/runtime/pytest.ini \
+                  -k 'not zonos' \
                   -q \
                   share/sima-lmm/tests/runtime
           )

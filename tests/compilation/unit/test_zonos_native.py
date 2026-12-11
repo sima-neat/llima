@@ -1,5 +1,8 @@
 """Coverage of the ZONOS native compile/deploy boundary without checkpoint weights."""
 
+import io
+import json
+import tarfile
 from types import SimpleNamespace
 
 import pytest
@@ -33,7 +36,8 @@ def test_zonos_package_ids_and_precision():
     cfg.get_layer_ids = lambda: units
     precision = default_configuration(SimpleNamespace(cfg=cfg))["precision"]
     stems = {zonos_part_name(unit) for unit in units}
-    assert len(stems) == len(units) == 1314
+    assert len(stems) == len(units) == 1294
+    assert {stem for stem in stems if "_zac_" in stem} == {"n4_zac_fused_layer0"}
     assert {stem for stem in stems if stem.startswith("n128_cache_")} == {
         f"n128_cache_token{i}" for i in (0, 128, 256, 384)
     }
@@ -45,6 +49,99 @@ def test_zonos_package_ids_and_precision():
     assert "n128_linear_fused_layer0" in stems
     assert sum(v == FileGenPrecision.A_BF16_W_INT8 for v in precision.values()) == 1216
     assert all(precision[l] == FileGenPrecision.BF16 for l in units if l.expert_idx < 0)
+
+
+def test_zonos_deploy_selects_complete_legacy_or_fused_codec(tmp_path, monkeypatch):
+    from sima_lmm.config.layer_id import LayerID
+    from sima_lmm.config.zonos import split_zac_layers
+    from sima_lmm.host.zonos_package import VlmConfig, write_zonos_parts
+
+    (tmp_path / "mpk").mkdir()
+    devkit = tmp_path / "devkit"
+    devkit.mkdir()
+    (devkit / "vlm_config.json").write_text("{}")
+    cfg = SimpleNamespace(model_name="tiny", get_layer_ids=lambda: [LayerID("single_norm", 0), LayerID("zac_fused_n4", 0)])
+    monkeypatch.setattr(VlmConfig, "load", lambda *_: cfg)
+
+    def add_archive(part, *, sdk_ports=False):
+        model = f"tiny_language_{part}"
+        elf = model + "_stage1_mla.elf"
+        output = {"name": "result", "shape": [1, 1, 1, 8], "size": 16}
+        mla = dict(processor="MLA", sequence=0, resources={"executable": elf},
+                   input_nodes=[], output_nodes=[output])
+        meta = dict(name=model, plugins=[mla], input_nodes=[], output_nodes=[output])
+        if sdk_ports:
+            from afe.ir.tensor_type import ScalarType
+
+            shape = output.pop("shape")
+            del meta["output_nodes"]
+            data = {"name": "book", "size": 16}
+            mla["input_nodes"] = meta["input_nodes"] = [data]
+            spec = {"scalar": {"value": ScalarType.bfloat16.value}, "shape": {"vals": shape}}
+            graph = {"name": model, "layers": [
+                {"name": "book", "config": {"type": spec}},
+                {"name": "result", "config": {"_output_types": [spec]}},
+            ], "output_layers": [["result", 0, 0]]}
+            (tmp_path / "sdk").mkdir()
+            (tmp_path / "sdk" / (model + ".sima.json")).write_text(
+                json.dumps({"modelTopology": {"model_config": {"config": graph}}})
+            )
+        with tarfile.open(tmp_path / "mpk" / (model + "_mpk.tar.gz"), "w:gz") as tar:
+            for name, data in ((model + "_mpk.json", json.dumps(meta).encode()), (elf, b"ELF")):
+                entry = tarfile.TarInfo(name)
+                entry.size = len(data)
+                tar.addfile(entry, io.BytesIO(data))
+
+    backbone = "n1_norm_layer0"
+    add_archive(backbone)
+    with pytest.raises(ValueError, match="Missing.*n4_zac_fused_layer0"):
+        write_zonos_parts(tmp_path)
+
+    legacy = [zonos_part_name(unit) for n in (1, 2, 4) for unit in split_zac_layers(n)]
+    for part in legacy[:-1]:
+        add_archive(part)
+    with pytest.raises(ValueError, match="Missing.*n4_zac_head_layer0"):
+        write_zonos_parts(tmp_path)
+    add_archive(legacy[-1])
+    assert set(json.loads(write_zonos_parts(tmp_path).read_text())) == {*legacy, backbone}
+
+    add_archive("n4_zac_fused_layer0", sdk_ports=True)
+    parts = json.loads(write_zonos_parts(tmp_path, extract_elfs=True).read_text())
+    assert set(parts) == {backbone, "n4_zac_fused_layer0"}
+    assert {f.name for f in (tmp_path / "elf_files").iterdir()} == {spec["elf"] for spec in parts.values()}
+    assert parts["n4_zac_fused_layer0"]["inputs"] == [{"name": "book", "shape": [1, 1, 1, 8]}]
+    assert parts["n4_zac_fused_layer0"]["outputs"] == [[1, 1, 1, 8]]
+    for part in legacy:
+        (tmp_path / "mpk" / f"tiny_language_{part}_mpk.tar.gz").unlink()
+    assert json.loads(write_zonos_parts(tmp_path).read_text()) == parts
+    (tmp_path / "mpk" / f"tiny_language_{backbone}_mpk.tar.gz").unlink()
+    with pytest.raises(ValueError, match=f"Missing.*{backbone}"):
+        write_zonos_parts(tmp_path)
+
+
+@pytest.mark.parametrize("rsh", [None, "ssh -S socket"])
+def test_zonos_transfer_lists_runtime_assets_and_selected_elfs(tmp_path, monkeypatch, rsh):
+    from sima_lmm.host import deploy_lmm, zonos_package
+
+    devkit = tmp_path / "devkit"
+    devkit.mkdir()
+    (devkit / "zonos_runtime.json").write_text("{}")
+    manifest = devkit / "zonos_parts.json"
+    manifest.write_text(json.dumps({"n4_zac_fused_layer0": {"elf": "fused.elf"}}))
+    (tmp_path / "npy_files").mkdir()
+    monkeypatch.setattr(zonos_package, "write_zonos_parts", lambda *_args, **_kwargs: manifest)
+    destination = "devkit:/models" if rsh else tmp_path / "models"
+
+    def transfer(cmd, *, input, check):
+        assert check and cmd[-2:] == [tmp_path, destination]
+        assert cmd.count("-e") == int(rsh is not None)
+        if rsh:
+            assert cmd[cmd.index("-e") + 1] == rsh
+        assert "--files-from=-" in cmd and "--from0" in cmd
+        assert set(input.split(b"\0")) == {b"devkit/", b"elf_files/fused.elf", b"npy_files/"}
+
+    monkeypatch.setattr(deploy_lmm.subprocess, "run", transfer)
+    deploy_lmm._deploy_sima_files(tmp_path, destination, rsh)
 
 
 def test_zonos_router_stays_bf16_in_every_compile_stage():

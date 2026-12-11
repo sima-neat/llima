@@ -19,6 +19,7 @@
 
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
+#include "ZonosTiming.hpp"
 #include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
@@ -170,12 +171,25 @@ namespace simaai::llima
             }
         }
 
+        std::string_view timing_key(const RuntimeContext& state, size_t index)
+        {
+            if (!ZonosTiming::enabled()) { return {}; }
+            std::string_view key = state.paths.at(index).native();
+            key.remove_prefix(key.rfind('/') + 1);
+            constexpr std::string_view marker = "_language_", suffix = "_stage1_mla.elf";
+            if (const auto pos = key.rfind(marker); pos != key.npos) { key.remove_prefix(pos + marker.size()); }
+            if (key.ends_with(suffix)) { key.remove_suffix(suffix.size()); }
+            return key;
+        }
+
         bool prepare_and_submit(runner::DirectMlaModel& model,
                                 RuntimeSlot& slot,
                                 const std::vector<runner::DirectMlaExtent>& ifms,
                                 const std::vector<runner::DirectMlaExtent>& ofms,
-                                RunnerError& error)
+                                RunnerError& error,
+                                std::string_view graph)
         {
+            ZonosTiming::Span timing("runner.prepare_submit", graph);
             return model.prepareExtents(ifms, ofms, &slot.binding, &error)
                    && model.submit(slot.binding, &slot.job, RuntimeContext::RunnerJobTimeoutMs, &error);
         }
@@ -187,11 +201,22 @@ namespace simaai::llima
             state.models[index].reset();
         }
 
-        std::optional<runner::DirectMlaSubmitResult> reap(RuntimeContext& state, RuntimeSlot& slot, RunnerError& error)
+        std::optional<runner::DirectMlaSubmitResult>
+        reap(RuntimeContext& state, RuntimeSlot& slot, RunnerError& error, std::string_view graph)
         {
+            ZonosTiming::Span timing("runner.reap", graph);
             if (!slot.job.retirementUnknown())
             {
                 auto result = slot.job.wait(&error);
+                if (result && ZonosTiming::enabled())
+                {
+                    // Runner reports device time for this job even when several jobs were submitted ahead.
+                    if (result->deviceLatencyAvailable)
+                    {
+                        ZonosTiming::add_us("device.us", graph, result->deviceLatencyUs);
+                    }
+                    else { ZonosTiming::add_us("device.unavailable", graph, 0); }
+                }
                 if (result || !slot.job.retirementUnknown()) { return result; }
             }
             error = { slot.job.retirementError(), "MLA job retirement is unknown" };
@@ -583,12 +608,13 @@ namespace simaai::llima
         auto& slot  = state.ring.front();
         ready_slot(state, slot, *program_, ifms, ofms);
         RunnerError error;
-        if (!prepare_and_submit(model, slot, ifms, ofms, error))
+        const auto graph = timing_key(state, program_->index);
+        if (!prepare_and_submit(model, slot, ifms, ofms, error, graph))
         {
             throw std::runtime_error(
                 fmt::format("MLA-RT submit failed for {}: {}", get_path_for(program_->index), describe(error)));
         }
-        const auto result = reap(state, slot, error);
+        const auto result = reap(state, slot, error, graph);
         if (!result)
         {
             throw std::runtime_error(
@@ -646,13 +672,15 @@ namespace simaai::llima
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
         const std::size_t run_count = s_queued_run_count;
-        s_queued_run_count          = 0;
-        const auto queue_start      = std::chrono::steady_clock::now();
-        uint64_t total_tile_us      = 0;
-        const std::size_t depth     = state.ring.size();
-        std::size_t head            = 0;
-        std::size_t inflight        = 0;
-        std::size_t next            = 0;
+        const auto timing_width     = ZonosTiming::enabled() ? std::to_string(run_count) : std::string {};
+        ZonosTiming::Span group_time("queue.width_wall", timing_width);
+        s_queued_run_count      = 0;
+        const auto queue_start  = std::chrono::steady_clock::now();
+        uint64_t total_tile_us  = 0;
+        const std::size_t depth = state.ring.size();
+        std::size_t head        = 0;
+        std::size_t inflight    = 0;
+        std::size_t next        = 0;
         std::string first_error;
         if (const char* message = connection_error(state)) { first_error = message; }
         RunnerError error;
@@ -706,7 +734,8 @@ namespace simaai::llima
                     first_error = failure.what();
                     break;
                 }
-                if (!prepare_and_submit(*model, slot, queued.ifms, queued.ofms, error))
+                if (!prepare_and_submit(*model, slot, queued.ifms, queued.ofms, error,
+                                        timing_key(state, queued.program->index)))
                 {
                     // Another workload holds the shared job capacity: reap one of ours and retry.
                     if (error.code == runner::kDirectMlaCapacityRejected && inflight > 0) { break; }
@@ -721,7 +750,10 @@ namespace simaai::llima
 
             if (inflight == 0) { break; }
             auto& slot = state.ring[head];
-            if (const auto result = reap(state, slot, error)) { total_tile_us += result->deviceLatencyUs; }
+            if (const auto result = reap(state, slot, error, timing_key(state, slot.model_index)))
+            {
+                total_tile_us += result->deviceLatencyUs;
+            }
             else if (first_error.empty())
             {
                 first_error = fmt::format("MLA-RT queued wait failed for {}: {}", get_path_for(slot.model_index),

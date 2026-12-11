@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <memory>
 #include <span>
 #include <vector>
@@ -19,7 +20,7 @@ namespace simaai::llima
                     int width,
                     std::span<const float> resampler);
         ~ZacWaveform();
-        std::vector<float> push(std::span<const float> a, std::span<const float> b);
+        std::vector<float> push(std::span<const uint16_t> a, std::span<const uint16_t> b);
         std::vector<float> flush();
 
     private:

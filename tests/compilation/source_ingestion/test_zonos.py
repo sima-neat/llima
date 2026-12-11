@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from sima_lmm.hf.zonos import ZonosCheckpoint
+from sima_lmm.model.vision_language_model import VisionLanguageModel
 from sima_lmm.preproc.zonos import ZonosFrontend
 from tests.compilation.cases import ZONOS_HF_MODEL
 
@@ -70,3 +71,31 @@ def test_bundled_zonos_source_and_prompt(model_inputs_path, tmp_path):
         (tmp_path / "config.json").write_text(json.dumps(config))
         with pytest.raises(ValueError, match=description):
             ZonosCheckpoint(tmp_path)
+
+
+def test_zonos_devkit_assets_from_hf_cache(model_inputs_path, tmp_path):
+    flat = model_inputs_path / ZONOS_HF_MODEL
+    cache = tmp_path / "cache"
+    snapshot = cache / "snapshots" / "revision"
+    snapshot.mkdir(parents=True)
+    for name in (
+        "config.json", "model.safetensors", "tokenizer.json", "voices.json", "voices.safetensors",
+    ):
+        (snapshot / name).symlink_to(flat / name)
+    (snapshot / "NOTICE").write_text("Checkpoint notice")
+
+    model = VisionLanguageModel.from_hf_cache(
+        "zonos", cache, tmp_path / "compiled", 512, override_language_group_size=128
+    )
+    model.gen_devkit_files(precision={})
+    assets = model.sima_devkit_path
+    assert (assets / "NOTICE").read_text() == "Checkpoint notice"
+    mode = (assets / "config.json").stat().st_mode
+    weights = assets / "zonos_host.safetensors"
+    assert weights.stat().st_mode == mode
+
+    weights.chmod(0o600)
+    mtime = weights.stat().st_mtime_ns
+    model.gen_devkit_files(precision={}, resume=True)
+    assert weights.stat().st_mode == mode
+    assert weights.stat().st_mtime_ns == mtime

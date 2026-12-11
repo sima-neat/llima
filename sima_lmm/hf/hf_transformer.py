@@ -283,6 +283,8 @@ class LocalHuggingFaceModel:
             # The bundled TTS layout is described directly by its nested JSON.
             # Its custom Transformers model is only needed by the reference runner.
             config = raw_config
+            # ZONOS stores its tokenizer, voices and weights beside the config.
+            directory = config_file.parent
         else:
             hf_config = AutoConfig.from_pretrained(config_file.parent)
             config = hf_config.to_dict()

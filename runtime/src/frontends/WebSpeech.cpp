@@ -203,8 +203,9 @@ namespace simaai::llima
                 return speech_interrupts_.load() != epoch;
             };
             auto render = [this, request, interrupted](const auto& emit, const auto& connected) {
-                speech_->synthesize(
-                    request.text, request.voice, request.language, request.seed, 256, emit,
+                auto mode = request.format == "pcm" ? ZonosWaveformMode::Pipelined : ZonosWaveformMode::Synchronous;
+                speech_->synthesize_with_mode(
+                    mode, request.text, request.voice, request.language, request.seed, ZonosModel::FullContext, emit,
                     [&] { return !interrupted() && connected(); }, request.conditioning);
             };
             if (request.format == "wav")

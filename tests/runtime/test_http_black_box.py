@@ -237,19 +237,48 @@ def test_zonos_speech_web(tmp_path):
             status, _, body = speech(**options)
             assert status == 400 and json.loads(body)["error"]["message"]
 
+        # This prompt fits the context but leaves too few rows for a complete audio frame.
+        for response_format in ("wav", "pcm"):
+            status, _, body = speech(input=" hello" * 499, response_format=response_format)
+            assert status == 400 and json.loads(body)["error"]["message"]
+
         status, headers, body = speech()
         assert status == 200 and headers["Content-Type"] == "audio/wav"
         with wave.open(io.BytesIO(body)) as wav:
             assert (wav.getframerate(), wav.getnchannels(), wav.getsampwidth()) == (44100, 1, 2)
             frames = wav.getnframes()
-            assert frames > 0 and len(wav.readframes(frames)) == 2 * frames
+            wav_pcm = wav.readframes(frames)
+            assert frames > 0 and len(wav_pcm) == 2 * frames
 
         status, headers, pcm = speech(response_format="pcm")
         assert status == 200 and headers["Transfer-Encoding"] == "chunked"
         assert len(pcm) % 2 == 0 and abs(len(pcm) / 2 - frames * 24000 / 44100) <= 1
 
+        # Compare the streamed and synchronous waveforms over matching 1/300-second
+        # windows. Averaging limits the effect of the 24 kHz resampling filter.
+        def window_means(data, width):
+            samples = memoryview(data).cast("h")
+            return [sum(samples[i:i + width]) / width for i in range(0, len(samples) - width + 1, width)]
+
+        reference = window_means(wav_pcm, 147)
+        streamed = window_means(pcm, 80)
+        squared_error = sum((a - b) ** 2 for a, b in zip(reference, streamed))
+        assert squared_error < 0.01 * sum(a * a for a in reference)
+
         assert speech(voice="Jett", zonos={"speaking_rate": 14, "loudness": -20, "fmax": 16000})[0] == 200
         assert speech()[2] == body
+
+        paragraph = (
+            "Before you leave the office, please close the windows in the meeting room and switch off the lights. "
+            "Place the blue folder on the reception desk so the morning team can find it. "
+            "If the front door is locked, use the side entrance near the garden. "
+            "The final delivery code is orange seven."
+        )
+        status, _, long_body = speech(input=paragraph)
+        assert status == 200
+        with wave.open(io.BytesIO(long_body)) as wav:
+            # The former 256-row HTTP limit cut off the final two words at 735,000 samples.
+            assert wav.getnframes() > 735_000
 
 
 def test_openai_http_protocol_and_recovery(tmp_path):

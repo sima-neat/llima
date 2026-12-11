@@ -46,29 +46,32 @@ class ZacSpectralHead:
     def empty_tails(self):
         return np.zeros((self.depth, self.history_rows, self.channels), self.dtype)
 
+    def tail_shapes(self):
+        return {
+            f"tail_{i}": (1, 1, self.history_rows, self.channels)
+            for i in range(self.depth)
+        }
+
     def build(self, rows):
         if rows not in (16, 32, 64):
             raise ValueError("ZAC spectral head expects 16, 32 or 64 rows at 240 Hz")
         source = self.compiler_part or ZonosPartSource(
             self.source, f"zac_head_{rows}rows_{self.activation}", self.output_dir
         )
-        inputs = {"features": (1, 1, rows, self.channels)}
-        inputs.update(
-            {
-                f"tail_{i}": (1, 1, self.history_rows, self.channels)
-                for i in range(self.depth)
-            }
-        )
+        inputs = {"features": (1, 1, rows, self.channels), **self.tail_shapes()}
         g = ModelGraph(source, inputs, not self.bf16)
+        spectra, tails = self.nodes(g, rows, g.inputs["features"], g.inputs)
+        g.finish([*spectra, *tails])
+        return g
 
-        x = g.inputs["features"]
+    def nodes(self, g, rows, x, inputs):
         tails = []
         for i in range(self.depth):
             x, tail = causal_convnext(
                 g,
                 f"codec.head.blocks.{i}.",
                 x,
-                g.inputs[f"tail_{i}"],
+                inputs[f"tail_{i}"],
                 rows,
                 self.history_rows,
                 self.activation,
@@ -78,8 +81,7 @@ class ZacSpectralHead:
         spectra = [
             g.linear(f"codec.head.outs.{i}", norm) for i in range(len(self.n_ffts))
         ]
-        g.finish([*spectra, *tails])
-        return g
+        return spectra, tails
 
     def run(self, features, tails, *, use_jax=False):
         """Return two [rows,n_fft+2] spectra and the next [blocks,6,channels] history."""

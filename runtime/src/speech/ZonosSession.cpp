@@ -1,10 +1,11 @@
 #include "speech/ZonosSession.hpp"
+#include "ZonosModel.hpp"
+#include "ZonosTiming.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <deque>
 #include <limits>
-#include <numeric>
 #include <stdexcept>
 
 namespace simaai::llima
@@ -71,64 +72,137 @@ namespace simaai::llima
         }
     }
 
+    class SamplingRandom
+    {
+        std::mt19937 engine_;
+        const std::function<float()>& external_;
+
+    public:
+
+        SamplingRandom(uint32_t seed, const std::function<float()>& external) : engine_(seed), external_(external) {}
+
+        bool uses_external_draws() const { return bool(external_); }
+        float next()
+        {
+            if (external_) { return external_(); }
+            // Match the unit exponential draw used by libstdc++ on the DevKit.
+            const float u = std::generate_canonical<float, std::numeric_limits<float>::digits>(engine_);
+            return -std::log(1.f - u);
+        }
+        void discard(size_t count)
+        {
+            // A canonical float uses one 32-bit MT word. Masked ids must retain their RNG positions.
+            if (external_)
+            {
+                for (size_t i = 0; i < count; ++i) { external_(); }
+            }
+            else { engine_.discard(count); }
+        }
+    };
+
     static ZonosRow sample(const std::vector<float>& logits,
                            const ZonosLayout& c,
                            const ZonosSampling& s,
                            const std::vector<ZonosRow>& generated,
-                           const std::function<float()>& draw)
+                           int active_books,
+                           SamplingRandom& random)
     {
         const int vocab = c.pad + 1;
         if (logits.size() != size_t(vocab * c.books)) { throw std::runtime_error("Invalid audio logits"); }
-        ZonosRow row;
-        std::vector<float> scores(vocab);
-        std::vector<int> order(vocab);
-        for (int book = 0; book < c.books; ++book)
+        ZonosRow row(c.books, c.pad);
+        std::vector<float> scores(vocab), ranked;
+        struct Candidate
         {
-            std::copy_n(logits.begin() + book * vocab, vocab, scores.begin());
-            if (book < s.repetition_books && s.repetition_penalty > 1)
+            int id;
+            float logit, weight;
+        };
+        std::vector<Candidate> candidates;
+        const bool top_p = s.top_p > 0 && s.top_p < 1;
+        for (int book = 0; book < active_books; ++book)
+        {
             {
-                std::vector<bool> seen(vocab);
-                for (int i = std::max(0, int(generated.size()) - s.repetition_window); i < int(generated.size()); ++i)
+                ZonosTiming::Span prepare("sampler.prepare");
+                std::copy_n(logits.begin() + book * vocab, vocab, scores.begin());
+                if (book < s.repetition_books && s.repetition_penalty > 1)
                 {
-                    int id = generated[i][book];
-                    if (id >= c.codebook_size || seen[id]) { continue; }
-                    seen[id] = true;
-                    scores[id] *= scores[id] > 0 ? 1 / s.repetition_penalty : s.repetition_penalty;
+                    std::vector<bool> seen(vocab);
+                    for (int i = std::max(0, int(generated.size()) - s.repetition_window); i < int(generated.size());
+                         ++i)
+                    {
+                        int id = generated[i][book];
+                        if (id >= c.codebook_size || seen[id]) { continue; }
+                        seen[id] = true;
+                        scores[id] *= scores[id] > 0 ? 1 / s.repetition_penalty : s.repetition_penalty;
+                    }
+                }
+                scores[c.pad] = -std::numeric_limits<float>::infinity();
+                for (float& v : scores) { v /= std::max(s.temperature, 1e-8f); }
+            }
+            float floor = -std::numeric_limits<float>::infinity();
+            if (s.top_k > 0 && s.top_k < vocab)
+            {
+                ZonosTiming::Span select("sampler.top_k");
+                ranked.resize(s.top_k);
+                std::partial_sort_copy(scores.begin(), scores.end(), ranked.begin(), ranked.end(),
+                                       std::greater<float>());
+                floor = ranked.back();
+            }
+            {
+                ZonosTiming::Span filter("sampler.filter");
+                const float max_score = *std::max_element(scores.begin(), scores.end());
+                candidates.clear();
+                float sum = 0;
+                for (int id = 0; id < vocab; ++id)
+                {
+                    if (scores[id] < floor) { continue; }
+                    float weight = std::exp(scores[id] - max_score);
+                    if (!(weight > 0)) { continue; }
+                    candidates.push_back({ id, scores[id], weight });
+                    sum += weight;
+                }
+                // Top-k retains its cutoff ties. Top-p consumes tied scores in token id order.
+                if (top_p)
+                {
+                    std::stable_sort(candidates.begin(), candidates.end(),
+                                     [](const auto& a, const auto& b) { return a.logit > b.logit; });
+                    float mass  = 0;
+                    size_t keep = 0;
+                    while (keep < candidates.size() && mass <= s.top_p * sum) { mass += candidates[keep++].weight; }
+                    candidates.resize(keep);
+                }
+                std::erase_if(candidates, [&](const auto& c) { return c.weight < s.min_p; });
+                if (top_p)
+                {
+                    std::sort(candidates.begin(), candidates.end(),
+                              [](const auto& a, const auto& b) { return a.id < b.id; });
                 }
             }
-            scores[c.pad] = -std::numeric_limits<float>::infinity();
-            for (float& v : scores) { v /= std::max(s.temperature, 1e-8f); }
-            std::iota(order.begin(), order.end(), 0);
-            std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return scores[a] > scores[b]; });
-            float max_score = scores[order.front()];
-            float floor =
-                s.top_k > 0 && s.top_k < vocab ? scores[order[s.top_k - 1]] : -std::numeric_limits<float>::infinity();
-            float sum = 0;
-            for (float& v : scores)
             {
-                v = v < floor ? 0 : std::exp(v - max_score);
-                sum += v;
-            }
-            float mass = 0;
-            for (int id : order)
-            {
-                float prob = scores[id];
-                if ((s.top_p > 0 && s.top_p < 1 && mass > s.top_p * sum) || prob < s.min_p) { scores[id] = 0; }
-                mass += prob;
-            }
-            float best = -1;
-            int chosen = order.front();
-            for (int id = 0; id < vocab; ++id)
-            {
-                float ratio = scores[id] / std::max(draw(), std::numeric_limits<float>::min());
-                if (ratio > best)
+                ZonosTiming::Span race("sampler.draw");
+                if (candidates.size() == 1 && !random.uses_external_draws())
                 {
-                    best   = ratio;
-                    chosen = id;
+                    row[book] = candidates.front().id;
+                    random.discard(vocab);
+                    continue;
                 }
+                float best = 0;
+                int chosen = 0, next_id = 0;
+                for (const auto& candidate : candidates)
+                {
+                    random.discard(candidate.id - next_id);
+                    float ratio = candidate.weight / std::max(random.next(), std::numeric_limits<float>::min());
+                    if (ratio > best)
+                    {
+                        best   = ratio;
+                        chosen = candidate.id;
+                    }
+                    next_id = candidate.id + 1;
+                }
+                random.discard(vocab - next_id);
+                row[book] = chosen;
             }
-            row.push_back(chosen);
         }
+        random.discard(size_t(c.books - active_books) * vocab);
         row.push_back(c.text_pad);
         return row;
     }
@@ -140,7 +214,8 @@ namespace simaai::llima
                                                  int budget,
                                                  const ZonosGraphCalls& run,
                                                  const std::function<bool()>& keep_running,
-                                                 const std::function<float()>& exponential_draw) const
+                                                 const std::function<float()>& exponential_draw,
+                                                 ZonosOutput output) const
     {
         const auto& c = layout_;
         int n         = static_cast<int>(prompt.size());
@@ -148,18 +223,21 @@ namespace simaai::llima
         {
             throw std::invalid_argument("Invalid generation length");
         }
+        const int limit = std::min(budget, c.capacity - n);
+        if (limit < c.books) { throw std::invalid_argument("Too few ZONOS generation rows for one audio frame"); }
         for (const auto& row : prompt)
         {
             if (row.size() != size_t(c.books + 1)) { throw std::invalid_argument("Invalid prompt row"); }
         }
         auto block = [&](int rows, int valid, int pos, const ZonosRow& input, bool project) {
-            run.begin(rows, valid, pos, input);
+            ZonosTiming::Span backbone("backbone");
+            ZonosTiming::measure("backbone.begin", [&] { run.begin(rows, valid, pos, input); });
             for (int i = 0; i < int(c.mixers.size()); ++i)
             {
-                run.mixer(i, rows, valid, pos);
+                ZonosTiming::measure("backbone.mixer", [&] { run.mixer(i, rows, valid, pos); });
                 if (i == 0)
                 {
-                    run.dense(i, rows);
+                    ZonosTiming::measure("backbone.dense", [&] { run.dense(i, rows); });
                     continue;
                 }
                 int width = rows, count = valid;
@@ -168,7 +246,7 @@ namespace simaai::llima
                     if (!project) { break; }
                     width = count = 1;
                 }
-                auto routes = run.router(i, width, count);
+                auto routes = ZonosTiming::measure("backbone.router", [&] { return run.router(i, width, count); });
                 if (routes.ids.size() != size_t(2 * count) || routes.weights.size() != routes.ids.size())
                 {
                     throw std::runtime_error("Invalid route count");
@@ -180,43 +258,33 @@ namespace simaai::llima
                 {
                     if (used[e]) { selected.push_back(e); }
                 }
-                run.experts(i, width, selected, routes);
-                run.combine(i, width);
+                ZonosTiming::measure("backbone.experts", [&] { run.experts(i, width, selected, routes); });
+                ZonosTiming::measure("backbone.combine", [&] { run.combine(i, width); });
             }
         };
         for (int pos = 0; pos < n; pos += c.group)
         {
             if (!keep_running()) { return {}; }
             int valid = std::min(n - pos, c.group);
+            ZonosTiming::Step step("prefill", pos);
             block(c.group, valid, pos, {}, pos + valid == n);
         }
-        std::mt19937 rng(seed);
-        std::exponential_distribution<float> exponential(1);
-        std::function<float()> draw = exponential_draw;
-        if (!draw)
-        {
-            draw = [&] {
-                return exponential(rng);
-            };
-        }
+        SamplingRandom random(seed, exponential_draw);
         std::vector<ZonosRow> generated, pending;
         int start = std::max(0, silence_count - c.overlap), bound = c.capacity + c.books;
-        int last      = std::min(budget, c.capacity - n) - 1;
+        int last      = limit - 1;
         bool saw_eos  = false,
              prefixed = std::any_of(prompt.back().begin(), prompt.back().end() - 1, [&](int v) { return v != c.pad; });
         std::deque<ZonosRow> history(prompt.begin() + n - silence_count + start, prompt.end());
-        int chunks = 0;
-        auto emit  = [&](int count) {
-            run.codec({ pending.begin(), pending.begin() + count });
-            pending.erase(pending.begin(), pending.begin() + count);
-            ++chunks;
-        };
         for (int i = 0; i <= last; ++i)
         {
             if (!keep_running()) { return generated; }
+            ZonosTiming::Step step("decode", i);
             if (i) { block(1, 1, n + i - 1, generated.back(), true); }
-            auto row = sample(run.logits(), c, s, generated, draw);
-            if (!prefixed && i + 1 < c.books) { std::fill(row.begin() + i + 1, row.end() - 1, c.pad); }
+            auto logits            = ZonosTiming::measure("backbone.logits", [&] { return run.logits(); });
+            const int active_books = prefixed ? c.books : std::min(i + 1, c.books);
+            auto row =
+                ZonosTiming::measure("sampler", [&] { return sample(logits, c, s, generated, active_books, random); });
             int pos = silence_count + i;
             for (int j = 0; j < c.books; ++j)
             {
@@ -249,17 +317,24 @@ namespace simaai::llima
                     pending.push_back(std::move(frame));
                     history.pop_front();
                     ++start;
+                    if (pending.size() == ZacFramesPerChunk)
+                    {
+                        run.codec(pending);
+                        pending.clear();
+                    }
                 }
             }
-            int width = chunks == 0 ? 1 : chunks == 1 ? 2 : 4;
-            while (int(pending.size()) >= width)
-            {
-                emit(width);
-                width = chunks == 1 ? 2 : 4;
-            }
+            // Even the most delayed codebook in the next row describes frame pos - books + 2.
+            // Once this reaches the stop frame, further rows cannot change the audio.
+            if (output == ZonosOutput::AudioOnly && saw_eos && end == bound) { break; }
         }
-        if (pending.size() >= 2) { emit(2); }
-        if (!pending.empty()) { emit(1); }
+        if (start <= silence_count) { throw std::runtime_error("ZONOS ended without producing speech"); }
+        // A stop in an earlier codebook can still need rows from the delayed codebooks.
+        if (budget == ZonosModel::FullContext && (!saw_eos || start < bound))
+        {
+            throw std::invalid_argument("Speech exceeds the model context. Use a shorter input.");
+        }
+        if (!pending.empty()) { run.codec(pending); }
         run.flush();
         return generated;
     }

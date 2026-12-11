@@ -332,3 +332,15 @@ LoRA（低階適應）允許對基礎模型進行微調，並且可以在執行�
     | `lora_path` | 用於編譯的 LoRA 轉接器目錄路徑。 |
     | `-w, --weight_map_path` | **必要。** 從基礎模型編譯開始，指定到 `mpk/` 資料夾的路徑。其中包含編譯配接器所需權重地圖。 |
     | `-o, --output` | 編譯後的轉接器的輸出目錄。 `.npy` 檔案。預設為轉接器目錄名稱。 |
+
+## ZONOS3-Mini 語音合成
+
+請使用內含語言模型、ZAC 解碼器、詞元切分器及預設語音的 Zyphra 檢查點。在主機上執行以下指令，可編譯 512 列的 GEN2 設定並建立執行階段使用的模型目錄。
+
+```bash
+llima-compile /path/to/models--Zyphra--ZONOS3-Mini-hf -o build/zonos \
+  --max_num_tokens 512 --language_group_size 128 --future_token_mask_size 128
+llima-deploy build/zonos models/zonos
+```
+
+標準精度設定會對專家權重按輸出通道進行 INT8 量化，並對活化值進行動態量化。路由器、其他已訓練的投影層、編解碼器和 KV 快取均使用 BF16。套件包含 N128 預填和 N1 解碼使用的專家元件，以及處理最後一列的音訊輸出頭。從第一個到最後一個區塊，都由同一個融合式 ZAC 解碼器 ELF 每次呼叫處理四個編解碼器音框。提示和生成結果共用 512 列的上下文。每個音框相當於 1/15 秒的音訊。主機上的 ModelGraph 驗證與 Modalix 上的執行是兩個獨立的驗證步驟。

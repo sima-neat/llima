@@ -61,36 +61,34 @@ def synthesize(backbone, codec, prompt, sampling, seed, max_frames, on_audio):
     events = []
     sampled = 0
 
-    def emit(n):
+    def emit(n, *, final=False):
         frames = np.stack(pending[:n])
-        audio = codec.push(frames)
+        if final:
+            audio, tail = codec.finish_partial(frames)
+        else:
+            audio, tail = codec.push(frames), None
         on_audio(audio)
         delivered.extend(frames)
         del pending[:n]
         events.append(dict(sampled_rows=sampled, codec_frames=n, samples=len(audio)))
+        return tail
 
     def on_row(row):
         nonlocal sampled
         sampled += 1
         pending.extend(delay.push(row))
-        while True:
-            width = 1 if not events else (2 if len(events) == 1 else 4)
-            if len(pending) < width:
-                return
-            emit(width)
+        while len(pending) >= 4:
+            emit(4)
 
     rows, eos, codes, state = generate(
         backbone, prompt, sampling, seed, max_frames, on_row=on_row
     )
-    for width in (2, 1):
-        if len(pending) >= width:
-            emit(width)
+    tail = emit(len(pending), final=True) if pending else codec.flush()
     actual = np.asarray(delivered, dtype=np.int64).reshape(
         -1, backbone.c["n_codebooks"]
     )
     if not np.array_equal(actual, codes.numpy()):
         raise RuntimeError("Incremental and whole-utterance code alignment disagree")
-    tail = codec.flush()
     on_audio(tail)
     events.append(dict(sampled_rows=sampled, codec_frames=0, samples=len(tail)))
     return rows, eos, codes, state, events

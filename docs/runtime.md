@@ -181,10 +181,15 @@ LLiMa extensions. The default response is a complete 44.1 kHz mono PCM16 WAV.
 For immediate playback select `"response_format":"pcm"`. The server streams
 headerless 24 kHz mono signed little-endian PCM16 as HTTP chunks.
 `POST /stop` interrupts active synthesis. Invalid requests return HTTP 400.
+If the speech exceeds the model context, the server returns HTTP 400 for WAV or
+closes an active PCM stream early. Split longer text into shorter requests.
 A server without a speech model returns HTTP 503 for speech requests.
 
 C++ applications can retain a `ZonosModel` across requests and consume its
-native 44.1 kHz chunks through the synthesis callback.
+native 44.1 kHz chunks through the synthesis callback. By default, each callback
+finishes before decoding continues. To overlap waveform reconstruction with
+decoding, use `synthesize_with_mode(ZonosWaveformMode::Pipelined, ...)`.
+Callbacks still run in order on the calling thread.
 The first request loads programs as it encounters them. Each utterance starts
 with fresh speech, attention and codec state.
 
@@ -195,7 +200,10 @@ slots. Expert outputs, the Full AttnRes bank, GDN state and attention KV cache
 stay in device memory. The runtime queues the weighted combine and subsequent
 mixer with the next router, then flushes to read its scores. The final prefill
 router and audio head consume only the last valid row. The head flushes for
-sampling. ZAC retains its per-program waits.
+sampling. The vocoder waits for four complete codec frames, including the first
+chunk. At the end of speech it pads any remaining frames and discards the padded
+spectra before generating PCM. New packages use one fused N4 ELF. Earlier packages
+use their separate N4 decoder stages.
 
 Earlier WP8 packages use host expert weighting and the original compact KV
 updates. Runner supports immediate execution through `SIMA_LLIMA_RUN_DISABLE_QUEUE=1`.

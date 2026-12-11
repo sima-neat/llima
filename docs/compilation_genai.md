@@ -382,7 +382,8 @@ llima-deploy build/zonos models/zonos
 The standard precision profile uses per-output-channel INT8 expert weights and
 dynamic activation quantization. The router, other learned projections, codec
 and KV caches use BF16. The package contains N128 prefill and N1 decode expert
-parts, the final-row audio head, and ZAC parts for one, two and four frames.
+parts and the final-row audio head. A single fused ZAC decoder ELF handles
+four codec frames per call, including the first and final chunks.
 Prompt and generation rows share the 512-row context. Each codec frame represents
 one fifteenth of a second. ModelGraph host verification and Modalix execution
 are separate validation stages.

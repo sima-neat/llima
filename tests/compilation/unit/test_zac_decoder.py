@@ -26,9 +26,27 @@ def test_sliding_mask_and_absolute_rope_after_rollover():
         )
 
 
-def test_failed_multigroup_push_restores_stream(monkeypatch):
-    # Force an error in the second group after the first already updated real DSP state.
-    source = SimpleNamespace(
+def test_folded_qkv_projection_preserves_each_head_and_value_channels():
+    from sima_lmm.model.zac_decoder import _projection_output_order, _split_half_qkv_order
+
+    rows, heads, dim = 3, 2, 6
+    width = heads * dim
+    rng = np.random.default_rng(47)
+    x = rng.integers(-4, 5, (rows, width))
+    w = rng.integers(-4, 5, (3 * width, width))
+    b = np.arange(3 * width)
+    outputs = (x @ w.T + b).reshape(rows, 3, heads, dim)
+    # RoPE expects the even and odd coordinates grouped within each Q and K head.
+    expected = outputs.copy()
+    expected[:, :2] = np.concatenate([outputs[:, :2, :, ::2], outputs[:, :2, :, 1::2]], axis=-1)
+
+    transforms = _projection_output_order(_split_half_qkv_order(heads, dim))
+    folded = x @ transforms["weight_process_func"](w).T + transforms["bias_process_func"](b)
+    np.testing.assert_array_equal(folded.reshape(outputs.shape), expected)
+
+
+def _waveform_source():
+    return SimpleNamespace(
         config={
             "codec": {
                 "n_ffts": [8, 16],
@@ -41,8 +59,12 @@ def test_failed_multigroup_push_restores_stream(monkeypatch):
             np.ones((1, 2, 1) if k.endswith("weight") else (4, 1, 4), np.float32)
         ),
     )
+
+
+def test_failed_multigroup_push_restores_stream(monkeypatch):
+    # Force an error in the second group after the first already updated real DSP state.
     graphs = SimpleNamespace(
-        source=source,
+        source=_waveform_source(),
         config={"semantic_width": 1, "semantic_depth": 1, "stages": []},
         dtype=np.float32,
         history=1,
@@ -74,6 +96,55 @@ def test_failed_multigroup_push_restores_stream(monkeypatch):
         s.push(codes)
     s.reset()
     assert s.push(codes[:1]).size > 0
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 4, 7, 9, 10])
+def test_host_synthesis_uses_n4_and_trims_final_spectra(monkeypatch, count):
+    from sima_lmm.host import zonos_stream
+
+    groups = []
+    codes = torch.arange(count).reshape(-1, 1)
+
+    def generate(*args, on_row):
+        for row in codes:
+            on_row(row)
+        return codes, None, codes, None
+
+    def run(index, width, inputs, use_jax):
+        assert index == -1
+        groups.append(inputs["book0"].ravel().tolist())
+        return [inputs["book0"]]
+
+    def head(features, tails, *, use_jax):
+        rows = np.repeat(features + 1, 16, axis=0)
+        return [np.tile(rows, (1, width)) for width in (10, 18)], tails
+
+    monkeypatch.setattr(zonos_stream, "generate", generate)
+    graphs = SimpleNamespace(
+        config={"semantic_width": 1, "semantic_depth": 0, "stages": []},
+        source=_waveform_source(), history=1, dtype=np.float32,
+        books=np.arange(16, dtype=np.float32).reshape(1, 16, 1), run=run,
+        head=SimpleNamespace(run=head, empty_tails=lambda: []),
+    )
+    codec = ZacDecoderStream(graphs)
+    reference = np.concatenate([codec.push(codes), codec.flush()])
+    groups.clear()
+
+    backbone = SimpleNamespace(
+        c={"n_codebooks": 1, "eoa_id": 16, "codebook_size": 16},
+        source=SimpleNamespace(config={"generation": {"overlap_frames": 0}}),
+    )
+    prompt = SimpleNamespace(silence_rows=codes[:0])
+    pcm = []
+    *_, events = zonos_stream.synthesize(backbone, codec, prompt, None, 42, count, pcm.append)
+    expected_groups = [[min(i + j, count - 1) for j in range(4)] for i in range(0, count, 4)]
+    assert groups == expected_groups
+    assert [e["codec_frames"] for e in events] == [min(4, count - i) for i in range(0, count, 4)] + [0]
+    assert [e["sampled_rows"] for e in events if e["codec_frames"]] == [
+        min(i + 4, count) for i in range(0, count, 4)
+    ]
+    assert codec.frames == count
+    np.testing.assert_array_equal(np.concatenate(pcm), reference)
 
 
 def test_latent_carries_short_semantic_history_and_masks_projected_residual_bias():

@@ -7,6 +7,14 @@ from sima_lmm.config.vlm_config import (
 )
 
 
+def split_zac_layers(frames):
+    return [
+        LayerID(f"zac_latent_n{frames}", 0),
+        *(LayerID(f"zac_stage_n{frames}", i) for i in range(5)),
+        LayerID(f"zac_head_n{frames}", 0),
+    ]
+
+
 def zonos_layer_ids(cfg):
     pipeline, lm = cfg.pipeline_cfg, cfg.lm_cfg
     if pipeline.input_token_group_size != 128:
@@ -33,10 +41,7 @@ def zonos_layer_ids(cfg):
         )
         units.extend(LayerID(f"{mode}_cache", t) for t in indices(pipeline))
     units.append(LayerID("single_audio_head", 0))
-    for frames in (1, 2, 4):
-        units.append(LayerID(f"zac_latent_n{frames}", 0))
-        units.extend(LayerID(f"zac_stage_n{frames}", i) for i in range(5))
-        units.append(LayerID(f"zac_head_n{frames}", 0))
+    units.append(LayerID("zac_fused_n4", 0))
     return units
 
 

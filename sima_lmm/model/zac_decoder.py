@@ -27,6 +27,22 @@ def stage_positions(start, rows, window, head_dim, dtype):
     )
 
 
+def _projection_output_order(order):
+    """Apply the same output-channel order to the weights, bias and per-channel scales."""
+    def reorder(values):
+        return values[order]
+
+    return dict(weight_process_func=reorder, bias_process_func=reorder, scale_process_func=reorder)
+
+
+def _split_half_qkv_order(heads, dim):
+    """Put even then odd channels within each Q and K head; V stays in checkpoint order."""
+    channels = np.arange(3 * heads * dim)
+    qk, v = np.split(channels, [2 * heads * dim])
+    qk = qk.reshape(2 * heads, dim // 2, 2).transpose(0, 2, 1)
+    return np.concatenate((qk.ravel(), v))
+
+
 class ZacDecoderGraphs:
     """Read-only checkpoint, codebooks and lazily built static graphs shared by sessions."""
 
@@ -52,7 +68,7 @@ class ZacDecoderGraphs:
         part = self.compiler_part or ZonosPartSource(self.source, name, self.output_dir)
         return ModelGraph(part, shapes, not self.bf16, **kwargs)
 
-    def latent(self, frames):
+    def _latent_shapes(self, frames):
         c = self.config
         inputs = {
             f"book{i}": (1, 1, frames, c["codebook_dim"])
@@ -67,15 +83,24 @@ class ZacDecoderGraphs:
                 for i in range(c["semantic_depth"])
             }
         )
-        g = self._graph(f"zac_latent_{frames}", inputs)
-        x = g.linear("codec.quantizers.0.out_proj", g.inputs["book0"])
+        return inputs
+
+    def latent(self, frames):
+        g = self._graph(f"zac_latent_{frames}", self._latent_shapes(frames))
+        z, tails = self._latent_nodes(g, frames, g.inputs)
+        g.finish([z, *tails])
+        return g
+
+    def _latent_nodes(self, g, frames, inputs):
+        c = self.config
+        x = g.linear("codec.quantizers.0.out_proj", inputs["book0"])
         tails = []
         for i in range(c["semantic_depth"]):
             x, tail = causal_convnext(
                 g,
                 f"codec.semantic_head.{i}.",
                 x,
-                g.inputs[f"tail{i}"],
+                inputs[f"tail{i}"],
                 frames,
                 self.history,
                 self.activation,
@@ -87,29 +112,22 @@ class ZacDecoderGraphs:
             z = g.cast(z, ScalarType.float32)
         for i in range(1, len(self.books)):
             contribution = g.mul(
-                g.linear(f"codec.quantizers.{i}.out_proj", g.inputs[f"book{i}"]),
-                g.inputs[f"present{i}"],
+                g.linear(f"codec.quantizers.{i}.out_proj", inputs[f"book{i}"]),
+                inputs[f"present{i}"],
             )
             z = g.add(
                 z,
                 g.cast(contribution, ScalarType.float32) if self.bf16 and self.compiler_part is None else contribution,
             )
-        g.finish([z, *tails])
-        return g
+        return z, tails
 
-    def stage(self, index, frames):
+    def _stage_state_shapes(self, index, frames):
         s = self.config["stages"][index]
         rows = frames << index
-        width, heads = s["d_model"], s["num_heads"]
-        dim = width // heads
+        heads = s["num_heads"]
+        dim = s["d_model"] // heads
         history = s["context_frames"] - 1
-        input_shape = (
-            (1, 1, rows // 2, 2 * s["input_dimension"])
-            if index
-            else (1, 1, rows, s["input_dimension"])
-        )
         shapes = dict(
-            x=input_shape,
             cos=(1, 1, rows, dim // 2),
             sin=(1, 1, rows, dim // 2),
             mask=(1, 1, rows, history + rows),
@@ -117,17 +135,32 @@ class ZacDecoderGraphs:
         for layer in range(s["num_layers"]):
             for kind in ("k", "v"):
                 shapes[f"{kind}{layer}"] = (1, heads, history, dim)
+        return shapes
+
+    def stage(self, index, frames):
+        rows = frames << index
+        width = self.config["stages"][index]["input_dimension"]
+        features = (1, 1, rows // 2, 2 * width) if index else (1, 1, rows, width)
         g = self._graph(
             f"zac_stage{index}_{frames}",
-            shapes,
+            {"x": features, **self._stage_state_shapes(index, frames)},
             input_dtypes={} if self.compiler_part else {"cos": np.float32, "sin": np.float32},
         )
-        x = g.inputs["x"]
+        x, updates = self._stage_nodes(g, index, frames, g.inputs["x"], g.inputs)
+        g.finish([x, *updates])
+        return g
+
+    def _stage_nodes(self, g, index, frames, x, inputs, *, fold_layouts=False):
+        s = self.config["stages"][index]
+        rows = frames << index
+        width, heads = s["d_model"], s["num_heads"]
+        dim = width // heads
         if index:
-            unpack = g.reshape(x, [1, rows // 2, s["input_dimension"], 2])
-            x = g.reshape(
-                g.transpose(unpack, [0, 1, 3, 2]), [1, 1, rows, s["input_dimension"]]
-            )
+            previous_projection = self.config["stages"][index - 1]["output_dimension"]
+            if not fold_layouts or previous_projection is None:
+                x = g.reshape(x, [1, rows // 2, s["input_dimension"], 2])
+                x = g.transpose(x, [0, 1, 3, 2])
+            x = g.reshape(x, [1, 1, rows, s["input_dimension"]])
         stage = f"codec.stages.{2*index}."
         x = g.linear(stage + "input_proj", x)
         updates = []
@@ -135,9 +168,10 @@ class ZacDecoderGraphs:
         def rotate(z):
             if self.bf16 and self.compiler_part is None:
                 z = g.cast(z, ScalarType.float32)
-            pairs = g.reshape(z, [1, heads * rows, dim // 2, 2])
-            halves = g.reshape(g.transpose(pairs, [0, 1, 3, 2]), [1, heads, rows, dim])
-            rotated = g.rope(halves, g.inputs["cos"], g.inputs["sin"])
+            if not fold_layouts:
+                pairs = g.reshape(z, [1, heads * rows, dim // 2, 2])
+                z = g.reshape(g.transpose(pairs, [0, 1, 3, 2]), [1, heads, rows, dim])
+            rotated = g.rope(z, inputs["cos"], inputs["sin"])
             # Q and K can both stay in split-half order for the dot product.
             return g.cast(rotated, ScalarType.bfloat16) if self.bf16 and self.compiler_part is None else rotated
 
@@ -151,9 +185,10 @@ class ZacDecoderGraphs:
                 bias_process_func=lambda b: b * gain,
             )
 
+        qkv_order = _projection_output_order(_split_half_qkv_order(heads, dim)) if fold_layouts else {}
         for i in range(s["num_layers"]):
             name = stage + f"layers.{i}."
-            qkv = g.linear(name + "qkv", g.layer_norm(name + "norm1", x))
+            qkv = g.linear(name + "qkv", g.layer_norm(name + "norm1", x), **qkv_order)
             parts = [
                 g.transpose(
                     g.reshape(
@@ -168,9 +203,9 @@ class ZacDecoderGraphs:
             updates.extend([k, v])
             attended = g.attention(
                 q,
-                g.concat([g.inputs[f"k{i}"], k], 2),
-                g.concat([g.inputs[f"v{i}"], v], 2),
-                mask=g.inputs["mask"],
+                g.concat([inputs[f"k{i}"], k], 2),
+                g.concat([inputs[f"v{i}"], v], 2),
+                mask=inputs["mask"],
                 score_scale=dim**-0.5,
             )
             mix = g.reshape(g.transpose(attended, [0, 2, 1, 3]), [1, 1, rows, width])
@@ -181,8 +216,47 @@ class ZacDecoderGraphs:
             )
             x = g.add(x, ffn)
         if s["output_dimension"] is not None:
-            x = g.linear(stage + "output_proj", x)
-        g.finish([x, *updates])
+            # Emit each child time row contiguously for the next fused stage.
+            output_order = {}
+            if fold_layouts and index + 1 < len(self.config["stages"]):
+                by_time = np.arange(s["output_dimension"]).reshape(-1, 2).T.ravel()
+                output_order = _projection_output_order(by_time)
+            x = g.linear(stage + "output_proj", x, **output_order)
+        return x, updates
+
+    def fused(self, frames):
+        """Decode one chunk into two spectra and the next streaming state in one graph."""
+        stages = range(len(self.config["stages"]))
+        sections = {
+            "latent": self._latent_shapes(frames),
+            **{f"stage{i}": self._stage_state_shapes(i, frames) for i in stages},
+            "head": self.head.tail_shapes(),
+        }
+        shapes = {
+            f"{section}_{name}": shape
+            for section, ports in sections.items()
+            for name, shape in ports.items()
+        }
+        positions = {
+            f"stage{i}_{name}": np.float32 for i in stages for name in ("cos", "sin")
+        } if self.compiler_part is None else {}
+        g = self._graph(f"zac_fused_{frames}", shapes, input_dtypes=positions)
+        inputs = {
+            section: {name: g.inputs[f"{section}_{name}"] for name in ports}
+            for section, ports in sections.items()
+        }
+
+        features, updates = self._latent_nodes(g, frames, inputs["latent"])
+        if self.bf16 and self.compiler_part is None:
+            features = g.cast(features, ScalarType.bfloat16)
+        fold_layouts = frames == 4 and self.compiler_part is not None
+        for i in stages:
+            features, kv = self._stage_nodes(
+                g, i, frames, features, inputs[f"stage{i}"], fold_layouts=fold_layouts
+            )
+            updates.extend(kv)
+        spectra, tails = self.head.nodes(g, frames * 16, features, inputs["head"])
+        g.finish([*updates, *spectra, *tails])
         return g
 
     def run(self, index, frames, inputs, use_jax):

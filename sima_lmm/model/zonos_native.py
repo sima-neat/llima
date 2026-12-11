@@ -109,7 +109,9 @@ class ZonosNativePart(BaseModel):
             codec = ZacDecoderGraphs(
                 self.source, bf16=not quantizable, compiler_part=self
             )
-            if self.kind == "zac_stage":
+            if self.kind == "zac_fused":
+                graph = codec.fused(self.rows)
+            elif self.kind == "zac_stage":
                 graph = codec.stage(self.layer_idx, self.rows)
             elif self.kind == "zac_head":
                 graph = codec.head.build(self.rows * 16)
@@ -243,8 +245,11 @@ def write_runtime_assets(model, resume):
             or k.endswith((".balancing_biases", ".codebook"))
             or k in ("codec.head.mixer.weight", "codec.to_external_kernel")
         ]
-        if not (resume and (target / path.name).is_file()):
+        if resume and (target / path.name).is_file():
+            path = target / path.name
+        else:
             save_file({k: source.tensor(k).contiguous() for k in keys}, str(path))
+        shutil.copymode(directory / "config.json", path)
         (directory / "vlm_config.json").write_text(
             json.dumps(asdict(model.cfg), indent=2) + "\n"
         )

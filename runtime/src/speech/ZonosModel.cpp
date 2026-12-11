@@ -2,11 +2,12 @@
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
 #include "Tokenizer.hpp"
+#include "ZonosTiming.hpp"
 #include "speech/ZonosGraphExecutor.hpp"
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
-#include <bit>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -80,7 +81,7 @@ namespace simaai::llima
                 {
                     std::vector<uint16_t> v(n);
                     file_->read(reinterpret_cast<char*>(v.data()), n * 2);
-                    for (size_t i = 0; i < n; ++i) { result[i] = std::bit_cast<float>(uint32_t(v[i]) << 16); }
+                    std::transform(v.begin(), v.end(), result.begin(), zonos_unpack_bf16);
                 }
                 if (!*file_) { throw std::runtime_error("Truncated table " + name); }
                 return cache_.emplace(name, std::move(result)).first->second;
@@ -110,6 +111,7 @@ namespace simaai::llima
         Json cfg, meta, specs, voices;
         SafeTables tables, voice_tables;
         std::unique_ptr<Tokenizer> tokenizer;
+        std::array<float, 1u << 16> capped_logits;
         std::map<std::string, std::unique_ptr<MlaBuffer>> pool;
         std::map<std::string, MlaPart> loaded;
         // Prefill and decode share each layer's two BF16 delta matrices.
@@ -137,7 +139,12 @@ namespace simaai::llima
         {
             const int abi = meta.value("backbone_abi", 1);
             if (abi != 1 && abi != 2) { throw std::runtime_error("Unknown ZONOS backbone ABI"); }
-            resident = abi == 2;
+            resident        = abi == 2;
+            const float cap = cfg.at("lm").at("loss_softcap");
+            for (size_t bits = 0; bits < capped_logits.size(); ++bits)
+            {
+                capped_logits[bits] = zonos_softcap_logit(zonos_unpack_bf16(static_cast<uint16_t>(bits)), cap);
+            }
             for (const auto& [key, spec] : specs.items())
             {
                 const auto& ports = spec.at("inputs");
@@ -153,6 +160,7 @@ namespace simaai::llima
                     throw std::runtime_error("Mismatched ZONOS combine ABI in " + key);
                 }
             }
+            cfg["codec"]["fused_n4"] = specs.contains("n4_zac_fused_layer0");
             for (auto key : { "semantic_history", "head_history" }) { cfg["codec"][key] = meta.at(key); }
         }
         MlaBuffer* buffer(const std::string& slot, const Shape& shape)
@@ -179,6 +187,7 @@ namespace simaai::llima
         MlaPart& resolve(const std::string& key)
         {
             if (auto it = loaded.find(key); it != loaded.end()) { return it->second; }
+            ZonosTiming::Span load_time("graph.load", key);
             const auto& spec = specs.at(key);
             MlaPart part;
             std::vector<MlaBufferSlice> in, out;
@@ -227,19 +236,42 @@ namespace simaai::llima
             files->release(name);
             return loaded.emplace(key, std::move(part)).first->second;
         }
-        static ZonosTensor download(MlaBuffer& buffer)
+        static ZonosTensor download(MlaBuffer& buffer, const std::string& key, View lookup = {})
         {
+            ZonosTiming::Span readback("graph.download_unpack", key);
             std::vector<uint16_t> packed(count(buffer.get_shape()));
-            buffer.download(packed.data());
+            {
+                ZonosTiming::Span transfer("graph.download", key);
+                buffer.download(packed.data());
+            }
             ZonosTensor values(packed.size());
-            for (size_t i = 0; i < values.size(); ++i) { values[i] = std::bit_cast<float>(uint32_t(packed[i]) << 16); }
+            if (lookup.empty()) { std::transform(packed.begin(), packed.end(), values.begin(), zonos_unpack_bf16); }
+            else
+            {
+                std::transform(packed.begin(), packed.end(), values.begin(),
+                               [&](uint16_t bits) { return lookup[bits]; });
+            }
             return values;
         }
 
         using Bindings = std::map<uint8_t, MlaBufferSlice>;
 
+        static void enqueue(const std::string& key, MlaPart& part, Bindings* inputs, Bindings* outputs)
+        {
+            ZonosTiming::Span timing("graph.enqueue", key);
+            part.model->add_to_queue(inputs, outputs);
+        }
+
+        static void execute_queue(const std::string& boundary)
+        {
+            // A boundary charges the whole queued group, including preceding graphs.
+            ZonosTiming::Span timing("graph.execute_queue", boundary);
+            MlaModelWithBuffer::run_queue();
+        }
+
         static MlaBufferSlice rows_at(MlaBuffer* b, size_t begin, const Shape& dims)
         {
+            if (begin == 0 && dims == b->get_shape()) { return b; }
             if (begin + dims.at(2) > b->get_shape().at(2))
             {
                 throw std::out_of_range("ZONOS row binding exceeds its allocation");
@@ -279,10 +311,15 @@ namespace simaai::llima
                     w -= std::bit_cast<float>(bits);
                 }
             }
-            buffer("route_weights", weight_shape)->upload(weights.data());
+            {
+                ZonosTiming::Span transfer("graph.upload", prefix);
+                buffer("route_weights", weight_shape)->upload(weights.data());
+            }
             for (int e : selected)
             {
-                auto& part = resolve(prefix + std::to_string(e));
+                const auto key = prefix + std::to_string(e);
+                ZonosTiming::Span call("graph.call", key);
+                auto& part = resolve(key);
                 if (!active_latent || active_latent != part.expert_latent)
                 {
                     throw std::logic_error("Missing resident router latent");
@@ -291,12 +328,12 @@ namespace simaai::llima
                 auto* output            = buffer("expert_result" + std::to_string(slot), part.outputs[0]->get_shape());
                 expert_outputs.at(slot) = output;
                 Bindings out { { 0, output } };
-                part.model->add_to_queue(nullptr, &out);
+                enqueue(key, part, nullptr, &out);
             }
             active_latent = nullptr;
         }
 
-        ZonosOutputs run_resident(const std::string& key, const ZonosInputs& data)
+        ZonosOutputs run_resident(const std::string& key, const ZonosInputs& data, View lookup)
         {
             auto& part            = resolve(key);
             const auto& spec      = specs.at(key);
@@ -316,9 +353,8 @@ namespace simaai::llima
             Bindings in, out;
             for (size_t i = 0; i < part.inputs.size(); ++i)
             {
-                const auto& t   = spec.at("inputs")[i];
-                const auto name = t.at("name").get<std::string>();
-                const auto dims = t.at("shape").get<Shape>();
+                const auto& name = spec.at("inputs")[i].at("name").get_ref<const std::string&>();
+                const auto& dims = part.inputs[i]->get_shape();
                 if (name.starts_with("bank_"))
                 {
                     auto* source = bank.at(std::stoul(name.substr(5)));
@@ -342,7 +378,7 @@ namespace simaai::llima
                 }
                 else if (name == "cached_keys" || name == "cached_values")
                 {
-                    in.emplace(i, buffer(state_name + name, physical(name, dims)));
+                    in.emplace(i, buffer(state_name + name, dims));
                 }
                 else if (name == "input" || name == "gate" || name == "out")
                 {
@@ -350,22 +386,22 @@ namespace simaai::llima
                 }
                 else
                 {
+                    ZonosTiming::Span prepare("graph.pack_upload", key);
                     auto values = data.at(name);
                     if (values.size() != count(dims)) { throw std::runtime_error("Bad input " + key + "/" + name); }
                     std::vector<uint16_t> packed(values.size());
-                    for (size_t j = 0; j < values.size(); ++j)
-                    {
-                        auto u    = std::bit_cast<uint32_t>(values[j]);
-                        packed[j] = (u + 0x7fff + ((u >> 16) & 1)) >> 16;
-                    }
+                    std::transform(values.begin(), values.end(), packed.begin(), zonos_pack_bf16);
                     auto* b = buffer(key + "_" + name, dims);
-                    b->upload(packed.data());
+                    {
+                        ZonosTiming::Span transfer("graph.upload", key);
+                        b->upload(packed.data());
+                    }
                     in.emplace(i, b);
                 }
             }
             for (size_t i = 0; i < part.outputs.size(); ++i)
             {
-                const auto dims = spec.at("outputs")[i].get<Shape>();
+                const auto& dims = part.outputs[i]->get_shape();
                 if (linear && i == 1)
                 {
                     auto* b = buffer(state_name + "_history" + std::to_string(1 - read), dims);
@@ -396,15 +432,15 @@ namespace simaai::llima
                     out.emplace(i, b);
                 }
             }
-            part.model->add_to_queue(&in, &out);
+            enqueue(key, part, &in, &out);
             pending_backbone = true;
             if (linear) { read = 1 - read; }
             ZonosOutputs result(part.outputs.size());
             if (router || head)
             {
-                MlaModelWithBuffer::run_queue();
+                execute_queue(key);
                 pending_backbone = false;
-                result.front()   = download(*part.outputs.front());
+                result.front()   = download(*part.outputs.front(), key, lookup);
                 active_latent    = part.router_latent;
             }
             return result;
@@ -427,29 +463,70 @@ namespace simaai::llima
             slots.reserve(selected.size());
             for (int expert : selected)
             {
-                auto& part = resolve(prefix + std::to_string(expert));
+                const auto key = prefix + std::to_string(expert);
+                ZonosTiming::Span call("graph.call", key);
+                auto& part = resolve(key);
                 if (!active_latent || part.expert_latent != active_latent)
                 {
                     throw std::logic_error("Expert group requires its completed router");
                 }
                 auto* output = buffer("expert_result" + std::to_string(slots.size()), part.outputs.at(0)->get_shape());
                 std::map<uint8_t, MlaBufferSlice> override { { 0, output } };
-                part.model->add_to_queue(nullptr, &override);
+                enqueue(key, part, nullptr, &override);
                 slots.push_back(output);
             }
-            MlaModelWithBuffer::run_queue();
+            execute_queue(prefix);
             active_latent = nullptr;
             for (size_t i = 0; i < slots.size(); ++i)
             {
                 expert_readback.resize(count(slots[i]->get_shape()));
-                slots[i]->download(expert_readback.data());
+                {
+                    ZonosTiming::Span transfer("graph.download", prefix);
+                    slots[i]->download(expert_readback.data());
+                }
                 consume(selected[i], expert_readback);
             }
         }
 
-        ZonosOutputs run(const std::string& key, const ZonosInputs& data)
+        ZonosCodecOutputs run_codec(const std::string& key, const ZonosCodecInputs& data)
         {
-            if (resident && key.find("_zac_") == key.npos) { return run_resident(key, data); }
+            ZonosTiming::Span call("graph.call", key);
+            auto& part        = resolve(key);
+            const auto& ports = specs.at(key).at("inputs");
+            if (data.size() != ports.size()) { throw std::runtime_error("Incorrect inputs for " + key); }
+            for (size_t i = 0; i < ports.size(); ++i)
+            {
+                const auto& name = ports[i].at("name").get_ref<const std::string&>();
+                auto values      = data.at(name);
+                auto* input      = part.inputs[i];
+                if (values.size() != input->get_num_elems())
+                {
+                    throw std::runtime_error("Bad " + key + " input " + name);
+                }
+                auto port = std::string_view(name).substr(name.rfind('_') + 1);
+                const bool kv = port.size() >= 2 && (port[0] == 'k' || port[0] == 'v')
+                                && std::isdigit(static_cast<unsigned char>(port[1]));
+                ZonosTiming::Span transfer(kv ? "graph.kv_upload" : "graph.upload", key);
+                input->upload(values.data());
+            }
+            {
+                ZonosTiming::Span execution("graph.execute_one", key);
+                part.model->run();
+            }
+            ZonosCodecOutputs result;
+            for (auto* output : part.outputs)
+            {
+                auto& packed = result.emplace_back(output->get_num_elems());
+                ZonosTiming::Span transfer("graph.download", key);
+                output->download(packed.data());
+            }
+            return result;
+        }
+
+        ZonosOutputs run(const std::string& key, const ZonosInputs& data, View lookup = {})
+        {
+            ZonosTiming::Span call("graph.call", key);
+            if (resident) { return run_resident(key, data, lookup); }
             auto& part    = resolve(key);
             active_latent = nullptr;
             if (part.post_input != pending_cache)
@@ -495,33 +572,41 @@ namespace simaai::llima
                     }
                 }
                 if (values.size() != count(dims)) { throw std::runtime_error("Bad " + key + " input " + name); }
+                ZonosTiming::Span prepare("graph.pack_upload", key);
                 std::vector<uint16_t> encoded(count(p));
-                for (size_t i = 0; i < values.size(); ++i)
+                if (p == dims) { std::transform(values.begin(), values.end(), encoded.begin(), zonos_pack_bf16); }
+                else
                 {
-                    auto u     = std::bit_cast<uint32_t>(values[i]);
-                    size_t dst = i;
-                    if (p != dims)
+                    const size_t plane  = dims.at(2) * dims.at(3);
+                    const size_t stride = p.at(2) * p.at(3);
+                    for (size_t src = 0, dst = 0; src < values.size(); src += plane, dst += stride)
                     {
-                        size_t plane = dims[2] * dims[3];
-                        dst          = (i / plane) * p[2] * p[3] + i % plane;
+                        auto row = values.subspan(src, plane);
+                        std::transform(row.begin(), row.end(), encoded.begin() + dst, zonos_pack_bf16);
                     }
-                    encoded[dst] = static_cast<uint16_t>((u + 0x7fff + ((u >> 16) & 1)) >> 16);
                 }
-                target->upload(encoded.data());
+                {
+                    ZonosTiming::Span transfer("graph.upload", key);
+                    target->upload(encoded.data());
+                }
                 ++index;
             }
             if (part.cache_output || part.post_input)
             {
-                part.model->add_to_queue(&input_overrides, &output_overrides);
+                enqueue(key, part, &input_overrides, &output_overrides);
                 if (part.cache_output)
                 {
                     pending_cache = part.cache_output;
                     return { ZonosTensor {} };
                 }
-                MlaModelWithBuffer::run_queue();
+                execute_queue(key);
                 pending_cache = nullptr;
             }
-            else { part.model->run(&input_overrides, &output_overrides); }
+            else
+            {
+                ZonosTiming::Span execution("graph.execute_one", key);
+                part.model->run(&input_overrides, &output_overrides);
+            }
             if (part.router_latent) { active_latent = part.router_latent; }
             if (read_slot) { *read_slot = 1 - *read_slot; }
             ZonosOutputs result;
@@ -532,7 +617,7 @@ namespace simaai::llima
                     result.emplace_back();
                     continue;
                 }
-                result.push_back(download(*part.outputs[i]));
+                result.push_back(download(*part.outputs[i], key, lookup));
             }
             return result;
         }
@@ -553,6 +638,22 @@ namespace simaai::llima
                                 const std::function<bool()>& keep,
                                 const ZonosConditioning& conditioning)
     {
+        synthesize_with_mode(ZonosWaveformMode::Synchronous, text, voice, language, seed, max_rows, audio, keep,
+                             conditioning);
+    }
+
+    void ZonosModel::synthesize_with_mode(ZonosWaveformMode mode,
+                                          const std::string& text,
+                                          const std::string& voice,
+                                          const std::string& language,
+                                          uint32_t seed,
+                                          int max_rows,
+                                          const std::function<void(View)>& audio,
+                                          const std::function<bool()>& keep,
+                                          const ZonosConditioning& conditioning)
+    {
+        ZonosTiming::Request trace;
+        ZonosTiming::Span synthesis("synthesis");
         auto& b = *impl_;
         std::lock_guard lock(b.mutex);
         const auto& gen  = b.cfg.at("generation");
@@ -586,6 +687,9 @@ namespace simaai::llima
                           gen.at("repetition_penalty"),  gen.at("topk"),  gen.at("repetition_window"),
                           gen.at("repetition_codebooks") };
         ZonosResidentCalls resident;
+        resident.capped_logits = [&](View bank) {
+            return std::move(b.run("n1_audio_head_layer0", { { "bank", bank } }, b.capped_logits).at(0));
+        };
         if (b.resident)
         {
             resident.begin = [&](int r, int v, int p) {
@@ -598,13 +702,15 @@ namespace simaai::llima
         ZonosGraphExecutor engine(
             b.cfg, b.meta.at("pipeline"), [&](const std::string& name) { return b.tables.get(name); },
             [&](const std::string& name, const ZonosInputs& input) { return b.run(name, input); },
+            [&](const std::string& name, const ZonosCodecInputs& input) { return b.run_codec(name, input); },
             [&](const std::string& prefix, std::span<const int> selected, const ZonosExpertResult& consume) {
                 b.experts(prefix, selected, consume);
             },
             std::move(resident));
         try
         {
-            engine.speak(tokens, speaker, buckets, gen.at("silence_prefill_frames"), s, seed, max_rows, audio, keep);
+            engine.speak(tokens, speaker, buckets, gen.at("silence_prefill_frames"), s, seed, max_rows, audio, keep, {},
+                         ZonosOutput::AudioOnly, mode);
             // Cancellation can return between prefill blocks with a mixer queued.
             if (b.pending_backbone) { MlaModelWithBuffer::discard_queue(); }
             b.pending_backbone = false;

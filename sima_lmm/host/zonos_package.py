@@ -3,12 +3,38 @@
 import json
 import tarfile
 from math import prod
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from pathlib import Path
 from shutil import copymode
 
 from sima_lmm.config.vlm_config import VlmConfig
-from sima_lmm.config.zonos import zonos_part_name
+from sima_lmm.config.zonos import split_zac_layers, zonos_part_name
+
+
+def _add_sdk_port_types(meta, graph_path):
+    """SDK 3.0 MPKs record port sizes. Read their logical tensor types from the compiled graph."""
+    from afe.ir.tensor_type import ScalarType
+
+    if not graph_path.is_file():
+        raise ValueError(f"Missing compiled graph metadata for {meta['name']}: {graph_path}")
+    graph = json.loads(graph_path.read_text())["modelTopology"]["model_config"]["config"]
+    if graph["name"] != meta["name"]:
+        raise ValueError(f"Compiled graph does not match {meta['name']}: {graph['name']}")
+    layers = {layer["name"]: layer["config"] for layer in graph["layers"]}
+    for node in meta["input_nodes"]:
+        spec = layers[node["name"]]["type"]
+        node["scalar"] = ScalarType(spec["scalar"]["value"]).name
+        node["shape"] = spec["shape"]["vals"]
+        if node["scalar"] != "bfloat16" or node["size"] != 2 * prod(node["shape"]):
+            raise ValueError(f"Unexpected input binding for {meta['name']}: {node['name']}")
+
+    (output,) = graph["output_layers"]
+    types = layers[output[0]]["_output_types"]
+    terminal = max(meta["plugins"], key=lambda p: p["sequence"])
+    meta["output_nodes"] = [
+        {**node, "shape": spec["shape"]["vals"]}
+        for node, spec in zip(terminal["output_nodes"], types, strict=True)
+    ]
 
 
 def _elf_outputs(meta, mla):
@@ -67,18 +93,42 @@ def _elf_outputs(meta, mla):
     return outputs
 
 
-def write_zonos_parts(sima_dir: Path):
+def write_zonos_parts(sima_dir: Path, *, extract_elfs: bool = False):
     devkit = sima_dir / "devkit"
     cfg = VlmConfig.load(json.loads((devkit / "vlm_config.json").read_text()))
     prefix = f"{cfg.model_name}_language_"
+    archives = {
+        path.name.removeprefix(prefix).removesuffix("_mpk.tar.gz"): path
+        for path in sorted((sima_dir / "mpk").glob(f"{prefix}*_mpk.tar.gz"))
+    }
+    expected = {zonos_part_name(unit) for unit in cfg.get_layer_ids()}
+    legacy_codec = {zonos_part_name(unit) for width in (1, 2, 4) for unit in split_zac_layers(width)}
+    if "n4_zac_fused_layer0" in archives:
+        # A resumed build can contain split decoder MPKs from all three widths.
+        for name in legacy_codec:
+            archives.pop(name, None)
+    elif legacy_codec & archives.keys():
+        expected.remove("n4_zac_fused_layer0")
+        expected.update(legacy_codec)
+    if expected != archives.keys():
+        raise ValueError(
+            f"Incomplete ZONOS package. Missing {sorted(expected - archives.keys())[:5]}, "
+            f"unexpected {sorted(archives.keys() - expected)[:5]}"
+        )
+    elf_dir = sima_dir / "elf_files"
+    if extract_elfs:
+        elf_dir.mkdir(exist_ok=True)
     parts = {}
-    for archive in sorted((sima_dir / "mpk").glob(f"{prefix}*_mpk.tar.gz")):
-        name = archive.name.removesuffix("_mpk.tar.gz")
+    for part, archive in archives.items():
+        name = prefix + part
         with tarfile.open(archive, "r:gz") as tar:
             meta = json.load(tar.extractfile(name + "_mpk.json"))
+            if "output_nodes" not in meta:
+                _add_sdk_port_types(meta, sima_dir / "sdk" / (name + ".sima.json"))
             (mla,) = [p for p in meta["plugins"] if p.get("processor") == "MLA"]
             elf = mla["resources"]["executable"]
-            if Path(elf).name != elf or not tar.getmember(elf).isfile():
+            member = tar.getmember(elf)
+            if Path(elf).name != elf or not member.isfile():
                 raise ValueError(f"Invalid MLA executable in {archive}")
             ins = {entry["name"]: entry for entry in meta["input_nodes"]}
             inputs = []
@@ -88,15 +138,14 @@ def write_zonos_parts(sima_dir: Path):
                     raise ValueError(f"Unexpected {desc['scalar']} input to {name}")
                 inputs.append({"name": desc["name"], "shape": desc["shape"]})
             outputs = _elf_outputs(meta, mla)
-            parts[name.removeprefix(prefix)] = dict(
-                elf=elf, inputs=inputs, outputs=outputs
-            )
-    expected = {zonos_part_name(unit) for unit in cfg.get_layer_ids()}
-    if expected != parts.keys():
-        raise ValueError(
-            f"Incomplete ZONOS package. Missing {sorted(expected - parts.keys())[:5]}, "
-            f"unexpected {sorted(parts.keys() - expected)[:5]}"
-        )
+            parts[part] = dict(elf=elf, inputs=inputs, outputs=outputs)
+            if extract_elfs:
+                dest = elf_dir / elf
+                cached = dest.stat() if dest.is_file() else None
+                if cached is None or cached.st_size != member.size or cached.st_ctime_ns < archive.stat().st_ctime_ns:
+                    with TemporaryDirectory(dir=elf_dir) as tmp:
+                        tar.extract(member, tmp, filter="data")
+                        (Path(tmp) / elf).replace(dest)
     output = devkit / "zonos_parts.json"
     with NamedTemporaryFile("w", dir=devkit, delete=False) as tmp:
         json.dump(parts, tmp, indent=2)

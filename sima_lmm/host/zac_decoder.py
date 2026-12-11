@@ -36,7 +36,7 @@ class ZacDecoderStream:
             )
         self.head_tails = g.head.empty_tails()
 
-    def _group(self, codes, present, observe):
+    def _group(self, codes, present, observe, valid=None):
         g = self.graphs
         n = len(codes)
         args = {
@@ -77,13 +77,18 @@ class ZacDecoderStream:
             if observe is not None:
                 observe(f"stage{i}", start, x[0, 0])
         spectra, head_tails = g.head.run(x[0, 0], self.head_tails, use_jax=self.use_jax)
+        if valid is not None:
+            spectra = [band[:len(band) * valid // n] for band in spectra]
         audio = self.waveform.push(*spectra)
         self.semantic = [t.astype(g.dtype, copy=False) for t in tails]
         self.kv, self.head_tails = caches, head_tails
-        self.frames += n
+        self.frames += n if valid is None else valid
         return audio
 
     def push(self, codes, residual_present=None, *, observe=None):
+        return self._push(codes, residual_present, observe, final=False)
+
+    def _push(self, codes, residual_present, observe, *, final):
         if self.waveform.done:
             raise RuntimeError("Reset the ZAC decoder before pushing after flush")
         codes = np.asarray(codes)
@@ -105,6 +110,8 @@ class ZacDecoderStream:
             raise ValueError(
                 "Expected a boolean presence mask per frame and residual codebook"
             )
+        if final and not 0 < len(codes) < 4:
+            raise ValueError("A final partial ZAC chunk must contain one to three frames")
         if not len(codes):
             return np.empty(0, np.float32)
         saved = (
@@ -117,6 +124,12 @@ class ZacDecoderStream:
         chunks = []
         offset = 0
         try:
+            if final:
+                # Drop padded spectra before reconstructing the final waveform.
+                valid = len(codes)
+                indices = np.minimum(np.arange(4), valid - 1)
+                pcm = self._group(codes[indices], present[indices], observe, valid=valid)
+                return pcm, self.waveform.flush()
             for n in (4, 2, 1):
                 while offset + n <= len(codes):
                     chunks.append(
@@ -131,6 +144,10 @@ class ZacDecoderStream:
             self.frames, self.semantic, self.kv, self.head_tails, self.waveform = saved
             raise
         return np.concatenate(chunks)
+
+    def finish_partial(self, codes):
+        """Decode the last 1–3 frames at N4 and return their PCM and the drained waveform tail."""
+        return self._push(codes, None, None, final=True)
 
     def flush(self):
         return self.waveform.flush()

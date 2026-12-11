@@ -116,3 +116,30 @@ model.remove_cache("assistant");
 채팅과 Whisper는 취소를 `FinishReason::Cancelled`로 반환합니다. 토큰 ID를 사용한 생성, 점수 계산, 시간 측정은 `RequestCancelledError`를 발생시킵니다. 채팅 출력과 성능 요약은 명시적으로 활성화합니다. 새 이미지와 인코딩된 이미지는 자리 표시자 순서대로 `GenerationOptions.images`에 전달합니다.
 
 마지막 콜백에서 중지를 요청해도 요청은 취소됩니다. 취소된 채팅 결과의 텍스트와 토큰 ID는 비어 있습니다. 이미 콜백에 전달한 텍스트는 그대로 유지됩니다. Whisper는 그때까지 생성한 전사 결과를 반환할 수 있습니다.
+
+## ZONOS3-Mini 음성 합성
+
+배포한 ZONOS 모델 디렉터리(`devkit/zonos_parts.json` 및 `elf_files/` 포함)를 지정하여 Modalix devkit에서 음성 서버를 시작합니다.
+
+```bash
+llima run /path/to/zonos --mode web
+```
+
+한 프로세스에서 음성과 채팅을 함께 제공하려면 `llima run /path/to/chat --mode web --tts-model-path /path/to/zonos`를 사용합니다. 두 번째 셸에서 요청을 보냅니다. 원격 클라이언트를 사용한다면 `localhost`를 devkit 호스트 이름으로 바꿉니다.
+
+```bash
+curl --fail-with-body http://localhost:9998/v1/audio/speech \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"zonos3-mini","input":"Good morning. Shall I open the blinds?","voice":"Liesel","response_format":"wav","seed":42,"zonos":{"speaking_rate":14,"loudness":-20,"fmax":16000}}' \
+  -o morning.wav
+```
+
+요청마다 `devkit/voices.json`의 프리셋 음성을 선택합니다. 선택적 `zonos` 객체는 `speaking_rate`(초당 UTF-8 바이트 수), `loudness`(LUFS), `fmax`(Hz)를 받습니다. 생략한 제어값에는 모델의 미지정 값 버킷을 사용합니다. 선택적 필드 `language`와 `seed`의 기본값은 각각 `en_us`와 `0`입니다. 이 필드들과 `zonos`는 LLiMa 확장입니다. 기본 응답은 완전한 44.1 kHz 모노 PCM16 WAV 파일입니다. 즉시 재생하려면 `"response_format":"pcm"`을 선택합니다. 서버는 헤더 없는 24 kHz 모노 부호 있는 리틀 엔디언 PCM16을 HTTP 청크로 스트리밍합니다. `POST /stop`은 진행 중인 합성을 중단합니다. 잘못된 요청에는 HTTP 400을 반환합니다. 음성이 모델 컨텍스트를 초과하면 WAV 요청에는 HTTP 400을 반환하고, 이미 시작한 PCM 스트림은 일찍 닫습니다. 긴 텍스트는 여러 개의 짧은 요청으로 나눕니다. 음성 모델이 없는 서버는 음성 요청에 HTTP 503을 반환합니다.
+
+C++ 애플리케이션은 여러 요청에 걸쳐 `ZonosModel`을 유지하고 합성 콜백에서 기본 44.1 kHz 청크를 받을 수 있습니다. 기본적으로 각 콜백이 끝난 후 디코딩을 계속합니다. 파형 복원과 디코딩을 겹쳐 실행하려면 `synthesize_with_mode(ZonosWaveformMode::Pipelined, ...)`를 사용합니다. 콜백은 여전히 호출 스레드에서 순서대로 실행됩니다. 첫 요청은 프로그램이 처음 필요해질 때마다 해당 프로그램을 로드합니다. 각 발화는 음성, 어텐션, 코덱 상태를 초기화한 후 시작합니다.
+
+`backbone_abi=2`인 패키지에서는 CPU가 각 라우터의 점수를 읽고 유효한 행마다 전문가 2개를 선택합니다. N128 프리필은 블록 내에서 선택된 각 전문가를 블록 전체에 대해 한 번씩 실행합니다. N1 디코딩은 선택된 두 전문가를 작은 슬롯에 바인딩합니다. 전문가 출력, Full AttnRes 뱅크, GDN 상태, 어텐션 KV 캐시는 디바이스 메모리에 유지됩니다. 런타임은 가중 결합, 그다음 믹서, 다음 라우터를 큐에 넣고 라우터의 점수를 읽을 때 큐를 플러시합니다. 프리필의 마지막 라우터와 오디오 헤드는 마지막 유효 행만 사용합니다. 오디오 헤드는 샘플링할 때 큐를 플러시합니다. 보코더는 첫 청크부터 완전한 코덱 프레임 4개가 모일 때까지 기다립니다. 발화가 끝날 때 4개 미만으로 남은 프레임은 패딩하고, PCM을 생성하기 전에 패딩에 해당하는 스펙트럼을 버립니다. 새 패키지는 통합 N4 ELF 하나를 사용합니다. 이전 패키지는 분리된 N4 디코더 단계를 사용합니다.
+
+이전 WP8 패키지는 호스트 측 전문가 가중치 적용과 기존의 작은 KV 업데이트를 사용합니다. Runner는 `SIMA_LLIMA_RUN_DISABLE_QUEUE=1`을 통한 즉시 실행을 지원합니다.
+
+devkit에서 큐 모드를 비교하려면 `SIMA_TEST_ZONOS_MODEL`을 배포된 모델 디렉터리로 설정하고, 해당 버전의 런타임과 CLI가 설치된 상태에서 `python -m pytest -s tests/runtime/test_zonos_queue.py`를 실행합니다. 테스트는 두 큐 모드의 모든 출력 샘플을 비교하고, 각 모드에서 동일한 모델 객체에 보낸 첫 번째와 두 번째 요청에 대해 첫 오디오가 도착할 때까지의 시간을 보고합니다.
