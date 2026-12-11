@@ -97,7 +97,7 @@ def _archive_metadata(path: Path) -> dict:
 def _graph_signature(model) -> str:
     # Helpers and tensor-view settings affect graphs independently of classes.
     digest = hashlib.sha256(b"lfm2-audio-source-signature-v2")
-    modules = {ModelGraph.__module__, Lfm2AudioCheckpoint.__module__,
+    modules = {ModelGraph.__module__, "sima_lmm.utils", Lfm2AudioCheckpoint.__module__,
                plan_audio_components.__module__, "sima_lmm.model.lfm2_audio_model"}
     for obj in (model, model.hf_model):
         for cls in type(obj).__mro__:

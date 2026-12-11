@@ -23,6 +23,10 @@ This does not mean every stored tensor is INT8 or that activations are IEEE FP16
 
 ## Compile a 15-second streaming profile
 
+Use the compiler and runtime dependencies selected for the current LLiMa branch.
+Older Model SDK builds without channel-permutation support cannot compile the
+current rotary graphs.
+
 Run in the Python 3.12 Model Compiler environment:
 
 ```bash
@@ -80,7 +84,7 @@ Use the Palette SDK and repository build workflow:
 ```
 
 The build resolves and pins Runner using the dependency contract in
-[the repository README](../README.md#build-llima). Runtime tests must use that
+[the repository README](https://github.com/sima-neat/llima/blob/develop/README.md#build-llima). Runtime tests must use that
 same Runner build.
 
 The installed `<sima_lmm/AudioModel.hpp>` API owns prompt preparation, encoding,

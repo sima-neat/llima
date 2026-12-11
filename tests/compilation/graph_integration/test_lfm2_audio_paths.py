@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 import torch
+from sima_lmm.utils import expand_rope_tables
 from safetensors import safe_open
 from transformers import Lfm2Config
 from transformers.models.lfm2.modeling_lfm2 import Lfm2DecoderLayer, Lfm2RotaryEmbedding
@@ -78,10 +79,10 @@ def test_audio_backbone_matches_checkpoint(model_inputs_path, tmp_path, index):
         with torch.no_grad():
             cos, sin = rotary(torch.from_numpy(x), torch.arange(length)[None])
         half = hf.hidden_size // hf.num_attention_heads // 2
+        real, imaginary = expand_rope_tables(cos.numpy()[..., :half], sin.numpy()[..., :half], half * 2)
         pre = LanguagePreModel(cfg, "pre", num_tokens=length, **common)
         query, key, value = _graph(pre).run(
-            input=x[:, None], freq_real=cos.numpy()[:, None, :, :half].copy(),
-            freq_imag=sin.numpy()[:, None, :, :half].copy(),
+            input=x[:, None], freq_real=real[:, None].copy(), freq_imag=imaginary[:, None].copy(),
         )
         cache = LanguageCacheModel(cfg, "cache", hf_model=source, num_tokens=length, token_idx=0, logit_softcapping=None)
         attention = _graph(cache).run(input=query, cached_keys=key, cached_values=value)[0]

@@ -11,6 +11,7 @@
 #include "VisionLanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
 #include "language/RequestScope.hpp"
+#include "vlm/AudioEncoderModel.hpp"
 #include "vlm/VisionModel.hpp"
 #include "vlm/VlmHelper.hpp"
 
@@ -46,6 +47,14 @@ namespace simaai::llima
         std::unique_ptr<LanguageModel> model;
         std::mutex run_mutex;
         std::shared_ptr<LanguageRuntime> draft;
+    };
+
+    struct PreparedChat
+    {
+        std::weak_ptr<LanguageRuntime> model;
+        PreservedTokens markers;
+        std::optional<PreprocessedChat> prompt;
+        std::vector<ImageInput> images;
     };
 
     namespace
@@ -98,6 +107,10 @@ namespace simaai::llima
     {
         return language_->resources->cfg.supports_image();
     }
+    bool VisionLanguageModel::supports_audio() const
+    {
+        return get_config().supports_audio();
+    }
     std::string_view VisionLanguageModel::get_model_type() const
     {
         return language_->resources->cfg.model_type;
@@ -142,10 +155,14 @@ namespace simaai::llima
             // (fetch -> load -> evict), one ELF on disk at a time.
             vision_model_ = std::make_unique<VisionModel>(model_path, language_->resources->files);
         }
-        language_->model = std::make_unique<LanguageModel>(model_path, language_->helper.get_stop_token_ids(),
-                                                           language_->helper.get_image_token_id(),
-                                                           language_->helper.get_pad_token_id(), language_->streamer,
-                                                           language_->resources->files, options.max_cache_slots);
+        if (supports_audio())
+        {
+            audio_model_ = std::make_unique<AudioEncoderModel>(model_path, language_->resources->files);
+        }
+        language_->model = std::make_unique<LanguageModel>(
+            model_path, language_->helper.get_stop_token_ids(), language_->helper.get_image_token_id(),
+            language_->helper.get_pad_token_id(), language_->streamer, language_->resources->files,
+            options.max_cache_slots, language_->helper.get_audio_token_id());
 
         // Dummy-query warmup. Skipped in spec mode: drafts have no standalone
         // RunModel path.
@@ -192,18 +209,55 @@ namespace simaai::llima
         return generate_chat(chat, options, nullptr);
     }
 
+    std::shared_ptr<PreparedChat> VisionLanguageModel::prepare_chat(const Chat& chat, std::vector<ImageInput> images)
+    {
+        std::lock_guard lock(language_->run_mutex);
+        const auto start = std::chrono::steady_clock::now();
+        auto markers     = language_->get_structural_tokens(chat);
+        auto prompt      = language_->helper.preprocess(chat, images.empty());
+        prepare_external_images(prompt, images);
+        // Pixels are now in the prompt. Only cached encoder outputs are needed during generation.
+        for (auto& image : images)
+        {
+            if (auto* pixels = std::get_if<cv::Mat>(&image)) { pixels->release(); }
+        }
+        prompt.preprocessing_time = std::chrono::steady_clock::now() - start;
+        return std::make_shared<PreparedChat>(language_, std::move(markers), std::move(prompt), std::move(images));
+    }
+
+    ChatResult VisionLanguageModel::generate(PreparedChat& prepared, const GenerationOptions& options)
+    {
+        if (prepared.model.lock() != language_) { throw std::invalid_argument("Chat was prepared by another model"); }
+        if (!options.images.empty()) { throw std::invalid_argument("Supply external images when preparing the chat"); }
+        return generate_chat(prepared, options, nullptr);
+    }
+
     ChatResult
-    VisionLanguageModel::generate_chat(const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark)
+    VisionLanguageModel::generate_chat(ChatSource source, const GenerationOptions& options, ChatBenchmark* benchmark)
     {
         ChatResult result;
         ModelLock models(language_);
+        const Chat* chat = nullptr;
+        PreprocessedChat input {};
+        PreservedTokens markers;
+        std::vector<ImageInput> prepared_images;
+        if (auto* original = std::get_if<std::reference_wrapper<const Chat>>(&source)) { chat = &original->get(); }
+        else
+        {
+            auto& prepared = std::get<std::reference_wrapper<PreparedChat>>(source).get();
+            if (!prepared.prompt) { throw std::invalid_argument("Prepared chat was already consumed"); }
+            input = std::move(*prepared.prompt);
+            prepared.prompt.reset();
+            markers         = std::move(prepared.markers);
+            prepared_images = std::move(prepared.images);
+        }
         if (options.stop.stop_requested())
         {
             result.finish = FinishReason::Cancelled;
             return result;
         }
 
-        auto markers = language_->get_structural_tokens(chat);
+        if (chat) { markers = language_->get_structural_tokens(*chat); }
         if (!options.preserve_structural_tokens) { markers.clear(); }
         const bool streaming = options.callbacks.info || options.callbacks.text || options.performance_summary;
         RequestScope request(models.get_target(), models.get_draft(),
@@ -211,12 +265,20 @@ namespace simaai::llima
                              options.stop_token_ids, options.cache_id);
 
         ChronoTimer timer_ttft(true);
-        auto input = prepare_chat_inputs(request, chat, options, benchmark);
+        if (!request.is_cancelled())
+        {
+            if (chat) { input = language_->helper.preprocess(*chat, options.images.empty()); }
+            else { timer_ttft.include_elapsed(input.preprocessing_time); }
+            check_chat_prompt(input, options, benchmark);
+            if (chat) { prepare_external_images(input, options.images, &request); }
+        }
         if (request.is_cancelled())
         {
             result.finish = FinishReason::Cancelled;
             return result;
         }
+
+        language_->resources->logger->info("Preprocess time: {:.2f}s", timer_ttft.stop());
 
         request.start();
         if (benchmark)
@@ -224,7 +286,7 @@ namespace simaai::llima
             // Each benchmark sample measures cold prefill for the selected pair.
             request.invalidate_prompt_reuse();
         }
-        stage_chat_inputs(request, input, options.images);
+        stage_chat_inputs(request, input, chat ? options.images : std::span<const ImageInput>(prepared_images));
 
         const auto limit = get_context_limit(input.input_token_ids.size(), options.max_new_tokens,
                                              get_config().pipeline_cfg.max_num_tokens);
@@ -292,17 +354,11 @@ namespace simaai::llima
         return preserved_tokens;
     }
 
-    PreprocessedChat VisionLanguageModel::prepare_chat_inputs(const RequestScope& request,
-                                                              const Chat& chat,
-                                                              const GenerationOptions& options,
-                                                              ChatBenchmark* benchmark)
+    void VisionLanguageModel::check_chat_prompt(PreprocessedChat& prompt,
+                                                const GenerationOptions& options,
+                                                ChatBenchmark* benchmark)
     {
-        if (request.is_cancelled()) { return {}; }
-        ChronoTimer timer_preprocess(true);
-        if (!benchmark) { language_->resources->logger->info("Chat:\n{}", chat.get_messages().dump(4)); }
-        const bool supplied_images = !options.images.empty();
-        auto prompt                = language_->helper.preprocess(chat, !supplied_images);
-        const auto prompt_size     = prompt.input_token_ids.size();
+        const auto prompt_size = prompt.input_token_ids.size();
         if (options.reject_oversized_prompt)
         {
             const auto context_size = language_->resources->cfg.pipeline_cfg.max_num_tokens;
@@ -316,15 +372,6 @@ namespace simaai::llima
             {
                 throw std::length_error("Requested token budget exceeds the LLiMa token limit");
             }
-        }
-        if (supplied_images)
-        {
-            if (options.images.size() != prompt.image_count)
-            {
-                throw std::invalid_argument("Supplied image count must match the chat image placeholders");
-            }
-            if (!vision_model_) { throw std::invalid_argument("Model does not support images"); }
-            prompt.image_tensors.resize(options.images.size());
         }
         if (benchmark)
         {
@@ -345,28 +392,37 @@ namespace simaai::llima
                                                prompt.image_count);
         }
         else { language_->resources->logger->info("Formatted prompt: {}", prompt.formatted_prompt); }
-        if (supplied_images)
+    }
+
+    void VisionLanguageModel::prepare_external_images(PreprocessedChat& prompt,
+                                                      std::span<const ImageInput> images,
+                                                      const RequestScope* request)
+    {
+        if (images.empty()) { return; }
+        if (images.size() != prompt.image_count)
         {
-            for (size_t i = 0; i < options.images.size(); ++i)
+            throw std::invalid_argument("Supplied image count must match the chat image placeholders");
+        }
+        if (!vision_model_) { throw std::invalid_argument("Model does not support images"); }
+        prompt.image_tensors.resize(images.size());
+        for (size_t i = 0; i < images.size(); ++i)
+        {
+            if (request && request->is_cancelled()) { return; }
+            if (const auto* pixels = std::get_if<cv::Mat>(&images[i]))
             {
-                if (request.is_cancelled()) { return prompt; }
-                if (const auto* pixels = std::get_if<cv::Mat>(&options.images[i]))
+                prompt.image_tensors[i] = language_->helper.preprocess_image(*pixels);
+            }
+            else
+            {
+                const auto& image = std::get<EncodedImage>(images[i]);
+                if (!image.data_ || image.data_->resources.lock() != vision_model_->resources_)
                 {
-                    prompt.image_tensors[i] = language_->helper.preprocess_image(*pixels);
-                }
-                else
-                {
-                    const auto& image = std::get<EncodedImage>(options.images[i]);
-                    if (!image.data_ || image.data_->resources.lock() != vision_model_->resources_)
-                    {
-                        throw std::invalid_argument("Encoded image belongs to a different model package");
-                    }
+                    throw std::invalid_argument("Encoded image belongs to a different model package");
                 }
             }
         }
-        language_->resources->logger->info("Preprocess time: {:.2f}s", timer_preprocess.stop());
-        return prompt;
     }
+
 
     void VisionLanguageModel::stage_chat_inputs(const RequestScope& request,
                                                 const PreprocessedChat& prompt,
@@ -376,7 +432,27 @@ namespace simaai::llima
 
         // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
         // vision models.
-        auto vision_ofm_maps = language_->model->create_input_buffers(prompt.input_token_ids);
+        auto outputs = language_->model->create_input_buffers(prompt.input_token_ids);
+        if (outputs.audio.size() != prompt.audio_tensors.size())
+        {
+            throw std::invalid_argument("Audio attachments do not match the prompt");
+        }
+
+        // Audio ELFs write their padded extent. Later clips, images and text fill their rows afterward.
+        const auto audio_token_id = language_->helper.get_audio_token_id();
+        for (size_t i = 0; i < outputs.audio.size(); ++i)
+        {
+            if (request.is_cancelled()) { return; }
+            const auto row   = outputs.audio[i].at(0).get_buf_begins()->front();
+            const auto begin = prompt.input_token_ids.begin() + row;
+            const auto end   = std::find_if(begin, prompt.input_token_ids.end(),
+                                            [&](uint32_t token) { return token != audio_token_id; });
+            if (std::distance(begin, end) != prompt.audio_tensors[i].num_tokens)
+            {
+                throw std::invalid_argument("Audio tokens do not match the supplied features");
+            }
+            audio_model_->run(prompt.audio_tensors[i], outputs.audio[i], request);
+        }
 
         // Encode the image tensors to embeddings. The image embeddings are directly written to the
         // input embeddings for the language models.
@@ -384,7 +460,7 @@ namespace simaai::llima
         for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
         {
             if (request.is_cancelled()) { return; }
-            auto& destinations  = vision_ofm_maps.at(i);
+            auto& destinations  = outputs.images.at(i);
             const auto* encoded = images.empty() ? nullptr : std::get_if<EncodedImage>(&images[i]);
             if (!encoded)
             {

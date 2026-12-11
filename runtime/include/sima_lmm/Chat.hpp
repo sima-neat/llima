@@ -45,14 +45,11 @@ namespace simaai::llima
         [[nodiscard]] const std::string& get_reasoning_effort() const { return reasoning_effort_; }
 
         void add_image(std::filesystem::path image_path);
+        void add_audio(std::filesystem::path audio_path);
         void clear_images();
         [[nodiscard]] const std::vector<std::filesystem::path>& get_images() const { return images_; }
 
-        void clear_history()
-        {
-            clear_messages();
-            clear_images();
-        }
+        void clear_history();
         void print_history() const { std::cout << messages_ << '\n' << std::flush; }
 
     protected:
@@ -61,8 +58,10 @@ namespace simaai::llima
         nlohmann::ordered_json messages_;
         nlohmann::ordered_json tools_;
         std::vector<std::filesystem::path> images_;
-        bool enable_thinking_         = false;
-        std::string reasoning_effort_ = "low";
+        nlohmann::ordered_json pending_media_ = nlohmann::ordered_json::array();
+        bool supports_audio_                  = false;
+        bool enable_thinking_                 = false;
+        std::string reasoning_effort_         = "low";
     };
 
 

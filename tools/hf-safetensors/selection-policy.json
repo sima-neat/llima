@@ -2,6 +2,16 @@
   "config": [
     "config.json",
     "audio_detokenizer/config.json",
+    "audio_tokenizer/config.json",
+    "configuration_lfm3.py",
+    "configuration_lfm3_audio.py",
+    "configuration_liquid_codec.py",
+    "feature_extraction_lfm3_audio.py",
+    "lfm3_conv.py",
+    "modeling_lfm3.py",
+    "modeling_lfm3_audio.py",
+    "modeling_liquid_codec.py",
+    "processing_lfm3_audio.py",
     "chat_template.jinja",
     "generation_config.json",
     "tokenizer.json",
@@ -17,6 +27,7 @@
   "safetensors": [
     "model.safetensors",
     "audio_detokenizer/model.safetensors",
+    "audio_tokenizer/model.safetensors",
     "model-*.safetensors",
     "model.safetensors.index.json"
   ]

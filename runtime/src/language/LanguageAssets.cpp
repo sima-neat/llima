@@ -233,7 +233,8 @@ namespace simaai::llima
         auto rope_table = calc_freq_real_imag(
             cfg.pipeline_cfg.max_num_tokens, cfg.lm_cfg.rope_cfg.rope_scaling.rope_type, cfg.lm_cfg.rope_cfg.rope_theta,
             cfg.lm_cfg.rope_cfg.get_rope_dimension_count(LayerType::FullAttention),
-            cfg.lm_cfg.attn_cfg.get_head_dim(LayerType::FullAttention), cfg.lm_cfg.rope_cfg.rope_scaling);
+            cfg.lm_cfg.attn_cfg.get_head_dim(LayerType::FullAttention), cfg.lm_cfg.rope_cfg.rope_scaling,
+            cfg.lm_cfg.rope_cfg.rope_full_width);
         // Save a pristine host copy for sourcing tree-RoPE rows without re-reading
         // the (mutated) device buffer.
         global_freq_host = rope_table;
@@ -246,10 +247,11 @@ namespace simaai::llima
                 cfg.lm_cfg.rope_cfg.rope_local_base_freq != cfg.lm_cfg.rope_cfg.rope_theta ?
                     "default" :
                     cfg.lm_cfg.rope_cfg.rope_scaling.rope_type;
-            rope_table = calc_freq_real_imag(
-                cfg.pipeline_cfg.max_num_tokens, local_rope_type, cfg.lm_cfg.rope_cfg.rope_local_base_freq,
-                cfg.lm_cfg.rope_cfg.get_rope_dimension_count(LayerType::SlidingAttention),
-                cfg.lm_cfg.attn_cfg.get_head_dim(LayerType::SlidingAttention), cfg.lm_cfg.rope_cfg.rope_scaling);
+            rope_table = calc_freq_real_imag(cfg.pipeline_cfg.max_num_tokens, local_rope_type,
+                                             cfg.lm_cfg.rope_cfg.rope_local_base_freq,
+                                             cfg.lm_cfg.rope_cfg.get_rope_dimension_count(LayerType::SlidingAttention),
+                                             cfg.lm_cfg.attn_cfg.get_head_dim(LayerType::SlidingAttention),
+                                             cfg.lm_cfg.rope_cfg.rope_scaling, cfg.lm_cfg.rope_cfg.rope_full_width);
             // Save a pristine host copy for sourcing tree-RoPE rows in spec verify
             // (mirrors global_freq_host).
             local_freq_host = rope_table;

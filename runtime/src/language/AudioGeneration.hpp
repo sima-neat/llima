@@ -15,6 +15,12 @@
 namespace simaai::llima
 {
 
+    void expand_audio_rotary_tables(std::vector<float>& real,
+                                    std::vector<float>& imaginary,
+                                    size_t rows,
+                                    size_t head_dim,
+                                    bool proportional);
+
     struct AudioSamplingOptions
     {
         std::optional<float> temperature;

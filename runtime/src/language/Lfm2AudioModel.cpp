@@ -385,6 +385,17 @@ namespace simaai::llima
                     imaginary[row * dim / 2 + pair] = std::sin(phase);
                 }
             }
+            const auto attention = std::find_if(family.layers.begin(), family.layers.end(),
+                                                [](const auto& type) { return type != "conv"; });
+            if (attention != family.layers.end())
+            {
+                const auto name  = prefix + "_layer" + std::to_string(attention - family.layers.begin()) + "_pre";
+                const auto& rope = config.at("units").at(name).at("native_config").at("lm_cfg").at("rope_cfg");
+                if (rope.value("rope_full_width", false))
+                {
+                    expand_audio_rotary_tables(real, imaginary, length, dim, false);
+                }
+            }
             View current;
             for (size_t index = 0; index < family.layers.size(); ++index)
             {

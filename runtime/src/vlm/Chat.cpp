@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <fmt/ranges.h>
 
 #include "Chat.hpp"
@@ -9,8 +10,8 @@ namespace simaai::llima
 
 
     Chat::Chat(VlmHelper& vlm_helper) :
-        is_multimodal_(vlm_helper.is_multimodal()), enable_thinking_(vlm_helper.is_thinking_enabled()),
-        reasoning_effort_(vlm_helper.get_reasoning_effort())
+        is_multimodal_(vlm_helper.is_multimodal()), supports_audio_(vlm_helper.supports_audio()),
+        enable_thinking_(vlm_helper.is_thinking_enabled()), reasoning_effort_(vlm_helper.get_reasoning_effort())
     {
         auto system_prompt = vlm_helper.get_system_prompt().value_or("");
         if (!system_prompt.empty()) { set_system_prompt(system_prompt); }
@@ -29,7 +30,8 @@ namespace simaai::llima
         nlohmann::ordered_json system_message;
         system_message["role"]    = "system";
         system_message["content"] = std::move(system_prompt);
-        messages_                 = nlohmann::ordered_json::array({ system_message });
+        clear_messages();
+        messages_ = nlohmann::ordered_json::array({ system_message });
     }
 
 
@@ -48,26 +50,8 @@ namespace simaai::llima
             return;
         }
 
-        // Check how many images need to be added to this message in addition to the query.
-        uint32_t num_images_in_messages = 0;
-        for (const auto& message : messages_)
-        {
-            const auto& content = message["content"];
-            if (!content.is_array()) { continue; }
-            for (const auto& item : content)
-            {
-                if (item.at("type") == "image") { ++num_images_in_messages; }
-            }
-        }
-
-        nlohmann::ordered_json content;
-        if (!images_.empty())
-        {
-            for (uint32_t i = num_images_in_messages; i < images_.size(); ++i)
-            {
-                content.push_back({ { "type", "image" }, { "image", images_[i].string() } });
-            }
-        }
+        auto content   = std::move(pending_media_);
+        pending_media_ = nlohmann::ordered_json::array();
         content.push_back({ { "type", "text" }, { "text", std::move(query) } });
         messages_.push_back({ { "role", "user" }, { "content", std::move(content) } });
     }
@@ -134,7 +118,20 @@ namespace simaai::llima
         }
         else
         {
-            assert(images_.empty());
+            for (const auto& message : messages)
+            {
+                const auto content = message.find("content");
+                if (content == message.end() || !content->is_array()) { continue; }
+                for (const auto& item : *content)
+                {
+                    const auto type = item.find("type");
+                    if (type == item.end() || !type->is_string())
+                    {
+                        throw std::invalid_argument("Chat content items require a string 'type'");
+                    }
+                }
+            }
+            assert(images_.empty() && pending_media_.empty());
             messages_ = std::move(messages);
         }
     }
@@ -142,8 +139,27 @@ namespace simaai::llima
 
     void Chat::clear_messages()
     {
+        auto attachments = nlohmann::ordered_json::array();
+        for (const auto& message : messages_)
+        {
+            const auto& content = message.at("content");
+            if (!content.is_array()) { continue; }
+            for (const auto& item : content)
+            {
+                if (item["type"] == "image" || item["type"] == "audio") { attachments.push_back(item); }
+            }
+        }
+        for (auto& attachment : pending_media_) { attachments.push_back(std::move(attachment)); }
+        pending_media_ = std::move(attachments);
         if (messages_.empty() || messages_[0]["role"] != "system") { messages_.clear(); }
         else { messages_.erase(messages_.begin() + 1, messages_.end()); }
+    }
+
+    void Chat::clear_history()
+    {
+        clear_messages();
+        images_.clear();
+        pending_media_.clear();
     }
 
 
@@ -155,13 +171,30 @@ namespace simaai::llima
 
     void Chat::add_image(std::filesystem::path image_path)
     {
-        images_.emplace_back(std::move(image_path));
+        pending_media_.push_back({ { "type", "image" }, { "image", image_path.string() } });
+        images_.push_back(std::move(image_path));
+    }
+
+    void Chat::add_audio(std::filesystem::path audio_path)
+    {
+        if (!supports_audio_) { throw std::invalid_argument("This model has no compiled audio frontend"); }
+        pending_media_.push_back({ { "type", "audio" }, { "audio", audio_path.string() } });
     }
 
 
     void Chat::clear_images()
     {
         images_.clear();
+        const auto erase_images = [](auto& items) {
+            if (items.is_array())
+            {
+                items.erase(std::remove_if(items.begin(), items.end(),
+                                           [](const auto& item) { return item["type"] == "image"; }),
+                            items.end());
+            }
+        };
+        erase_images(pending_media_);
+        for (auto& message : messages_) { erase_images(message["content"]); }
     }
 
 

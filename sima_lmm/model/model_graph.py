@@ -18,12 +18,13 @@ from afe.ir.sima_builder import SimaBuilder
 from afe.ir.tensor_type import ScalarType, TensorType
 
 from sima_lmm.model.base import BaseModel
-from sima_lmm.utils import ceil_div_row, mla_max_num_rows, mla_row_size, round_up_to_row
+from sima_lmm.utils import (
+    ceil_div_row, mla_max_num_rows, mla_row_size, rope_channel_layout, round_up_to_row
+)
 
 
 _bfloat16 = ScalarType.numpy_type(ScalarType.bfloat16)
 Node = NodeOrHandle
-
 
 def activation_type(quantizable: bool) -> ScalarType:
     """
@@ -738,57 +739,41 @@ class ModelGraph(SimaBuilder):
     def rope(
         self,
         data: NodeOrHandle,
-        real: NodeOrHandle,
-        imag: NodeOrHandle,
+        cos: NodeOrHandle,
+        sin: NodeOrHandle,
         rope_dim: int | None = None,
         *,
         proportional: bool = False,
     ) -> NodeOrHandle:
-        """Apply split-half RoPE, preserving channels outside the rotary dimensions."""
+        """Apply split-half RoPE as data * cos + rotate_half(data) * sin.
+
+        cos and sin are channel-wide tables in the layout of sima_lmm.utils.expand_rope_tables.
+        rotate_half is a ChannelPermuteOp that swaps the two halves of the rotation.
+        """
         shape = tensor_type(data).shape
         if len(shape) != 4:
             raise ValueError(f"RoPE needs rank-four input; got {shape}")
         channels = shape[-1]
         rope_dim = channels if rope_dim is None else rope_dim
-        if rope_dim <= 0 or rope_dim > channels or rope_dim % 2 or (proportional and channels % 2):
-            raise ValueError(
-                f"RoPE dimension must be positive, even and <= {channels}; got {rope_dim}"
-            )
-        half = rope_dim // 2
-        for frequency in (real, imag):
-            spec = tensor_type(frequency)
-            target = (*shape[:-1], half)
+        half_rope_dim, imag_start = rope_channel_layout(rope_dim, channels, proportional)
+        target = (*shape[:-1], channels)
+        for table in (cos, sin):
+            spec = tensor_type(table)
             if (
                 spec.scalar != tensor_type(data).scalar
                 or len(spec.shape) != 4
                 or any(dim not in (1, expected) for dim, expected in zip(spec.shape, target))
             ):
                 raise ValueError(
-                    f"RoPE frequencies must broadcast to {target} with the input scalar type; got {spec}"
+                    f"RoPE tables must broadcast to {target} with the input scalar type; got {spec}"
                 )
-        start = channels // 2 if proportional else half
-        r = self._create_channel_slice(data, 0, half)
-        i = self._create_channel_slice(data, start, start + half)
-        rout = self.create_subtract_node(
-            self.create_mul_node(r, real), self.create_mul_node(i, imag)
+        perm = list(range(channels))
+        perm[:half_rope_dim] = range(imag_start, imag_start + half_rope_dim)
+        perm[imag_start:imag_start + half_rope_dim] = range(half_rope_dim)
+        rotate_half = self.channel_permute(data, perm)
+        return self.create_add_node(
+            self.create_mul_node(data, cos), self.create_mul_node(rotate_half, sin)
         )
-        iout = self.create_add_node(self.create_mul_node(r, imag), self.create_mul_node(i, real))
-        if proportional and rope_dim < channels:
-            parts = [
-                rout,
-                self._create_channel_slice(data, half, start),
-                iout,
-                self._create_channel_slice(data, start + half, channels),
-            ]
-        else:
-            parts = [rout, iout]
-            if rope_dim < channels:
-                # Preserve the original two-step concat for partial, non-proportional RoPE.
-                parts = [
-                    self.create_concat_node(parts, 3),
-                    self._create_channel_slice(data, rope_dim, channels),
-                ]
-        return self.create_concat_node(parts, 3)
 
     def rope2d(
         self,
@@ -1148,6 +1133,28 @@ class ModelGraph(SimaBuilder):
             input_type=input_type.scalar,
         )
         return self.create_conv_node(input_node, weights, None, conv_attrs)
+
+    def channel_permute(self, data: NodeOrHandle, perm: Sequence[int]) -> NodeOrHandle:
+        """Reorder the channel axis: output channel j is input channel perm[j].
+
+        Emits a ChannelPermuteOp, which keeps the input's type and quantization.
+
+        Args:
+            data: The input node.
+            perm: A permutation of range(C), where C is the input's channel count.
+        """
+        if not hasattr(self, "create_channel_permute_node"):
+            raise RuntimeError(
+                "LLiMa needs a Model SDK that provides ChannelPermuteOp "
+                "(SimaBuilder.create_channel_permute_node); install the SDK version "
+                "pinned in deps/manifest.json"
+            )
+        channels = tensor_type(data).shape[-1]
+        if sorted(perm) != list(range(channels)):
+            raise ValueError(
+                f"Channel permutation must reorder range({channels}); got {list(perm)}"
+            )
+        return self.create_channel_permute_node(data, perm)
 
     def _build_conv_lora(
         self, base_name: str, ifm: NodeOrHandle, lora_shape: tuple[int, int]

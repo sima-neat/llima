@@ -10,6 +10,32 @@
 namespace simaai::llima
 {
 
+    void expand_audio_rotary_tables(std::vector<float>& real,
+                                    std::vector<float>& imaginary,
+                                    size_t rows,
+                                    size_t head_dim,
+                                    bool proportional)
+    {
+        if (!rows || !head_dim || head_dim % 2 || real.size() != imaginary.size() || real.empty() || real.size() % rows
+            || real.size() / rows > head_dim / 2)
+        {
+            throw std::invalid_argument("Invalid audio rotary table dimensions");
+        }
+        const auto count = real.size() / rows, start = proportional ? head_dim / 2 : count;
+        std::vector<float> full_real(rows * head_dim, 1.f), full_imaginary(rows * head_dim, 0.f);
+        for (size_t row = 0; row < rows; ++row)
+        {
+            for (size_t pair = 0; pair < count; ++pair)
+            {
+                full_real[row * head_dim + pair] = full_real[row * head_dim + start + pair] = real[row * count + pair];
+                full_imaginary[row * head_dim + pair]         = -imaginary[row * count + pair];
+                full_imaginary[row * head_dim + start + pair] = imaginary[row * count + pair];
+            }
+        }
+        real.swap(full_real);
+        imaginary.swap(full_imaginary);
+    }
+
     AudioSamplingOptions audio_sampling_options_for_task(std::string_view task)
     {
         // Match the pinned reference recipes. Greedy audio can repeat silent codes

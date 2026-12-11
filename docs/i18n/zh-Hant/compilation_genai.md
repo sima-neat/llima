@@ -20,7 +20,7 @@ LLiMa 接受三個模型輸入路徑。請根據檢查點的可用性、所需�
 
 僅僅是輸入格式本身並不能保證相容性。模型架構、大小、權杖化器，以及任何多模態組件也必須受到支援。
 
-LFM2.5 Audio 提供實驗性的元件編譯器與原生音訊執行工具。標準 CLI 尚未註冊此音訊架構。BF16/INT8 工作流程與驗證限制請參閱 [LFM2 Audio 開發指南（英文）](../../lfm2_audio_development.md)。
+LFM2.5 Audio 提供實驗性的元件編譯器與原生音訊執行工具。標準 CLI 尚未註冊此音訊架構。BF16/INT8 工作流程與驗證限制請參閱 [LFM2 Audio 開發指南](lfm2_audio_development.md)。
 
 ### 從一個開始 SiMa.ai 預先量化過的模型
 
@@ -111,6 +111,7 @@ output_directory/
 | `--no-quantize_embeddings` | 停用嵌入表格量化功能。預設情況下，此功能會針對支援的 LLM 和 VLM 啟用。 |
 | `--no-quantize_kv_cache` | 停用 KV 快取量化功能，因為預設情況下已啟用此功能。 |
 | `--return_logits` | 傳回最後一層輸出的 logits 值（模型評估器需要此值）。 |
+| `--max_audio_duration` | 省略此選項或設為 0 會略過音訊編碼器。設為 1 至 30 秒時，會以指定的片段長度上限編譯音訊編碼器。變更此設定時，請使用新的輸出目錄。 |
 | `--draft_model_path` | 相容的 EAGLE3、Gemma4 MTP 或 DFlash 草稿模型路徑。方法會自動偵測。 |
 | `--speculative_block_size` | DFlash 驗證寬度：4、8 或 16。預設：8。 |
 | `--lora_name` | 與基礎模型一同編譯的 LoRA 配接器的名稱。 |

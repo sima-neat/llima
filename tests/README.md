@@ -112,7 +112,7 @@ representative; cover configuration variants with small hermetic tests.
 
 - Location: `tests/compilation/unit/`
 - Marker: `compiler_unit`
-- Expected cases: 519
+- Expected cases: 538
 
 Fast, hermetic tests that run before model inputs are downloaded:
 
@@ -166,11 +166,18 @@ coverage of the other GGUF quantization formats.
 
 - Location: `tests/compilation/graph_regression/`
 - Marker: `compiler_graph_regression`
-- Expected cases: 41
+- Expected cases: 42
 
-The existing 37 cases are required. The 4 SmolVLM2 component checks use one
+28 cases are required. The 4 SmolVLM2 component checks use one
 representative checkpoint, SmolVLM2-256M, and are informative
-until the published develop compiler includes that architecture.
+until the published develop compiler includes that architecture. The 9 language
+`pre` cases are informative while the published develop wheel builds them with
+half-width `freq_real` / `freq_imag` inputs; they return to required once a
+develop wheel that computes RoPE as a channel permutation (#371) is published
+(`_ROPE_TABLE_TRANSITION` in `tests/compilation/cases.py`).
+The Gemma 4 audio case checks the first, middle and final encoder layers on
+the E2B checkpoint. It is informative until a develop compiler with audio
+support is published.
 
 Every case:
 
@@ -359,14 +366,13 @@ the installed runtime and use the image and audio assets installed by
 ### GenAI model preparation
 
 The dedicated `Prepare GenAI models` step keeps the shared text and VLM runtime
-fixtures aligned with Core. It adds a layered-encoder Whisper fixture, two
-LLiMa-specific reasoning fixtures and a two-adapter LoRA fixture:
+fixtures aligned with Core. It also prepares audio, reasoning, and LoRA fixtures:
 
 - `Qwen2.5-0.5B-Instruct-Autoround-a16w4`
 - `LFM2.5-VL-450M-Autoround-a16w4`
 - `simaai/whisper-small-a16w8`
 - `Qwen3-0.6B-Autoround-a16w4`
-- `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`
+- `florianvoss/Gemma-4-E2B-it-GPTQ-Multimodal-a16w4` (Python text protocols, Gemma reasoning, embedding offload, and audio)
 - `simaai/Qwen2.5-0.5B-Instruct-LoRA-CI-a16w4`
 
 The shared environment contract is:
@@ -378,6 +384,7 @@ The shared environment contract is:
 - `SIMA_TEST_LLIMA_ASR_REPO`
 - `SIMA_TEST_LLIMA_REASONING_QWEN_MODEL`
 - `SIMA_TEST_LLIMA_REASONING_GEMMA_MODEL`
+- `SIMA_TEST_LLIMA_AUDIO_MODEL`, `SIMA_TEST_LLIMA_AUDIO_REPO`, `SIMA_TEST_LLIMA_AUDIO_REVISION`
 - `SIMA_TEST_LLIMA_LORA_MODEL`
 
 Models are retained on the runner between CI runs.
@@ -399,6 +406,12 @@ synthetic ELFs whose relocatable sections need more than 4096-byte alignment
 are rejected, and that a failed relocation update is issued again on the next
 activation. It is also included in the runtime extras package.
 
+The `runtime.rope_tables` unit test checks the RoPE frequency tables without a
+model: a `vlm_config.json` without `rope_full_width` selects the half-width
+tables, and the full-width tables are the signed expansion of the half-width
+ones for full, partial, proportional, LongRoPE and mRoPE rotation. It also runs
+on a development host with the host tests above.
+
 ### C++ runtime tests
 
 CTest executes serially with a dispatcher resource lock:
@@ -413,6 +426,7 @@ CTest executes serially with a dispatcher resource lock:
 | `runtime.reasoning_parser` | Qwen/Gemma reasoning boundary parsing and streaming provenance without model inference |
 | `runtime.embedding_offload` | Exact row gathers, duplicate IDs, padded destinations, truncated files, invalid modes, and NVMe backing-device detection with synthetic fixtures |
 | `runtime.embedding_offload_generation` | Resident/automatic-offload token equivalence, DRAM savings, n128 boundaries, cancellation/recovery, image prompts and logits when supported |
+| `runtime.gemma4_audio_preprocessing` | Gemma audio mel features, frame masks and token counts against a Transformers reference |
 | `runtime.outstanding_mla_jobs` | During text generation, LLiMa's outstanding MLA jobs (submitted to MLA-RT and not yet reaped) reach but never exceed `MaxOutstandingJobs` |
 | `runtime.lora_adapter` | Malformed adapters with a wrong relocation count, an unknown graph width or an unknown graph are rejected and leave base generation unchanged |
 | `runtime.lora_adapter.switching` | The same rejections on the LoRA fixture, then the two-adapter checks described below |
@@ -440,7 +454,7 @@ on one compiled program. `--graph-widths` checks adapter rejection with group
 prefill disabled.
 
 The embedding generation test requires raw embedding tables on accessible storage
-and defaults to `Gemma-4-E2B-it-TextOnly-GPTQ-a16w4`; override it with
+and defaults to `Gemma-4-E2B-it-GPTQ-Multimodal-a16w4`; override it with
 `SIMA_TEST_LLIMA_EMBEDDING_MODEL` under `LLIMA_MODELS_PATH`. It compares `off`
 and `auto`, verifies that automatic offloading saves DRAM, and checks allocation
 cleanup after teardown. The executable also accepts an explicit model directory
@@ -495,6 +509,7 @@ Pytest validates the installed package and external interfaces:
 | CLI black box | Starts `llima`, submits a real Qwen query, validates the answer, sends `quit`, and verifies teardown |
 | Model manager | Hermetically validates concurrent downloads, transient retries, cancellation, largest-first scheduling, locking, and file-granular resume without accessing the network or dispatcher |
 | OpenAI/Ollama HTTP | Existing recovery and cancellation coverage plus real Qwen3/Gemma4 reasoning separation for streaming, non-streaming, thinking-disabled, and structured tool-call requests |
+| Audio HTTP | Gemma multipart JSON/text/SSE, explicit Whisper precedence and translation, upload validation, cancellation and chat recovery |
 | ZMQ black box | CURVE-secured MessagePack request, generated tensor response, and remote server shutdown |
 
 `tests/runtime/pytest.ini` is packaged with these tests and prevents compiler

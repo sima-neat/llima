@@ -6,6 +6,7 @@
 #include <spdlog/common.h>
 
 #include "RuntimeTestUtils.hpp"
+#include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
 
 namespace
@@ -34,7 +35,21 @@ int main()
             auto chat = model.create_chat();
             chat.set_system_prompt("You are concise.");
             chat.add_query("What is the capital of Germany?");
-            auto result = model.generate(chat, { .max_new_tokens = 24 });
+            using Json = nlohmann::ordered_json;
+            for (const auto& part : { Json { { "text", "hi" } }, Json { { "type", 7 } } })
+            {
+                simaai::llima::test::require_throws<std::invalid_argument>(
+                    [&] {
+                        chat.set_messages(
+                            Json::array({ { { "role", "user" }, { "content", Json::array({ part }) } } }));
+                    },
+                    "Chat accepted a content item without a string type");
+            }
+            auto prepared = model.prepare_chat(chat);
+            chat.update_last_query("What is the capital of France?");
+            auto result = model.generate(*prepared, { .max_new_tokens = 24 });
+            simaai::llima::test::require_throws<std::invalid_argument>([&] { model.generate(*prepared); },
+                                                                       "Prepared chat ran a second time");
             if (result.finish == simaai::llima::FinishReason::Cancelled)
             {
                 throw std::runtime_error("Text generation was interrupted");

@@ -435,7 +435,6 @@ target_link_libraries(
 )
 # Search project headers before the platform sysroot.
 target_include_directories(${TARGET_RUNTIME} SYSTEM AFTER PRIVATE
-    $<BUILD_INTERFACE:${SYSROOT}/usr/include/simaai>
     $<BUILD_INTERFACE:${SYSROOT}/usr/include>
 )
 
