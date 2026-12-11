@@ -27,7 +27,7 @@ supported.
 
 LFM2.5 Audio has an explicit experimental component compiler and native audio
 runner. The standard CLI does not register this audio architecture. See the
-[LFM2 Audio development guide](lfm2_audio_development.md) for the BF16/INT8
+[LFM2 Audio development guide](https://github.com/sima-neat/llima/blob/develop/docs/lfm2_audio_development.md) for the BF16/INT8
 workflow and validation limits.
 
 ### Start with a SiMa.ai pre-quantized model
