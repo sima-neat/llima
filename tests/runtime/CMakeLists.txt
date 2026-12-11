@@ -7,6 +7,22 @@ install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests
 install(TARGETS sima_lmm_relocation_layout_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_rope_tables_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
+
+add_executable(sima_lmm_audio_generation_test AudioGenerationTest.cpp
+    "${PROJECT_SOURCE_DIR}/runtime/src/language/AudioGeneration.cpp")
+target_link_libraries(sima_lmm_audio_generation_test PRIVATE PkgConfig::FFTW3)
+target_compile_options(sima_lmm_audio_generation_test PRIVATE -UNDEBUG)
+add_test(NAME runtime.audio_generation COMMAND sima_lmm_audio_generation_test)
+set_tests_properties(runtime.audio_generation PROPERTIES LABELS "devkit;runtime;unit;audio" TIMEOUT 30)
+add_executable(sima_lmm_lfm2_audio_smoke Lfm2AudioSmoke.cpp)
+add_executable(sima_lmm_lfm2_audio_prefill_test Lfm2AudioPrefillTest.cpp)
+add_executable(sima_lmm_audio_component_test AudioComponentTest.cpp)
+add_executable(sima_lmm_audio_model_test AudioModelTest.cpp)
+foreach(audio_test IN ITEMS sima_lmm_lfm2_audio_smoke sima_lmm_lfm2_audio_prefill_test sima_lmm_audio_component_test sima_lmm_audio_model_test)
+    target_link_libraries(${audio_test} PRIVATE sima_lmm_runtime)
+    set_target_properties(${audio_test} PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+endforeach()
+
 add_executable(sima_lmm_embedding_offload_generation_test EmbeddingOffloadGenerationTest.cpp)
 target_link_libraries(sima_lmm_embedding_offload_generation_test PRIVATE sima_lmm_runtime)
 add_executable(sima_lmm_embedding_offload_test EmbeddingOffloadTest.cpp
@@ -194,6 +210,11 @@ set_tests_properties(
 
 install(
     TARGETS
+        sima_lmm_audio_generation_test
+        sima_lmm_lfm2_audio_smoke
+        sima_lmm_lfm2_audio_prefill_test
+        sima_lmm_audio_component_test
+        sima_lmm_audio_model_test
         sima_lmm_embedding_offload_generation_test
         sima_lmm_embedding_offload_test
         sima_lmm_mla_rt_lifecycle_test
@@ -218,6 +239,11 @@ install(
 install(
     FILES
         CMakeLists.txt
+        AudioGenerationTest.cpp
+        AudioComponentTest.cpp
+        AudioModelTest.cpp
+        Lfm2AudioSmoke.cpp
+        Lfm2AudioPrefillTest.cpp
         EmbeddingOffloadGenerationTest.cpp
         EmbeddingOffloadTest.cpp
         "${PROJECT_SOURCE_DIR}/runtime/src/language/EmbeddingOffload.hpp"
