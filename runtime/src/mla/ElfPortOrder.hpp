@@ -76,11 +76,11 @@ namespace simaai::llima
     // Registers `program`, which MLA-RT loaded from the ELF at `path`, in `slot` with its port order in
     // `order_slot`, after reading the order and checking it against the program (check_elf_port_lengths). A failed
     // check throws before either slot changes, so the program is released with `program` and nothing is
-    // registered. `Program` reports its lengths as MLA-RT does (ifmLengths(), ofmLengths()).
-    template <class Program>
+    // registered. `T_Program` reports its lengths as MLA-RT does (ifmLengths(), ofmLengths()).
+    template <class T_Program>
     void register_checked_program(const std::filesystem::path& path,
-                                  std::unique_ptr<Program> program,
-                                  std::unique_ptr<Program>& slot,
+                                  std::unique_ptr<T_Program> program,
+                                  std::unique_ptr<T_Program>& slot,
                                   ElfPortOrder& order_slot)
     {
         auto order = read_elf_port_order(path);

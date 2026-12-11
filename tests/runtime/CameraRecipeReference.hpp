@@ -144,15 +144,25 @@ namespace simaai::llima::test
                             if (step.patches->order == CameraStep::PatchOrder::ChannelMajor)
                             {
                                 for (int c = 0; c < 3; ++c)
+                                {
                                     for (int ti = 0; ti < t; ++ti)
+                                    {
                                         for (int py = 0; py < p; ++py)
+                                        {
                                             for (int px = 0; px < p; ++px) { out.push_back(at(y0 + py, x0 + px, c)); }
+                                        }
+                                    }
+                                }
                             }
                             else
                             {
                                 for (int py = 0; py < p; ++py)
+                                {
                                     for (int px = 0; px < p; ++px)
+                                    {
                                         for (int c = 0; c < 3; ++c) { out.push_back(at(y0 + py, x0 + px, c)); }
+                                    }
+                                }
                             }
                         }
                     }

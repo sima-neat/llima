@@ -429,7 +429,7 @@ namespace simaai::llima
         }
         const size_t per_image = vlm_cfg.mm_cfg.has_value() ? vlm_cfg.mm_cfg->mm_tokens_per_image : 0;
         // The valid rows as one sequence; the walk finds images by a placeholder ID.
-        constexpr uint32_t ImageRow = std::numeric_limits<uint32_t>::max();
+        constexpr uint32_t image_row = std::numeric_limits<uint32_t>::max();
         std::vector<uint32_t> ids;
         size_t image_run = 0;
         for (size_t row = 0; row <= valid.size(); ++row)
@@ -446,14 +446,14 @@ namespace simaai::llima
                 }
                 image_run = 0;
             }
-            if (row < valid.size() && valid[row]) { ids.push_back(is_image ? ImageRow : 0); }
+            if (row < valid.size() && valid[row]) { ids.push_back(is_image ? image_row : 0); }
         }
         const size_t dim = master_rope_table.re.size() / max_num_tokens;
         RopeTable rows;
         rows.re.assign(valid.size() * dim, Eigen::bfloat16 { 0.0f });
         rows.im.assign(rows.re.size(), Eigen::bfloat16 { 0.0f });
         if (ids.empty()) { return rows; }
-        const auto sequence = calc_mrope_with_image(vlm_cfg, master_rope_table, ImageRow, ids);
+        const auto sequence = calc_mrope_with_image(vlm_cfg, master_rope_table, image_row, ids);
         size_t index        = 0;
         for (size_t row = 0; row < valid.size(); ++row)
         {

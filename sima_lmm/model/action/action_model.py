@@ -530,14 +530,27 @@ class ActionModel(BaseModel):
         num_processes: int = 1,
         resume: bool = False,
     ):
+        """One compiler pass, or with ALL every pass in order. A resumed build of any pass must
+        have the options of the build it resumes: checked once here, before any pass runs."""
+        precision = gen_config["precision"]
+        if resume:
+            # Compiled graph and MPK names carry neither the options nor the precisions.
+            self.check_resume(self.options_record(precision, gen_config.get("node_precision")))
+        # SOURCE_TO_QUANT builds stored-code graphs as stored and every other graph float, then
+        # quantized (graph_passes), so it is the whole graph build of any checkpoint.
+        modes = (
+            [FileGenMode.DEVKIT, FileGenMode.SOURCE_TO_QUANT, FileGenMode.MODEL_SDK_COMPILE]
+            if gen_mode == FileGenMode.ALL else [gen_mode]
+        )
+        for mode in modes:
+            self._gen_pass(mode, gen_config, log_level, num_processes, resume)
+
+    def _gen_pass(self, gen_mode: FileGenMode, gen_config: GenConfiguration, log_level: int,
+                  num_processes: int, resume: bool):
         precision = gen_config["precision"]
         nodes = gen_config.get("node_precision")
         if gen_mode == FileGenMode.DEVKIT:
             return self.gen_devkit_files(precision=precision, resume=resume, node_precision=nodes)
-        if resume:
-            # Compiled graph and MPK names carry neither the options nor the precisions: a resumed
-            # pass checks them before it reuses any.
-            self.check_resume(self.options_record(precision, nodes))
         if not (self.sima_devkit_path / VLA_CONFIG_FILE_NAME).is_file():
             self.gen_devkit_files(precision=precision, resume=False, node_precision=nodes)
         for mode, selected in self.graph_passes(gen_mode, precision):
@@ -766,11 +779,9 @@ class ActionModel(BaseModel):
         """devkit/ (vla_config.json, policy_contract.json, provenance.json, embeddings,
         tokenizer, precision.json), npy_files/ step tables and policy/."""
         # Resume skips compiled graphs and the large embedding tables only: every small file
-        # derived from the checkpoint and the options is rewritten on every run, and the
-        # options must be those of the build it resumes.
+        # derived from the checkpoint and the options is rewritten on every run (gen_files has
+        # checked that the options are those of the build it resumes).
         options = self.options_record(precision, node_precision)
-        if resume:
-            self.check_resume(options)
         self.sima_devkit_path.mkdir(parents=True, exist_ok=True)
         staged = {p.name for p in self.hf_model.hf_cache.iterdir() if p.is_file()}
         for path in self.sima_devkit_path.iterdir():
@@ -830,11 +841,9 @@ class ActionModel(BaseModel):
     def gen_fixtures(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False,
                      node_precision: dict[LayerID, dict[str, FileGenPrecision]] | None = None):
         """fixtures/ from options.dataset (none without one), written in the float pass. A resumed
-        build keeps complete fixtures: resume requires the options they were written with."""
-        if resume:
-            self.check_resume(self.options_record(precision, node_precision))
-            if self.options.dataset is not None and (self.fixtures_path / FIXTURES_FILE_NAME).is_file():
-                return
+        build keeps complete fixtures: gen_files has checked that they were written with its options."""
+        if resume and self.options.dataset is not None and (self.fixtures_path / FIXTURES_FILE_NAME).is_file():
+            return
         if self.fixtures_path.exists():
             shutil.rmtree(self.fixtures_path)
         if self.options.dataset is not None:

@@ -329,18 +329,18 @@ namespace simaai::llima
             return static_cast<uint16_t>((bits + 0x7fffu + ((bits >> 16) & 1u)) >> 16);
         }
 
-        // `pixels` RGB float pixels to BF16; with Clip, first cv::min(cv::max(x, 0), 1).
+        // `pixels` RGB float pixels to BF16; with T_Clip, first cv::min(cv::max(x, 0), 1).
         // Exactness needs the multiply and the add rounded separately. GCC honours the attribute below;
         // another compiler may ignore it and fuse them into one FMA, which changes low bits:
         // ImageProcessorTest pins the output bytes and catches that.
-        template <bool Clip>
+        template <bool T_Clip>
         __attribute__((optimize("fp-contract=off"))) void
         affine_row(const float* __restrict src, uint16_t* __restrict dst, size_t pixels, const ChannelAffine& affine)
         {
             const float s0 = affine.scale[0], s1 = affine.scale[1], s2 = affine.scale[2];
             const float o0 = affine.offset[0], o1 = affine.offset[1], o2 = affine.offset[2];
             const auto clip = [](float x) {
-                return Clip ? (x > 0.0f ? (x < 1.0f ? x : 1.0f) : 0.0f) : x;
+                return T_Clip ? (x > 0.0f ? (x < 1.0f ? x : 1.0f) : 0.0f) : x;
             };
             for (size_t i = 0; i < pixels; ++i)
             {
@@ -379,20 +379,20 @@ namespace simaai::llima
             }
         };
 
-        // `pixels` RGB float pixels to BF16 through ChannelNormalize; with Clip, first clamped to [0, 1].
-        template <bool Clip>
+        // `pixels` RGB float pixels to BF16 through ChannelNormalize; with T_Clip, first clamped to [0, 1].
+        template <bool T_Clip>
         void
         normalize_row(const float* __restrict src, uint16_t* __restrict dst, size_t pixels, const ChannelNormalize& n)
         {
             if (n.exact_affine)
             {
-                affine_row<Clip>(src, dst, pixels, *n.exact_affine);
+                affine_row<T_Clip>(src, dst, pixels, *n.exact_affine);
                 return;
             }
             const float m0 = n.mean[0], m1 = n.mean[1], m2 = n.mean[2];
             const float s0 = n.std[0], s1 = n.std[1], s2 = n.std[2];
             const auto clip = [](float x) {
-                return Clip ? (x > 0.0f ? (x < 1.0f ? x : 1.0f) : 0.0f) : x;
+                return T_Clip ? (x > 0.0f ? (x < 1.0f ? x : 1.0f) : 0.0f) : x;
             };
             for (size_t i = 0; i < pixels; ++i)
             {

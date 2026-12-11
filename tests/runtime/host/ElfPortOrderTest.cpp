@@ -27,8 +27,8 @@ namespace
         if (!condition) { throw std::runtime_error(message); }
     }
 
-    template <typename F>
-    void require_throws(F&& f, const char* message)
+    template <typename T_Callable>
+    void require_throws(T_Callable&& f, const char* message)
     {
         try
         {
@@ -295,7 +295,9 @@ namespace
     {
         std::vector<int> ifms;
         std::vector<int> ofms;
+        // NOLINTNEXTLINE(readability-identifier-naming): MLA-RT's method name
         [[nodiscard]] const std::vector<int>& ifmLengths() const { return ifms; }
+        // NOLINTNEXTLINE(readability-identifier-naming): MLA-RT's method name
         [[nodiscard]] const std::vector<int>& ofmLengths() const { return ofms; }
     };
 

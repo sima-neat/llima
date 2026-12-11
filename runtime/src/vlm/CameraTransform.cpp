@@ -356,8 +356,8 @@ namespace simaai::llima
         }
 
         // Calls `body` with the channel count as a compile-time constant, so the per-pixel loops have none.
-        template <class Body>
-        void with_channels(int channels, Body body)
+        template <class T_Body>
+        void with_channels(int channels, T_Body body)
         {
             switch (channels)
             {
@@ -370,18 +370,18 @@ namespace simaai::llima
 
         // Source rows are needed in increasing order and each by a few consecutive output rows: a ring of
         // `slots` rows computed once by `fill(row, out)`.
-        template <class T, class Fill>
+        template <class T_Value, class T_Fill>
         class RowRing
         {
         public:
 
-            RowRing(int slots, size_t width, Fill fill) :
+            RowRing(int slots, size_t width, T_Fill fill) :
                 values_(static_cast<size_t>(slots) * width), tags_(slots, -1), width_(width), fill_(fill)
             {}
-            const T* operator()(int row)
+            const T_Value* operator()(int row)
             {
                 const size_t slot = static_cast<size_t>(row) % tags_.size();
-                T* out            = values_.data() + slot * width_;
+                T_Value* out      = values_.data() + slot * width_;
                 if (tags_[slot] != row)
                 {
                     fill_(row, out);
@@ -392,10 +392,10 @@ namespace simaai::llima
 
         private:
 
-            std::vector<T> values_;
+            std::vector<T_Value> values_;
             std::vector<int> tags_;
             size_t width_;
-            Fill fill_;
+            T_Fill fill_;
         };
 
         cv::Mat area_fractional(const cv::Mat& image, cv::Size size)
@@ -416,8 +416,8 @@ namespace simaai::llima
             }
             std::vector<float> source(static_cast<size_t>(image.cols) * cn);
             cv::Mat out(size, image.type());
-            with_channels(cn, [&](auto channels) {
-                constexpr int C = decltype(channels)::value;
+            with_channels(cn, [&](auto channel_count) {
+                constexpr int channels = decltype(channel_count)::value;
                 // Per output: h = RN(s0 * w0), then h = RN(h + RN(sj * wj)), taps in source order.
                 const auto horizontal = [&](int sy, float* h) {
                     const uint8_t* src = image.ptr<uint8_t>(sy);
@@ -427,13 +427,13 @@ namespace simaai::llima
                     {
                         const int* o   = offsets.data() + static_cast<size_t>(x) * taps;
                         const float* w = xs.weights.data() + static_cast<size_t>(x) * taps;
-                        float sum[C];
-                        for (int c = 0; c < C; ++c) { sum[c] = s[o[0] + c] * w[0]; }
+                        float sum[channels];
+                        for (int c = 0; c < channels; ++c) { sum[c] = s[o[0] + c] * w[0]; }
                         for (int j = 1; j < taps; ++j)
                         {
-                            for (int c = 0; c < C; ++c) { sum[c] = sum[c] + s[o[j] + c] * w[j]; }
+                            for (int c = 0; c < channels; ++c) { sum[c] = sum[c] + s[o[j] + c] * w[j]; }
                         }
-                        for (int c = 0; c < C; ++c) { h[x * C + c] = sum[c]; }
+                        for (int c = 0; c < channels; ++c) { h[x * channels + c] = sum[c]; }
                     }
                 };
                 RowRing<float, decltype(horizontal)> rows(ys.taps + 1, width, horizontal);
@@ -475,15 +475,18 @@ namespace simaai::llima
                 far[x]  = std::min(xs.first[x] + 1, image.cols - 1) * cn;
             }
             cv::Mat out(size, image.type());
-            with_channels(cn, [&](auto channels) {
-                constexpr int C = decltype(channels)::value;
+            with_channels(cn, [&](auto channel_count) {
+                constexpr int channels = decltype(channel_count)::value;
                 // Per output: r = s0 * k0 + s1 * k1 in int32 (exact).
                 const auto horizontal = [&](int sy, int32_t* r) {
                     const uint8_t* s = image.ptr<uint8_t>(sy);
                     for (int x = 0; x < size.width; ++x)
                     {
                         const int32_t k0 = xs.k0[x], k1 = xs.k1[x];
-                        for (int c = 0; c < C; ++c) { r[x * C + c] = s[near[x] + c] * k0 + s[far[x] + c] * k1; }
+                        for (int c = 0; c < channels; ++c)
+                        {
+                            r[x * channels + c] = s[near[x] + c] * k0 + s[far[x] + c] * k1;
+                        }
                     }
                 };
                 RowRing<int32_t, decltype(horizontal)> rows(3, width, horizontal);
