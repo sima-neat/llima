@@ -63,17 +63,17 @@ namespace simaai::llima
             {
                 ZonosTiming::Span fft("waveform.istft");
                 if (data.size() % (size_ + 2)) { throw std::invalid_argument("Invalid spectral projection"); }
-                static const SpectralTables spectral;
+                static const SpectralTables Tables;
                 Signal finalized;
                 int bins = size_ / 2 + 1;
                 while (!data.empty())
                 {
                     for (int k = 0; k < bins; ++k)
                     {
-                        const float amp      = spectral.amplitude[data[k]];
+                        const float amp      = Tables.amplitude[data[k]];
                         const uint16_t phase = data[bins + k];
-                        spectrum_[2 * k]     = amp * spectral.cosine[phase];
-                        spectrum_[2 * k + 1] = amp * spectral.sine[phase];
+                        spectrum_[2 * k]     = amp * Tables.cosine[phase];
+                        spectrum_[2 * k + 1] = amp * Tables.sine[phase];
                     }
                     fftw_execute(plan_);
                     for (int i = 0; i < size_; ++i)
@@ -132,20 +132,20 @@ namespace simaai::llima
             for (auto& v : pending) { v.resize(taps / 2); }
         }
         // Vectorize across output samples so each sample keeps its original accumulation order.
-        template <size_t Samples>
+        template <size_t T_SampleCount>
         void mix_samples(size_t first, float* output) const
         {
-            std::array<float, Samples> mixed {};
+            std::array<float, T_SampleCount> mixed {};
             for (int j = 0; j < 2; ++j)
             {
-                std::array<float, Samples> branch {};
+                std::array<float, T_SampleCount> branch {};
                 for (int k = 0; k < taps; ++k)
                 {
                     const float* samples = pending[j].data() + first + k;
                     const float weight   = mixer[j * taps + k];
-                    for (size_t i = 0; i < Samples; ++i) { branch[i] += samples[i] * weight; }
+                    for (size_t i = 0; i < T_SampleCount; ++i) { branch[i] += samples[i] * weight; }
                 }
-                for (size_t i = 0; i < Samples; ++i) { mixed[i] += branch[i]; }
+                for (size_t i = 0; i < T_SampleCount; ++i) { mixed[i] += branch[i]; }
             }
             std::copy(mixed.begin(), mixed.end(), output);
         }

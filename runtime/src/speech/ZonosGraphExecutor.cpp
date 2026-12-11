@@ -54,12 +54,13 @@ namespace simaai::llima
             bank = std::move(result);
         }
 
-        template <typename T>
+        template <typename T_Scalar>
         struct Rope
         {
-            std::vector<T> cos, sin;
+            std::vector<T_Scalar> cos, sin;
             Rope() = default;
-            Rope(int rows, int pos, int dim, float theta, T (*encode)(float)) : cos(rows * dim / 2), sin(cos.size())
+            Rope(int rows, int pos, int dim, float theta, T_Scalar (*encode)(float)) :
+                cos(rows * dim / 2), sin(cos.size())
             {
                 for (int i = 0; i < rows; ++i)
                 {

@@ -503,7 +503,7 @@ namespace simaai::llima
                 {
                     throw std::runtime_error("Bad " + key + " input " + name);
                 }
-                auto port = std::string_view(name).substr(name.rfind('_') + 1);
+                auto port     = std::string_view(name).substr(name.rfind('_') + 1);
                 const bool kv = port.size() >= 2 && (port[0] == 'k' || port[0] == 'v')
                                 && std::isdigit(static_cast<unsigned char>(port[1]));
                 ZonosTiming::Span transfer(kv ? "graph.kv_upload" : "graph.upload", key);

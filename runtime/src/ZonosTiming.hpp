@@ -27,16 +27,16 @@ namespace simaai::llima::ZonosTiming
     };
 
     struct Request;
-    inline thread_local Request* active = nullptr;
+    inline thread_local Request* s_active = nullptr;
     inline bool enabled()
     {
-        return active != nullptr;
+        return s_active != nullptr;
     }
 
     // Buffer the trace on the synthesis thread. File I/O happens after synthesis.
     struct Request
     {
-        Request* previous = active;
+        Request* previous = s_active;
         std::ofstream output;
         std::vector<Event> events;
         Clock::time_point origin;
@@ -47,8 +47,8 @@ namespace simaai::llima::ZonosTiming
         {
             const char* dir = std::getenv("SIMA_LLIMA_ZONOS_TIMING_DIR");
             if (!dir || !*dir) { return; }
-            static std::atomic<unsigned> sequence { 0 };
-            const std::string name = "zonos-" + std::to_string(getpid()) + "-" + std::to_string(++sequence) + ".tsv";
+            static std::atomic<unsigned> s_sequence { 0 };
+            const std::string name = "zonos-" + std::to_string(getpid()) + "-" + std::to_string(++s_sequence) + ".tsv";
             output.open(std::filesystem::path(dir) / name);
             if (!output)
             {
@@ -56,14 +56,14 @@ namespace simaai::llima::ZonosTiming
                 return;
             }
             events.reserve(32768);
-            origin = Clock::now();
-            active = this;
+            origin   = Clock::now();
+            s_active = this;
         }
 
         ~Request()
         {
-            if (active != this) { return; }
-            active = previous;
+            if (s_active != this) { return; }
+            s_active = previous;
             output << "id\tparent\tphase\tstep\tlabel\tdetail\tstart_ns\tduration_ns\n";
             for (size_t i = 0; i < events.size(); ++i)
             {
@@ -78,7 +78,7 @@ namespace simaai::llima::ZonosTiming
 
     class Span
     {
-        Request* r_ = active;
+        Request* r_ = s_active;
         int index_  = -1;
 
     public:
@@ -102,8 +102,8 @@ namespace simaai::llima::ZonosTiming
         Span& operator=(const Span&) = delete;
     };
 
-    template <class F>
-    decltype(auto) measure(std::string_view label, F&& fn)
+    template <class T_Function>
+    decltype(auto) measure(std::string_view label, T_Function&& fn)
     {
         Span span(label);
         return fn();
@@ -114,7 +114,7 @@ namespace simaai::llima::ZonosTiming
         // Set the phase before constructing the span. Restore it after the span closes.
         struct Context
         {
-            Request* r = active;
+            Request* r = s_active;
             std::string_view old_phase;
             int old_step = -1;
             Context(std::string_view phase, int step)
@@ -144,8 +144,8 @@ namespace simaai::llima::ZonosTiming
     // Runner metrics have no host start timestamp and do not contribute to host self time.
     inline void add_us(std::string_view label, std::string_view detail, uint64_t us)
     {
-        if (!active) { return; }
-        active->events.push_back({ active->parent, std::string(active->phase), active->step, std::string(label),
-                                   std::string(detail), -1, static_cast<int64_t>(us * 1000) });
+        if (!s_active) { return; }
+        s_active->events.push_back({ s_active->parent, std::string(s_active->phase), s_active->step, std::string(label),
+                                     std::string(detail), -1, static_cast<int64_t>(us * 1000) });
     }
 } // namespace simaai::llima::ZonosTiming
