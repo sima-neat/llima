@@ -17,7 +17,7 @@ from sima_lmm.model.action.prefix_layout import (
 )
 from sima_lmm.model.action.state_encoder import StateEncoderModel
 from sima_lmm.model.action.vla_config import ExpertHeadConfig, Bind, PrefixConfig, VlaConfig
-from tests.compilation.unit.test_action_model import HEAD_DIM, HEADS, HORIZON, LANES, LAYERS, _vla
+from tests.compilation.unit.test_action_model import HEAD_DIM, HEADS, HORIZON, LANES, LAYERS, _head_dim_tables, _vla
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
@@ -112,7 +112,7 @@ def test_concat_mlp_cross_expert_graph_matches_reference(layers_per_graph):
                 inputs[name] = hidden.astype(np.float32)[None, None]
             else:
                 inputs[name] = rng.standard_normal(shape).astype(np.float32)
-        got = part.build_graph(quantizable=True).run(**inputs)[0][0, 0]
+        got = part.build_graph(quantizable=True).run(**_head_dim_tables(inputs))[0][0, 0]
         want = expert_reference(params, vla, first, end, inputs)
         np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
         hidden = got
