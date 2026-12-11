@@ -82,18 +82,8 @@ output_directory/
 
 ### 動作模型（VLA）
 
-`llima-compile` 也能從本機的檢查點目錄編譯 vision-language-action 策略。
-目前支援 π0.5（LeRobot `type: pi05`）。LLiMa 會從檢查點的 `config.json` 辨識模型系列，
-因此指令相同：
-
-``` console
-llima-compile -c layers.py -o pi05_out ./pi05_checkpoint
-```
-
-前綴寬度、上下文長度與 BF16 K/V 快取由檢查點決定，因此
-`--max_num_tokens`、`--language_group_size`、`--future_token_mask_size` 與
-`--quantize_kv_cache` 不適用。除非指定
-`--quantize_embeddings`，詞元嵌入表會維持 BF16。
+`llima-compile` 也能編譯視覺-語言-動作（vision-language-action）機器人策略。關於支援的策略、
+它們在 DevKit 上每個請求的時間與準確度，以及如何編譯，請參閱[機器人策略（VLA）](vla.md)。
 
 沒有命令列旗標的選項透過 Python API 設定：
 
@@ -111,7 +101,14 @@ options = ActionCompileOptions(
 )
 ```
 
-將 `options` 作為 `action_options` 傳給 `gen_files`。模型目錄會新增：
+將 `options` 作為 `action_options` 傳給 `gen_files`。
+
+`max_instruction_tokens` 為指令保留比策略訓練時（π0.5：200）更少的權杖。權杖越少，每個請求就越快：
+以 LIBERO 上的 π0.5 為例，用 64 取代 200，在 DevKit 上每個請求的時間約減少 9%。此時超過上限的提示
+（含範本與狀態）會被拒絕，絕不截斷，因此請選擇能容納最長指令的上限。預設值保留訓練時的長度，
+並如訓練時一樣截斷較長的指令。
+
+模型目錄會新增：
 
 ``` text
 output_directory/sima_files/
@@ -121,24 +118,9 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
-├── fixtures/                # with --data: requests, model inputs and expected actions
+├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
-
-`--data`（或 `dataset`）也會寫出 `fixtures/` 與策略合約的 robot 區段。
-`provenance.json` 會記錄每個選項。`--resume` 建置必須使用與所恢復建置相同的選項；
-否則編譯會停止，並指出不同的選項。
-
-每個 fixture 包含請求、執行階段引擎在主機端計算的每個階段的浮點模型值（提示、權杖、相機輸入、
-前綴旗標與遮罩、位置、頭部遮罩，位於 `model/`），以及預期的動作。
-
-`max_instruction_tokens` 為指令保留比策略訓練時（π0.5：200）更少的前綴列。列越少，
-前綴與每個去噪步驟就越快。代價是：超過上限的提示（含範本與狀態）會被執行階段與 fixture
-寫入拒絕，絕不截斷。預設值保留訓練時的長度及其截斷方式。
-以 LIBERO 上的 π0.5 為例，用 64 列取代 200 列，每個請求的估計加速器週期減少 8.6%（在 DevKit 上實測時間減少 9%）；
-其八個 fixture 中最長的指令已用到 64 中的 60。
-
-精度與預先量化的檢查點請參閱 [Quantizing a VLA for LLiMa](quantizing_vla.md)。
 
 ## 命令列參數
 
@@ -219,7 +201,7 @@ LLM 推論包含兩個不同的階段，編譯器會為每個階段產生最佳�
   - `"is_draft_model"`：設定推測性解碼草稿模型時為 `True`
   - `"model_type"`：模型類型，例如 `"vlm-paligemma"` 或 `"vla-pi05"`
   - `"layer_types"`：每個語言層的注意力類型，例如 `"full_attention"`
-  - `"part_layers"`：僅限動作模型；請參閱 [Quantizing a VLA for LLiMa](quantizing_vla.md)
+  - `"part_layers"`：僅限動作模型；請參閱[為 LLiMa 量化 VLA](quantizing_vla.md)
 
 - `layer`：包含以下詞彙的字典：
   - `"part"`：邏輯元件，例如 `"PRE"`、`"CACHE"`、`"POST"`。

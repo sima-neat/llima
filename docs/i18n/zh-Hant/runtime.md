@@ -127,7 +127,7 @@ FAIL: mean cosine 0.98950 is below the bar 0.995
 Raise the precision of a part of the policy and compile again (see "Quantizing a VLA for LLiMa").
 ```
 
-請參閱 [Quantizing a VLA for LLiMa](quantizing_vla.md)。精度沒有門檻的策略則改以 `REPORT ONLY` 結束。
+請參閱[為 LLiMa 量化 VLA](quantizing_vla.md)。精度沒有門檻的策略則改以 `REPORT ONLY` 結束。
 
 | 結束狀態 | 意義 |
 |----|----|

@@ -82,18 +82,8 @@ output_directory/
 
 ### 액션 모델(VLA)
 
-`llima-compile`은 로컬 체크포인트 디렉터리에서 vision-language-action 정책도 컴파일합니다.
-π0.5(LeRobot `type: pi05`)를 지원합니다. LLiMa는 체크포인트의 `config.json`에서 패밀리를
-인식하므로 명령은 동일합니다:
-
-``` console
-llima-compile -c layers.py -o pi05_out ./pi05_checkpoint
-```
-
-프리픽스 너비, 컨텍스트, BF16 K/V 캐시는 체크포인트에서 정해지므로
-`--max_num_tokens`, `--language_group_size`, `--future_token_mask_size`,
-`--quantize_kv_cache`는 적용되지 않습니다. 토큰 임베딩 테이블은
-`--quantize_embeddings`를 지정하지 않으면 BF16으로 유지됩니다.
+`llima-compile`은 vision-language-action 로봇 정책도 컴파일합니다. 지원되는 정책, DevKit에서의
+요청당 시간과 정확도, 컴파일 방법은 [로봇 정책(VLA)](vla.md)을 참조하세요.
 
 명령줄 플래그가 없는 옵션은 Python API로 설정합니다:
 
@@ -111,7 +101,15 @@ options = ActionCompileOptions(
 )
 ```
 
-`options`를 `action_options`로 `gen_files`에 전달합니다. 모델 디렉터리에는 다음이 추가됩니다:
+`options`를 `action_options`로 `gen_files`에 전달합니다.
+
+`max_instruction_tokens`는 정책이 학습된 길이(π0.5: 200)보다 적은 지시문 토큰을 예약합니다.
+토큰이 적을수록 모든 요청이 빨라집니다. LIBERO의 π0.5에서 200개 대신 64개를 쓰면 DevKit에서
+요청당 시간이 약 9% 줄어듭니다. 그 대신 템플릿과 상태를 포함해 한도보다 긴 프롬프트는 거부되며
+잘리지 않으므로, 가장 긴 지시문이 들어가는 한도를 고르세요. 기본값은 학습된 길이를 유지하며,
+더 긴 지시문은 학습 때와 같이 잘라냅니다.
+
+모델 디렉터리에는 다음이 추가됩니다:
 
 ``` text
 output_directory/sima_files/
@@ -121,27 +119,9 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
-├── fixtures/                # with --data: requests, model inputs and expected actions
+├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
-
-`--data`(또는 `dataset`)를 지정하면 `fixtures/`와 정책 계약의 robot 섹션도
-기록됩니다. `provenance.json`은 모든 옵션을 기록합니다. `--resume` 빌드는 재개하는
-빌드와 같은 옵션을 사용해야 합니다. 그렇지 않으면 컴파일이 멈추고 다른 옵션을 알려 줍니다.
-
-각 픽스처에는 요청, 런타임 엔진이 호스트에서 계산하는 각 단계의 부동소수점 모델 값
-(프롬프트, 토큰, 카메라 입력, 프리픽스 플래그와 마스크, 위치, 헤드 마스크)이 `model/`에, 그리고
-기대 액션이 들어 있습니다.
-
-`max_instruction_tokens`는 정책이 학습된 길이(π0.5: 200)보다 적은 프리픽스 행을
-지시문에 할당합니다. 행이 적을수록 프리픽스와 모든 디노이징 단계가 빨라집니다. 대신 템플릿과
-상태를 포함해 한도보다 긴 프롬프트는 런타임과 픽스처 작성에서 거부되며 잘리지 않습니다.
-기본값은 학습된 길이와 그 잘라내기 방식을 유지합니다.
-LIBERO의 π0.5에서 200행 대신 64행을 쓰면 요청당 추정 가속기 사이클이 8.6% 줄어듭니다(DevKit 실측 시간은 9% 감소).
-8개 픽스처 중 가장 긴 지시문은 이미 64개 중 60개를 사용합니다.
-
-정밀도와 사전 양자화된 체크포인트는 [Quantizing a VLA for LLiMa](quantizing_vla.md)를
-참조하세요.
 
 ## 명령줄 인수
 

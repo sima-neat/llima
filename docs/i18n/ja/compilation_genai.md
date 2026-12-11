@@ -82,18 +82,9 @@ output_directory/
 
 ### アクションモデル（VLA）
 
-`llima-compile` は、ローカルのチェックポイントディレクトリから vision-language-action ポリシーもコンパイルします。
-π0.5（LeRobot `type: pi05`）に対応しています。LLiMa はチェックポイントの `config.json` からファミリーを
-判別するため、コマンドは同じです:
-
-``` console
-llima-compile -c layers.py -o pi05_out ./pi05_checkpoint
-```
-
-プレフィックス幅、コンテキスト、BF16 の K/V キャッシュはチェックポイントから決まるため、
-`--max_num_tokens`、`--language_group_size`、`--future_token_mask_size`、
-`--quantize_kv_cache` は適用されません。トークン埋め込みテーブルは、
-`--quantize_embeddings` を指定しない限り BF16 のままです。
+`llima-compile` は、vision-language-action ロボットポリシーもコンパイルします。サポートされているポリシー、
+DevKit でのリクエストあたりの時間と精度、およびコンパイル方法については、
+[ロボットポリシー（VLA）](vla.md)を参照してください。
 
 コマンドラインフラグのないオプションは Python API で設定します:
 
@@ -111,7 +102,15 @@ options = ActionCompileOptions(
 )
 ```
 
-`options` を `action_options` として `gen_files` に渡します。モデルディレクトリには次が追加されます:
+`options` を `action_options` として `gen_files` に渡します。
+
+`max_instruction_tokens` は、ポリシーの学習時（π0.5: 200）より少ない指示トークンを予約します。
+トークンが少ないほど、すべてのリクエストが速くなります。LIBERO の π0.5 では、200 の代わりに 64 にすると、
+DevKit でのリクエストあたりの時間が約 9% 短くなります。その場合、テンプレートと状態を含めて上限を超える
+プロンプトは拒否され、切り詰められることはないため、最も長い指示が収まる上限を選んでください。
+既定値は学習時の長さを保ち、それより長い指示は学習時と同様に切り詰めます。
+
+モデルディレクトリには次が追加されます:
 
 ``` text
 output_directory/sima_files/
@@ -121,28 +120,9 @@ output_directory/sima_files/
 │   ├── policy_contract.json # cameras, instruction, state, actions, normalization
 │   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
 ├── npy_files/step_*.npy     # per-step tables for the compiled step count
-├── fixtures/                # with --data: requests, model inputs and expected actions
+├── fixtures/                # with --data: requests and expected actions
 └── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
 ```
-
-`--data`（または `dataset`）を指定すると、`fixtures/` とポリシー契約の robot
-セクションも書き出されます。`provenance.json` はすべてのオプションを記録します。`--resume`
-によるビルドは、再開するビルドと同じオプションを使う必要があります。異なる場合、コンパイルは
-停止し、異なるオプションを示します。
-
-各フィクスチャには、リクエスト、ランタイムエンジンがホスト側で計算する各段階での浮動小数点モデルの値
-（プロンプト、トークン、カメラ入力、プレフィックスのフラグとマスク、位置、ヘッドのマスク）を `model/` に、
-そして期待されるアクションが含まれます。
-
-`max_instruction_tokens` は、ポリシーの学習時（π0.5: 200）より少ないプレフィックス行を
-指示文に割り当てます。行が少ないほどプレフィックスと各デノイジングステップが速くなります。
-その代わり、テンプレートと状態を含めて上限を超えるプロンプトは、実行時にもフィクスチャ作成時にも
-拒否され、切り詰められることはありません。既定値は学習時の長さとその切り詰め方を保ちます。
-LIBERO の π0.5 では、200 行の代わりに 64 行にするとリクエストあたりの推定アクセラレータサイクルが 8.6% 減ります（DevKit での実測では 9% 短縮）。
-その 8 個のフィクスチャのうち最も長い指示文はすでに 64 のうち 60 を使います。
-
-精度と事前量子化済みチェックポイントについては、[Quantizing a VLA for LLiMa](quantizing_vla.md) を
-参照してください。
 
 ## コマンドライン引数
 
@@ -212,9 +192,11 @@ LLM 推論は、2つの明確なフェーズで構成され、コンパイラは
 - **事前処理（グループモデル）**: 入力プロンプトを、`language_group_size`（例：一度に128トークン）のバッチ単位で処理します。この段階で、TTFT（最初のトークンが生成されるまでの時間）が決定され、スループットが最適化されます。
 - **デコード（単一トークンモデル）**: 出力トークンを1つずつ、自己回帰的に生成します。この段階で、1秒あたりのトークン数（TPS）が決まり、低遅延での生成に最適化されます。
 
-これらのフェーズはそれぞれ異なるパフォーマンス特性を持つため、それぞれのフェーズに対して異なる量子化戦略を適用できます。 `is_group` 設定関数内のフラグ。
+これらのフェーズはそれぞれ異なるパフォーマンス特性を持つため、設定関数の `is_group` フラグを使って、それぞれのフェーズに異なる量子化戦略を適用できます。
 
-**入力パラメータ** `get_layer_configuration` この関数は、各コンパイラユニットに対して呼び出され、
+**入力パラメータ**
+
+`get_layer_configuration` 関数は、各コンパイラユニットに対して呼び出され、
 以下の引数を受け取ります。
 
 - `model_properties`: 次の項目を含む辞書:
@@ -222,7 +204,7 @@ LLM 推論は、2つの明確なフェーズで構成され、コンパイラは
   - `"is_draft_model"`: 推測デコードのドラフトモデルを設定する場合は `True`
   - `"model_type"`: モデルタイプ。例: `"vlm-paligemma"` または `"vla-pi05"`
   - `"layer_types"`: 各言語レイヤーのアテンションの種類。例: `"full_attention"`
-  - `"part_layers"`: アクションモデルのみ。[Quantizing a VLA for LLiMa](quantizing_vla.md) を参照
+  - `"part_layers"`: アクションモデルのみ。[LLiMa 向けの VLA の量子化](quantizing_vla.md) を参照
 
 - `layer`：次の要素を含む辞書：
   - `"part"`：`"PRE"`、`"CACHE"`、`"POST"`などの論理コンポーネント。

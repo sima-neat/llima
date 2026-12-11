@@ -129,7 +129,7 @@ FAIL: mean cosine 0.98950 is below the bar 0.995
 Raise the precision of a part of the policy and compile again (see "Quantizing a VLA for LLiMa").
 ```
 
-[Quantizing a VLA for LLiMa](quantizing_vla.md) を参照してください。精度に基準がないポリシーは、
+[LLiMa 向けの VLA の量子化](quantizing_vla.md) を参照してください。精度に基準がないポリシーは、
 代わりに `REPORT ONLY` で終わります。
 
 | 終了ステータス | 意味 |
@@ -143,9 +143,9 @@ Raise the precision of a part of the policy and compile again (see "Quantizing a
 もう一度デプロイしてください。時間の内訳を見るには `SIMA_LLIMA_RUN_PROFILE=1 llima run <model>` を実行します。
 エンジンはリクエストごとに 1 行の `action-timing` を現在のディレクトリの `run.cpp.log` に書き込みます。
 
-## Neat を使ってアプリケーションを構築しましょう。
+## Neat でアプリケーションを構築する
 
-`llima run` を使用してモデルを検証した後、[、GenAI モデル ](/develop-apps/development-workflow/genai-model/) を、一般的な API エンドポイントを通じて提供するか、C++ または Python アプリケーションから直接使用してください。
+`llima run` でモデルを検証した後、一般的な API エンドポイントを通じてモデルを提供する方法や、C++ または Python アプリケーションから直接使用する方法については、[GenAI モデル](/develop-apps/development-workflow/genai-model/) を参照してください。
 
 ## LLiMa 0.7 以降の C++ API の名前
 
