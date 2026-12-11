@@ -29,7 +29,7 @@ if TYPE_CHECKING:
     from sima_lmm.model.action.source_prior import SourcePriorSpec
 
 # Family modules in sima_lmm.model.action, tried in order.
-FAMILY_MODULES: tuple[str, ...] = ()
+FAMILY_MODULES: tuple[str, ...] = ("pi05",)
 
 
 @dataclass(frozen=True)
