@@ -34,6 +34,82 @@ target_include_directories(sima_lmm_cache_slots_test PRIVATE "${test_support_dir
 add_test(NAME runtime.cache_slots COMMAND sima_lmm_cache_slots_test)
 set_tests_properties(runtime.cache_slots PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
 
+add_executable(sima_lmm_elf_port_order_test ElfPortOrderTest.cpp "${runtime_dir}/src/mla/ElfPortOrder.cpp")
+target_compile_features(sima_lmm_elf_port_order_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_elf_port_order_test PRIVATE "${runtime_dir}/src" "${FMT_INCLUDE_DIR}")
+target_compile_definitions(sima_lmm_elf_port_order_test PRIVATE FMT_HEADER_ONLY)
+add_test(NAME runtime.elf_port_order COMMAND sima_lmm_elf_port_order_test)
+set_tests_properties(runtime.elf_port_order PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
+add_executable(sima_lmm_dmabuf_range_test DmaBufRangeTest.cpp)
+target_compile_features(sima_lmm_dmabuf_range_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_dmabuf_range_test PRIVATE "${test_support_dir}" "${runtime_dir}/src")
+add_test(NAME runtime.dmabuf_range COMMAND sima_lmm_dmabuf_range_test)
+set_tests_properties(runtime.dmabuf_range PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
+find_path(OPENCV_INCLUDE_DIR opencv2/core/mat.hpp PATH_SUFFIXES opencv4 REQUIRED)
+# Camera transforms are defined by separately rounded floating-point operations, and these loops are
+# written to be vectorized.
+set_source_files_properties("${runtime_dir}/src/vlm/CameraTransform.cpp" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;$<$<NOT:$<CONFIG:Debug>>:-O3>")
+find_library(OPENCV_CORE_LIBRARY opencv_core REQUIRED)
+find_library(OPENCV_IMGPROC_LIBRARY opencv_imgproc REQUIRED)
+find_library(OPENCV_IMGCODECS_LIBRARY opencv_imgcodecs REQUIRED)
+add_executable(sima_lmm_image_processor_test ImageProcessorTest.cpp "${runtime_dir}/src/vlm/ImageProcessor.cpp"
+    "${runtime_dir}/src/vlm/CameraTransform.cpp")
+target_compile_features(sima_lmm_image_processor_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_image_processor_test PRIVATE "${runtime_dir}/src" "${runtime_dir}/include/sima_lmm"
+    "${FMT_INCLUDE_DIR}" "${OPENCV_INCLUDE_DIR}")
+target_link_libraries(sima_lmm_image_processor_test PRIVATE Eigen3::Eigen ${OPENCV_CORE_LIBRARY} ${OPENCV_IMGPROC_LIBRARY}
+    ${OPENCV_IMGCODECS_LIBRARY})
+target_compile_definitions(sima_lmm_image_processor_test PRIVATE FMT_HEADER_ONLY)
+add_test(NAME runtime.image_processor COMMAND sima_lmm_image_processor_test)
+set_tests_properties(runtime.image_processor PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+find_package(ZLIB REQUIRED)
+set(action_host_sources
+    "${runtime_dir}/../third_party/cnpy/cnpy.cpp"
+    "${runtime_dir}/src/action/ActionConfig.cpp"
+    "${runtime_dir}/src/action/ActionHost.cpp"
+    "${runtime_dir}/src/action/CameraProcessors.cpp"
+    "${runtime_dir}/src/action/ContractRecipe.cpp"
+    "${runtime_dir}/src/action/Fixtures.cpp"
+    "${runtime_dir}/src/action/FlightMemory.cpp"
+    "${runtime_dir}/src/action/PolicyCheck.cpp"
+    "${runtime_dir}/src/vlm/CameraTransform.cpp"
+    "${runtime_dir}/src/vlm/ImageProcessor.cpp"
+    "${runtime_dir}/src/vlm/ImageProcessorSettings.cpp"
+    "${runtime_dir}/src/language/RopeUtils.cpp"
+    "${runtime_dir}/src/package/FileProvider.cpp")
+foreach(action_test sima_lmm_action_host_test sima_lmm_flight_memory_test)
+    if(action_test STREQUAL "sima_lmm_action_host_test")
+        add_executable(${action_test} ActionHostTest.cpp ${action_host_sources})
+    else()
+        add_executable(${action_test} FlightMemoryTest.cpp ${action_host_sources})
+    endif()
+    target_compile_features(${action_test} PRIVATE cxx_std_20)
+    target_include_directories(${action_test} PRIVATE "${test_support_dir}"
+        "${runtime_dir}/src" "${runtime_dir}/include/sima_lmm" "${runtime_dir}/../third_party/cnpy" "${FMT_INCLUDE_DIR}"
+        "${OPENCV_INCLUDE_DIR}")
+    target_link_libraries(${action_test} PRIVATE Eigen3::Eigen nlohmann_json::nlohmann_json ZLIB::ZLIB
+        ${OPENCV_CORE_LIBRARY} ${OPENCV_IMGPROC_LIBRARY} ${OPENCV_IMGCODECS_LIBRARY})
+    target_compile_definitions(${action_test} PRIVATE FMT_HEADER_ONLY)
+endforeach()
+add_test(NAME runtime.flight_memory COMMAND sima_lmm_flight_memory_test)
+set_tests_properties(runtime.flight_memory PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+add_test(NAME runtime.action_host COMMAND sima_lmm_action_host_test)
+set_tests_properties(runtime.action_host PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+# The compile side writes this golden package (tests/compilation/unit/test_action_golden.py); the engine
+# must accept the same files, so a format change fails on both sides.
+add_test(NAME runtime.action_golden
+    COMMAND sima_lmm_action_host_test --golden "${CMAKE_CURRENT_SOURCE_DIR}/../../data/action/tiny_pi05")
+set_tests_properties(runtime.action_golden PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+# The platform release the runtime target is compiled with (SIMA_LMM_PLATFORM_VERSION, read from
+# deps/manifest.json in the top-level CMakeLists.txt) must be the manifest's and well formed.
+if(DEFINED SIMA_LMM_PLATFORM_VERSION)
+    add_test(NAME runtime.platform_version
+        COMMAND sima_lmm_action_host_test --platform "${SIMA_LMM_PLATFORM_VERSION}"
+            "${CMAKE_CURRENT_LIST_DIR}/../../../deps/manifest.json")
+    set_tests_properties(runtime.platform_version PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+endif()
 add_executable(sima_lmm_relocation_layout_test RelocationLayoutTest.cpp)
 target_compile_features(sima_lmm_relocation_layout_test PRIVATE cxx_std_20)
 target_include_directories(sima_lmm_relocation_layout_test PRIVATE "${test_support_dir}" "${runtime_dir}/src")
