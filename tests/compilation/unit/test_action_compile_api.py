@@ -71,6 +71,21 @@ def test_cli_refuses_action_options_for_other_models(tmp_path, monkeypatch, caps
     assert f"{option} applies to action-model checkpoints only" in capsys.readouterr().err
 
 
+def test_cli_refuses_a_fixture_count_without_a_dataset(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from sima_lmm.host import compile_lmm
+
+    patch_family(monkeypatch)
+    checkpoint, _ = write_checkpoint(tmp_path)
+    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args, **kwargs: pytest.fail("compiled"))
+    monkeypatch.setattr(sys, "argv", ["llima-compile", str(checkpoint), "-o", str(tmp_path / "out"), "-j", "1",
+                                      "--num_fixtures", "3"])
+    with pytest.raises(SystemExit):
+        compile_lmm.main()
+    assert "--num_fixtures needs --data" in capsys.readouterr().err
+
+
 def test_cli_applies_the_default_fixture_count(tmp_path, monkeypatch):
     import sys
 

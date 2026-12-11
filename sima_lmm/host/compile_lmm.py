@@ -420,6 +420,8 @@ def main():
     action_model = args.model_path.is_dir() and find_action_family(args.model_path) is not None
     action_options = None
     if action_model:
+        if args.num_fixtures is not None and args.data is None:
+            parser.error("--num_fixtures needs --data: the requests are recorded from the dataset")
         try:
             fixtures = {} if args.num_fixtures is None else {"num_fixtures": args.num_fixtures}
             action_options = ActionCompileOptions(dataset=args.data, **fixtures)
