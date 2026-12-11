@@ -48,8 +48,15 @@ int main()
             std::vector<simaai::llima::ImageInput> images { red };
             simaai::llima::GenerationOptions options { .max_new_tokens = 48, .images = images };
             const auto reference_red = model.generate(chat, options).token_ids;
-            images[0]                = rgb;
-            auto result              = model.generate(chat, { .max_new_tokens = 48 });
+            auto prepared_red        = model.prepare_chat(chat, images);
+            red.setTo(cv::Scalar(0, 0, 255));
+            if (model.generate(*prepared_red, { .max_new_tokens = 48 }).token_ids != reference_red)
+            {
+                throw std::runtime_error("Prepared chat retained the caller's mutable pixels");
+            }
+            red.setTo(cv::Scalar(255, 0, 0));
+            images[0]   = rgb;
+            auto result = model.generate(chat, { .max_new_tokens = 48 });
             if (result.finish == simaai::llima::FinishReason::Cancelled)
             {
                 throw std::runtime_error("Vision generation was interrupted");
@@ -64,6 +71,12 @@ int main()
             if (model.generate(chat, options).token_ids != result.token_ids)
             {
                 throw std::runtime_error("Reusable encoded image differs from fresh encoding");
+            }
+
+            auto prepared_image = model.prepare_chat(chat, images);
+            if (model.generate(*prepared_image, { .max_new_tokens = 48 }).token_ids != result.token_ids)
+            {
+                throw std::runtime_error("Prepared chat lost the supplied encoded image");
             }
 
             images[0]          = red;

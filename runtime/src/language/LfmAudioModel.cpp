@@ -211,7 +211,7 @@ namespace simaai::llima
             float theta       = 1000000.f;
             float local_theta = 1000000.f;
             size_t tail_rows = 2, rope_width = 0, local_rope_width = 0;
-            bool proportional = false, gate = false;
+            bool proportional = false, gate = false, rope_full_width = false;
             std::vector<std::unique_ptr<MlaBuffer>> keys, values, tails;
         };
     } // namespace
@@ -357,6 +357,7 @@ namespace simaai::llima
                                           family.rope_width :
                                           rope.at("sliding_rope_dimension_count").get<size_t>();
             family.proportional     = rope.at("rope_scaling").at("rope_type") == "proportional";
+            family.rope_full_width  = rope.value("rope_full_width", false);
             family.tail_rows        = source.at("conv_L_cache").get<size_t>() - 1;
             family.gate             = attention.value("attn_output_gate", false);
             family.capacity         = capacity;
@@ -473,6 +474,10 @@ namespace simaai::llima
                     }
                     auto& pre = unit(layer + "_pre");
                     if (!current.buffer) { upload(pre.input("input"), embeddings); }
+                    if (family.rope_full_width)
+                    {
+                        expand_audio_rotary_tables(real, imaginary, length, dim, !sliding && family.proportional);
+                    }
                     upload(pre.input("freq_real"), real);
                     upload(pre.input("freq_imag"), imaginary);
                     auto key       = View { family.keys[index].get(),
@@ -642,6 +647,12 @@ namespace simaai::llima
                     real[slot * dim / 2 + pair]      = std::cos(phase);
                     imaginary[slot * dim / 2 + pair] = std::sin(phase);
                 }
+            }
+            const auto& rope =
+                self.config.at("units").at("depth_prediction").at("native_config").at("lm_cfg").at("rope_cfg");
+            if (rope.value("rope_full_width", false))
+            {
+                expand_audio_rotary_tables(real, imaginary, books, dim, false);
             }
             upload(prediction.input("freq_real"), real);
             upload(prediction.input("freq_imag"), imaginary);

@@ -7,6 +7,7 @@ import json
 import numpy as np
 import pytest
 import torch
+from sima_lmm.utils import expand_rope_tables
 from safetensors import safe_open
 from transformers.dynamic_module_utils import get_class_from_dynamic_module
 
@@ -163,10 +164,12 @@ def test_lfm3_audio_backbone_matches_checkpoint(model_inputs_path, tmp_path, ind
         with torch.no_grad():
             cos, sin = rotary(torch.from_numpy(x), torch.arange(length)[None], kind)
         dim = cfg.lm_cfg.rope_cfg.get_rope_dimension_count(kind) // 2
+        real, imaginary = expand_rope_tables(cos.numpy()[..., :dim], sin.numpy()[..., :dim],
+                                            cfg.lm_cfg.attn_cfg.get_head_dim(kind), dim * 2,
+                                            proportional=kind == "full_attention")
         pre = Lfm3AudioPreModel(cfg, "pre", num_tokens=length, **common)
         query, key, value, gate = _graph(pre).run(
-            input=x[:, None], freq_real=cos.numpy()[:, None, :, :dim].copy(),
-            freq_imag=sin.numpy()[:, None, :, :dim].copy(),
+            input=x[:, None], freq_real=real[:, None].copy(), freq_imag=imaginary[:, None].copy(),
         )
         cache = LanguageCacheModel(cfg, "cache", hf_model=source, num_tokens=length, token_idx=0, logit_softcapping=None)
         attention = _graph(cache).run(input=query, cached_keys=key, cached_values=value)[0]
@@ -259,7 +262,9 @@ def test_lfm3_audio_depth_trunk_matches_checkpoint(model_inputs_path, tmp_path, 
             slots.append(torch.nn.functional.linear(normalized, projection).numpy())
         expected = np.concatenate(slots, axis=1)
     model = Lfm3AudioDepthModel(cfg, "depth", hf_model=source, sima_path=tmp_path, with_heads=with_heads)
-    actual = _graph(model).run(hidden=x[:, None], freq_real=cos.numpy()[:, None, :, :16].copy(),
-                               freq_imag=sin.numpy()[:, None, :, :16].copy())[0][:, 0]
+    dim = cfg.lm_cfg.attn_cfg.head_dim
+    real, imaginary = expand_rope_tables(cos.numpy()[..., :dim // 2], sin.numpy()[..., :dim // 2], dim)
+    actual = _graph(model).run(hidden=x[:, None], freq_real=real[:, None].copy(),
+                               freq_imag=imaginary[:, None].copy())[0][:, 0]
     np.savez(tmp_path / "lfm3_depth_reference.npz", actual=actual, expected=expected)
     np.testing.assert_allclose(actual, expected, rtol=3e-4, atol=3e-4)

@@ -63,8 +63,8 @@ class Lfm3AudioDepthModel(BaseModel):
         dim = cfg.attn_cfg.head_dim
         graph = ModelGraph(self, {
             "hidden": (1, 1, self.num_slots, width),
-            "freq_real": (1, 1, self.num_slots, dim // 2),
-            "freq_imag": (1, 1, self.num_slots, dim // 2),
+            "freq_real": (1, 1, self.num_slots, dim),
+            "freq_imag": (1, 1, self.num_slots, dim),
         }, quantizable)
         hidden = graph.inputs["hidden"]
         for index in range(cfg.num_hidden_layers):

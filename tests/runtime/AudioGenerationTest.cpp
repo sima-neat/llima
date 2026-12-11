@@ -296,6 +296,25 @@ int main(int argc, char** argv)
         return file ? 0 : 1;
     }
     if (argc != 1) { throw std::invalid_argument("Unknown audio test invocation"); }
+    for (bool proportional : { false, true })
+    {
+        std::vector<float> real { .5f, .25f }, imaginary { .75f, -.5f };
+        expand_audio_rotary_tables(real, imaginary, 1, 8, proportional);
+        const auto start = proportional ? 4U : 2U;
+        const std::vector<float> input { 1, 2, 3, 4, 5, 6, 7, 8 };
+        auto expected       = input;
+        expected[0]         = input[0] * .5f - input[start] * .75f;
+        expected[1]         = input[1] * .25f + input[start + 1] * .5f;
+        expected[start]     = input[start] * .5f + input[0] * .75f;
+        expected[start + 1] = input[start + 1] * .25f - input[1] * .5f;
+        for (size_t channel = 0; channel < input.size(); ++channel)
+        {
+            const auto paired = channel < 2                             ? start + channel :
+                                channel >= start && channel < start + 2 ? channel - start :
+                                                                          channel;
+            assert(input[channel] * real[channel] + input[paired] * imaginary[channel] == expected[channel]);
+        }
+    }
     generation_modes();
     lfm3_generation_modes();
     sampling();

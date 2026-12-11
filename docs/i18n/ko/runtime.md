@@ -32,7 +32,7 @@ modalix:~$ llima rm Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 Modalix에서 초기 모델 검증을 위해 간단한 런타임으로 `llima run`을 사용합니다.
 
-CLI 모드에서는 기본적으로 채팅 기록이 활성화됩니다. 각 프롬프트와 응답은 사용자가 `clear history`를 사용하여 기록을 지울 때까지 다음 대화의 맥락으로 유지됩니다. 프롬프트와 함께 제출한 이미지도 기록의 일부로 유지됩니다. `clear history`는 제출된 프롬프트, 응답 및 모든 이미지를 삭제합니다. 설정된 시스템 프롬프트는 `clear system`으로 삭제하거나 `set system`으로 교체할 때까지 활성 상태로 유지됩니다.
+CLI 모드에서는 기본적으로 채팅 기록이 활성화됩니다. 각 프롬프트와 응답은 사용자가 `clear history`를 사용하여 기록을 지울 때까지 다음 대화의 맥락으로 유지됩니다. 프롬프트와 함께 제출한 이미지와 오디오도 기록의 일부로 유지됩니다. `clear history`는 제출된 프롬프트, 응답 및 첨부 파일을 삭제합니다. 설정된 시스템 프롬프트는 `clear system`으로 삭제하거나 `set system`으로 교체할 때까지 활성 상태로 유지됩니다.
 
 ``` console
 modalix:~$ llima run <model> [options]
@@ -65,9 +65,10 @@ CLI 모드에서 `llima run`을 실행하면 프롬프트에서 다음 명령어
 | 명령 | 설명 |
 |----|----|
 | `add image <file>` | 현재 프롬프트 컨텍스트에 이미지를 추가합니다. |
+| `add audio <file>` | 오디오를 지원하는 채팅 모델에 오디오를 첨부합니다. |
 | `set system <prompt>` | 시스템 프롬프트를 설정합니다. |
-| `clear system` | 시스템 프롬프트, 채팅 기록, 이미지를 모두 삭제합니다. |
-| `clear history` | 시스템 프롬프트는 유지하면서 제출된 프롬프트, 응답 및 모든 이미지를 삭제합니다. |
+| `clear system` | 시스템 프롬프트, 채팅 기록 및 첨부 파일을 삭제합니다. |
+| `clear history` | 시스템 프롬프트는 유지하면서 제출된 프롬프트, 응답 및 첨부 파일을 삭제합니다. |
 | `print history` | 채팅 기록을 인쇄합니다. |
 | `set audio <file>` | 음성 파일을 텍스트로 변환할 파일로 설정합니다. |
 | `set language <lang>` | 음성 인식에 사용되는 언어 설정을 지정합니다. |
@@ -77,6 +78,8 @@ CLI 모드에서 `llima run`을 실행하면 프롬프트에서 다음 명령어
 | `disable-thinking` | 사고 모드를 비활성화하고 채팅 기록을 삭제합니다. |
 | `quit` | 그만두세요. |
 | `help` | 사용 가능한 명령어를 출력합니다. |
+
+오디오를 지원하는 채팅 모델에서는 `add audio <file>` 다음에 질문이나 음성 인식 요청을 입력할 수 있습니다. `clear history`는 첨부 파일을 삭제합니다. 클립은 컴파일된 오디오 길이(`--max_audio_duration`)와 컨텍스트 제한을 넘지 않아야 합니다. `set audio`는 별도로 설정된 음성-텍스트 변환 모델을 사용합니다.
 
 
 ## Neat를 사용하여 애플리케이션을 구축하세요.
@@ -114,5 +117,7 @@ model.remove_cache("assistant");
 
 채팅과 토큰 ID를 사용한 생성에는 캐시 ID를 지정할 수 있습니다. 점수 계산과 시간 측정은 이름 없는 컨텍스트를 사용하고 재사용 가능한 상태를 지웁니다. 이 컨텍스트에 할당할 수 있는 슬롯이 필요합니다.
 채팅과 Whisper는 취소를 `FinishReason::Cancelled`로 반환합니다. 토큰 ID를 사용한 생성, 점수 계산, 시간 측정은 `RequestCancelledError`를 발생시킵니다. 채팅 출력과 성능 요약은 명시적으로 활성화합니다. 새 이미지와 인코딩된 이미지는 자리 표시자 순서대로 `GenerationOptions.images`에 전달합니다.
+
+응답 스트림을 열기 전에 채팅의 미디어를 검증하고 전처리하려면 `auto prepared = model.prepare_chat(chat, images)`를 호출합니다. 채팅에 미디어가 포함되어 있으면 `images`를 생략합니다. 같은 모델에서 `model.generate(*prepared, options)`를 한 번만 호출하고 콜백은 `options`에 지정합니다.
 
 마지막 콜백에서 중지를 요청해도 요청은 취소됩니다. 취소된 채팅 결과의 텍스트와 토큰 ID는 비어 있습니다. 이미 콜백에 전달한 텍스트는 그대로 유지됩니다. Whisper는 그때까지 생성한 전사 결과를 반환할 수 있습니다.

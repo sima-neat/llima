@@ -16,6 +16,12 @@ namespace simaai::llima
 {
     using AudioCodeFrame = std::vector<uint32_t>;
 
+    void expand_audio_rotary_tables(std::vector<float>& real,
+                                    std::vector<float>& imaginary,
+                                    size_t rows,
+                                    size_t head_dim,
+                                    bool proportional);
+
     struct AudioGenerationConfig
     {
         uint32_t version      = 2;

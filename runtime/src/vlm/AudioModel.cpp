@@ -1,4 +1,3 @@
-#include "AudioModel.hpp"
 #include "language/LfmAudioModel.hpp"
 #include <algorithm>
 #include <atomic>
@@ -6,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <sima_lmm/AudioModel.hpp>
 #include <stdexcept>
 
 namespace simaai::llima
