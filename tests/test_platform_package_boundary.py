@@ -98,14 +98,17 @@ class PlatformPackageBoundaryTest(unittest.TestCase):
         manifest = json.loads(read("deps/manifest.json"))
         workflow = read(".github/workflows/vulcan-ci.yml")
 
-        self.assertEqual(manifest["platform-version"], "3.1.0")
+        self.assertRegex(manifest["platform-version"], r"^3[.][0-9]+[.][0-9]+$")
         self.assertNotIn("sysroot-version", manifest)
-        self.assertEqual(manifest["elxr_version"], "3.1.0_develop_B3120")
         self.assertRegex(
             manifest["elxr_version"],
-            r"^3[.]1[.]0_(?:master|develop)_B[1-9][0-9]*$",
+            "^" + manifest["platform-version"].replace(".", "[.]") + r"_(?:master|develop)_B[1-9][0-9]*$",
         )
         self.assertIn("needs.resolve-sysroot.outputs.sysroot_version", workflow)
+        # secrets.DEVKIT_PASSWORD does not exist for this repository; the org
+        # secret reaches DevKits without passwordless sudo.
+        self.assertNotIn("secrets.DEVKIT_PASSWORD }}", workflow)
+        self.assertIn("DEVKIT_PASSWORD: ${{ secrets.DEVKIT_DEFAULT_PASSWORD_SIMA }}", workflow)
         self.assertIn('/workspace/scripts/ci/prepare_sysroot.sh "${sysroot_version}"', workflow)
         self.assertNotIn('SDK_APT_CHANNEL=daily', workflow)
         self.assertIn("MACHINE=modalix", installer)

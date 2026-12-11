@@ -9,6 +9,8 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests/ci"))
+import manifest_receipt
 SCRIPT = ROOT / "scripts/ci/platform_policy.py"
 spec = importlib.util.spec_from_file_location("llima_platform_policy", SCRIPT)
 policy = importlib.util.module_from_spec(spec)
@@ -37,8 +39,13 @@ class PlatformPolicyContracts(unittest.TestCase):
         return path
 
     def test_current_declaration_requires_matching_derived_receipt(self):
-        policy.validate_request(ROOT / "deps/manifest.json", '3.1.0~git202612020244.3e3b68e-3120')
-        self.assertEqual(policy.declaration(ROOT / "deps/manifest.json"), '3.1.0_develop_B3120')
+        # Whatever build is committed, so an eLxr bump needs no edit here.
+        committed = manifest_receipt.committed()
+        policy.validate_request(ROOT / "deps/manifest.json", manifest_receipt.receipt(committed))
+        self.assertEqual(policy.declaration(ROOT / "deps/manifest.json"), committed["elxr_version"])
+        with self.assertRaises(ValueError):
+            policy.validate_request(ROOT / "deps/manifest.json",
+                                    manifest_receipt.receipt(committed, build_offset=1))
         with self.assertRaises(ValueError):
             policy.validate_request(ROOT / "deps/manifest.json", '3.0.1~pre2796')
 
