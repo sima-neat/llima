@@ -1,0 +1,172 @@
+{
+  "schema": 1,
+  "units": {
+    "tiny_pi05_action_expert_l0": {
+      "elf": "elf_files/tiny_pi05_action_expert_l0_stage1_mla.elf",
+      "index": 0,
+      "inputs": [
+        {
+          "bind": "input:actions",
+          "dram_layout": "HWC16",
+          "dtype": "bfloat16",
+          "name": "actions",
+          "port": 0,
+          "shape": [
+            1,
+            1,
+            4,
+            8
+          ]
+        },
+        {
+          "bind": "table:adarms_l0",
+          "dram_layout": "HWC16",
+          "dtype": "bfloat16",
+          "name": "adarms",
+          "port": 1,
+          "shape": [
+            1,
+            1,
+            5,
+            96
+          ]
+        },
+        {
+          "begin": "prefix_valid",
+          "bind": "backbone:global_freq_real",
+          "dram_layout": "HWC16",
+          "dtype": "bfloat16",
+          "name": "freq_real",
+          "port": 2,
+          "shape": [
+            1,
+            1,
+            4,
+            16
+          ]
+        },
+        {
+          "begin": "prefix_valid",
+          "bind": "backbone:global_freq_imag",
+          "dram_layout": "HWC16",
+          "dtype": "bfloat16",
+          "name": "freq_imag",
+          "port": 3,
+          "shape": [
+            1,
+            1,
+            4,
+            16
+          ]
+        },
+        {
+          "bind": "mask:joint",
+          "dram_layout": "HWC16",
+          "dtype": "bfloat16",
+          "name": "attn_mask",
+          "port": 4,
+          "shape": [
+            1,
+            1,
+            4,
+            524
+          ]
+        },
+        {
+          "bind": "backbone:cache_key_l0",
+          "dram_layout": "HWC16",
+          "dram_shape": [
+            1,
+            1,
+            528,
+            16
+          ],
+          "dtype": "bfloat16",
+          "name": "cached_keys_l0",
+          "port": 5,
+          "shape": [
+            1,
+            1,
+            520,
+            16
+          ]
+        },
+        {
+          "bind": "backbone:cache_val_l0",
+          "dram_layout": "HWC16",
+          "dram_shape": [
+            1,
+            1,
+            528,
+            16
+          ],
+          "dtype": "bfloat16",
+          "name": "cached_values_l0",
+          "port": 6,
+          "shape": [
+            1,
+            1,
+            520,
+            16
+          ]
+        },
+        {
+          "bind": "backbone:cache_key_l1",
+          "dram_layout": "HWC16",
+          "dram_shape": [
+            1,
+            1,
+            528,
+            16
+          ],
+          "dtype": "bfloat16",
+          "name": "cached_keys_l1",
+          "port": 7,
+          "shape": [
+            1,
+            1,
+            520,
+            16
+          ]
+        },
+        {
+          "bind": "backbone:cache_val_l1",
+          "dram_layout": "HWC16",
+          "dram_shape": [
+            1,
+            1,
+            528,
+            16
+          ],
+          "dtype": "bfloat16",
+          "name": "cached_values_l1",
+          "port": 8,
+          "shape": [
+            1,
+            1,
+            520,
+            16
+          ]
+        }
+      ],
+      "outputs": [
+        {
+          "bind": "buffer:velocity",
+          "dram_layout": "HWC16",
+          "dtype": "bfloat16",
+          "name": "velocity",
+          "port": 0,
+          "shape": [
+            1,
+            1,
+            4,
+            8
+          ]
+        }
+      ],
+      "part": "ACTION_EXPERT",
+      "phase": "step",
+      "precision": "BF16"
+    }
+  }
+}

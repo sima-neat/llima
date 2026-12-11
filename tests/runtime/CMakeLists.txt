@@ -4,6 +4,9 @@ add_subdirectory(host)
 install(TARGETS sima_lmm_attention_cache_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_eagle3_tree_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_action_host_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_elf_port_order_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_image_processor_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_relocation_layout_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_rope_tables_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
@@ -332,6 +335,13 @@ set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;ge
 install(TARGETS sima_lmm_cache_contexts_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(FILES CacheContextsTest.cpp DESTINATION share/sima-lmm/tests/runtime COMPONENT extras)
 
+# Device check of a compiled action model against its compile fixtures; needs a model directory,
+# so it is run by hand or by the compile's check stage rather than by ctest.
+add_executable(sima_lmm_action_model_test ActionModelTest.cpp)
+target_include_directories(sima_lmm_action_model_test PRIVATE "${cnpy_SOURCE_DIR}")
+target_link_libraries(sima_lmm_action_model_test PRIVATE sima_lmm_runtime cnpy-static ${SIMA_LMM_HEAP_LIBRARY})
+set_target_properties(sima_lmm_action_model_test PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+install(TARGETS sima_lmm_action_model_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 add_executable(sima_lmm_outstanding_mla_jobs_test OutstandingMlaJobsTest.cpp)
 target_link_libraries(sima_lmm_outstanding_mla_jobs_test PRIVATE sima_lmm_runtime SimaRunner::mla)
 # Runner reaches the test's MLA-RT wrappers only if the executable exports them.

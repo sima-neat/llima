@@ -102,6 +102,54 @@ output_directory/
     └── ...
 ```
 
+Each MPK archive holds the compiled program and its description; LLiMa does not keep a copy of
+the compiling script in it.
+
+### Action models (VLA)
+
+`llima-compile` also compiles vision-language-action robot policies. See
+[Robot Policies (VLA)](vla.md) for the supported policies, their time per request
+and accuracy on the DevKit, and how to compile one.
+
+Options without a command-line flag are set through the Python API:
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # default: the trained instruction length
+)
+```
+
+Pass `options` as `action_options` to `gen_files`.
+
+`max_instruction_tokens` reserves fewer instruction tokens than the policy was trained
+with (π0.5: 200). Fewer tokens make every request faster: for π0.5 on LIBERO, 64
+instead of 200 take about 9% less time per request on the DevKit. A prompt longer than
+the limit, template and state included, is then refused, never cut, so choose a limit
+that holds your longest instruction. The default keeps the trained length and cuts
+longer instructions as training did.
+
+The model directory adds:
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── fixtures/                # with --data: requests and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
 ## Command-Line Arguments
 
 The `llima-compile` tool accepts various arguments to customize the compilation process. The following tables describe the available options:
@@ -112,7 +160,7 @@ The `llima-compile` tool accepts various arguments to customize the compilation 
 | `-o, --output` | Output directory for compiled files. Defaults to the model name. |
 | `-c, --configuration_file` | Python script to configure precision per layer (e.g., for mixed-precision). |
 | `--max_num_tokens` | Max context length. Must be a multiple of 1024. Default: 4096. |
-| `--resume` | Resume interrupted builds by skipping existing files. |
+| `--resume` | Resume interrupted builds by skipping existing files. For an action model, the resumed build must have the options, checkpoint file contents and tool versions of the build it resumes; a difference is refused. Kept fixtures are compared with the requests read again from `--data`. The engine's contract files it rewrites (`policy_contract.json`, `vla_config.json`) must come out the same. |
 | `-j, --jobs` | Number of parallel compilation jobs. Default: Number of physical CPU cores. |
 | `--log_level` | Logging level (DEBUG, INFO, WARNING, ERROR). Default: WARNING. |
 | `--input_height` | Input image height in pixels. Must be provided with `--input_width`. Required for Qwen 2 VL, Qwen 3 VL, Qwen3.5, and Gemma 4; optional for overriding a SigLIP2 model's configured size. |
@@ -186,11 +234,15 @@ receives:
 - `model_properties`: Dictionary with:
   - `"num_hidden_layers"`: Number of language layers
   - `"is_draft_model"`: `True` when configuring a speculative draft model
+  - `"model_type"`: Model type, for example `"vlm-paligemma"` or `"vla-pi05"`
+  - `"layer_types"`: Attention type of each language layer, for example `"full_attention"`
+  - `"part_layers"`: Action models only; see [Quantizing a VLA for LLiMa](quantizing_vla.md)
 
 - `layer`: Dictionary with:
   - `"part"`: Logical component such as `"PRE"`, `"CACHE"`, `"POST"`,
     `"VISION"`, `"DRAFT_FC"`, or `"PER_LAYER"`. Mixture-of-Experts models add
-    `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`.
+    `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`. Action models add their head
+    parts, such as `"ACTION_EXPERT"`, whose `"index"` is the first layer of the graph.
   - `"is_group"`: `True` for a multi-token/group variant and `False` otherwise
   - `"index"`: Index of that compiler unit. For `"PRE"` and `"POST"` this
     normally corresponds to a transformer layer. For `"CACHE"` it identifies

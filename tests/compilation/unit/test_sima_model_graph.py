@@ -669,6 +669,27 @@ def test_space_to_depth_preserves_spatial_block_order():
     np.testing.assert_array_equal(_run(graph.finish([output]), {"x": x}), expected)
 
 
+def test_layer_norm_without_parameters_only_normalizes():
+    shape = (1, 1, 3, 16)
+    graph = ModelGraph(_source(), {"x": shape}, True)
+    output = graph.layer_norm(None, graph.inputs["x"], epsilon=1e-6, affine=False)
+    x = np.random.default_rng(4).normal(2.0, 3.0, shape).astype(np.float32)
+    mean, var = x.mean(-1, keepdims=True), x.var(-1, keepdims=True)
+    np.testing.assert_allclose(_run(graph.finish([output]), {"x": x}), (x - mean) / np.sqrt(var + 1e-6),
+                               rtol=1e-5, atol=1e-5)
+
+
+def test_space_to_depth_channel_major_matches_pixel_unshuffle():
+    torch = pytest.importorskip("torch")
+    shape = (1, 4, 6, 16)
+    graph = ModelGraph(_source(), {"x": shape}, True)
+    output = graph.space_to_depth(graph.inputs["x"], 2, channel_major=True)
+    x = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+    unshuffled = torch.nn.functional.pixel_unshuffle(torch.from_numpy(x).permute(0, 3, 1, 2), 2)
+    expected = unshuffled.permute(0, 2, 3, 1).numpy()
+    np.testing.assert_array_equal(_run(graph.finish([output]), {"x": x}), expected)
+
+
 def test_conv_transforms_rank_five_grouped_weights_without_changing_metadata():
     weight = (np.arange(16 * 24).reshape(16, 3, 2, 2, 2) % 15 - 7).astype(int4)
     scales = np.arange(1, 33, dtype=np.float32).reshape(16, 2) / 100

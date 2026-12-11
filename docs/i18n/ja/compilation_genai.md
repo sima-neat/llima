@@ -77,6 +77,53 @@ output_directory/
     └── ...
 ```
 
+各 MPK アーカイブには、コンパイル済みプログラムとその記述が含まれます。LLiMa はコンパイルに使ったスクリプトの
+コピーをアーカイブに残しません。
+
+### アクションモデル（VLA）
+
+`llima-compile` は、vision-language-action ロボットポリシーもコンパイルします。サポートされているポリシー、
+DevKit でのリクエストあたりの時間と精度、およびコンパイル方法については、
+[ロボットポリシー（VLA）](vla.md)を参照してください。
+
+コマンドラインフラグのないオプションは Python API で設定します:
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # default: the trained instruction length
+)
+```
+
+`options` を `action_options` として `gen_files` に渡します。
+
+`max_instruction_tokens` は、ポリシーの学習時（π0.5: 200）より少ない指示トークンを予約します。
+トークンが少ないほど、すべてのリクエストが速くなります。LIBERO の π0.5 では、200 の代わりに 64 にすると、
+DevKit でのリクエストあたりの時間が約 9% 短くなります。その場合、テンプレートと状態を含めて上限を超える
+プロンプトは拒否され、切り詰められることはないため、最も長い指示が収まる上限を選んでください。
+既定値は学習時の長さを保ち、それより長い指示は学習時と同様に切り詰めます。
+
+モデルディレクトリには次が追加されます:
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── fixtures/                # with --data: requests and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
 ## コマンドライン引数
 
 `llima-compile`ツールは、コンパイルプロセスをカスタマイズするためのさまざまな引数を受け付けます。以下の表に、利用可能なオプションについて説明します。
@@ -87,7 +134,7 @@ output_directory/
 | `-o, --output` | コンパイルされたファイルの出力先ディレクトリ。デフォルトでは、モデル名が使用されます。 |
 | `-c, --configuration_file` | Python スクリプトを使用して、レイヤーごとに精度を設定します（例：混合精度の場合）。 |
 | `--max_num_tokens` | 最大コンテキスト長。1024の倍数である必要があります。デフォルト値：4096。 |
-| `--resume` | 既存のファイルをスキップすることで、中断されたビルドを再開します。 |
+| `--resume` | 既存のファイルをスキップすることで、中断されたビルドを再開します。アクションモデルでは、再開するビルドのオプション、チェックポイントファイルの内容、ツールのバージョンが元のビルドと同じである必要があり、異なる場合は拒否されます。保持されるフィクスチャは、`--data` から読み直したリクエストと比較されます。再書き込みされるエンジンの契約ファイル（`policy_contract.json`、`vla_config.json`）は同じ内容である必要があります。 |
 | `-j, --jobs` | 並列コンパイルするジョブの数。デフォルト：物理CPUコアの数。 |
 | `--log_level` | ログレベル（DEBUG、INFO、WARNING、ERROR）。デフォルト：WARNING。 |
 | `--input_height` | 入力画像の高さ（ピクセル単位）。`--input_width` とともに指定する必要があります。Qwen 2 VL、Qwen 3 VL、Qwen3.5、および Gemma 4 の場合は必須ですが、SigLIP2 モデルの構成済みのサイズを上書きする場合はオプションです。 |
@@ -145,19 +192,25 @@ LLM 推論は、2つの明確なフェーズで構成され、コンパイラは
 - **事前処理（グループモデル）**: 入力プロンプトを、`language_group_size`（例：一度に128トークン）のバッチ単位で処理します。この段階で、TTFT（最初のトークンが生成されるまでの時間）が決定され、スループットが最適化されます。
 - **デコード（単一トークンモデル）**: 出力トークンを1つずつ、自己回帰的に生成します。この段階で、1秒あたりのトークン数（TPS）が決まり、低遅延での生成に最適化されます。
 
-これらのフェーズはそれぞれ異なるパフォーマンス特性を持つため、それぞれのフェーズに対して異なる量子化戦略を適用できます。 `is_group` 設定関数内のフラグ。
+これらのフェーズはそれぞれ異なるパフォーマンス特性を持つため、設定関数の `is_group` フラグを使って、それぞれのフェーズに異なる量子化戦略を適用できます。
 
-**入力パラメータ** `get_layer_configuration` この関数は、各コンパイラユニットに対して呼び出され、
+**入力パラメータ**
+
+`get_layer_configuration` 関数は、各コンパイラユニットに対して呼び出され、
 以下の引数を受け取ります。
 
 - `model_properties`: 次の項目を含む辞書:
   - `"num_hidden_layers"`: 言語レイヤー数
   - `"is_draft_model"`: 推測デコードのドラフトモデルを設定する場合は `True`
+  - `"model_type"`: モデルタイプ。例: `"vlm-paligemma"` または `"vla-pi05"`
+  - `"layer_types"`: 各言語レイヤーのアテンションの種類。例: `"full_attention"`
+  - `"part_layers"`: アクションモデルのみ。[LLiMa 向けの VLA の量子化](quantizing_vla.md) を参照
 
 - `layer`：次の要素を含む辞書：
   - `"part"`：`"PRE"`、`"CACHE"`、`"POST"`などの論理コンポーネント。
     `"VISION"`、`"DRAFT_FC"`、または`"PER_LAYER"`。Mixture-of-Experts モデルでは
-    `"ROUTER"`、`"EXPERT"`、`"WEIGHTEDSUM"` が追加されます。
+    `"ROUTER"`、`"EXPERT"`、`"WEIGHTEDSUM"` が追加されます。アクションモデルでは
+    `"ACTION_EXPERT"` などのヘッドパーツが追加され、その `"index"` はグラフの最初のレイヤーです。
   - `"is_group"`: 複数のトークン/グループのバリアントの場合は`True`、それ以外の場合は`False`
   - `"index"`：そのコンパイラユニットのインデックス。`"PRE"`および`"POST"`の場合
     通常は、トランスフォーマー層に対応します。`"CACHE"` の場合は、トランスフォーマー層ではなく、キャッシュまたはトークン位置のバリアントを識別します。

@@ -1,10 +1,12 @@
+import gzip
 import json
 import logging
 import multiprocessing
 import numpy as np
 import os
 import shutil
-from typing import ClassVar, NotRequired, TypedDict
+import tarfile
+from typing import Callable, ClassVar, NotRequired, TypedDict
 
 from abc import ABC
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -36,6 +38,38 @@ from sima_lmm.logging import (
 )
 
 GEMMA4_TOKEN_ORDERING_FILE = "gemma4_token_ordering.npy"
+
+# The Model SDK adds a copy of the compiling process's main script to every MPK archive it writes.
+COMPILE_SCRIPT_MEMBER_PREFIX = "archived_compile_script."
+
+
+def remove_compile_script(archive: Path) -> bool:
+    """Rewrite an MPK archive without the copy of the compiling script that the Model SDK puts in it
+    (archived_compile_script.<script>): an MPK holds the program and its description, not whatever
+    script compiled it. Nothing reads that member. Every other member keeps its name, order, mode
+    and bytes, and the gzip header keeps the archive's timestamp, so the result depends only on the
+    archive. An archive without the member is left as it is. Returns whether the archive was rewritten.
+
+    The new archive replaces the old one under its name: a hard link to the old file elsewhere keeps
+    the old archive."""
+    with tarfile.open(archive, "r:gz") as source:
+        members = source.getmembers()
+        kept = [member for member in members if not member.name.startswith(COMPILE_SCRIPT_MEMBER_PREFIX)]
+        if len(kept) == len(members):
+            return False
+        with archive.open("rb") as original:
+            mtime = int.from_bytes(original.read(8)[4:8], "little")  # the gzip header's MTIME
+        partial = archive.with_name(f".{archive.name}.partial")
+        try:
+            with partial.open("wb") as raw, gzip.GzipFile(archive.name, "wb", 9, raw, mtime) as packed, \
+                    tarfile.open(fileobj=packed, mode="w", format=tarfile.PAX_FORMAT) as target:
+                for member in kept:
+                    target.addfile(member, source.extractfile(member) if member.isfile() else None)
+            shutil.copymode(archive, partial)
+            os.replace(partial, archive)
+        finally:
+            partial.unlink(missing_ok=True)
+    return True
 
 
 class FileGenMode(Enum):
@@ -139,6 +173,19 @@ class EvalMode(str, Enum):
     # Evaluate using quantized Model SDK files.
     SDK = "sdk"
 
+    # Evaluate using the floating-point Model SDK files (SOURCE_TO_FP), as a reference.
+    FP32 = "fp32"
+
+
+
+def _loaded(networks: dict | None, key: tuple, load: Callable[[], object]) -> object:
+    """The network of ``key``: from ``networks`` when given (loaded once, kept there), else loaded."""
+    if networks is None:
+        return load()
+    if key not in networks:
+        networks[key] = load()
+    return networks[key]
+
 
 @dataclass
 class BaseModel(ABC):
@@ -208,9 +255,14 @@ class BaseModel(ABC):
                     )
         return True
 
-    def run_model(self, eval_mode: EvalMode, ifms: list[np.ndarray]) -> list[np.ndarray]:
+    def run_model(
+        self, eval_mode: EvalMode, ifms: list[np.ndarray], networks: dict | None = None
+    ) -> list[np.ndarray]:
         """
         Runs the model based on the evaluation mode.
+
+        networks: A dict the caller owns; given, each Model SDK file is loaded once and kept
+            there for later calls. None loads the file on every call.
         """
         print_inouts = os.getenv("SIMA_VLM_EVAL_PRINT_INOUTS", False)
         if print_inouts:
@@ -218,7 +270,9 @@ class BaseModel(ABC):
                 sima_log_dbg(f"{self.model_name} ifm{idx} {ifm.shape} {ifm}")
         match eval_mode:
             case EvalMode.SDK:
-                ofms = self._run_model_sdk_model(ifms)
+                ofms = self._run_model_sdk_model(ifms, networks)
+            case EvalMode.FP32:
+                ofms = self._run_model_fp32(ifms, networks)
             case _:
                 raise RuntimeError(f"Running model for eval mode={eval_mode} is not implemented")
         if print_inouts:
@@ -336,6 +390,10 @@ class BaseModel(ABC):
         """
         return {}
 
+    def package_notice(self) -> str | None:
+        """A line for the end of a compile when its output is not a complete package, else None."""
+        return None
+
     def gen_mpk_files(self, log_level: int) -> SDKModel:
         """Generates MPK files.
 
@@ -370,14 +428,30 @@ class BaseModel(ABC):
             enable_filter_sharing=self.enable_filter_sharing,
             layout_search_effort_level=layout_search_effort_level, deployable=False
         )
+        remove_compile_script(self.mpk_file_name)
         return model
 
-    def gen_devkit_files(self, precision: dict[LayerID, FileGenPrecision], resume: bool = False):
-        """Generates files for devkit."""
+    def gen_devkit_files(
+        self,
+        precision: dict[LayerID, FileGenPrecision],
+        resume: bool = False,
+        *,
+        config_file_name: str = "vlm_config.json",
+        wrap_config: Callable[[dict], dict] | None = None,
+    ):
+        """Generates files for devkit.
+
+        Args:
+            precision: Precision of every compiled layer.
+            resume: Keep files that exist.
+            config_file_name: Name of the configuration file in devkit/.
+            wrap_config: Builds the written document from the vlm_config document
+                (models that embed a VLM, such as action models).
+        """
         assert isinstance(self.cfg, VlmConfig)
         self.sima_devkit_path.mkdir(parents=True, exist_ok=True)
 
-        cfg_json_file_name = self.sima_devkit_path / "vlm_config.json"
+        cfg_json_file_name = self.sima_devkit_path / config_file_name
         embeddings_file_name = self.sima_devkit_path / f"{self.language_model_name}_embeddings.bin"
         embeddings_scale_file_name = (
             self.sima_devkit_path / f"{self.language_model_name}_embedding_scales.bin"
@@ -451,7 +525,9 @@ class BaseModel(ABC):
                 )
             if isinstance(self.hf_model, GgufModel):
                 cfg_dict["gguf_file_name"] = self.hf_model.file_path.name
-            with open(self.sima_devkit_path / "vlm_config.json", "w") as f:
+            if wrap_config is not None:
+                cfg_dict = wrap_config(cfg_dict)
+            with open(cfg_json_file_name, "w") as f:
                 json.dump(cfg_dict, f, indent=4)
 
         per_layer_embeddings_file_name = (
@@ -626,9 +702,22 @@ class BaseModel(ABC):
 
         return self.hf_model.load_np_param(name)
 
-    def _run_model_sdk_model(self, ifms: list[np.ndarray]) -> list[np.ndarray]:
-        model = SDKModel.load(
-            self.model_name, self.sima_model_sdk_path, include_unquantized_net=False
+    def _run_model_fp32(self, ifms: list[np.ndarray], networks: dict | None = None) -> list[np.ndarray]:
+        """Run the floating-point graph (SOURCE_TO_FP) with FP32 inputs, outputs in order."""
+        from afe.ir.execute import create_node_executor
+
+        path = self.sdk_fp_file_name
+        if not path.is_file():
+            raise FileNotFoundError(f"{path} not found; generate the SOURCE_TO_FP files first")
+        net = _loaded(networks, ("fp32", str(path)), lambda: afe.ir.serializer.load_awesomenet(path.name, str(path.parent)))
+        inputs = {name: np.asarray(ifm, np.float32) for name, ifm in zip(net.input_node_names, ifms)}
+        outputs = net.run(inputs, node_callable=create_node_executor(False))
+        return list(outputs) if isinstance(outputs, (list, tuple)) else [outputs]
+
+    def _run_model_sdk_model(self, ifms: list[np.ndarray], networks: dict | None = None) -> list[np.ndarray]:
+        model = _loaded(
+            networks, ("sdk", str(self.sima_model_sdk_path / self.model_name)),
+            lambda: SDKModel.load(self.model_name, self.sima_model_sdk_path, include_unquantized_net=False),
         )
         ifm_dict = {}
         for ifm_name, ifm in zip(model._net.input_node_names, ifms):

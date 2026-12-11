@@ -82,9 +82,70 @@ CLIモードで`llima run`が起動したら、プロンプトで次のコマン
 音声対応のチャットモデルでは、`add audio <file>` の後に質問や文字起こしの依頼を入力できます。`clear history` は添付ファイルを削除します。クリップは、コンパイル時に設定した音声長（`--max_audio_duration`）とコンテキスト長の上限内に収まる必要があります。`set audio` は、代わりに別途設定された音声認識モデルを使用します。
 
 
-## Neat を使ってアプリケーションを構築しましょう。
+## DevKit でロボットポリシーを確認する
 
-`llima run` を使用してモデルを検証した後、[、GenAI モデル ](/develop-apps/development-workflow/genai-model/) を、一般的な API エンドポイントを通じて提供するか、C++ または Python アプリケーションから直接使用してください。
+ロボットポリシー（`llima-compile --data` でコンパイルしたアクションモデル）に対しては、`llima run` はチャットを
+開く代わりにビルドを確認します。コンパイル時に記録されたすべてのリクエストを DevKit で実行し、浮動小数点の
+ポリシーのアクションと比較して、リクエストの時間を測定します。
+
+``` console
+modalix:~$ llima run <model> [--repeat N]
+```
+
+| 引数 | 説明 |
+|----|----|
+| `model` | デプロイしたポリシーのモデル ID またはパス（`fixtures/` ディレクトリを含む）。 |
+| `--repeat` | レイテンシーとして測定するリクエスト数（デフォルト 20）。1 回のウォームアップの後に測定します。 |
+
+記録されたリクエストの平均が、コンパイルがポリシーと一緒に保存した精度の基準（`fixtures/fixtures.json`、
+ビルドの精度で決まります）を満たすと、確認は合格します。アクションは正規化されたアクション単位で比較されます。
+ロボット単位の行は、ロボットが送るとおりの指示テキストと状態で同じ比較を行った結果です。
+
+``` console
+modalix:~$ llima run pi05_out
+Loading the policy
+DevKit actions against the floating-point policy on 8 recorded requests
+Precision A_BF16_W_INT8, compared in normalized action units
+request       cosine   mean error
+s00          0.99981      0.01071
+s01          0.99992      0.01249
+s02          0.99989      0.01128
+s03          0.99990      0.01670
+s04          0.98095      0.02396
+s05          0.99515      0.02914
+s06          0.99992      0.00835
+s07          0.99998      0.01303
+mean         0.99694      0.01571
+bar         >= 0.995      <= 0.03
+Robot action units (instruction text and state as sent by a robot): mean error 0.00517
+Latency p50 310.7 ms, p90 310.8 ms (20 requests after 1 warm-up)
+PASS
+```
+
+基準を満たさないビルドは次のように終わります。
+
+``` console
+FAIL: mean cosine 0.98950 is below the bar 0.995
+Raise the precision of a part of the policy and compile again (see "Quantizing a VLA for LLiMa").
+```
+
+[LLiMa 向けの VLA の量子化](quantizing_vla.md) を参照してください。精度に基準がないポリシーは、
+代わりに `REPORT ONLY` で終わります。
+
+| 終了ステータス | 意味 |
+|----|----|
+| `0` | 平均が基準内である、またはポリシーに基準がない。 |
+| `1` | 平均が基準外である。 |
+| `2` | 確認を実行できなかった（記録されたリクエストがない、アクションモデルが受け付けないオプション、または読み込みエラー）。 |
+
+`llima run` は最初に、実行中の `llima run` セッションを停止します。ポリシーに対しては `--mode web` と
+チャットのオプションは拒否されます。`fixtures/` がない場合は、`--data` を付けてポリシーをコンパイルし、
+もう一度デプロイしてください。時間の内訳を見るには `SIMA_LLIMA_RUN_PROFILE=1 llima run <model>` を実行します。
+エンジンはリクエストごとに 1 行の `action-timing` を現在のディレクトリの `run.cpp.log` に書き込みます。
+
+## Neat でアプリケーションを構築する
+
+`llima run` でモデルを検証した後、一般的な API エンドポイントを通じてモデルを提供する方法や、C++ または Python アプリケーションから直接使用する方法については、[GenAI モデル](/develop-apps/development-workflow/genai-model/) を参照してください。
 
 ## LLiMa 0.7 以降の C++ API の名前
 
@@ -120,3 +181,70 @@ model.remove_cache("assistant");
 応答ストリームを開始する前にチャットのメディアを検証して前処理するには、`auto prepared = model.prepare_chat(chat, images)` を呼び出します。メディアがチャットに含まれている場合は `images` を省略します。同じモデルで `model.generate(*prepared, options)` を一度だけ呼び出し、コールバックは `options` に指定します。
 
 最後のコールバックで停止を要求した場合も、リクエストはキャンセルされます。キャンセルされたチャット結果では、テキストとトークン ID は空になります。コールバックにすでに渡されたテキストはそのまま残ります。Whisper は、その時点までの文字起こしを返すことがあります。
+
+## アクションモデルを実行する
+
+Vision-Language-Action パッケージ（`devkit/vla_config.json` を含むモデルディレクトリ）は
+`simaai::llima::ActionModel` で実行します。1 回のリクエストで、コンパイル時の順序のカメラ画像、
+ロボットの状態、指示を受け取り、コンパイル時のホライズン分のアクションチャンクを返します。
+
+```cpp
+#include <sima_lmm/ActionModel.hpp>
+
+simaai::llima::ActionModel model(model_dir);
+std::vector<cv::Mat> images = {base_rgb, wrist_rgb};  // uint8 RGB, compiled camera order
+simaai::llima::ActionRequest request;
+request.images = images;
+request.state = state;                               // state keys concatenated
+request.instruction = "pick up the cube";
+auto result = model.run(request);                    // result.actions: [horizon, action_dim]
+```
+
+エンジンは状態を正規化し、プロンプトを組み立ててトークン化し、画像をエンコードし、
+プレフィックス言語モデルを 1 回実行します。その後、コンパイル時のステップ数だけ FP32 の Euler 更新で
+アクションヘッドを積分し、最後にアクションを非正規化します。
+`model_coordinates = true` の場合、`state` は正規化済みで、`tokens` にプロンプトのトークン ID を
+渡すことができ、アクションは正規化されたまま返されます。`noise` はフローマッチングのサンプル
+`[horizon, action_lanes]` を固定します。空の場合はエンジンが生成します。
+
+ステップ数とホライズンはモデルのコンパイル時に決まります。別の LLiMa またはプラットフォームの
+リリース向けにコンパイルされたパッケージは、読み込み時に拒否されます。画像、状態、トークン、
+ノイズがコンパイル済みモデルと一致しないリクエストは `std::invalid_argument` を送出し、
+有限でない速度やアクションは `NonFiniteActionError` を送出するため、そのようなアクションがロボットに
+届くことはありません。VLA パッケージは `ActionModel` で読み込みます。`VisionLanguageModel` は
+これを拒否します。
+
+小文字化や、英字・数字・空白・アンダースコアのみを残す指示文のクリーニングは ASCII の指示文のみに
+対応します。それ以外の文字は契約フィールド名を含む `std::invalid_argument` を送出します。マルチモーダル
+RoPE（Qwen-VL バックボーン）では、すべてのカメラ画像が必須です。
+コンパイル済みの指示文長より長いプロンプトは、BOS トークンを残して契約が指定する側で切り詰められます。
+`truncation: "none"` でコンパイルしたモデルは、切り詰めずに `std::invalid_argument` で拒否します。
+
+### 準備済みのカメラ入力
+
+カメラのエンコーダ入力を自分で準備する呼び出し側（たとえばアクセラレータで準備する場合）は、フレームの
+代わりに `ActionRequest::prepared` で渡します。カメラごとに 1 つの `PreparedCamera` で、BF16 の
+エンコーダ入力を保持する dma-buf の領域（`dmabuf_fd`、`offset`、`bytes`）を指定します。
+`dmabuf_fd = -1` のカメラは `images` を使います。どちらの形にするかは呼び出し側がカメラごとに選び、
+エンジンが一方から他方へフォールバックすることはありません。
+
+エンジンはリクエストごとに次を確認します。カメラごとに画像と準備済み入力のどちらか一方まで、必須の
+カメラにはどちらか 1 つ、`bytes` が `get_info().camera_inputs[k].bytes` と等しいこと、`offset` が
+16 バイト（MLA の DMA アラインメント）の倍数であること。準備済みの値そのものは読みません。dma-buf を
+MLA ランタイムにインポートし、カメラごとに最大 8 個のインポートを保持するため、後のリクエストで
+再利用されるバッファのインポートは 1 回だけです。これらのインポートは、追い出されるかモデルが破棄される
+まで dma-buf への参照を保持します。準備済みバッファは `run()` が戻るまで変更しないでください。
+
+`camera_recipe(camera, height, width)` は、そのサイズのフレームから入力を準備する方法を示します。
+1～3 個のステップ（サンプラー、入力元と出力先の矩形、パディング、リスケールの除数、平均と除数、出力型、
+パッチの順序）で、その結果はエンジン自身のカメラ変換とバイト単位で一致します。
+
+`get_info().camera_inputs[k]` は、カメラ `k` が受け付けるフレームサイズ `source_height` x `source_width`
+（0 x 0: 任意のサイズ）も示します。`camera_recipe` はそのサイズに対して、任意のサイズを受け付ける場合は
+エンコーダー入力のサイズに対して、常に定義されています。
+
+`SIMA_LLIMA_RUN_PROFILE=1` を設定すると、エンジンはリクエストごとに固定キーの `action-timing` 行を
+1 行ログに出力します。内容は、ホスト側の準備時間、ビジョン・プレフィックス・リクエストユニット・
+ステップそれぞれのウォール時間、MLA キュー時間、MLA 稼働（タイル）時間、ジョブ数、さらにステップの
+ホスト時間、後処理、合計です。このモードでは各フェーズが自身のキューの完了を待つため、画像・
+プレフィックス・最初のステップを 1 つのキューで実行する既定の経路よりも合計がわずかに大きくなります。

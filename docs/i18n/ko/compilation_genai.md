@@ -77,6 +77,52 @@ output_directory/
     └── ...
 ```
 
+각 MPK 아카이브에는 컴파일된 프로그램과 그 설명이 들어 있습니다. LLiMa는 컴파일에 사용한 스크립트의 사본을
+아카이브에 남기지 않습니다.
+
+### 액션 모델(VLA)
+
+`llima-compile`은 vision-language-action 로봇 정책도 컴파일합니다. 지원되는 정책, DevKit에서의
+요청당 시간과 정확도, 컴파일 방법은 [로봇 정책(VLA)](vla.md)을 참조하세요.
+
+명령줄 플래그가 없는 옵션은 Python API로 설정합니다:
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # default: the trained instruction length
+)
+```
+
+`options`를 `action_options`로 `gen_files`에 전달합니다.
+
+`max_instruction_tokens`는 정책이 학습된 길이(π0.5: 200)보다 적은 지시문 토큰을 예약합니다.
+토큰이 적을수록 모든 요청이 빨라집니다. LIBERO의 π0.5에서 200개 대신 64개를 쓰면 DevKit에서
+요청당 시간이 약 9% 줄어듭니다. 그 대신 템플릿과 상태를 포함해 한도보다 긴 프롬프트는 거부되며
+잘리지 않으므로, 가장 긴 지시문이 들어가는 한도를 고르세요. 기본값은 학습된 길이를 유지하며,
+더 긴 지시문은 학습 때와 같이 잘라냅니다.
+
+모델 디렉터리에는 다음이 추가됩니다:
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── fixtures/                # with --data: requests and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
 ## 명령줄 인수
 
 `llima-compile` 도구는 컴파일 프로세스를 사용자 정의하기 위한 다양한 인수를 허용합니다. 다음 표에는 사용 가능한 옵션이 설명되어 있습니다.
@@ -87,7 +133,7 @@ output_directory/
 | `-o, --output` | 컴파일된 파일이 저장될 출력 디렉터리입니다. 기본값은 모델 이름입니다. |
 | `-c, --configuration_file` | 각 레이어별 정밀도를 구성하기 위한 Python 스크립트(예: 혼합 정밀도 사용 시). |
 | `--max_num_tokens` | 최대 컨텍스트 길이입니다. 1024의 배수여야 합니다. 기본값: 4096. |
-| `--resume` | 기존 파일을 건너뛰어 빌드를 재개하여 중단된 빌드를 이어갑니다. |
+| `--resume` | 기존 파일을 건너뛰어 빌드를 재개하여 중단된 빌드를 이어갑니다. 액션 모델의 경우 재개하는 빌드는 원래 빌드와 옵션, 체크포인트 파일 내용, 도구 버전이 같아야 하며, 다르면 거부됩니다. 유지되는 픽스처는 `--data`에서 다시 읽은 요청과 비교됩니다. 다시 쓰는 엔진의 계약 파일(`policy_contract.json`, `vla_config.json`)은 내용이 같아야 합니다. |
 | `-j, --jobs` | 동시에 실행되는 컴파일 작업의 수입니다. 기본값: 실제 CPU 코어의 수입니다. |
 | `--log_level` | 로그 기록 수준(DEBUG, INFO, WARNING, ERROR). 기본값: WARNING. |
 | `--input_height` | 픽셀 단위의 입력 이미지 높이입니다. `--input_width`와 함께 제공해야 합니다. Qwen 2 VL, Qwen 3 VL, Qwen3.5, Gemma 4 모델에 필수이며, SigLIP2 모델의 설정된 크기를 변경할 때 선택적으로 사용할 수 있습니다. |
@@ -154,11 +200,15 @@ LLM 추론은 두 개의 뚜렷한 단계로 구성되며, 컴파일러는 각 �
 - `model_properties`: 다음 항목이 포함된 딕셔너리:
   - `"num_hidden_layers"`: 언어 레이어 수
   - `"is_draft_model"`: 추측 디코딩 초안 모델을 설정할 때 `True`
+  - `"model_type"`: 모델 유형. 예: `"vlm-paligemma"` 또는 `"vla-pi05"`
+  - `"layer_types"`: 각 언어 레이어의 어텐션 유형. 예: `"full_attention"`
+  - `"part_layers"`: 액션 모델 전용. [Quantizing a VLA for LLiMa](quantizing_vla.md) 참조
 
 - `layer`: 다음 항목이 포함된 사전:
   - `"part"`: `"PRE"`, `"CACHE"`, `"POST"`와 같은 논리적 구성 요소
     `"VISION"`, `"DRAFT_FC"` 또는 `"PER_LAYER"`. Mixture-of-Experts 모델은
-    `"ROUTER"`, `"EXPERT"`, `"WEIGHTEDSUM"`을 추가합니다.
+    `"ROUTER"`, `"EXPERT"`, `"WEIGHTEDSUM"`을 추가합니다. 액션 모델은
+    `"ACTION_EXPERT"` 같은 헤드 파트를 추가하며, 그 `"index"`는 그래프의 첫 번째 레이어입니다.
   - `"is_group"`: 다중 토큰/그룹 변형의 경우 `True`이고, 그렇지 않은 경우 `False`입니다.
   - `"index"`: 해당 컴파일러 단위의 인덱스입니다. `"PRE"` 및 `"POST"`의 경우
     일반적으로 트랜스포머 레이어에 해당합니다. `"CACHE"`의 경우 트랜스포머 레이어가 아닌 캐시 또는 토큰 위치 변형을 식별합니다.

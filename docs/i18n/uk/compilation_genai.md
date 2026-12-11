@@ -81,6 +81,54 @@ output_directory/
     └── ...
 ```
 
+Кожен архів MPK містить скомпільовану програму та її опис; LLiMa не зберігає в ньому копію скрипта,
+який виконував компіляцію.
+
+### Моделі дій (VLA)
+
+`llima-compile` також компілює робототехнічні політики vision-language-action. Підтримувані
+політики, їхній час на запит і точність на DevKit, а також спосіб компіляції описано в розділі
+[Робототехнічні політики (VLA)](vla.md).
+
+Параметри без прапорця командного рядка задаються через Python API:
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # default: the trained instruction length
+)
+```
+
+Передайте `options` як `action_options` до `gen_files`.
+
+`max_instruction_tokens` резервує для інструкції менше токенів, ніж під час навчання
+політики (π0.5: 200). Менше токенів пришвидшує кожен запит: для π0.5 на LIBERO 64
+токени замість 200 займають на DevKit приблизно на 9% менше часу на запит. Промпт, довший
+за ліміт (разом із шаблоном і станом), тоді відхиляється і ніколи не обрізається, тож оберіть
+ліміт, у який вміщується ваша найдовша інструкція. Типове значення зберігає довжину з навчання
+й обрізає довші інструкції так, як це робилося під час навчання.
+
+Каталог моделі додає:
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── fixtures/                # with --data: requests and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
 ## Аргументи командного рядка
 
 Інструмент `llima-compile` приймає різні аргументи для налаштування процесу компіляції. Наступні таблиці містять опис доступних параметрів:
@@ -91,7 +139,7 @@ output_directory/
 | `-o, --output` | Директорія для збереження скомпільованих файлів. За замовчуванням використовується назва моделі. |
 | `-c, --configuration_file` | Скрипт Python, який використовується для налаштування точності для кожного шару (наприклад, для використання змішаної точності). |
 | `--max_num_tokens` | Максимальна довжина контексту. Має бути кратна 1024. Значення за замовчуванням: 4096. |
-| `--resume` | Продовжуйте перервані процеси збирання, пропускаючи наявні файли. |
+| `--resume` | Продовжуйте перервані процеси збирання, пропускаючи наявні файли. Для моделі дій відновлена збірка повинна мати ті самі параметри, вміст файлів контрольної точки та версії інструментів, що й збірка, яку вона продовжує; відмінність відхиляється. Збережені фікстури порівнюються із запитами, повторно прочитаними з `--data`. Файли контракту рушія, які вона перезаписує (`policy_contract.json`, `vla_config.json`), мають вийти такими самими. |
 | `-j, --jobs` | Кількість паралельних процесів компіляції. За замовчуванням: кількість фізичних ядер процесора. |
 | `--log_level` | Рівень реєстрації (DEBUG, INFO, WARNING, ERROR). За замовчуванням: WARNING. |
 | `--input_height` | Висота вхідного зображення в пікселях. Має бути вказана разом із `--input_width`. Обов’язково для моделей Qwen 2 VL, Qwen 3 VL, Qwen3.5 та Gemma 4; необов’язково для зміни встановленого розміру моделі SigLIP2. |
@@ -159,11 +207,15 @@ LLM процес обчислень складається з двох окре�
 - `model_properties`: словник із такими полями:
   - `"num_hidden_layers"`: кількість мовних шарів
   - `"is_draft_model"`: `True` під час налаштування чернеткової моделі для спекулятивного декодування
+  - `"model_type"`: тип моделі, наприклад `"vlm-paligemma"` або `"vla-pi05"`
+  - `"layer_types"`: тип уваги кожного мовного шару, наприклад `"full_attention"`
+  - `"part_layers"`: лише для моделей дій; див. [Quantizing a VLA for LLiMa](quantizing_vla.md)
 
 - `layer`: Словник, що містить:
   - `"part"`: Логічний компонент, наприклад, `"PRE"`, `"CACHE"`, `"POST"`.
     `"VISION"`, `"DRAFT_FC"` або `"PER_LAYER"`. Моделі Mixture-of-Experts додають
-    `"ROUTER"`, `"EXPERT"` та `"WEIGHTEDSUM"`.
+    `"ROUTER"`, `"EXPERT"` та `"WEIGHTEDSUM"`. Моделі дій додають свої частини голови,
+    наприклад `"ACTION_EXPERT"`, чий `"index"` — перший шар графа.
   - `"is_group"`: значення `True` використовується для варіанта, що містить кілька токенів/групу токенів, і `False` в інших випадках.
   - `"index"`: Індекс даного модуля компілятора. Для `"PRE"` та `"POST"` це
     зазвичай відповідає шару трансформатора. Для `"CACHE"` він визначає кеш або варіант, що враховує позицію токена, а не шар трансформатора.

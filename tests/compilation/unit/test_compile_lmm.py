@@ -80,7 +80,7 @@ def test_memory_optimization_cli_defaults_and_overrides(
             *options,
         ],
     )
-    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args: calls.append(args))
+    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args, **kwargs: calls.append(args))
 
     compile_lmm.main()
 
@@ -117,7 +117,7 @@ def test_dflash_cli_forwards_block_size(monkeypatch, tmp_path):
             "8",
         ],
     )
-    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args: calls.append(args))
+    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args, **kwargs: calls.append(args))
 
     compile_lmm.main()
 
@@ -158,6 +158,6 @@ def test_cli_accepts_system_prompt_with_chat_template(monkeypatch, tmp_path, fro
          "-j", "1", *options],
     )
     calls = []
-    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args: calls.append(args))
+    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args, **kwargs: calls.append(args))
     compile_lmm.main()
     assert calls[0][7:9] == (prompt, template)

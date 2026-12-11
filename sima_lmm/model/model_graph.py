@@ -103,6 +103,16 @@ class ModelGraph(SimaBuilder):
         """Multiply tensors elementwise with broadcasting."""
         return self.create_mul_node(lhs, rhs)
 
+    def read_once(self, data: NodeOrHandle) -> NodeOrHandle:
+        """Copy a graph input into an intermediate that later nodes read.
+
+        Every direct read of a graph input is a DMA descriptor that the device driver re-patches
+        at each submit; a table that many layers read should be read once. The copy is an exact
+        multiply by one, which the compiler keeps as a materialized node (an identity or a
+        reshape would be folded away and the layers would read the input again).
+        """
+        return self.create_mul_node(data, self.constant(np.ones((1,) * len(tensor_type(data).shape))))
+
     def matmul(
         self, lhs: NodeOrHandle, rhs: NodeOrHandle,
         transpose_a: bool = False, transpose_b: bool = False,
@@ -492,11 +502,17 @@ class ModelGraph(SimaBuilder):
         )
 
     def layer_norm(
-        self, name: str, data: NodeOrHandle, *, epsilon: float = 1e-5, axis: int = -1
+        self, name: str | None, data: NodeOrHandle, *, epsilon: float = 1e-5, axis: int = -1,
+        affine: bool = True,
     ) -> NodeOrHandle:
-        """Apply LayerNorm along axis with source scale and optional bias."""
+        """Apply LayerNorm along axis with source scale and optional bias.
+
+        affine=False only normalizes, for norms without parameters; name is then unused.
+        """
         epsilon = float(np.float32(epsilon))
         layer_norm = self.create_layer_norm_node(data, axis, epsilon)
+        if not affine:
+            return layer_norm
 
         # Depthwise convolution for element-wise scale and bias.
         ifm_type = tensor_type(layer_norm)
@@ -810,8 +826,12 @@ class ModelGraph(SimaBuilder):
         imag_y = self.add(self.mul(yr, sin_y), self.mul(yi, cos_y))
         return self.concat([real_x, imag_x, real_y, imag_y], axis=3)
 
-    def space_to_depth(self, data: NodeOrHandle, blocksize: int) -> NodeOrHandle:
-        """Merge spatial blocks into channels, grouping channels by position within each block."""
+    def space_to_depth(
+        self, data: NodeOrHandle, blocksize: int, *, channel_major: bool = False
+    ) -> NodeOrHandle:
+        """Merge spatial blocks into channels, grouping channels by position within each block
+        (output channel (dy * blocksize + dx) * C + c), or with channel_major by input channel
+        (c * blocksize**2 + dy * blocksize + dx, torch.nn.functional.pixel_unshuffle's order)."""
         shape = tensor_type(data).shape
         if (
             len(shape) != 4
@@ -832,7 +852,9 @@ class ModelGraph(SimaBuilder):
         for i in range(in_channels):
             for j in range(blocksize):
                 for k in range(blocksize):
-                    weights[i + (j * blocksize + k) * in_channels, i, j, k] = 1.0
+                    position = j * blocksize + k
+                    out = i * blocksize**2 + position if channel_major else i + position * in_channels
+                    weights[out, i, j, k] = 1.0
 
         weights = np.transpose(np.expand_dims(weights, 0), (3, 4, 2, 0, 1))
         conv_attrs = ConvAttrs(

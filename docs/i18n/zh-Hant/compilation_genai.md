@@ -78,6 +78,50 @@ output_directory/
     └── ...
 ```
 
+每個 MPK 封存檔包含編譯後的程式及其描述；LLiMa 不會在其中保留執行編譯的指令碼副本。
+
+### 動作模型（VLA）
+
+`llima-compile` 也能編譯視覺-語言-動作（vision-language-action）機器人策略。關於支援的策略、
+它們在 DevKit 上每個請求的時間與準確度，以及如何編譯，請參閱[機器人策略（VLA）](vla.md)。
+
+沒有命令列旗標的選項透過 Python API 設定：
+
+``` python
+from pathlib import Path
+from sima_lmm.host.compile_lmm import gen_files
+from sima_lmm.model.action.family import ActionCompileOptions
+
+options = ActionCompileOptions(
+    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    num_steps=None,                          # default: the checkpoint's denoising steps
+    layers_per_graph=None,                   # default: the whole action expert in one graph
+    dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section
+    max_instruction_tokens=None,             # default: the trained instruction length
+)
+```
+
+將 `options` 作為 `action_options` 傳給 `gen_files`。
+
+`max_instruction_tokens` 為指令保留比策略訓練時（π0.5：200）更少的權杖。權杖越少，每個請求就越快：
+以 LIBERO 上的 π0.5 為例，用 64 取代 200，在 DevKit 上每個請求的時間約減少 9%。此時超過上限的提示
+（含範本與狀態）會被拒絕，絕不截斷，因此請選擇能容納最長指令的上限。預設值保留訓練時的長度，
+並如訓練時一樣截斷較長的指令。
+
+模型目錄會新增：
+
+``` text
+output_directory/sima_files/
+├── devkit/
+│   ├── vla_config.json      # backbone, prefix, head, integrator and step tables
+│   ├── units.json           # action-head graphs, their ports and bindings
+│   ├── policy_contract.json # cameras, instruction, state, actions, normalization
+│   └── provenance.json      # checkpoint file hashes, compile options, LLiMa and Model SDK versions
+├── npy_files/step_*.npy     # per-step tables for the compiled step count
+├── fixtures/                # with --data: requests and expected actions
+└── policy/                  # LeRobot config.json and processor files (model directory root after deployment)
+```
+
 ## 命令列參數
 
 `llima-compile` 工具接受各種參數，以便自訂編譯程序。以下表格描述了可用的選項：
@@ -88,7 +132,7 @@ output_directory/
 | `-o, --output` | 編譯後檔案的輸出目錄。預設為模型名稱。 |
 | `-c, --configuration_file` | Python 腳本，用於設定每個層級的精確度（例如，用於混合精確度）。 |
 | `--max_num_tokens` | 最大上下文長度。必須是 1024 的倍數。預設值：4096。 |
-| `--resume` | 透過略過現有檔案來恢復中斷的建置程序。 |
+| `--resume` | 透過略過現有檔案來恢復中斷的建置程序。對於動作模型，恢復的建置必須與原建置具有相同的選項、檢查點檔案內容與工具版本；若有差異則會拒絕。保留的 fixture 會與從 `--data` 重新讀取的請求進行比較。重新寫入的引擎合約檔案（`policy_contract.json`、`vla_config.json`）內容必須相同。 |
 | `-j, --jobs` | 並行編譯作業的數量。預設值：實體 CPU 核心的數量。 |
 | `--log_level` | 日誌記錄層級（DEBUG、INFO、WARNING、ERROR）。預設值：WARNING。 |
 | `--input_height` | 輸入圖片的高度，以像素為單位。必須與 `--input_width` 一起提供。對於 Qwen 2 VL、Qwen 3 VL、Qwen3.5 和 Gemma 4 而言，這是必需的；對於覆寫 SigLIP2 模型已設定的大小而言，則是可選的。 |
@@ -155,11 +199,15 @@ LLM 推論包含兩個不同的階段，編譯器會為每個階段產生最佳�
 - `model_properties`：包含以下項目的字典：
   - `"num_hidden_layers"`：語言層數
   - `"is_draft_model"`：設定推測性解碼草稿模型時為 `True`
+  - `"model_type"`：模型類型，例如 `"vlm-paligemma"` 或 `"vla-pi05"`
+  - `"layer_types"`：每個語言層的注意力類型，例如 `"full_attention"`
+  - `"part_layers"`：僅限動作模型；請參閱[為 LLiMa 量化 VLA](quantizing_vla.md)
 
 - `layer`：包含以下詞彙的字典：
   - `"part"`：邏輯元件，例如 `"PRE"`、`"CACHE"`、`"POST"`。
     `"VISION"`、`"DRAFT_FC"` 或 `"PER_LAYER"`。Mixture-of-Experts 模型會新增
-    `"ROUTER"`、`"EXPERT"` 和 `"WEIGHTEDSUM"`。
+    `"ROUTER"`、`"EXPERT"` 和 `"WEIGHTEDSUM"`。動作模型會新增其頭部元件，
+    例如 `"ACTION_EXPERT"`，其 `"index"` 是該圖的第一層。
   - `"is_group"`：對於多個詞彙/群組的變體，其值為`True`，否則為`False`。
   - `"index"`：該編譯單元的索引。對於 `"PRE"` 和 `"POST"`，
     通常對應於一個轉換器層。對於 `"CACHE"`，它會識別
