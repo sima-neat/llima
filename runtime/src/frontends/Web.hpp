@@ -41,7 +41,8 @@ namespace simaai::llima
             std::optional<std::filesystem::path> draft_model_path,
             std::optional<std::string> system_prompt,
             std::optional<std::string> chat_template,
-            bool enable_thinking = false);
+            bool enable_thinking                  = false,
+            std::optional<std::string> stt_prompt = std::nullopt);
         ~Web();
 
         void run();
@@ -106,6 +107,7 @@ namespace simaai::llima
 
         SingleInstance<Web> instance_; // First: claimed before any model loads.
         FrontendModels models_;
+        std::string default_stt_prompt_;
         bool enable_thinking_;
         std::mutex stop_mutex_;
         std::stop_source chat_stop_ { std::nostopstate };

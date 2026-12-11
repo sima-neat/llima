@@ -42,6 +42,7 @@ modalix:~$ llima run <model> [options]
 |----|----|
 | `model` | 모델 ID 또는 경로(예: `Qwen3-VL-8B-Instruct-a16w4`). |
 | `--stt_model_path` | 음성-텍스트 변환 모델에 대한 ELF 파일 경로(선택 사항). |
+| `--stt_prompt`, `--stt_prompt_file` | 도메인 용어와 같은 기본 음성 인식 컨텍스트를 텍스트 또는 파일로 지정합니다(선택 사항, `--stt_model_path` 필요). |
 
 사용 가능한 모든 옵션에 대해 `llima run -h`를 실행합니다.
 
@@ -72,6 +73,7 @@ CLI 모드에서 `llima run`을 실행하면 프롬프트에서 다음 명령어
 | `print history` | 채팅 기록을 인쇄합니다. |
 | `set audio <file>` | 음성 파일을 텍스트로 변환할 파일로 설정합니다. |
 | `set language <lang>` | 음성 인식에 사용되는 언어 설정을 지정합니다. |
+| `set prompt <text>` | 음성 인식 컨텍스트를 설정합니다. `<text>`를 생략하면 컨텍스트를 지웁니다. |
 | `set lora <name>` | `npy_files` 폴더에서 LoRA 가중치를 사용하세요. |
 | `unset lora` | LoRA 모델을 기본 모델로 되돌립니다. |
 | `enable-thinking` | 사고 모드를 활성화하고 채팅 기록을 삭제합니다. |
@@ -80,6 +82,32 @@ CLI 모드에서 `llima run`을 실행하면 프롬프트에서 다음 명령어
 | `help` | 사용 가능한 명령어를 출력합니다. |
 
 오디오를 지원하는 채팅 모델에서는 `add audio <file>` 다음에 질문이나 음성 인식 요청을 입력할 수 있습니다. `clear history`는 첨부 파일을 삭제합니다. 클립은 컴파일된 오디오 길이(`--max_audio_duration`)와 컨텍스트 제한을 넘지 않아야 합니다. `set audio`는 별도로 설정된 음성-텍스트 변환 모델을 사용합니다.
+
+## 음성 인식 컨텍스트
+
+Whisper는 OpenAI Whisper의 `prompt`(오픈 소스 패키지에서는 `initial_prompt`)와
+마찬가지로 앞선 텍스트를 컨텍스트로 받습니다. 제품 이름과 약어 등 철자와 어휘를
+유도하는 데 사용합니다. 컨텍스트는 이러한 단어가 나올 가능성을 높이지만 보장하지는
+않습니다. 중요한 용어만 넣으십시오. 업스트림 Whisper와 마찬가지로 길거나 반복적인
+컨텍스트는 Whisper가 그 내용을 반복하거나 음성을 건너뛰게 만들 수 있습니다.
+
+웹 모드에서는 `/v1/audio/transcriptions`와 `/v1/audio/translations`가
+`prompt` 또는 `initial_prompt`를 받습니다.
+
+``` console
+$ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
+    -F "file=@meeting.wav" \
+    -F "prompt=Modalix, SiMa.ai, PCIe, CSI-2, NPU"
+```
+
+요청 프롬프트는 빈 값을 포함하여 `--stt_prompt` 기본값을 대체합니다.
+런타임은 마지막 223개의 프롬프트 토큰을 유지하며, 각 토큰은 첫 번째로 전사되는
+토큰 앞에 디코더 단계를 하나씩 추가합니다. 프롬프트는 유효한 UTF-8이어야 하며
+`<|en|>`과 같은 Whisper 특수 토큰을 포함할 수 없습니다. 잘못된 `--stt_prompt`는
+시작 시 `llima run`을 중지시키고, 잘못된 요청 프롬프트는 HTTP 400을 반환합니다.
+Whisper에서는 처리할 수 없는 옵션도 HTTP 400을 반환합니다:
+`response_format`(`json` 이외의 값), 0이 아닌 `temperature`,
+`timestamp_granularities[]`, `chunking_strategy`, `include[]`.
 
 
 ## Neat를 사용하여 애플리케이션을 구축하세요.

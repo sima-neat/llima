@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <cstdlib>
+#include <stdexcept>
 
 extern "C"
 {
@@ -48,14 +50,22 @@ namespace simaai::llima
              std::optional<std::filesystem::path> draft_model_path,
              std::optional<std::string> system_prompt,
              std::optional<std::string> chat_template,
-             bool enable_thinking) :
+             bool enable_thinking,
+             std::optional<std::string> stt_prompt) :
         instance_("WEB"),
         models_(vlm_model_path,
                 draft_model_path,
                 whisper_model_path,
                 ModelOptions { .system_prompt = std::move(system_prompt), .chat_template = std::move(chat_template) }),
-        enable_thinking_(enable_thinking), logger_(make_component_logger("WEB")), sigint_(*this)
-    {}
+        default_stt_prompt_(stt_prompt.value_or("")), enable_thinking_(enable_thinking),
+        logger_(make_component_logger("WEB")), sigint_(*this)
+    {
+        if (!default_stt_prompt_.empty() && !models_.whisper)
+        {
+            throw std::invalid_argument("stt_prompt requires a Whisper model");
+        }
+        if (models_.whisper) { models_.whisper->validate_prompt(default_stt_prompt_); }
+    }
 
 
     Web::~Web()
@@ -501,11 +511,40 @@ namespace simaai::llima
 
     namespace
     {
+        // Older cpp-httplib stores plain multipart fields in params.
+        std::optional<std::string> get_form_value(const httplib::Request& req, const std::string& name)
+        {
+            if (req.has_param(name)) { return req.get_param_value(name); }
+            if (req.has_file(name)) { return req.get_file_value(name).content; }
+            return std::nullopt;
+        }
+
+        // Reject OpenAI audio options that Whisper decoding cannot honor instead of ignoring them.
+        std::optional<std::string> get_unsupported_audio_option(const httplib::Request& req)
+        {
+            if (auto format = get_form_value(req, "response_format"); format && *format != "json")
+            {
+                return "Unsupported response_format '" + *format + "'; only json is supported";
+            }
+            if (auto temperature = get_form_value(req, "temperature"))
+            {
+                char* end          = nullptr;
+                const double value = std::strtod(temperature->c_str(), &end);
+                if (end == temperature->c_str() || *end != '\0' || value != 0.0)
+                {
+                    return "Unsupported temperature '" + *temperature + "'; only 0 (greedy decoding) is supported";
+                }
+            }
+            for (const char* name : { "timestamp_granularities[]", "chunking_strategy", "include[]" })
+            {
+                if (get_form_value(req, name)) { return std::string { "Unsupported option '" } + name + "'"; }
+            }
+            return std::nullopt;
+        }
+
         std::string multipart_field(const httplib::Request& req, const char* field, const char* fallback)
         {
-            if (req.has_param(field)) { return req.get_param_value(field); }
-            if (req.has_file(field)) { return req.get_file_value(field).content; }
-            return fallback;
+            return get_form_value(req, field).value_or(fallback);
         }
 
         bool multipart_stream(const httplib::Request& req)
@@ -583,10 +622,24 @@ namespace simaai::llima
                 return;
             }
 
-            auto upload   = read_audio_upload(req);
+            if (auto error = get_unsupported_audio_option(req)) { throw std::invalid_argument(*error); }
+
+            // initial_prompt is the openai-whisper name for prompt. Omitting both keeps the default
+            // prompt, and sending an empty field clears it.
+            const auto prompt         = get_form_value(req, "prompt");
+            const auto initial_prompt = get_form_value(req, "initial_prompt");
+            if (prompt && initial_prompt)
+            {
+                throw std::invalid_argument("Use either prompt or initial_prompt, not both");
+            }
             auto language = multipart_field(req, "language", "auto");
             if (language.empty()) { language = "auto"; }
             TranscriptionOptions options { std::move(language), task };
+            options.prompt = prompt.value_or(initial_prompt.value_or(default_stt_prompt_));
+            // Reject an invalid prompt before barge-in and before a stream commits to HTTP 200.
+            models_.whisper->validate_prompt(options.prompt);
+
+            auto upload  = read_audio_upload(req);
             options.stop = begin_chat();
             if (multipart_stream(req))
             {

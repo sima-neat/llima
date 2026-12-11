@@ -13,7 +13,21 @@
 
 #include "RuntimeTestUtils.hpp"
 #include "TestSupport.hpp"
+#include "Tokenizer.hpp"
 #include "WhisperModel.hpp"
+
+namespace simaai::llima
+{
+
+    struct WhisperModelTestAccess
+    {
+        static std::vector<uint32_t> get_decoder_prefix(const WhisperModel& model)
+        {
+            return model.get_decoder_prefix();
+        }
+    };
+
+} // namespace simaai::llima
 
 namespace
 {
@@ -131,6 +145,56 @@ int main()
             if (survivor->run_model(audio, "auto").text != result.text)
             {
                 throw std::runtime_error("Releasing one ASR wrapper corrupted the survivor");
+            }
+
+            const auto transcribe_prompted = [&](const std::string& prompt) {
+                return survivor->transcribe(audio, simaai::llima::TranscriptionOptions { .prompt = prompt }).text;
+            };
+            const auto tokenizer = simaai::llima::Tokenizer::from_hf_json(model_dir / "devkit/tokenizer.json");
+            const std::vector<uint32_t> start_tokens = { tokenizer->token_to_id("<|startoftranscript|>"),
+                                                         tokenizer->token_to_id("<|en|>"),
+                                                         tokenizer->token_to_id("<|transcribe|>"),
+                                                         tokenizer->token_to_id("<|notimestamps|>") };
+            survivor->transcribe(audio, {});
+            if (simaai::llima::WhisperModelTestAccess::get_decoder_prefix(*survivor) != start_tokens)
+            {
+                throw std::runtime_error("Unprompted ASR decoder prefix is not the start sequence");
+            }
+            // The decoder must receive <|startofprev|>, the last 223 prompt tokens and the start sequence.
+            // Long repetitive prompts make Whisper repeat them, so the transcript is not checked.
+            std::string long_prompt;
+            for (int i = 0; i < 40; ++i) { long_prompt += "Agenda item. "; }
+            for (int i = 0; i < 100; ++i) { long_prompt += "Rayleigh scattering. "; }
+            const auto long_prompt_ids = tokenizer->encode(" " + long_prompt.substr(0, long_prompt.size() - 1), false);
+            std::vector<uint32_t> expected_prefix = { tokenizer->token_to_id("<|startofprev|>") };
+            expected_prefix.insert(expected_prefix.end(), long_prompt_ids.end() - 223, long_prompt_ids.end());
+            expected_prefix.insert(expected_prefix.end(), start_tokens.begin(), start_tokens.end());
+            transcribe_prompted(long_prompt);
+            if (simaai::llima::WhisperModelTestAccess::get_decoder_prefix(*survivor) != expected_prefix)
+            {
+                throw std::runtime_error("Long ASR prompt did not reach the decoder as the last 223 tokens");
+            }
+            // Whisper follows the prompt's style. With openai/whisper-small in FP32 this prompt turns
+            // " Why is the sky blue?" into " why is the sky blue".
+            const auto prompted_text = transcribe_prompted("hey there how are you doing today");
+            std::cout << "LLIMA_ASR prompted_text=" << prompted_text << '\n';
+            if (prompted_text == result.text
+                || normalize_transcript(prompted_text).find("why is the sky blue") == std::string::npos)
+            {
+                throw std::runtime_error("Prompt did not change the ASR transcript as expected: " + prompted_text);
+            }
+            simaai::llima::test::require_throws<std::invalid_argument>([&] { transcribe_prompted("<|en|> sky"); },
+                                                                       "ASR prompt with special tokens was accepted");
+            for (const std::string invalid : { std::string { "sky \xff" }, std::string { "sky \xe2\x82" },
+                                               std::string { "sky \xc0\xaf" }, std::string { "sky \xed\xa0\x80" } })
+            {
+                simaai::llima::test::require_throws<std::invalid_argument>(
+                    [&] { transcribe_prompted(invalid); }, "ASR prompt with invalid UTF-8 was accepted");
+            }
+            survivor->validate_prompt("Caf\xc3\xa9 \xe2\x98\x95 \xf0\x9f\x8c\x8c");
+            if (survivor->run_model(audio, "auto").text != result.text)
+            {
+                throw std::runtime_error("Unprompted ASR transcript changed after prompted runs");
             }
         }
 
