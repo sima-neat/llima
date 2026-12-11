@@ -376,19 +376,19 @@ int main(int argc, char** argv)
             const size_t sampled = std::distance(gold_a.begin(), late_raw_stop) + 1;
             require(profiled.generated_tokens == sampled && profiled.token_durations.size() == sampled,
                     "Profiling omitted the later stop token's timing");
-            const auto late_stop = std::find_if(reference.token_ids.begin() + 1, reference.token_ids.end(),
-                                                [&](uint32_t token) { return token != reference.token_ids.front(); });
-            require(late_stop != reference.token_ids.end(), "Need a distinct late stop token");
-            const auto stopped_chat = first->generate(option_chat, { .max_new_tokens      = 32,
-                                                                     .stop_token_ids      = std::set { *late_stop },
-                                                                     .performance_summary = false,
-                                                                     .preserve_structural_tokens = false });
-            require(stopped_chat.finish == FinishReason::Stop
-                        && stopped_chat.token_ids == std::vector<uint32_t>(reference.token_ids.begin(), late_stop)
-                        && stopped_chat.performance.token_durations.size() == stopped_chat.performance.generated_tokens
-                        && stopped_chat.performance.generated_tokens == stopped_chat.token_ids.size(),
-                    "A later stop token left an extra timing sample");
         }
+        const auto late_stop = std::find_if(reference.token_ids.begin() + 1, reference.token_ids.end(),
+                                            [&](uint32_t token) { return token != reference.token_ids.front(); });
+        require(late_stop != reference.token_ids.end(), "Need a distinct late stop token");
+        const auto stopped_chat = first->generate(option_chat, { .max_new_tokens             = 32,
+                                                                 .stop_token_ids             = std::set { *late_stop },
+                                                                 .performance_summary        = false,
+                                                                 .preserve_structural_tokens = false });
+        require(stopped_chat.finish == FinishReason::Stop
+                    && stopped_chat.token_ids == std::vector<uint32_t>(reference.token_ids.begin(), late_stop)
+                    && stopped_chat.performance.token_durations.size() == stopped_chat.performance.generated_tokens
+                    && stopped_chat.performance.generated_tokens == stopped_chat.token_ids.size(),
+                "A later stop token left extra tokens or timing samples");
         if (cfg.pipeline_cfg.return_logits && !draft)
         {
             const auto suffix = std::span<const uint32_t>(b).last(2);
