@@ -314,6 +314,12 @@ namespace simaai::llima
                 );
             }
 
+            // The DFlash 2 draft post appends the selector projection after the logits.
+            if (cfg_.lm_cfg.is_dflash_draft() && cfg_.lm_cfg.speculative_decoding_cfg->is_dflash2())
+            {
+                post_ofms.emplace_back(&get_buffer(fmt::format("n{}_dflash2_selector_hidden", post_num_tokens)));
+            }
+
             // Draft post produces an additional output: hidden states for next iteration.
             if (is_eagle3_draft || is_gemma4_mtp_draft)
             {

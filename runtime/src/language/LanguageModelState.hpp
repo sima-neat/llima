@@ -34,6 +34,7 @@ namespace simaai::llima
         void prepare_embeddings();
         void load();
         void load_per_layer_embeddings();
+        void load_dflash2_codebooks();
         bool ready          = false;
         size_t buffer_bytes = 0;
         std::map<std::string, std::weak_ptr<LoraAdapter>> adapters;
@@ -46,6 +47,9 @@ namespace simaai::llima
         std::vector<MlaBuffer*> per_layer_embedding_shards;
         std::vector<int32_t> d2t;
         std::vector<uint32_t> gemma4_token_ordering;
+        // DFlash 2 candidate selector codebooks, (vocab_size, selector_rank) each.
+        std::vector<Eigen::bfloat16> dflash2_predecessor_codebook;
+        std::vector<Eigen::bfloat16> dflash2_successor_codebook;
         eagle_helpers::EagleTreeMask eagle3_initial_mask;
     };
 
@@ -162,6 +166,9 @@ namespace simaai::llima
         std::vector<uint32_t> emitted;
         std::vector<LmHeadLogitView> logit_views;
         std::vector<Eigen::bfloat16> attention_mask;
+        // DFlash 2: top-k token ids and logits of each proposal row, row-major.
+        std::vector<uint32_t> candidate_ids;
+        std::vector<float> candidate_logits;
         uint16_t resolved_prefix = 0;
     };
 

@@ -10,6 +10,7 @@
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
 #include "language/LayerExecutor.hpp"
+#include "language/speculative/DflashHelpers.hpp"
 #include <fmt/format.h>
 
 
@@ -175,19 +176,17 @@ namespace simaai::llima
         const uint16_t aligned_context = cache_key.aligned_position + 1;
         const Eigen::bfloat16 neg_inf { -std::numeric_limits<float>::infinity() };
         mask.assign(static_cast<size_t>(num_tokens) * aligned_context, neg_inf);
+        const std::optional<uint32_t> sliding_window =
+            layer_type == LayerType::SlidingAttention ?
+                std::optional<uint32_t> { cfg_.lm_cfg.attn_cfg.sliding_window.value() } :
+                std::nullopt;
 
         for (uint16_t query = 0; query < num_tokens; ++query)
         {
-            const uint16_t query_position = token_idx + query;
-            const uint16_t end = bidirectional ? token_idx + num_tokens : static_cast<uint16_t>(query_position + 1);
-            const uint16_t begin =
-                layer_type == LayerType::SlidingAttention ?
-                    std::max<uint16_t>(cache_begin,
-                                       end - std::min<uint16_t>(end, cfg_.lm_cfg.attn_cfg.sliding_window.value())) :
-                    0;
-            std::fill(mask.begin() + static_cast<size_t>(query) * aligned_context + begin - cache_begin,
-                      mask.begin() + static_cast<size_t>(query) * aligned_context + end - cache_begin,
-                      Eigen::bfloat16 { 0.0f });
+            const auto columns = dflash_helpers::get_draft_mask_columns(token_idx, num_tokens, query, bidirectional,
+                                                                        sliding_window, cache_begin);
+            const auto row     = mask.begin() + static_cast<size_t>(query) * aligned_context;
+            std::fill(row + columns.begin, row + columns.end, Eigen::bfloat16 { 0.0f });
         }
         get_buffer("future_token_mask").upload_raw(mask.data(), 0, mask.size() * sizeof(Eigen::bfloat16));
     }
@@ -242,6 +241,57 @@ namespace simaai::llima
         active_cache_->kv_cache_len = token_idx + valid_tokens;
     }
 
+    void LanguageModel::select_dflash2_path(uint32_t anchor_token, uint16_t num_tokens, DflashScratch& scratch)
+    {
+        // Keep each proposal row's top-k logits, then trace one path through them.
+        const auto& spec     = cfg_.lm_cfg.speculative_decoding_cfg.value();
+        const uint32_t rank  = spec.dflash_selector_rank;
+        const uint32_t top_k = spec.dflash_selector_top_k;
+        // The draft's scale and soft cap keep the logit order, so they apply after the top-k.
+        const float multiplier = spec.dflash_output_multiplier;
+        const float softcap    = spec.dflash_final_logit_softcapping;
+        auto& proposals        = scratch.proposals;
+        const int rows         = static_cast<int>(proposals.size());
+        auto& ids              = scratch.candidate_ids;
+        auto& logits           = scratch.candidate_logits;
+        ids.resize(static_cast<size_t>(rows) * top_k);
+        logits.resize(static_cast<size_t>(rows) * top_k);
+        const auto& views = scratch.logit_views;
+
+#pragma omp parallel for schedule(static)
+        for (int row = 0; row < rows; ++row)
+        {
+            std::vector<dflash_helpers::SelectorCandidate> heap;
+            heap.reserve(top_k + 1);
+            for (const auto& view : views)
+            {
+                const auto* values =
+                    reinterpret_cast<const Eigen::bfloat16*>(view.data + static_cast<size_t>(row) * view.row_bytes);
+                dflash_helpers::offer_top_k_candidates(heap, top_k, { values, view.width }, view.vocab_begin);
+            }
+            const size_t row_begin = static_cast<size_t>(row) * top_k;
+            dflash_helpers::store_top_k_candidates(heap, multiplier, softcap, std::span(ids).subspan(row_begin, top_k),
+                                                   std::span(logits).subspan(row_begin, top_k));
+        }
+
+        auto& hidden_buffer = get_buffer(fmt::format("n{}_dflash2_selector_hidden", num_tokens));
+        hidden_buffer.invalidate_cache();
+        const size_t hidden_row_stride =
+            hidden_buffer.get_buf_len(std::vector<uint32_t> { 1, rank }) / sizeof(Eigen::bfloat16);
+        const dflash_helpers::SelectorPathInputs inputs {
+            .candidate_ids        = ids,
+            .candidate_logits     = logits,
+            .hidden_rows          = { static_cast<const Eigen::bfloat16*>(hidden_buffer.get_virtual_addr()),
+                                      static_cast<size_t>(rows) * hidden_row_stride },
+            .hidden_row_stride    = hidden_row_stride,
+            .predecessor_codebook = assets_->dflash2_predecessor_codebook,
+            .successor_codebook   = assets_->dflash2_successor_codebook,
+            .rank                 = rank,
+            .top_k                = top_k,
+        };
+        dflash_helpers::trace_selector_path(inputs, anchor_token, proposals);
+    }
+
     const std::vector<uint32_t>& LanguageModel::run_dflash_draft(LanguageModel& target_lm,
                                                                  uint32_t anchor_token,
                                                                  uint16_t token_idx,
@@ -263,7 +313,7 @@ namespace simaai::llima
         for (uint8_t layer_idx = 0; layer_idx < cfg_.lm_cfg.num_hidden_layers; ++layer_idx)
         {
             const auto& layer_type   = cfg_.lm_cfg.layer_types[layer_idx];
-            const bool bidirectional = layer_type == LayerType::FullAttention;
+            const bool bidirectional = !cfg_.lm_cfg.speculative_decoding_cfg->is_dflash_causal(layer_type);
             if (!active_mask_type.has_value() || *active_mask_type != layer_type)
             {
                 MlaModelWithBuffer::run_queue();
@@ -286,10 +336,17 @@ namespace simaai::llima
         prepare_lm_head_logit_views(num_tokens, proposals.size(), views);
         for (const auto& view : views) { view.buffer->invalidate_cache(); }
 
-#pragma omp parallel for schedule(static)
-        for (int row = 0; row < static_cast<int>(proposals.size()); ++row)
+        if (cfg_.lm_cfg.speculative_decoding_cfg.value().is_dflash2())
         {
-            proposals[row] = argmax_lm_head_row(views, row);
+            select_dflash2_path(anchor_token, num_tokens, scratch);
+        }
+        else
+        {
+#pragma omp parallel for schedule(static)
+            for (int row = 0; row < static_cast<int>(proposals.size()); ++row)
+            {
+                proposals[row] = argmax_lm_head_row(views, row);
+            }
         }
 
         // Drop the noisy block. The next accepted target context overwrites its rows.
