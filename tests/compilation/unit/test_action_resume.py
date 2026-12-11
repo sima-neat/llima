@@ -1,0 +1,204 @@
+"""Resume skips compiled graphs only. Every small derived file is rewritten, and only with the
+options of the build it resumes: provenance.json records them, and a change is refused."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sima_lmm.model.action.vla_config import POLICY_CONTRACT_FILE_NAME
+from tests.compilation.helpers.lerobot_dataset import write_dataset
+from tests.compilation.helpers.tiny_pi05 import VOCAB, build_model, write_package
+
+pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
+
+CAMERAS = ("observation.images.image", "observation.images.wrist")
+
+
+def test_resume_rewrites_every_derived_file(tmp_path, monkeypatch):
+    model = build_model(tmp_path, monkeypatch, num_steps=2)
+    write_package(model, monkeypatch)
+    devkit = model.sima_devkit_path
+    (devkit / "tokenizer_config.json").write_text("{}")  # a stale staged file
+    (model.policy_path / "stale.json").write_text("{}")
+    model = build_model(tmp_path, monkeypatch, num_steps=2)
+    write_package(model, monkeypatch, resume=True)
+    assert json.loads((devkit / "tokenizer_config.json").read_text()) != {}
+    assert not (model.policy_path / "stale.json").exists()
+    provenance = json.loads((devkit / "provenance.json").read_text())
+    assert provenance["transcribed_from"] == {"lerobot": "0.7.0"}
+    assert provenance["options"]["num_steps"] == 2 and provenance["options"]["dataset"] is None
+
+
+def test_resume_refuses_changed_options(tmp_path, monkeypatch):
+    write_package(build_model(tmp_path, monkeypatch, num_steps=3), monkeypatch)
+    with pytest.raises(ValueError, match=r"num_steps was 3, is now 2\. Pass the same options"):
+        write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch, resume=True)
+    # Without resume, the build starts over with the new options.
+    write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch)
+
+
+def _files(directory):
+    return {p.relative_to(directory): p.read_bytes() for p in sorted(directory.rglob("*")) if p.is_file()}
+
+
+def test_resume_keeps_the_dataset_options(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    data = write_dataset(tmp_path / "ds", cameras=CAMERAS, state=4, actions=3)
+    model = build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2)
+    write_package(model, monkeypatch)
+    contract = json.loads((model.sima_devkit_path / POLICY_CONTRACT_FILE_NAME).read_text())
+    assert contract["robot"]["fps"] == 10
+    fixtures = _files(model.fixtures_path)
+    assert sorted(p.name for p in model.fixtures_path.iterdir() if p.is_dir()) == ["s00", "s01"]
+
+    # Resume without the dataset would drop the robot section and the fixtures: refused.
+    with pytest.raises(ValueError, match=r"--data was \{.*\"name\": \"ds\".*\}, is now absent"):
+        write_package(build_model(tmp_path, monkeypatch), monkeypatch, resume=True)
+    # The same dataset: the contract and the fixtures are written again, identical.
+    model = build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2)
+    write_package(model, monkeypatch, resume=True)
+    assert json.loads((model.sima_devkit_path / POLICY_CONTRACT_FILE_NAME).read_text()) == contract
+    assert _files(model.fixtures_path) == fixtures
+    with pytest.raises(ValueError, match="--num_fixtures was 2, is now 3"):
+        write_package(build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=3), monkeypatch, resume=True)
+
+
+def test_fixtures_are_written_by_the_float_pass(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    from sima_lmm.host.configuration_helper import default_configuration
+
+    data = write_dataset(tmp_path / "ds", cameras=CAMERAS, state=4, actions=3)
+    model = build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2)
+    precision = default_configuration(model)["precision"]
+    model.gen_devkit_files(precision)
+    # The devkit pass writes the robot section and runs no model.
+    assert _contract_robot(model)["fps"] == 10 and not model.fixtures_path.exists()
+    model.gen_fixtures(precision)
+    written = _files(model.fixtures_path)
+    (model.fixtures_path / "s00" / "noise.npy").write_bytes(b"kept")  # resume keeps complete fixtures
+    model.gen_fixtures(precision, resume=True)
+    assert (model.fixtures_path / "s00" / "noise.npy").read_bytes() == b"kept"
+    model.gen_fixtures(precision)  # without resume they are written again
+    assert _files(model.fixtures_path) == written
+
+
+def test_a_model_read_back_after_compiling_runs_with_the_package_step_tables(tmp_path, monkeypatch):
+    from sima_lmm.model.base import EvalMode
+    from sima_lmm.model.action.host_engine import HostActionModel
+
+    model = build_model(tmp_path, monkeypatch)
+    write_package(model, monkeypatch)
+    written = model.cfg.step_tables
+    assert written
+    # Mark one table on disk: the host engine must read the package's files, not recompute them.
+    name, entry = sorted(written.items())[0]
+    marked = np.full(entry.shape, 0.25, np.float32)
+    np.save(model.sima_path / entry.file, marked)
+    # llima-compile writes the fixtures from a fresh model, which holds no step tables in memory.
+    fresh = build_model(tmp_path, monkeypatch)
+    assert not fresh.cfg.step_tables
+    tables = HostActionModel(fresh, EvalMode.FP32).step_tables
+    assert sorted(tables) == sorted(written)
+    np.testing.assert_array_equal(tables[name], marked)
+    for other, table in written.items():
+        assert tables[other].shape == table.shape
+
+
+def _contract_robot(model):
+    return json.loads((model.sima_devkit_path / POLICY_CONTRACT_FILE_NAME).read_text())["robot"]
+
+
+def test_models_from_one_output_directory_stage_privately(tmp_path, monkeypatch):
+    import gc
+
+    first = build_model(tmp_path, monkeypatch)
+    second = build_model(tmp_path, monkeypatch)
+    staged = [Path(m.hf_model.hf_cache) for m in (first, second)]
+    assert staged[0] != staged[1] and all((s / "tokenizer_config.json").is_file() for s in staged)
+    write_package(first, monkeypatch)  # the second's staging is untouched by the first's run
+    assert all((s / "tokenizer_config.json").is_file() for s in staged)
+    del first, second
+    gc.collect()
+    assert not any((tmp_path / "out" / "staging").iterdir())
+
+
+def test_fixtures_hold_the_stage_values_the_contract_calls_for(tmp_path, monkeypatch):
+    pytest.importorskip("av")
+    data = write_dataset(tmp_path / "ds", cameras=CAMERAS, state=4, actions=3)
+    model = build_model(tmp_path, monkeypatch, dataset=data, num_fixtures=2)
+    write_package(model, monkeypatch)
+    contract = json.loads((model.sima_devkit_path / POLICY_CONTRACT_FILE_NAME).read_text())
+    keys = [camera["key"] for camera in contract["cameras"]]
+    sample = model.fixtures_path / "s00" / "model"
+    files = sorted(str(p.relative_to(sample)) for p in sample.rglob("*") if p.is_file())
+    # pi0.5: 1-D RoPE (positions, no M-RoPE rows), no intermediate camera image, one joint mask.
+    assert files == sorted(["tokens.npy", "state_norm.npy", "prompt.txt", "valid.npy", "image.npy", "att.npy",
+                            "prefix_mask.npy", "positions.npy", "mask_joint.npy",
+                            *(f"pixel_values/{key}.npy" for key in keys)])
+    tokens = model.cfg.prefix.tokens
+    assert np.load(sample / "prefix_mask.npy").shape == (tokens, tokens)
+    assert np.load(sample / "valid.npy").dtype == np.uint8 and np.load(sample / "positions.npy").dtype == np.int32
+    joint = next(shape for part in model.head_parts() for shape, bind in part.inputs().values() if bind == "mask:joint")
+    assert np.load(sample / "mask_joint.npy").shape == tuple(joint[-2:])
+    camera = contract["cameras"][0]
+    assert np.load(sample / "pixel_values" / f"{camera['key']}.npy").shape == (camera["height"], camera["width"], 3)
+    assert (sample / "prompt.txt").read_text().startswith("Task: pick")
+    # The same function writes them for an existing fixture directory: identical files.
+    before = _files(model.fixtures_path)
+    model.write_stage_values()
+    assert _files(model.fixtures_path) == before
+
+
+def _sentencepiece_tokenizer(directory: Path) -> Path:
+    """A bare SentencePiece tokenizer.model (as openpi ships PaliGemma's), which the family converts; the
+    Gemma conversion adds three special tokens to the model's pieces."""
+    spm = pytest.importorskip("sentencepiece")
+    directory.mkdir(parents=True)
+    text = directory / "text.txt"
+    words = ["task", "pick", "the", "cube", "state", "action"] + [f"w{i}x{i * 7 % 13}" for i in range(200)]
+    text.write_text("\n".join(" ".join(words[i:i + 9]) for i in range(len(words))))
+    spm.SentencePieceTrainer.train(input=str(text), model_prefix=str(directory / "tokenizer"), vocab_size=VOCAB - 3,
+                                   model_type="word", bos_id=2, eos_id=1, unk_id=3, pad_id=0)
+    text.unlink()
+    (directory / "tokenizer.vocab").unlink()
+    return directory
+
+
+def _absolute_paths(value) -> list[str]:
+    if isinstance(value, str):
+        return [value] if Path(value).is_absolute() else []
+    items = value.values() if isinstance(value, dict) else value if isinstance(value, list) else []
+    return [path for item in items for path in _absolute_paths(item)]
+
+
+def test_a_tokenizer_staged_online_or_offline_gives_the_same_files_and_digest(tmp_path, monkeypatch):
+    import transformers.tokenization_utils_base as loading
+
+    tokenizer = _sentencepiece_tokenizer(tmp_path / "sp")
+    staged = {}
+    for offline in (False, True):  # HF_HUB_OFFLINE: transformers then loads with local_files_only
+        monkeypatch.setattr(loading, "is_offline_mode", lambda offline=offline: offline)
+        model = build_model(tmp_path / f"offline_{offline}", monkeypatch, tokenizer=tokenizer)
+        files = {p.name: p.read_bytes() for p in Path(model.hf_model.hf_cache).iterdir() if p.is_file()}
+        staged[offline] = files, model.options_record({})["tokenizer"]
+    assert "tokenizer_config.json" in staged[False][0]
+    assert staged[False] == staged[True]
+    config = json.loads(staged[True][0]["tokenizer_config.json"])
+    assert not {"local_files_only", "is_local", "name_or_path"} & set(config)
+
+
+def test_a_converted_tokenizer_carries_no_machine_path_and_resumes(tmp_path, monkeypatch):
+    tokenizer = _sentencepiece_tokenizer(tmp_path / "sp")
+    model = build_model(tmp_path, monkeypatch, tokenizer=tokenizer)
+    staged = Path(model.hf_model.hf_cache)
+    for path in staged.glob("*.json"):
+        assert _absolute_paths(json.loads(path.read_text())) == [], path.name
+    write_package(model, monkeypatch)
+    for path in model.sima_devkit_path.glob("*.json"):
+        assert _absolute_paths(json.loads(path.read_text())) == [], path.name
+    # The options record hashes the staged tokenizer: a second model stages in another directory,
+    # and the resume is accepted.
+    model = build_model(tmp_path, monkeypatch, tokenizer=tokenizer)
+    write_package(model, monkeypatch, resume=True)
