@@ -128,7 +128,8 @@ def test_resume_refuses_other_node_precisions(tmp_path, monkeypatch):
     selected = default_configuration(model)["precision"]
     layer = next(iter(selected))
     with pytest.raises(ValueError, match=r"the per-node precisions \(configuration file\) was absent, is now"):
-        model.gen_devkit_files(selected, resume=True, node_precision={layer: {"down_proj": BF16}})
+        model.gen_files(FileGenMode.DEVKIT, gen_config={"precision": selected,
+                                                         "node_precision": {layer: {"down_proj": BF16}}}, resume=True)
     model.gen_devkit_files(selected, node_precision={layer: {"down_proj": BF16}})
     assert json.loads(provenance.read_text())["options"]["node_precision"] == {
         f"{layer.part}_{layer.part_idx}": {"down_proj": "BF16"}}

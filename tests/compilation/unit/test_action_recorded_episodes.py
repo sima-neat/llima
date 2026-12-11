@@ -212,13 +212,14 @@ def test_a_resume_refuses_fixtures_recorded_with_another_configuration_file(tmp_
     only when the file is the one they were recorded with."""
     data = _dataset(tmp_path)
     model, config = _compile(tmp_path, monkeypatch, data, num_fixtures=2, with_config=True)
-    model.gen_fixtures(config["precision"], resume=True)  # the same file: the fixtures are kept
+    monkeypatch.setattr(model, "_gen_graphs", lambda *_: None)  # the float pass writes only the fixtures
+    model.gen_files(FileGenMode.SOURCE_TO_FP, gen_config=config, resume=True)  # the same file: they are kept
     configuration = tmp_path / "hook.py"
     configuration.write_text(configuration.read_text()
                              + "\ndef get_episode_instruction(model_properties, episode):\n    return 'land'\n")
     with pytest.raises(ValueError, match=r"resume would change .*the configuration file \(-c\) the fixtures' "
                                          r"instructions come from was"):
-        model.gen_fixtures(config["precision"], resume=True)
+        model.gen_files(FileGenMode.SOURCE_TO_FP, gen_config=config, resume=True)
 
 
 def test_an_instruction_that_does_not_fit_is_refused_naming_the_episode(tmp_path, monkeypatch):
