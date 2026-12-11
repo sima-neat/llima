@@ -346,7 +346,7 @@ def test_host_run_starts_the_flow_at_the_source(monkeypatch):
     host.cfg, host.contract, host.eval_mode, host.keep_parts = vla, {"state": {"padded_size": 4}}, None, True
     host._networks, host._step_tables = {}, {}
     host.policy = SimpleNamespace(actions=lambda x, state: (x, x), clip=lambda values: values)
-    host.prefix = lambda images, tokens, state_row=None: ({}, np.ones(vla.prefix.tokens, bool))
+    host.prefix = lambda images, tokens, written=None, embeds_valid=None: ({}, np.ones(vla.prefix.tokens, bool))
     noise = np.random.default_rng(9).standard_normal((HORIZON, LANES)).astype(np.float32)
     monkeypatch.setattr(host_engine, "lane_state", lambda state, contract: np.zeros((1, 1, 1, 4), np.float32))
     result = host.run({}, None, "", noise, tokens=np.arange(3), state_norm=np.zeros(4, np.float32))

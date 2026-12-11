@@ -104,3 +104,79 @@ def test_cli_keeps_the_llm_defaults_for_other_models(tmp_path, monkeypatch):
         "max_num_tokens": 4096, "language_group_size": 128, "future_token_mask_size": 128,
         "quantize_embeddings": True, "quantize_kv_cache": True}
     assert bound["action_options"] is None
+
+
+def _cli(monkeypatch, model, out, *options):
+    import sys
+
+    from sima_lmm.host import compile_lmm
+
+    calls = []
+    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(sys, "argv", ["llima-compile", str(model), "-o", str(out), "-j", "1", *options])
+    compile_lmm.main()
+    return calls[0]
+
+
+@pytest.mark.parametrize("option", [
+    ["--embodiment", "arm"], ["--camera_size", "480x640"], ["--max_instruction_tokens", "16"],
+])
+def test_action_options_are_refused_for_other_models(tmp_path, monkeypatch, capsys, option):
+    (tmp_path / "model").mkdir()
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, tmp_path / "model", tmp_path / "out", *option)
+    assert f"{option[0]} applies to action-model checkpoints only" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("option, name", [
+    (["--embodiment", "arm"], "embodiment"), (["--camera_size", "480x640"], "camera_size"),
+])
+def test_family_options_are_refused_for_families_that_do_not_read_them(tmp_path, monkeypatch, capsys,
+                                                                        option, name):
+    patch_family(monkeypatch)
+    checkpoint, _ = write_checkpoint(tmp_path)
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, checkpoint, tmp_path / "out", *option)
+    assert f"{name} does not apply to pi05 checkpoints (llima-compile --{name})" in capsys.readouterr().err
+
+
+def test_family_options_are_refused_through_the_python_api(tmp_path, monkeypatch):
+    from sima_lmm.model.action.action_model import ActionModel
+
+    patch_family(monkeypatch)
+    checkpoint, tokenizer = write_checkpoint(tmp_path)
+    options = ActionCompileOptions(tokenizer=tokenizer, embodiment="arm", camera_size=(480, 640))
+    with pytest.raises(ValueError, match="embodiment, camera_size do not apply to pi05 checkpoints"):
+        ActionModel.from_checkpoint(checkpoint, tmp_path / "out" / "sima_files", options)
+
+
+@pytest.mark.parametrize("value", ["480", "480x", "x640", "480*640", "ax640", "0x640", "480x0"])
+def test_camera_size_must_be_height_x_width(tmp_path, monkeypatch, capsys, value):
+    from tests.compilation.helpers import tiny_openfly
+
+    checkpoint = tmp_path / "openfly"
+    tiny_openfly.build(checkpoint)
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, checkpoint, tmp_path / "out", "--embodiment", "env_gs_ecust", "--camera_size", value)
+    assert "camera_size must be" in capsys.readouterr().err
+
+
+def test_family_options_are_passed_to_a_family_that_reads_them(tmp_path, monkeypatch):
+    from tests.compilation.helpers import tiny_openfly
+
+    checkpoint = tmp_path / "openfly"
+    tiny_openfly.build(checkpoint)
+    call = _cli(monkeypatch, checkpoint, tmp_path / "out", "--embodiment", "env_gs_ecust", "--camera_size", "480X640",
+                "--max_instruction_tokens", "12")
+    assert call["action_options"] == ActionCompileOptions(embodiment="env_gs_ecust", camera_size=(480, 640),
+                                                          max_instruction_tokens=12)
+
+
+def test_max_instruction_tokens_is_passed_for_every_family_and_checked(tmp_path, monkeypatch, capsys):
+    patch_family(monkeypatch)
+    checkpoint, _ = write_checkpoint(tmp_path)
+    call = _cli(monkeypatch, checkpoint, tmp_path / "out", "--max_instruction_tokens", "4")
+    assert call["action_options"] == ActionCompileOptions(max_instruction_tokens=4)
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, checkpoint, tmp_path / "out", "--max_instruction_tokens", "0")
+    assert "max_instruction_tokens must be positive" in capsys.readouterr().err

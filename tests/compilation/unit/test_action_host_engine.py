@@ -28,12 +28,12 @@ def _vla_with_state():
 def test_assemble_prefix_places_the_state_row_after_the_instruction():
     vla = _vla_with_state()
     language = np.full((5, WIDTH), 2.0, np.float32)
-    state_row = np.full(WIDTH, 3.0, np.float32)
-    hidden, pad, att = assemble_prefix(vla, set(), lambda key: np.ones((8, WIDTH)), language, state_row)
     state_index = vla.prefix.rows - 1
+    state_row = np.full(WIDTH, 3.0, np.float32)
+    hidden, pad, att = assemble_prefix(vla, set(), lambda key: np.ones((8, WIDTH)), language, {state_index: state_row})
     assert (hidden[:8] == 1).all() and (hidden[8:13] == 2).all() and (hidden[state_index] == 3).all()
     assert pad[state_index] and not pad[13:state_index].any() and att[state_index] == 1
-    with pytest.raises(ValueError, match="no state row"):
+    with pytest.raises(ValueError, match="state rows at .* were not computed"):
         assemble_prefix(vla, set(), lambda key: np.ones((8, WIDTH)), language, None)
 
 
@@ -57,9 +57,9 @@ def test_reference_run_computes_the_state_row_from_the_padded_state():
 class _Part:
     """A head graph stand-in: fixed binds and a function of its inputs."""
 
-    def __init__(self, part, phase, inputs, outputs, function):
+    def __init__(self, part, phase, inputs, outputs, function, begins=None):
         self.PART, self.PHASE, self.model_name = part, phase, part
-        self._inputs, self._outputs, self._function = inputs, outputs, function
+        self._inputs, self._outputs, self._function, self._begins = inputs, outputs, function, begins or {}
 
     def inputs(self):
         return self._inputs
@@ -68,7 +68,7 @@ class _Part:
         return self._outputs
 
     def begins(self):
-        return {}
+        return self._begins
 
     def run_model(self, eval_mode, ifms, networks=None):
         return self._function(*ifms)
@@ -80,7 +80,7 @@ def test_host_run_encodes_the_state_before_the_prefix():
     calls = []
     encoder = _Part(STATE_ENCODER_LAYER, "request", {"state": ((1, 1, 1, 4), Bind.STATE)},
                     {"state_row": Bind.INPUT_EMBEDS},
-                    lambda state: calls.append("encoder") or [state.reshape(-1)[:2] * 2])
+                    lambda state: calls.append("encoder") or [state.reshape(-1)[:2] * 2], {"state_row": 7})
     step = _Part("action_expert", "step", {"actions": ((1, 1, HORIZON, LANES), Bind.ACTIONS)},
                  {"velocity": Bind.VELOCITY}, lambda actions: [np.zeros_like(actions)])
     host = HostActionModel.__new__(HostActionModel)
@@ -90,9 +90,10 @@ def test_host_run_encodes_the_state_before_the_prefix():
     host._step_tables = {}
     host.policy = SimpleNamespace(actions=lambda x, state: (x, x), clip=lambda values: values)
 
-    def prefix(images, tokens, state_row=None):
+    def prefix(images, tokens, written=None, embeds_valid=None):
         calls.append("prefix")
-        np.testing.assert_array_equal(state_row, [1.0, -2.0])
+        assert list(written) == [7] and embeds_valid is None
+        np.testing.assert_array_equal(written[7], [[1.0, -2.0]])
         return {}, np.zeros(vla.prefix.tokens, bool)
 
     host.prefix = prefix
@@ -149,7 +150,8 @@ def test_model_coordinate_states_are_clipped_as_normalized_ones():
     vla.step_tables = {}
     seen = []
     encoder = _Part(STATE_ENCODER_LAYER, "request", {"state": ((1, 1, 1, 4), Bind.STATE)},
-                    {"state_row": Bind.INPUT_EMBEDS}, lambda state: seen.append(state.copy()) or [state.reshape(-1)[:2]])
+                    {"state_row": Bind.INPUT_EMBEDS},
+                    lambda state: seen.append(state.copy()) or [state.reshape(-1)[:2]], {"state_row": 7})
     step = _Part("action_expert", "step", {"actions": ((1, 1, HORIZON, LANES), Bind.ACTIONS)},
                  {"velocity": Bind.VELOCITY}, lambda actions: [np.zeros_like(actions)])
     host = HostActionModel.__new__(HostActionModel)
@@ -158,7 +160,7 @@ def test_model_coordinate_states_are_clipped_as_normalized_ones():
     host._networks = {}
     host._step_tables = {}
     host.policy = SimpleNamespace(actions=lambda x, state: (x, x), clip=lambda values: np.clip(values, -0.75, 0.75))
-    host.prefix = lambda images, tokens, state_row=None: ({}, np.zeros(vla.prefix.tokens, bool))
+    host.prefix = lambda images, tokens, written=None, embeds_valid=None: ({}, np.zeros(vla.prefix.tokens, bool))
     noise = np.ones((HORIZON, LANES), np.float32)
     out = host.run({}, None, "", noise, tokens=np.arange(3), state_norm=np.array([0.5, -1.0], np.float32))
     clipped = host.run({}, None, "", noise, tokens=np.arange(3), state_norm=np.array([0.5, -0.75], np.float32))

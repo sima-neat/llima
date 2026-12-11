@@ -39,6 +39,56 @@ def test_resume_refuses_changed_options(tmp_path, monkeypatch):
     write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch)
 
 
+def test_resume_refuses_another_delta_chunk_size(tmp_path, monkeypatch):
+    # Compiled graph names do not carry the chunk size of the prefix's delta rule: provenance does.
+    model = build_model(tmp_path, monkeypatch, num_steps=2)
+    write_package(model, monkeypatch)
+    assert "prefix_delta_chunk_rows" not in json.loads(
+        (model.sima_devkit_path / "provenance.json").read_text())["options"]  # unchanged without chunks
+    monkeypatch.setattr(type(model.family), "prefix_delta_chunk_rows", lambda self: 64)
+    model = build_model(tmp_path, monkeypatch, num_steps=2)
+    with pytest.raises(ValueError, match=r"prefix_delta_chunk_rows was absent, is now 64"):
+        write_package(model, monkeypatch, resume=True)
+    write_package(model, monkeypatch)
+    assert json.loads((model.sima_devkit_path / "provenance.json").read_text())[
+        "options"]["prefix_delta_chunk_rows"] == 64
+
+
+@pytest.mark.parametrize("mode", ["SOURCE_TO_FP", "FP_TO_QUANT", "SOURCE_TO_QUANT", "MODEL_SDK_COMPILE"])
+@pytest.mark.parametrize("change", ["max_instruction_tokens", "prefix_delta_chunk_rows", "precision",
+                                    "node_precision"])
+def test_a_resumed_pass_refuses_changes_before_reusing_any_graph(tmp_path, monkeypatch, mode, change):
+    """Graph and MPK names carry neither the prefix rows, the delta-rule chunk size nor the precisions:
+    every compiler pass checks them against provenance.json before it builds or reuses a graph."""
+    from sima_lmm.host.configuration_helper import default_configuration
+    from sima_lmm.model import FileGenMode, FileGenPrecision
+    from sima_lmm.model.action.action_model import ActionModel
+
+    model = build_model(tmp_path, monkeypatch, num_steps=2)
+    write_package(model, monkeypatch)
+    options = {"num_steps": 2}
+    if change == "max_instruction_tokens":
+        options["max_instruction_tokens"] = 4
+    if change == "prefix_delta_chunk_rows":
+        monkeypatch.setattr(type(model.family), "prefix_delta_chunk_rows", lambda self: 64)
+    model = build_model(tmp_path, monkeypatch, **options)
+    configuration = default_configuration(model)
+    layer = sorted(configuration["precision"], key=str)[0]
+    if change == "precision":
+        configuration["precision"] = {**configuration["precision"], layer: FileGenPrecision.A_BF16_W_INT8}
+    if change == "node_precision":
+        configuration["node_precision"] = {layer: {"o_proj": FileGenPrecision.BF16}}
+    built = []
+    monkeypatch.setattr(ActionModel, "_gen_graphs", lambda self, *args, **kwargs: built.append(args))
+    shown = {"precision": r"the precisions \(configuration file\)",
+             "node_precision": r"the per-node precisions \(configuration file\)"}.get(change, change)
+    with pytest.raises(ValueError, match=rf"{shown} was .*, is now .*\. Pass the same options"):
+        model.gen_files(FileGenMode[mode], gen_config=configuration, resume=True)
+    assert built == []
+    # The same options resume.
+    write_package(build_model(tmp_path, monkeypatch, num_steps=2), monkeypatch)
+
+
 def _files(directory):
     return {p.relative_to(directory): p.read_bytes() for p in sorted(directory.rglob("*")) if p.is_file()}
 
