@@ -118,19 +118,19 @@ def test_patchified_cameras_name_the_reference_resize():
 
 
 def test_qwen_patches_resize_as_torch_uint8_bicubic():
-    """encoder_resize "torch_bicubic": the processor the host uses resizes 256 x 340 to
-    256 x 352 exactly as torch's antialiased bicubic on uint8 does."""
-    import torch
+    """encoder_resize "torch_bicubic": the host resizes 256 x 340 to 256 x 352 with the port of torch's
+    antialiased uint8 bicubic (checked against torch in test_torch_bicubic_cross_check.py) and patchifies
+    the result."""
     from transformers import Qwen2VLImageProcessor
+
+    from sima_lmm.model.action.image import torch_bicubic
 
     processor = Qwen2VLImageProcessor(patch_size=16, merge_size=2, temporal_patch_size=2, image_mean=[0.5] * 3,
                                       image_std=[0.5] * 3, min_pixels=65536, max_pixels=16777216)
     image = np.random.default_rng(3).integers(0, 256, (256, 340, 3), dtype=np.uint8)
     camera = {"key": "front", "patchify": "qwen", "encoder_resize": "torch_bicubic", "height": 256, "width": 352}
     patches = camera_input(image, camera, processor)[0, 0]
-    resized = torch.nn.functional.interpolate(torch.from_numpy(image).permute(2, 0, 1)[None], size=(256, 352),
-                                              mode="bicubic", align_corners=False, antialias=True)[0]
-    x = (resized.permute(1, 2, 0).numpy().astype(np.float32) / 255.0 - 0.5) / 0.5
+    x = (torch_bicubic(image, 256, 352).astype(np.float32) / 255.0 - 0.5) / 0.5
     # Qwen2-VL patches: [grid rows / 2, grid cols / 2, 2, 2] patches of [C, T=2, 16, 16].
     x = np.repeat(x.transpose(2, 0, 1)[None], 2, 0).reshape(1, 2, 3, 8, 2, 16, 11, 2, 16)
     want = x.transpose(0, 3, 6, 4, 7, 2, 1, 5, 8).reshape(16 * 22, 3 * 2 * 16 * 16)
@@ -159,13 +159,17 @@ def test_encoder_resize_rules_round_differently():
         encoder_resize(row, 1, 5, "cv2_bicubic")
 
 
-def test_torch_rule_needs_the_integer_kernel(monkeypatch):
-    import torch
+def test_torch_rule_reproduces_the_committed_torch_bytes():
+    """The torch rule against bytes torch's integer kernel returned on AVX2 (up, down, odd sides, the
+    families' sides, 1 and 3 channels, random and 0 / 255 images), so every host checks the same kernel."""
     from sima_lmm.model.action.image import encoder_resize
+    from tests.compilation.helpers.torch_bicubic_vectors import CASES, read_vectors
 
-    monkeypatch.setattr(torch.backends.cpu, "get_cpu_capability", lambda: "DEFAULT")
-    with pytest.raises(RuntimeError, match="AVX2"):
-        encoder_resize(_row([0, 100, 200, 50]), 1, 5, "torch_bicubic")
+    cases = read_vectors()
+    assert len(cases) == len(CASES)
+    for case in cases:
+        got = encoder_resize(case["image"], *case["size"], "torch_bicubic")
+        np.testing.assert_array_equal(got, case["expected"], err_msg=f"{case['source']} -> {case['size']}")
 
 
 def test_siglip2_patches_follow_eagle_patch_order():
