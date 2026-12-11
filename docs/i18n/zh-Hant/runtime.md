@@ -32,7 +32,7 @@ modalix:~$ llima rm Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 使用 `llima run` 作為一個簡單的執行階段，用於在 Modalix 上進行初始模型驗證。
 
-在 CLI 模式下，聊天記錄預設會啟用。每個提示和回應都會被保留，作為下一次對話的上下文，直到您使用 `clear history` 清除它。與提示一起提交的圖片也會保留為該記錄的一部分。`clear history` 會移除已提交的提示、回應和所有圖片。已設定的系統提示會維持有效，直到您使用 `clear system` 將其清除，或使用 `set system` 將其取代。
+在 CLI 模式下，聊天記錄預設會啟用。每個提示和回應都會被保留，作為下一次對話的上下文，直到您使用 `clear history` 清除它。與提示一起提交的圖片和音訊也會保留為該記錄的一部分。`clear history` 會移除已提交的提示、回應和附件。已設定的系統提示會維持有效，直到您使用 `clear system` 將其清除，或使用 `set system` 將其取代。
 
 ``` console
 modalix:~$ llima run <model> [options]
@@ -66,9 +66,10 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 | 指令 | 描述 |
 |----|----|
 | `add image <file>` | 將圖片新增到目前的提示詞內容中。 |
+| `add audio <file>` | 將音訊附加至支援音訊的聊天模型。 |
 | `set system <prompt>` | 設定系統提示。 |
-| `clear system` | 清除系統提示、聊天記錄和圖片。 |
-| `clear history` | 清除已提交的提示、回應和所有圖片，同時保留系統提示。 |
+| `clear system` | 清除系統提示、聊天記錄和附件。 |
+| `clear history` | 清除已提交的提示、回應和附件，同時保留系統提示。 |
 | `print history` | 列印聊天記錄。 |
 | `set audio <file>` | 將音訊檔案設定為要進行轉錄的查詢內容。 |
 | `set language <lang>` | 設定用於轉錄的語言字串。 |
@@ -79,6 +80,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 | `disable-thinking` | 關閉思考模式並清除聊天記錄。 |
 | `quit` | 退出。 |
 | `help` | 列印可用的指令。 |
+
+支援音訊的聊天模型可在 `add audio <file>` 之後接收問題或轉錄請求。`clear history` 會移除附件。音訊片段必須符合編譯時設定的音訊長度（`--max_audio_duration`）和上下文限制。`set audio` 則使用另外設定的語音轉文字模型。
 
 ## 轉錄上下文
 
@@ -99,7 +102,7 @@ $ curl http://<modalix-ip>:9998/v1/audio/transcriptions \
 請求中的提示詞（即使為空）會取代 `--stt_prompt` 預設值。執行階段會保留最後
 223 個提示詞權杖，每個權杖都會在第一個轉錄權杖之前增加一個解碼器步驟。提示詞
 必須是有效的 UTF-8，且不得包含 `<|en|>` 等 Whisper 特殊權杖；無效的 `--stt_prompt`
-會讓 `llima run` 在啟動時停止，無效的請求提示詞則會傳回 HTTP 400。無法支援的選項
+會讓 `llima run` 在啟動時停止，無效的請求提示詞則會傳回 HTTP 400。使用 Whisper 時，無法支援的選項
 也會傳回 HTTP 400：
 `response_format`（`json` 以外的值）、非零的 `temperature`、
 `timestamp_granularities[]`、`chunking_strategy` 與 `include[]`。
@@ -140,5 +143,7 @@ model.remove_cache("assistant");
 
 聊天和以權杖 ID 生成時可指定快取 ID。評分和計時使用未命名的上下文並清除其可重用狀態，因此必須有可供此上下文使用的插槽。
 聊天和 Whisper 以 `FinishReason::Cancelled` 回報取消。以權杖 ID 生成、評分和計時會擲出 `RequestCancelledError`。聊天輸出和效能摘要需要明確啟用。請透過 `GenerationOptions.images` 按預留位置的順序傳入新影像和已編碼的影像。
+
+若要在開啟回應串流前驗證並前處理聊天中的媒體，請呼叫 `auto prepared = model.prepare_chat(chat, images)`。若媒體已內嵌於聊天中，請省略 `images`。請在同一個模型上呼叫 `model.generate(*prepared, options)` 一次，並在 `options` 中指定回呼。
 
 在最後一次回呼中要求停止，仍會取消請求。取消的聊天結果不含文字或權杖 ID。已傳給回呼的文字會保留。Whisper 可以傳回目前為止產生的轉錄文字。

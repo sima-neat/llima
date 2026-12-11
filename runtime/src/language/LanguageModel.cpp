@@ -50,7 +50,8 @@ namespace simaai::llima
                                  std::optional<uint32_t> pad_token_id,
                                  TextStreamer& text_streamer,
                                  std::shared_ptr<FileProvider> file_provider,
-                                 size_t max_cache_slots) :
+                                 size_t max_cache_slots,
+                                 std::optional<uint32_t> audio_token_id) :
         assets_(LanguageAssets::acquire(model_path, std::move(file_provider))), cfg_(assets_->cfg),
         elf_dir_(assets_->package->elf_dir), devkit_dir_(assets_->package->devkit_dir), files_(assets_->package->files),
         logger_(assets_->package->logger), cache_layout_(std::make_unique<CacheLayout>()), cache_slots_(1),
@@ -61,7 +62,7 @@ namespace simaai::llima
         request_control_(std::make_unique<RequestControl>(std::move(stop_token_ids),
                                                           cfg_.pipeline_cfg.max_num_tokens,
                                                           text_streamer)),
-        image_token_id_(image_token_id), pad_token_id_(pad_token_id)
+        image_token_id_(image_token_id), pad_token_id_(pad_token_id), audio_token_id_(audio_token_id)
     {
         std::lock_guard execution_lock(RuntimeContext::get_instance().execution_mutex);
         if (cfg_.pipeline_cfg.max_num_tokens == 0 || cfg_.pipeline_cfg.max_num_tokens % MaxNumTokensAlignment)
@@ -721,15 +722,6 @@ namespace simaai::llima
     {
         active_cache_->invalidate_reuse();
         workspace_->reset_speculative_scratch();
-    }
-
-    void LanguageModel::set_image_identity(std::string identity)
-    {
-        if (active_cache_->image_identity != identity)
-        {
-            invalidate_prompt_reuse();
-            active_cache_->image_identity = std::move(identity);
-        }
     }
 
     uint32_t LanguageModel::calc_next_token_id(MlaBuffer* buf_ptr)

@@ -52,7 +52,8 @@ namespace simaai::llima
 
         std::stop_token begin_chat();
         void stop_chat();
-        ChatResult run_chat(const Chat& chat, const GenerationOptions& options);
+        template <typename T_Prompt>
+        ChatResult run_chat(T_Prompt& chat, const GenerationOptions& options);
         void handle_stop(const httplib::Request& req, httplib::Response& res);
         void handle_set_lora(const httplib::Request& req, httplib::Response& res);
         void handle_unset_lora(const httplib::Request& req, httplib::Response& res);
@@ -60,6 +61,8 @@ namespace simaai::llima
         // Endpoints Handlers
         void handle_chat_completions(const httplib::Request& req, httplib::Response& res, ChatProtocol protocol);
         void handle_audio_transcriptions(const httplib::Request& req, httplib::Response& res, const std::string& task);
+        void handle_gemma_transcription(const httplib::Request& req, httplib::Response& res);
+
 
         // Helpers
         void set_cors_headers(httplib::Response& res);
@@ -83,17 +86,6 @@ namespace simaai::llima
                                                std::optional<double> tps                = std::nullopt,
                                                bool from_draft                          = false,
                                                bool reasoning                           = false);
-        std::string format_audio_sse_chunk(const std::string& text,
-                                           const std::string& event_task,
-                                           bool finished,
-                                           const std::optional<std::string>& finish_reason = std::nullopt,
-                                           std::optional<double> ttft                      = std::nullopt,
-                                           std::optional<double> tps                       = std::nullopt,
-                                           std::optional<std::string> language             = std::nullopt,
-                                           std::optional<std::string> task                 = std::nullopt,
-                                           std::optional<float> no_speech_prob             = std::nullopt,
-                                           std::optional<float> avg_logprob                = std::nullopt);
-
         // Helpers for chat completion
         std::optional<Chat> prepare_chat_context(const httplib::Request& req,
                                                  httplib::Response& res,
@@ -112,7 +104,7 @@ namespace simaai::llima
                                  const std::string& model,
                                  ChatProtocol protocol,
                                  std::stop_token stop);
-        void execute_streaming_audio_transcription(httplib::Response& res, const TranscriptionOptions& options);
+
         SingleInstance<Web> instance_; // First: claimed before any model loads.
         FrontendModels models_;
         std::string default_stt_prompt_;
@@ -128,8 +120,7 @@ namespace simaai::llima
         // Logging.
         std::shared_ptr<spdlog::logger> logger_;
 
-        inline static const uint32_t ServerPort       = 9998;
-        inline static const std::string AudioFileName = "/tmp/audio.webm";
+        inline static const uint32_t ServerPort = 9998;
 
         SigintStop<Web> sigint_; // Last: see SigintStop.
     };

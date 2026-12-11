@@ -77,6 +77,8 @@ set_tests_properties(
         TIMEOUT 30
 )
 
+add_test(runtime.gemma4_audio_preprocessing "./sima_lmm_gemma4_audio_preprocessing_test")
+set_tests_properties(runtime.gemma4_audio_preprocessing PROPERTIES LABELS "devkit;runtime;gemma4" TIMEOUT 30)
 add_test(
     runtime.gemma4_mtp_helpers
     "./sima_lmm_gemma4_mtp_helpers_test"
@@ -108,10 +110,20 @@ set_tests_properties(runtime.gemma4_mtp_cache PROPERTIES
     LABELS "devkit;runtime;genai;speculative;long" RESOURCE_LOCK mla TIMEOUT 900 SKIP_RETURN_CODE 77)
 add_test(runtime.lora_adapter "./sima_lmm_lora_adapter_test")
 set_tests_properties(runtime.lora_adapter PROPERTIES LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 600)
+add_test(runtime.lora_adapter.switching "./sima_lmm_lora_adapter_test" "adapter_a" "adapter_b")
+set_tests_properties(runtime.lora_adapter.switching PROPERTIES
+    LABELS "devkit;runtime;genai;lora" RESOURCE_LOCK mla TIMEOUT 900)
 add_test(runtime.program_lifetime "./sima_lmm_runtime_program_lifetime_test")
 set_tests_properties(runtime.program_lifetime PROPERTIES LABELS "devkit;runtime" RESOURCE_LOCK mla TIMEOUT 120)
 
 add_test(runtime.cache_slots "./sima_lmm_cache_slots_test")
 set_tests_properties(runtime.cache_slots PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+add_test(runtime.relocation_layout "./sima_lmm_relocation_layout_test")
+set_tests_properties(runtime.relocation_layout PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+add_test(runtime.rope_tables "./sima_lmm_rope_tables_test")
+set_tests_properties(runtime.rope_tables PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
 add_test(runtime.cache_contexts "./sima_lmm_cache_contexts_test")
 set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+add_test(runtime.outstanding_mla_jobs "./sima_lmm_outstanding_mla_jobs_test")
+set_tests_properties(runtime.outstanding_mla_jobs PROPERTIES
+    LABELS "devkit;runtime;mla;genai;long" RESOURCE_LOCK mla TIMEOUT 900)

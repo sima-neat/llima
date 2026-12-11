@@ -33,3 +33,18 @@ target_include_directories(sima_lmm_cache_slots_test PRIVATE "${test_support_dir
     "${runtime_dir}/src" "${runtime_dir}/include/sima_lmm")
 add_test(NAME runtime.cache_slots COMMAND sima_lmm_cache_slots_test)
 set_tests_properties(runtime.cache_slots PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
+add_executable(sima_lmm_relocation_layout_test RelocationLayoutTest.cpp)
+target_compile_features(sima_lmm_relocation_layout_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_relocation_layout_test PRIVATE "${test_support_dir}" "${runtime_dir}/src")
+add_test(NAME runtime.relocation_layout COMMAND sima_lmm_relocation_layout_test)
+set_tests_properties(runtime.relocation_layout PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
+add_executable(sima_lmm_rope_tables_test RopeTablesTest.cpp "${runtime_dir}/src/language/RopeUtils.cpp")
+target_compile_features(sima_lmm_rope_tables_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_rope_tables_test PRIVATE "${test_support_dir}"
+    "${runtime_dir}/src" "${runtime_dir}/include/sima_lmm" "${FMT_INCLUDE_DIR}" "${SPDLOG_INCLUDE_DIR}")
+target_link_libraries(sima_lmm_rope_tables_test PRIVATE Eigen3::Eigen nlohmann_json::nlohmann_json)
+target_compile_definitions(sima_lmm_rope_tables_test PRIVATE FMT_HEADER_ONLY SPDLOG_FMT_EXTERNAL)
+add_test(NAME runtime.rope_tables COMMAND sima_lmm_rope_tables_test)
+set_tests_properties(runtime.rope_tables PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)

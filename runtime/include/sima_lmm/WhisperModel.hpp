@@ -60,7 +60,6 @@ namespace simaai::llima
         WhisperPreprocessor(std::shared_ptr<FileProvider> files, const std::filesystem::path& identity);
         explicit WhisperPreprocessor(std::unique_ptr<std::istream> config);
         explicit WhisperPreprocessor(std::shared_ptr<const WhisperPreprocessResources> resources);
-        ArrayXf load_audio_ffmpeg(const std::filesystem::path& audio_file_name);
         ArrayXXbf log_mel_spectrogram(ArrayXf& audio_tensor);
 
         std::shared_ptr<const WhisperPreprocessResources> resources_;

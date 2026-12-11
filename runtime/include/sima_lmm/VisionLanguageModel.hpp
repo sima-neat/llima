@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <set>
@@ -27,7 +28,10 @@ namespace simaai::llima
     struct LanguageRuntime;
     class RequestScope;
     struct VlmConfig;
+    struct PreprocessedChat;
+    struct PreparedChat;
     class VisionModel;
+    class AudioModel;
 
     struct EncodedImageData;
     // Shared handle to reusable vision-encoder output.
@@ -110,6 +114,10 @@ namespace simaai::llima
 
         // Returns generated token IDs, decoded text, metrics and the finish reason.
         ChatResult generate(const Chat& chat, const GenerationOptions& options = {});
+        // Tokenize the chat and preprocess its media before starting a response.
+        // The returned prompt can be consumed once by this model. Supply external images here.
+        [[nodiscard]] std::shared_ptr<PreparedChat> prepare_chat(const Chat& chat, std::vector<ImageInput> images = {});
+        ChatResult generate(PreparedChat& prepared, const GenerationOptions& options = {});
         // Streams when callbacks are supplied. Throws RequestCancelledError on cancellation.
         std::vector<uint32_t> run_model(std::span<const uint32_t> input_token_ids,
                                         const TokenGenerationOptions& options = {});
@@ -142,6 +150,7 @@ namespace simaai::llima
 
         Chat create_chat();
         [[nodiscard]] bool supports_image() const;
+        [[nodiscard]] bool supports_audio() const;
         [[nodiscard]] std::string_view get_model_type() const;
         [[nodiscard]] ToolCallFormat get_tool_call_format() const;
 
@@ -152,6 +161,7 @@ namespace simaai::llima
 
         std::shared_ptr<LanguageRuntime> language_;
         std::unique_ptr<VisionModel> vision_model_;
+        std::unique_ptr<AudioModel> audio_model_;
         // ZMQ also uses the model configuration and chat benchmark metadata.
         friend class ZmqServer;
 
@@ -163,14 +173,14 @@ namespace simaai::llima
             std::string formatted_prompt;
         };
         [[nodiscard]] const VlmConfig& get_config() const;
-        ChatResult generate_chat(const Chat& chat, const GenerationOptions& options, ChatBenchmark* benchmark);
-        struct PreparedChatInputs;
-        PreparedChatInputs prepare_chat_inputs(const RequestScope& request,
-                                               const Chat& chat,
-                                               const GenerationOptions& options,
-                                               ChatBenchmark* benchmark);
+        using ChatSource = std::variant<std::reference_wrapper<const Chat>, std::reference_wrapper<PreparedChat>>;
+        ChatResult generate_chat(ChatSource source, const GenerationOptions& options, ChatBenchmark* benchmark);
+        void check_chat_prompt(PreprocessedChat& prompt, const GenerationOptions& options, ChatBenchmark* benchmark);
+        void prepare_external_images(PreprocessedChat& prompt,
+                                     std::span<const ImageInput> images,
+                                     const RequestScope* request = nullptr);
         void stage_chat_inputs(const RequestScope& request,
-                               const PreparedChatInputs& input,
+                               const PreprocessedChat& prompt,
                                std::span<const ImageInput> images);
     };
 

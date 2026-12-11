@@ -14,6 +14,7 @@ namespace simaai::llima
 
     const std::string Cli::Commands = R"(
 add image <fn>     : add an image.
+add audio <fn>     : attach audio to the next Gemma 4 query.
 set system <prompt>: set system prompt.
 clear system       : clear system prompt, chat history and images.
 clear history      : clear prompts, responses and images; keep system prompt.
@@ -189,6 +190,17 @@ help               : print this page.
                 else { chat.add_image(image_file_name); }
                 continue;
             }
+            else if (command.starts_with("add audio "))
+            {
+                const auto path = std::filesystem::path(command.substr(sizeof("add audio ") - 1));
+                if (!models_.target->supports_audio()) { std::cout << "This model has no audio frontend." << '\n'; }
+                else if (!std::filesystem::is_regular_file(path))
+                {
+                    std::cout << "Audio file not found: " << path << '\n';
+                }
+                else { chat.add_audio(path); }
+                continue;
+            }
             else if (command == "clear image")
             {
                 std::cout << "The clear image command is not supported; use clear history instead." << '\n';
@@ -304,7 +316,17 @@ help               : print this page.
                     std::cout << '\n';
                 }
             };
-            const auto response = models_.target->generate(chat, options);
+            ChatResult response;
+            try
+            {
+                response = models_.target->generate(chat, options);
+            }
+            catch (const std::invalid_argument& error)
+            {
+                chat.clear_history();
+                std::cout << "Invalid input: " << error.what() << ". Cleared chat history." << '\n';
+                continue;
+            }
             if (response.finish != FinishReason::Cancelled)
             {
                 auto answer = trim(std::move(final_response));

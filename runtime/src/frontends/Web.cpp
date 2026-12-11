@@ -1,6 +1,13 @@
+#include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstdlib>
-#include <fstream>
 #include <stdexcept>
+
+extern "C"
+{
+#include <libavformat/avformat.h>
+}
 #include <utility>
 #include <variant>
 #include <vector>
@@ -11,6 +18,7 @@
 #include <nlohmann/json.hpp>
 
 
+#include "AudioDecode.hpp"
 #include "ReasoningParser.hpp"
 #include "ToolCallParser.hpp"
 #include "Utils.hpp"
@@ -63,7 +71,6 @@ namespace simaai::llima
     Web::~Web()
     {
         stop();
-        if (std::filesystem::is_regular_file(AudioFileName)) { std::filesystem::remove(AudioFileName); }
     }
 
 
@@ -160,7 +167,8 @@ namespace simaai::llima
         current.request_stop();
     }
 
-    ChatResult Web::run_chat(const Chat& chat, const GenerationOptions& options)
+    template <typename T_Prompt>
+    ChatResult Web::run_chat(T_Prompt& chat, const GenerationOptions& options)
     {
         std::lock_guard lock(generation_mutex_);
         return models_.target->generate(chat, options);
@@ -184,6 +192,36 @@ namespace simaai::llima
         res.set_header("Access-Control-Allow-Headers", "Content-Type");
     }
 
+    static nlohmann::ordered_json parse_ollama_media(const nlohmann::json& attachment)
+    {
+        if (!attachment.is_string()) { throw std::invalid_argument("images must contain base64 strings"); }
+        const auto& encoded = attachment.get_ref<const std::string&>();
+        const auto padding  = encoded.find('=');
+        if (encoded.empty() || encoded.size() % 4
+            || encoded.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+                   != std::string::npos
+            || (padding != std::string::npos
+                && (encoded.size() - padding > 2 || encoded.find_first_not_of('=', padding) != std::string::npos)))
+        {
+            throw std::invalid_argument("images must contain valid base64 media");
+        }
+        auto bytes = decode_base64(encoded);
+
+        AVProbeData probe {};
+        probe.filename = "";
+        probe.buf_size = bytes.size();
+        bytes.resize(bytes.size() + AVPROBE_PADDING_SIZE, 0);
+        probe.buf          = bytes.data();
+        const auto* format = av_probe_input_format(&probe, 1);
+        if (format && (std::string_view(format->name) == "wav" || std::string_view(format->name) == "mp3"))
+        {
+            return { { "type", "audio" }, { "audio", { { "data", encoded }, { "format", format->name } } } };
+        }
+        // Keep the existing image representation; ImageProcessor decodes the actual format.
+        return { { "type", "image" }, { "image", "data:image/jpeg;base64," + encoded } };
+    }
+
+
     nlohmann::ordered_json Web::parse_endpoint_messages(const nlohmann::json& messages)
     {
         nlohmann::ordered_json internal_messages = nlohmann::ordered_json::array();
@@ -194,7 +232,11 @@ namespace simaai::llima
             internal_msg["role"] = msg.value("role", "user");
 
             // Handle Ollama's images array format first
-            bool has_ollama_images = msg.contains("images") && msg["images"].is_array();
+            if (msg.contains("images") && !msg["images"].is_null() && !msg["images"].is_array())
+            {
+                throw std::invalid_argument("images must be an array of base64 media");
+            }
+            const bool has_ollama_images = msg.contains("images") && msg["images"].is_array();
 
             // Prepare content array (may be from content field or constructed from text + images)
             nlohmann::ordered_json internal_content = nlohmann::ordered_json::array();
@@ -222,7 +264,12 @@ namespace simaai::llima
                     // [{"type": "text", "text": "..."}, {"type": "image_url", ...}]
                     for (const auto& item : msg["content"])
                     {
-                        std::string type = item.value("type", "");
+                        const auto type_field = item.find("type");
+                        if (type_field == item.end() || !type_field->is_string())
+                        {
+                            throw std::invalid_argument("Chat content items require a string 'type'");
+                        }
+                        const auto& type = type_field->get_ref<const std::string&>();
 
                         if (type == "image_url")
                         {
@@ -230,6 +277,24 @@ namespace simaai::llima
                             // {"type": "image_url", "image_url": {"url": "data:..."}}
                             std::string url = item["image_url"].value("url", "");
                             internal_content.push_back({ { "type", "image" }, { "image", url } });
+                        }
+                        else if (type == "input_audio")
+                        {
+                            if (!models_.target->supports_audio())
+                            {
+                                throw std::invalid_argument("This model has no compiled audio frontend");
+                            }
+                            const auto audio = item.value("input_audio", nlohmann::json::object());
+                            if (!audio.is_object() || !audio.contains("data") || !audio["data"].is_string()
+                                || !audio.contains("format") || (audio["format"] != "wav" && audio["format"] != "mp3"))
+                            {
+                                throw std::invalid_argument("input_audio requires base64 data and wav or mp3 format");
+                            }
+                            internal_content.push_back({ { "type", "audio" }, { "audio", audio } });
+                        }
+                        else if (type == "audio")
+                        {
+                            throw std::invalid_argument("Use input_audio for audio attachments");
                         }
                         else if (type == "image" && item.contains("image"))
                         {
@@ -248,43 +313,38 @@ namespace simaai::llima
             // Handle Ollama's images array: convert base64 to data URI
             if (has_ollama_images)
             {
-                for (const auto& image_data : msg["images"])
+                for (const auto& data : msg["images"])
                 {
-                    if (image_data.is_string())
+                    auto media = parse_ollama_media(data);
+                    if (media["type"] == "audio" && !models_.target->supports_audio())
                     {
-                        std::string base64_data = image_data.get<std::string>();
-                        // Ollama sends raw base64, convert to data URI
-                        // Default to JPEG, though we could try to detect format
-                        std::string data_uri = "data:image/jpeg;base64," + base64_data;
-                        internal_content.push_back({ { "type", "image" }, { "image", data_uri } });
+                        throw std::invalid_argument("This model has no compiled audio frontend");
                     }
+                    if (media["type"] == "image" && !models_.target->supports_image())
+                    {
+                        throw std::invalid_argument("This model has no compiled image frontend");
+                    }
+                    internal_content.push_back(std::move(media));
                 }
             }
 
             // Set the content (either original string or constructed array)
             if (internal_content.is_array() && !internal_content.empty())
             {
-                // Check if content array contains ONLY text and no images
-                bool has_images = false;
+                const bool has_media =
+                    std::any_of(internal_content.begin(), internal_content.end(),
+                                [](const auto& item) { return item["type"] == "image" || item["type"] == "audio"; });
                 std::string combined_text;
-
-                for (const auto& item : internal_content)
+                if (!has_media)
                 {
-                    std::string item_type = item.value("type", "");
-                    if (item_type == "image")
+                    for (const auto& item : internal_content)
                     {
-                        has_images = true;
-                        break;
-                    }
-                    else if (item_type == "text")
-                    {
-                        if (!combined_text.empty()) { combined_text += " "; }
+                        if (item["type"] != "text") { continue; }
+                        if (!combined_text.empty()) { combined_text += ' '; }
                         combined_text += item.value("text", "");
                     }
                 }
-
-                // If only text (no images), collapse to string for tokenizer compatibility
-                if (!has_images && !combined_text.empty()) { internal_msg["content"] = combined_text; }
+                if (!has_media && !combined_text.empty()) { internal_msg["content"] = combined_text; }
                 else { internal_msg["content"] = internal_content; }
             }
             else if (!msg.contains("content") || msg["content"].is_null())
@@ -408,35 +468,6 @@ namespace simaai::llima
         return chunk.dump() + "\n";
     }
 
-    std::string Web::format_audio_sse_chunk(const std::string& text,
-                                            const std::string& event_task,
-                                            bool finished,
-                                            const std::optional<std::string>& finish_reason,
-                                            std::optional<double> ttft,
-                                            std::optional<double> tps,
-                                            std::optional<std::string> language,
-                                            std::optional<std::string> task,
-                                            std::optional<float> no_speech_prob,
-                                            std::optional<float> avg_logprob)
-    {
-        nlohmann::json chunk;
-        const auto object_prefix = event_task == "translate" ? "audio.translation" : "audio.transcription";
-        chunk["object"]          = object_prefix + std::string(finished ? ".done" : ".chunk");
-        chunk["text"]            = text;
-        if (finished)
-        {
-            chunk["finish_reason"] = finish_reason.value_or("stop");
-            if (language.has_value()) { chunk["language"] = language.value(); }
-            if (task.has_value()) { chunk["task"] = task.value(); }
-            if (no_speech_prob.has_value()) { chunk["no_speech_prob"] = no_speech_prob.value(); }
-            if (avg_logprob.has_value()) { chunk["avg_logprob"] = avg_logprob.value(); }
-        }
-        if (ttft.has_value()) { chunk["ttft"] = ttft.value(); }
-        if (tps.has_value()) { chunk["tps"] = tps.value(); }
-        return "data: " + chunk.dump() + "\n\n";
-    }
-
-
     void Web::handle_chat_completions(const httplib::Request& req, httplib::Response& res, ChatProtocol protocol)
     {
         const bool is_openai = protocol == ChatProtocol::OpenAI;
@@ -457,6 +488,16 @@ namespace simaai::llima
             // 3. Execution
             if (stream) { execute_streaming_chat(res, chat, model, protocol, stop); }
             else { execute_normal_chat(res, chat, model, protocol, stop); }
+        }
+        catch (const std::invalid_argument& error)
+        {
+            res.status = 400;
+            const auto body =
+                is_openai ?
+                    nlohmann::json { { "error",
+                                       { { "message", error.what() }, { "type", "invalid_request_error" } } } } :
+                    nlohmann::json { { "error", error.what() } };
+            res.set_content(body.dump(), "application/json");
         }
         catch (const std::exception& e)
         {
@@ -500,6 +541,67 @@ namespace simaai::llima
             }
             return std::nullopt;
         }
+
+        std::string multipart_field(const httplib::Request& req, const char* field, const char* fallback)
+        {
+            return get_form_value(req, field).value_or(fallback);
+        }
+
+        bool multipart_stream(const httplib::Request& req)
+        {
+            const auto value = multipart_field(req, "stream", "");
+            return value == "true" || value == "1" || value == "True";
+        }
+
+        std::shared_ptr<FILE> read_audio_upload(const httplib::Request& req)
+        {
+            const auto file = req.get_file_value("file");
+            return open_audio_upload({ reinterpret_cast<const uint8_t*>(file.content.data()), file.content.size() });
+        }
+
+        void stream_transcription(httplib::Response& res, const std::string& task, auto run)
+        {
+            const std::string prefix = task == "translate" ? "audio.translation" : "audio.transcription";
+            res.set_header("Cache-Control", "no-cache");
+            res.set_header("Connection", "keep-alive");
+            res.set_chunked_content_provider(
+                "text/event-stream", [run = std::move(run), prefix, task](size_t, httplib::DataSink& sink) mutable {
+                    auto write_event = [&](const nlohmann::json& event, bool last = false) {
+                        auto data = "data: " + event.dump() + "\n\n";
+                        if (last) { data += "data: [DONE]\n\n"; }
+                        return sink.write(data.data(), data.size());
+                    };
+
+                    nlohmann::json done = { { "object", prefix + ".done" },
+                                            { "text", "" },
+                                            { "task", task },
+                                            { "finish_reason", "stop" } };
+                    std::stop_source disconnected;
+                    StreamCallbacks callbacks;
+                    callbacks.info = [&](const std::string& metric, double value) {
+                        if (metric == "ttft" || metric == "tps") { done[metric] = value; }
+                        else if (metric == "FULL") { done["finish_reason"] = "length"; }
+                        else if (metric == "END") { done["finish_reason"] = "stop"; }
+                    };
+                    callbacks.text = [&](const std::string& text, bool, bool) {
+                        if (!text.empty() && !write_event({ { "object", prefix + ".chunk" }, { "text", text } }))
+                        {
+                            disconnected.request_stop();
+                        }
+                    };
+                    try
+                    {
+                        done.update(run(std::move(callbacks), disconnected));
+                        write_event(done, true);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        write_event({ { "object", prefix + ".error" }, { "error", error.what() } }, true);
+                    }
+                    sink.done();
+                    return true;
+                });
+        }
     } // namespace
 
     void Web::handle_audio_transcriptions(const httplib::Request& req, httplib::Response& res, const std::string& task)
@@ -507,25 +609,20 @@ namespace simaai::llima
         set_cors_headers(res);
         try
         {
-            if (!req.has_file("file"))
-            {
-                res.status = 400;
-                res.set_content(R"({"error": "No 'file' part"})", "application/json");
-                return;
-            }
-            if (auto error = get_unsupported_audio_option(req))
-            {
-                res.status = 400;
-                res.set_content(nlohmann::json({ { "error", *error } }).dump(), "application/json");
-                return;
-            }
-
+            if (!req.has_file("file")) { throw std::invalid_argument("No 'file' part"); }
             if (!models_.whisper)
             {
+                if (models_.target->supports_audio() && task == "transcribe")
+                {
+                    handle_gemma_transcription(req, res);
+                    return;
+                }
                 res.status = 503;
                 res.set_content(R"({"error": "Whisper model not loaded"})", "application/json");
                 return;
             }
+
+            if (auto error = get_unsupported_audio_option(req)) { throw std::invalid_argument(*error); }
 
             // initial_prompt is the openai-whisper name for prompt. Omitting both keeps the default
             // prompt, and sending an empty field clears it.
@@ -535,33 +632,35 @@ namespace simaai::llima
             {
                 throw std::invalid_argument("Use either prompt or initial_prompt, not both");
             }
-            TranscriptionOptions options { .language = "auto",
-                                           .task     = task,
-                                           .prompt   = prompt.value_or(initial_prompt.value_or(default_stt_prompt_)) };
-            if (auto language = get_form_value(req, "language"); language && !language->empty())
-            {
-                options.language = *language;
-            }
+            auto language = multipart_field(req, "language", "auto");
+            if (language.empty()) { language = "auto"; }
+            TranscriptionOptions options { std::move(language), task };
+            options.prompt = prompt.value_or(initial_prompt.value_or(default_stt_prompt_));
             // Reject an invalid prompt before barge-in and before a stream commits to HTTP 200.
             models_.whisper->validate_prompt(options.prompt);
 
-            // Barge-in check
-            stop_chat();
-
-            const auto file = req.get_file_value("file");
-
-            std::ofstream output_file(AudioFileName, std::ios::out | std::ios::binary);
-            output_file.write(file.content.c_str(), file.content.size());
-            output_file.close();
-
-            const auto stream_value = get_form_value(req, "stream").value_or("false");
-            if (stream_value == "true" || stream_value == "1" || stream_value == "True")
+            auto upload  = read_audio_upload(req);
+            options.stop = begin_chat();
+            if (multipart_stream(req))
             {
-                execute_streaming_audio_transcription(res, options);
+                auto transcribe = [this, upload = std::move(upload),
+                                   options = std::move(options)](StreamCallbacks callbacks, std::stop_source&) mutable {
+                    options.callbacks = std::move(callbacks);
+                    std::lock_guard lock(generation_mutex_);
+                    const auto result       = models_.whisper->transcribe(audio_upload_path(upload.get()), options);
+                    nlohmann::json metadata = { { "language", result.language },
+                                                { "task", result.task },
+                                                { "no_speech_prob", result.no_speech_prob } };
+                    if (result.avg_logprob) { metadata["avg_logprob"] = *result.avg_logprob; }
+                    if (result.finish == FinishReason::Cancelled) { metadata["finish_reason"] = "interrupted"; }
+                    return metadata;
+                };
+                stream_transcription(res, task, std::move(transcribe));
                 return;
             }
 
-            auto result = models_.whisper->transcribe(AudioFileName, options);
+            std::lock_guard lock(generation_mutex_);
+            auto result = models_.whisper->transcribe(audio_upload_path(upload.get()), options);
             if (result.finish == FinishReason::Cancelled)
             {
                 res.status = 409;
@@ -572,84 +671,95 @@ namespace simaai::llima
                                         { "language", result.language },
                                         { "task", result.task },
                                         { "no_speech_prob", result.no_speech_prob } };
-            if (result.avg_logprob.has_value()) { response["avg_logprob"] = result.avg_logprob.value(); }
+            if (result.avg_logprob) { response["avg_logprob"] = *result.avg_logprob; }
             res.set_content(response.dump(), "application/json");
         }
-        catch (const std::invalid_argument& e)
+        catch (const std::invalid_argument& error)
         {
             res.status = 400;
-            res.set_content(nlohmann::json({ { "error", e.what() } }).dump(), "application/json");
+            res.set_content(nlohmann::json { { "error", error.what() } }.dump(), "application/json");
         }
-        catch (const std::exception& e)
+        catch (const std::exception& error)
         {
-            logger_->error("Error in transcription: {}", e.what());
+            logger_->error("Error in transcription: {}", error.what());
             res.status = 500;
-            res.set_content(nlohmann::json({ { "error", e.what() } }).dump(), "application/json");
+            res.set_content(nlohmann::json { { "error", error.what() } }.dump(), "application/json");
         }
     }
 
-    void Web::execute_streaming_audio_transcription(httplib::Response& res, const TranscriptionOptions& options)
+    void Web::handle_gemma_transcription(const httplib::Request& req, httplib::Response& res)
     {
-        res.set_header("Content-Type", "text/event-stream");
-        res.set_header("Cache-Control", "no-cache");
-        res.set_header("Connection", "keep-alive");
+        const auto format = multipart_field(req, "response_format", "json");
+        const bool stream = multipart_stream(req);
+        if ((format != "json" && format != "text") || (stream && format != "json"))
+        {
+            throw std::invalid_argument("Gemma transcription supports json or text, and requires json to stream");
+        }
 
-        res.set_chunked_content_provider("text/event-stream", [this, options](size_t offset, httplib::DataSink& sink) {
-            (void) offset;
-            const std::string& task = options.task;
-            std::optional<double> ttft_value;
-            std::optional<double> tps_value;
-            std::optional<std::string> finish_reason;
-
-            auto info_callback = [&](const std::string& metric_type, double metric_value) {
-                if (metric_type == "ttft")
-                {
-                    ttft_value = metric_value;
-                    return;
-                }
-                if (metric_type == "tps")
-                {
-                    tps_value = metric_value;
-                    return;
-                }
-                if (metric_type == "END" || metric_type == "FULL")
-                {
-                    finish_reason = metric_type == "FULL" ? "length" : "stop";
-                }
-            };
-
-            auto text_callback = [&](const std::string& text, bool stream_end, bool) {
-                if (text.empty()) { return; }
-                std::string chunk = format_audio_sse_chunk(text, task, false);
-                sink.write(chunk.data(), chunk.size());
-            };
-
-            try
+        auto language = multipart_field(req, "language", "auto");
+        if (language == "auto") { language.clear(); }
+        if (!language.empty())
+        {
+            if (language.size() != 2
+                || language.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
+                       != std::string::npos)
             {
-                auto request_options           = options;
-                request_options.callbacks.info = info_callback;
-                request_options.callbacks.text = text_callback;
-                auto result                    = models_.whisper->transcribe(AudioFileName, request_options);
-                std::string chunk =
-                    format_audio_sse_chunk(
-                        "", task, true,
-                        result.finish == FinishReason::Cancelled ? "interrupted" : finish_reason.value_or("stop"),
-                        ttft_value, tps_value, result.language, result.task, result.no_speech_prob, result.avg_logprob)
-                    + "data: [DONE]\n\n";
-                sink.write(chunk.data(), chunk.size());
+                throw std::invalid_argument("language must be a two-letter ISO-639-1 code or 'auto'");
             }
-            catch (const std::exception& e)
-            {
-                nlohmann::json error;
-                error["object"]   = task == "translate" ? "audio.translation.error" : "audio.transcription.error";
-                error["error"]    = e.what();
-                std::string chunk = "data: " + error.dump() + "\n\ndata: [DONE]\n\n";
-                sink.write(chunk.data(), chunk.size());
-            }
+            for (auto& ch : language) { ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch))); }
+        }
+        std::string instruction = language.empty() ? "Transcribe this speech in its original language." :
+                                                     fmt::format("Transcribe this speech in the language identified by "
+                                                                 "ISO-639-1 code '{}' into text in that same language.",
+                                                                 language);
+        instruction += " Return only the transcription on one line, without explanations. Write numbers using digits "
+                       "rather than spelling them out.";
+        const auto context = multipart_field(req, "prompt", "");
+        if (!context.empty()) { instruction += "\nTranscription context: " + context; }
 
-            sink.done();
-            return true;
-        });
+        auto upload = read_audio_upload(req);
+        auto chat   = models_.target->create_chat();
+        chat.set_enable_thinking(false);
+        auto messages = chat.get_messages();
+        messages.push_back({ { "role", "user" },
+                             { "content",
+                               { { { "type", "text" }, { "text", instruction } },
+                                 { { "type", "audio" }, { "audio", audio_upload_path(upload.get()) } } } } });
+        chat.set_messages(std::move(messages));
+
+        GenerationOptions options;
+        options.reject_oversized_prompt = true;
+        options.stop                    = begin_chat();
+        if (!stream)
+        {
+            auto result = run_chat(chat, options);
+            if (result.finish == FinishReason::Cancelled)
+            {
+                res.status = 409;
+                res.set_content(make_cancellation_error().dump(), "application/json");
+                return;
+            }
+            auto text               = trim(std::move(result.text));
+            nlohmann::json response = { { "text", text }, { "task", "transcribe" } };
+            if (!language.empty()) { response["language"] = language; }
+            res.set_content(format == "text" ? text : response.dump(),
+                            format == "text" ? "text/plain; charset=utf-8" : "application/json");
+            return;
+        }
+        auto prepared   = models_.target->prepare_chat(chat);
+        auto transcribe = [this, language, options, prepared = std::move(prepared)](
+                              StreamCallbacks callbacks, std::stop_source& disconnected) mutable {
+            std::stop_callback upstream(options.stop, [&] { disconnected.request_stop(); });
+            options.stop            = disconnected.get_token();
+            options.callbacks       = std::move(callbacks);
+            const auto result       = run_chat(*prepared, options);
+            nlohmann::json metadata = { { "finish_reason", "stop" } };
+            if (!language.empty()) { metadata["language"] = language; }
+            if (result.finish == FinishReason::Cancelled) { metadata["finish_reason"] = "cancelled"; }
+            if (result.finish == FinishReason::Length) { metadata["finish_reason"] = "length"; }
+            return metadata;
+        };
+        stream_transcription(res, "transcribe", std::move(transcribe));
     }
 
 
@@ -788,7 +898,16 @@ namespace simaai::llima
             auto internal_messages = parse_endpoint_messages(json_data["messages"]);
             chat.set_messages(internal_messages);
         }
-        else if (json_data.contains("prompt")) { chat.add_query(json_data["prompt"]); }
+        else if (json_data.contains("prompt"))
+        {
+            chat.add_query(json_data["prompt"]);
+            if (protocol == ChatProtocol::OllamaGenerate && json_data.contains("images"))
+            {
+                auto messages             = chat.get_messages();
+                messages.back()["images"] = json_data["images"];
+                chat.set_messages(parse_endpoint_messages(messages));
+            }
+        }
         else
         {
             res.status = 400;
@@ -830,26 +949,25 @@ namespace simaai::llima
         res.set_header("Cache-Control", "no-cache");
         res.set_header("Connection", "keep-alive");
 
+        const auto reasoning_format       = get_reasoning_format_for_model(models_.target->get_model_type());
+        const auto& messages              = chat.get_messages();
+        const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 && !messages.empty()
+                                            && messages.back().value("role", std::string {}) == "tool";
         res.set_chunked_content_provider(
             is_openai ? "text/event-stream" : "application/x-ndjson",
-            [this, chat, model, protocol, stop](size_t offset, httplib::DataSink& sink) {
+            [this, model, protocol, stop, reasoning_format, prompt_opens_reasoning, has_tools = chat.has_tools(),
+             tools = get_tool_names(chat.get_tools()), thinking = chat.is_thinking_enabled(),
+             prepared = models_.target->prepare_chat(chat)](size_t offset, httplib::DataSink& sink) {
                 (void) offset;
                 const bool is_openai     = protocol == ChatProtocol::OpenAI;
                 const auto created       = std::time(nullptr);
                 const auto completion_id = "chatcmpl-" + std::to_string(created);
-                const bool has_tools     = chat.has_tools();
                 bool sent_initial_chunk  = false;
                 bool ttft_sent           = false;
                 std::optional<double> ttft_value;
                 std::optional<double> tps_value;
-                ToolCallStreamParser tool_parser(models_.target->get_tool_call_format(),
-                                                 get_tool_names(chat.get_tools()));
-                const auto reasoning_format       = get_reasoning_format_for_model(models_.target->get_model_type());
-                const auto& messages              = chat.get_messages();
-                const bool prompt_opens_reasoning = reasoning_format == ReasoningFormat::Gemma4 && !messages.empty()
-                                                    && messages.back().value("role", std::string {}) == "tool";
-                ReasoningStreamParser reasoning_parser(reasoning_format, chat.is_thinking_enabled(),
-                                                       prompt_opens_reasoning);
+                ToolCallStreamParser tool_parser(models_.target->get_tool_call_format(), tools);
+                ReasoningStreamParser reasoning_parser(reasoning_format, thinking, prompt_opens_reasoning);
                 nlohmann::json pending_ollama_tool_calls = nullptr;
 
                 auto send_openai_initial = [&]() {
@@ -1017,7 +1135,7 @@ namespace simaai::llima
                 options.stop           = stop;
                 try
                 {
-                    send_completion(run_chat(chat, options).finish);
+                    send_completion(run_chat(*prepared, options).finish);
                 }
                 catch (const std::exception& error)
                 {

@@ -1,9 +1,15 @@
 #include "language/LanguageModelState.hpp"
+#include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
 #include <cnpy.h>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <numeric>
 #include <regex>
 #include <stdexcept>
+#include <tuple>
 
 namespace simaai::llima
 {
@@ -32,21 +38,21 @@ namespace simaai::llima
     {
         if (workspace_->bound_adapter == adapter) { return; }
         std::lock_guard lock(RuntimeContext::get_instance().execution_mutex);
-        using Buffers = std::map<std::string, MlaBuffer*>;
+        using Sections = std::map<std::string, MlaRelocBinding>;
         // Pending adapter binding update with retained relocations for commit or rollback.
         struct Change
         {
             MlaModelWithBuffer& model;
-            Buffers bound_buffers;
+            Sections bound_buffers;
             std::shared_ptr<const RuntimeRelocation> next;
             std::shared_ptr<const RuntimeRelocation> previous;
         };
         std::vector<Change> changes;
-        const Buffers empty;
+        const Sections empty;
         std::map<size_t, std::shared_ptr<const RuntimeRelocation>> prepared;
         for_each_adapter_model(*workspace_, [&](MlaModelWithBuffer& model) {
-            const auto index       = model.program_->index;
-            const Buffers* desired = &empty;
+            const auto index        = model.program_->index;
+            const Sections* desired = &empty;
             if (adapter)
             {
                 const auto found = adapter->bindings.find(index);
@@ -112,6 +118,7 @@ namespace simaai::llima
             adapter->name        = reloc_name;
             const auto directory = devkit_dir_.parent_path() / "npy_files" / reloc_name;
             std::map<std::string, size_t> active_graphs;
+            std::map<size_t, std::map<std::string, std::string>> graph_files; // Runtime program index -> key -> file.
             const auto& paths = RuntimeContext::get_instance().paths;
             for_each_adapter_model(*workspace_, [&](const MlaModelWithBuffer& model) {
                 const auto index = model.program_->index;
@@ -143,19 +150,58 @@ namespace simaai::llima
                     }
                     throw std::invalid_argument("LoRA names a graph not present in the model: " + filename);
                 }
-                const auto tensor = cnpy::npy_load(files_->get_path("npy_files/" + reloc_name + "/" + filename));
-                if (tensor.word_size != 1 || tensor.fortran_order || tensor.num_vals == 0)
-                {
-                    throw std::invalid_argument("LoRA tensor must contain contiguous row-major bytes: " + filename);
-                }
-                const auto key = entry.path().stem().string();
-                // Compiler-produced arrays already contain the packed MLA section bytes.
-                auto [buffer, inserted] =
-                    adapter->buffers.try_emplace(key, key, std::vector<size_t> { tensor.num_bytes() }, "int8", false);
-                buffer->second.allocate();
-                buffer->second.upload(tensor.data<void>());
-                adapter->bindings[graph->second].emplace(key, &buffer->second);
+                graph_files[graph->second].emplace(entry.path().stem().string(), filename);
             }
+            // Slabs keep the adapter's descriptors and imports independent of its tensor and program counts
+            // while the heap can hold them.
+            std::vector<std::tuple<size_t, std::string, std::string>> sections; // Program index, key, path.
+            std::vector<size_t> lengths;
+            for (const auto& [index, files] : graph_files)
+            {
+                check_relocation_alignment(paths.at(index));
+                for (const auto& [key, filename] : files)
+                {
+                    const std::string path = files_->get_path("npy_files/" + reloc_name + "/" + filename);
+                    const std::unique_ptr<FILE, int (*)(FILE*)> file(std::fopen(path.c_str(), "rb"), std::fclose);
+                    if (!file) { throw std::runtime_error("Could not open LoRA tensor: " + filename); }
+                    size_t word_size = 0;
+                    std::vector<size_t> shape;
+                    bool fortran_order = false;
+                    cnpy::parse_npy_header(file.get(), word_size, shape, fortran_order);
+                    const auto count = std::accumulate(shape.begin(), shape.end(), size_t { 1 }, std::multiplies<>());
+                    if (word_size != 1 || fortran_order || count == 0)
+                    {
+                        throw std::invalid_argument("LoRA tensor must contain contiguous row-major bytes: " + filename);
+                    }
+                    sections.emplace_back(index, key, path);
+                    lengths.push_back(count);
+                }
+            }
+            const auto layout = allocate_relocation_layout(lengths, [&](const RelocationLayout& candidate) {
+                adapter->slabs.clear();
+                for (const auto size : candidate.slab_sizes)
+                {
+                    auto name = reloc_name + "_slab" + std::to_string(adapter->slabs.size());
+                    adapter->slabs.push_back(
+                        std::make_unique<MlaBuffer>(std::move(name), std::vector<size_t> { size }, "int8", false));
+                    adapter->slabs.back()->allocate();
+                }
+            });
+            for (size_t i = 0; i < sections.size(); ++i)
+            {
+                const auto& [index, key, path] = sections[i];
+                const auto [slab, offset]      = layout.placements[i];
+                const auto tensor              = cnpy::npy_load(path);
+                if (tensor.num_bytes() != lengths[i])
+                {
+                    throw std::runtime_error("LoRA tensor changed while loading: " + path);
+                }
+                // Compiler-produced arrays already contain the packed MLA section bytes.
+                adapter->slabs[slab]->upload_raw(tensor.data<void>(), offset, lengths[i], false);
+                adapter->bindings[index].emplace(key,
+                                                 MlaRelocBinding { adapter->slabs[slab].get(), offset, lengths[i] });
+            }
+            for (const auto& slab : adapter->slabs) { slab->flush_cache(); }
             if (adapter->bindings.empty())
             {
                 throw std::runtime_error("No LoRA relocation tensors found in " + directory.string());

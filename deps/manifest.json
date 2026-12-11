@@ -1,4 +1,7 @@
 {
+  "runner": {
+    "policy": "snap"
+  },
   "sdk": {
     "channel": "develop",
     "sysroot-version": "3.0.1"
