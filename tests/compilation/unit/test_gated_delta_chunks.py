@@ -294,20 +294,25 @@ def test_chunks_take_two_exps(monkeypatch, layer):
     assert len(_recorded(monkeypatch, params, 32, "exp", lambda *_, **__: True)) == 2
 
 
-def test_chunks_take_the_inverse_blocks_without_unaligned_channel_slices(monkeypatch, layer):
-    """The chunked inverse takes column blocks not aligned to 16 channels by 0/1 products: no
-    channel slice that lowers to a selector convolution (the single chunk has them)."""
+def test_chunks_take_the_inverse_blocks_by_native_slices(monkeypatch, layer):
+    """The chunked inverse takes column blocks not aligned to 16 channels by native slice nodes
+    (18 for a 32-row block: 6 of width 8, 12 of width 4), never by the selector convolution of
+    an unaligned channel slice; the single chunk keeps its selector convolutions."""
     from sima_lmm.model.model_graph import tensor_type
 
     _, params = layer
 
-    def unaligned(data, *args, axis=None, start=None, stop=None, **kwargs):
+    def selector(data, begin, end, **_):
         rows, columns = tensor_type(data).shape[-2:]
-        return axis in (3, -1) and start is not None and bool(start % 16 or stop % 16) and \
-            stop - start < columns <= 32 and rows <= 32  # a block of the inverse
+        return bool(begin % 16 or end % 16) and columns <= 32 and rows <= 32  # a block of the inverse
 
-    assert sum(_recorded(monkeypatch, params, 32, "slice", unaligned)) == 0
-    assert sum(_recorded(monkeypatch, params, None, "slice", unaligned)) > 0
+    def unaligned(data, begin, end, stride, axis, **_):
+        rows, columns = tensor_type(data).shape[-2:]
+        return list(axis) == [3] and bool(begin[0] % 16 or end[0] % 16) and columns <= 32 and rows <= 32
+
+    assert sum(_recorded(monkeypatch, params, 32, "_create_channel_slice", selector)) == 0
+    assert sum(_recorded(monkeypatch, params, 32, "create_slice_node", unaligned)) == 18
+    assert sum(_recorded(monkeypatch, params, None, "_create_channel_slice", selector)) > 0
 
 
 @pytest.mark.parametrize("prefix_only", [True, False])

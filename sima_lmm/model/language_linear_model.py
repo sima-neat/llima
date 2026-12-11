@@ -475,14 +475,15 @@ class GatedDeltaNetBuilder:
         chunk_size: int,
         heads: int | None = None,
         full_constants: bool = False,
-        column_products: bool = False,
+        native_columns: bool = False,
     ) -> Node:
         """Build the exact NHWC lower-triangular inverse for one folded token block of ``heads``
         heads (default: the mixer's blocks folded into the value heads). ``full_constants``:
         the identity has every head (no broadcast in the additions; same values).
-        ``column_products``: column blocks not aligned to 16 channels are taken by a product
-        with a 0/1 selector (exact) instead of a channel slice, which lowers to a selector
-        convolution that quantizes its input in integer-weight builds."""
+        ``native_columns``: column blocks not aligned to 16 channels are taken by native slice
+        nodes (the compiler's aligned slice and channel permutation in the activation type)
+        instead of ModelGraph.slice's selector convolution, which quantizes its input in
+        integer-weight builds."""
         if chunk_size == 4:
             eye = np.eye(chunk_size, dtype=np.float32).reshape(1, 1, chunk_size, chunk_size)
             if full_constants:
@@ -496,19 +497,16 @@ class GatedDeltaNetBuilder:
         half = chunk_size // 2
         top_rows = graph.slice(initial_attn, start=0, stop=half, axis=2)
         bottom_rows = graph.slice(initial_attn, start=half, stop=chunk_size, axis=2)
-        if column_products and half % mla_row_size:
-            # One selector constant per product (the compiler names a constant's loader once).
-            selector = np.eye(chunk_size, dtype=np.float32).reshape(1, 1, chunk_size, chunk_size)
-            left, right = selector[..., :half], selector[..., half:]
-            a00, a10, a11 = (graph.matmul(rows, graph.constant(columns)) for rows, columns in (
-                (top_rows, left), (bottom_rows, left), (bottom_rows, right)))
+        if native_columns and half % mla_row_size:
+            a00, a10, a11 = (graph.create_slice_node(rows, [start], [stop], [1], [3]) for rows, start, stop in (
+                (top_rows, 0, half), (bottom_rows, 0, half), (bottom_rows, half, chunk_size)))
         else:
             a00 = graph.slice(top_rows, start=0, stop=half, axis=3)
             a10 = graph.slice(bottom_rows, start=0, stop=half, axis=3)
             a11 = graph.slice(bottom_rows, start=half, stop=chunk_size, axis=3)
 
-        inv00 = self._build_direct_chunk_inverse(graph, a00, half, heads, full_constants, column_products)
-        inv11 = self._build_direct_chunk_inverse(graph, a11, half, heads, full_constants, column_products)
+        inv00 = self._build_direct_chunk_inverse(graph, a00, half, heads, full_constants, native_columns)
+        inv11 = self._build_direct_chunk_inverse(graph, a11, half, heads, full_constants, native_columns)
         a10_inv00 = graph.matmul(a10, inv00)
         inv10 = graph.matmul(inv11, a10_inv00)
         if heads is None:
@@ -521,7 +519,7 @@ class GatedDeltaNetBuilder:
     def _build_block_chunk_inverse(
         self, graph: ModelGraph, initial_attn: Node, block_size: int = 32,
         rows: int | None = None, heads: int | None = None, full_constants: bool = False,
-        column_products: bool = False,
+        native_columns: bool = False,
     ) -> Node:
         """Build the NHWC grouped lower-triangular inverse from fixed-size blocks, over ``rows``
         rows (default the mixer's) and ``heads`` heads (default the value heads)."""
@@ -545,7 +543,7 @@ class GatedDeltaNetBuilder:
         folded_diag = diag_blocks[0] if len(diag_blocks) == 1 else graph.concat(diag_blocks, 1)
         folded_diag_inv = self._build_direct_chunk_inverse(
             graph, folded_diag, block_size, None if heads is None and rows == self.gated_delta_tokens
-            else num_blocks * num_heads, full_constants, column_products,
+            else num_blocks * num_heads, full_constants, native_columns,
         )
         if num_blocks == 1:
             return folded_diag_inv
