@@ -18,6 +18,7 @@ from sima_lmm.model.action.action_model import ActionModel
 from sima_lmm.model.action.expert_model import (
     ActionExpertModel, adarms_rows, expert_head_parts, expert_step_tables,
 )
+from sima_lmm.utils import expand_rope_tables
 from tests.compilation.helpers.action_reference import expert_reference
 from sima_lmm.model.action.prefix_layout import (
     PrefixSegment, SegmentKind, additive_mask, expert_mask, expert_positions, prefix_pad,
@@ -130,6 +131,15 @@ def test_configuration_rejects_unusable_settings():
         VlaConfig(**{**vla.__dict__})
 
 
+def _head_dim_tables(inputs: dict) -> dict:
+    """The inputs with the split-half RoPE tables laid out head_dim-wide, as the expert graphs take them."""
+    out = dict(inputs)
+    for real, imag in (("freq_real", "freq_imag"), ("freq_cross_real", "freq_cross_imag")):
+        if real in out:
+            out[real], out[imag] = expand_rope_tables(out[real], out[imag], HEAD_DIM)
+    return out
+
+
 @pytest.mark.parametrize("layers_per_graph", [LAYERS, 2])
 def test_expert_graph_matches_reference(layers_per_graph):
     rng = np.random.default_rng(0)
@@ -161,7 +171,7 @@ def test_expert_graph_matches_reference(layers_per_graph):
                 inputs[name] = hidden.astype(np.float32)[None, None]
             else:
                 inputs[name] = rng.standard_normal(shape).astype(np.float32)
-        got = part.build_graph(quantizable=True).run(**inputs)[0][0, 0]
+        got = part.build_graph(quantizable=True).run(**_head_dim_tables(inputs))[0][0, 0]
         want = expert_reference(params, vla, first, end, inputs)
         np.testing.assert_allclose(got, want, rtol=1e-4, atol=1e-4)
         hidden = got
