@@ -28,6 +28,10 @@ log-mel extraction and inverse FFT/overlap-add. BF16 is not IEEE FP16.
 
 ## Compile and prepare a 15-second model
 
+Use the compiler and runtime dependencies selected for the current LLiMa branch.
+Older Model SDK builds without channel-permutation support cannot compile the
+current rotary graphs.
+
 Run from the repository root in the Model Compiler environment:
 
 ```bash
@@ -97,7 +101,7 @@ secure browser context needed for microphone capture. The server supports one
 request at a time and has no authentication or TLS.
 
 The HTTP contracts, cancellation and installed C++ API are shared with the
-[LFM2.5 Audio workflow](lfm2_audio_development.md#browser-microphone-and-speaker-server).
+[LFM2.5 Audio workflow](lfm2_audio_development.md).
 LFM3 text is greedy; audio uses the pinned generation settings: temperature
 1.0, top-k 128, repetition penalty 1.1 over 4,096 prior frames. Each request
 resets state and sampling seed while retaining loaded weights.
