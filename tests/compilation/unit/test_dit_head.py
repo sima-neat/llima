@@ -770,7 +770,7 @@ def test_gr00t_tokenizer_folder_names_the_missing_files(tmp_path, monkeypatch):
     (backbone / "preprocessor_config.json").unlink()
     (backbone / "tokenizer.json").unlink()
     with pytest.raises(FileNotFoundError, match=r"GR00T: the --tokenizer folder \S*backbone has no "
-                                                r"preprocessor_config\.json, tokenizer\.json or vocab\.json; pass"):
+                                                r"preprocessor_config\.json, tokenizer\.json or vocab\.json; download them"):
         gr00t.load(checkpoint, _policy(checkpoint), ActionCompileOptions(tokenizer=backbone, camera_size=(64, 64)))
 
 
