@@ -1,6 +1,6 @@
+import importlib.util
 import os
 import json
-import re
 from pathlib import Path
 import subprocess
 import yaml
@@ -23,25 +23,13 @@ def _version_info_from_manifest():
     return _version_info(version), version
 
 
-def _tag_package_version(tag):
-    version = tag.removeprefix("v")
-    cohort = re.fullmatch(r"([0-9]+\.[0-9]+\.[0-9]+)_B([0-9]+)", version)
-    return f"{cohort[1]}+b{cohort[2]}" if cohort else version
-
-
 def _tag_version_override():
-    if os.environ.get("GITHUB_REF_TYPE") == "tag" and os.environ.get("GITHUB_REF_NAME"):
-        return _tag_package_version(os.environ["GITHUB_REF_NAME"])
-
-    proc = subprocess.Popen(
-        ['git', 'describe', '--tags', '--exact-match'],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
-    )
-    proc.wait()
-    if proc.returncode == 0:
-        return _tag_package_version(proc.stdout.read().decode('utf-8').rstrip())
-    return None
+    """Release version of the tag being built, checked against deps/manifest.json."""
+    tools = Path(__file__).resolve().parent / "tools"
+    spec = importlib.util.spec_from_file_location("llima_release_version", tools / "release_version.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.release_version()
 
 
 def get_version(pkg_dir):
