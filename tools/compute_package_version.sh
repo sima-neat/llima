@@ -19,27 +19,11 @@ print(version)
 PY
 )"
 
-tag_package_version() {
-  local version="${1#v}"
-  if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)_B([0-9]+)$ ]]; then
-    printf '%s+b%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
-  else
-    printf '%s\n' "$version"
-  fi
-}
-
-if [[ "${GITHUB_REF_TYPE:-}" == "tag" && -n "${GITHUB_REF_NAME:-}" ]]; then
-  tag_version="${GITHUB_REF_NAME}"
-  tag_package_version "$tag_version"
+# A release tag (vP or vP_BN) must agree with the manifest.
+release_version="$(python3 "${ROOT_DIR}/tools/release_version.py" "${MANIFEST}")"
+if [[ -n "${release_version}" ]]; then
+  printf '%s\n' "${release_version}"
   exit 0
-fi
-
-if git -C "${ROOT_DIR}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  tag_version="$(git -C "${ROOT_DIR}" describe --tags --exact-match 2>/dev/null || true)"
-  if [[ -n "${tag_version}" ]]; then
-    tag_package_version "$tag_version"
-    exit 0
-  fi
 fi
 
 branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:-}}"

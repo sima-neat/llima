@@ -20,6 +20,8 @@ SHARED_PATHS = frozenset(
         "tests/ci/test_resolve_test_scope.py",
         "tools/ci/resolve_test_scope.py",
         "tools/compute_package_version.sh",
+        "tools/package_version.py",
+        "tools/release_version.py",
     }
 )
 
