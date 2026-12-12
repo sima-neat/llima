@@ -100,6 +100,19 @@ def test_built_tag_wins_over_other_tags_on_the_commit(checkout, monkeypatch):
     assert native(checkout).returncode != 0
 
 
+def test_source_tree_builds_where_git_is_not_installed(checkout, tmp_path, monkeypatch):
+    (checkout / 'deps/manifest.json').write_text(json.dumps(DAILY))
+    path = tmp_path / 'bin'
+    path.mkdir()
+    for name in ('bash', 'dirname', 'python3', 'sed', 'tr'):
+        (path / name).symlink_to(shutil.which(name))
+    monkeypatch.setenv('PATH', str(path))
+    assert shutil.which('git') is None
+    result = native(checkout)
+    assert (result.returncode, result.stdout.strip()) == (0, '1.0.0+branch.unknown'), result.stderr
+    assert python_version(checkout) == '1.0.0'
+
+
 def test_shared_version_rule_is_the_unmodified_github_helper():
     # scripts/package_version.py in sima-neat/.github at 056e60bdbe8e15fff7c2a1c34dd046c53099b60f.
     digest = hashlib.sha256((ROOT / 'tools/package_version.py').read_bytes()).hexdigest()
