@@ -43,14 +43,19 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
 - `--data` вказує на набір даних LeRobot, на якому навчали політику. LLiMa записує
   вісім записаних запитів (фікстур) з очікуваними діями, які використовуються для перевірки
   збірки. `--num_fixtures` змінює їхню кількість.
+- `--tokenizer` вказує на теку з файлами, які LLiMa читає з репозиторію Hugging Face основи
+  політики: її `config.json`, `preprocessor_config.json` (GR00T) і файлами токенізатора
+  (π0.5 читає лише токенізатор). Тоді LLiMa читає їх лише з цієї теки; без нього — з
+  локального кешу Hugging Face. Відновленій збірці треба передати теку з тими самими файлами.
 
 Для SmolVLA потрібні ще дві речі:
 
 - донавчена політика, файли процесора LeRobot якої містять статистику `observation.state` і
   `action`. Контрольна точка попереднього навчання `lerobot/smolvla_base` її не має і
   відхиляється;
-- конфігурація та токенізатор основи SmolVLM у локальному кеші Hugging Face
-  під іменем `vlm_model_name` контрольної точки. Завантажте їх один раз:
+- конфігурація та токенізатор основи SmolVLM, названої в `vlm_model_name` контрольної точки.
+  Завантажте їх один раз у локальний кеш Hugging Face або в теку (`--local-dir smolvlm2`),
+  яку передайте через `--tokenizer smolvlm2`:
 
 ``` console
 hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.json tokenizer_config.json special_tokens_map.json added_tokens.json vocab.json merges.txt
@@ -122,7 +127,8 @@ hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.jso
 | `<checkpoint> has no config.json` | Каталог не є збереженою політикою. | Вкажіть `llima-compile` каталог, у який LeRobot зберіг політику. |
 | `<checkpoint> has no <file>; LeRobot saves it with the policy` | Бракує файлів процесора або статистики. | Скопіюйте весь каталог політики, а не лише ваги. |
 | `Unknown action-model family '<name>'; known: ...` | Тип політики контрольної точки не підтримується. | Використовуйте одну з наведених вище політик. |
-| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | Файли основи SmolVLM не завантажено. | Виконайте команду `hf download`, яку виводить повідомлення. |
+| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | Файли основи SmolVLM не завантажено. | Виконайте команду `hf download`, яку виводить повідомлення, або передайте теку з файлами через `--tokenizer`. |
+| `<family>: the --tokenizer folder <dir> has no <files>; ...` | У теці, переданій через `--tokenizer`, бракує файлів, які читає політика. | Завантажте названі файли з репозиторію Hugging Face основи в цю теку. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` не вказує на набір даних LeRobot. | Передайте кореневий каталог набору даних. |
 | `resume would change the package written from other inputs: ...` | `--resume` передано з іншими параметрами, файлами контрольної точки або версіями інструментів, ніж у збірки, яку він продовжує. | Передайте ті самі або зберіть заново без `--resume`. |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | `--resume` передано набір даних, зразки якого відрізняються від тих, з яких записано збережені фікстури. | Передайте набір даних, з якого записано фікстури, або зберіть заново без `--resume`. |

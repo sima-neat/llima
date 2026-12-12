@@ -43,14 +43,20 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
 - `--data` points at the LeRobot dataset the policy was trained on. LLiMa writes
   eight recorded requests (fixtures) with their expected actions, used to check the
   build. `--num_fixtures` changes the count.
+- `--tokenizer` points at a folder holding the files LLiMa reads from the policy
+  backbone's Hugging Face repository: its `config.json`, `preprocessor_config.json`
+  (GR00T) and tokenizer files (π0.5 reads only the tokenizer). LLiMa then reads them
+  from that folder only; without it, from the local Hugging Face cache. A resumed
+  build must be given a folder with the same files.
 
 SmolVLA needs two more things:
 
 - a fine-tuned policy whose LeRobot processor files hold `observation.state` and
   `action` statistics. The pretraining checkpoint `lerobot/smolvla_base` has none and
   is refused;
-- the SmolVLM backbone's configuration and tokenizer in the local Hugging Face cache,
-  under the checkpoint's `vlm_model_name`. Download them once:
+- the SmolVLM backbone's configuration and tokenizer, named by the checkpoint's
+  `vlm_model_name`. Download them once, into the local Hugging Face cache, or into a
+  folder (`--local-dir smolvlm2`) that you pass with `--tokenizer smolvlm2`:
 
 ``` console
 hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.json tokenizer_config.json special_tokens_map.json added_tokens.json vocab.json merges.txt
@@ -122,7 +128,8 @@ frames yourself.
 | `<checkpoint> has no config.json` | The directory is not a saved policy. | Point `llima-compile` at the directory LeRobot saved the policy to. |
 | `<checkpoint> has no <file>; LeRobot saves it with the policy` | The processor or statistics files are missing. | Copy the whole policy directory, not only the weights. |
 | `Unknown action-model family '<name>'; known: ...` | The checkpoint's policy type is not supported. | Use one of the policies listed above. |
-| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | The SmolVLM backbone files were not downloaded. | Run the `hf download` command the message prints. |
+| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | The SmolVLM backbone files were not downloaded. | Run the `hf download` command the message prints, or pass a folder holding the files with `--tokenizer`. |
+| `<family>: the --tokenizer folder <dir> has no <files>; ...` | The folder given with `--tokenizer` lacks files the policy reads. | Download the named files from the backbone's Hugging Face repository into the folder. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` does not point at a LeRobot dataset. | Pass the dataset's root directory. |
 | `resume would change the package written from other inputs: ...` | `--resume` was given with other options, checkpoint files or tool versions than the build it resumes. | Pass the same ones, or rebuild without `--resume`. |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | `--resume` was given a dataset whose samples differ from those the kept fixtures were recorded from. | Pass the dataset the fixtures were recorded from, or rebuild without `--resume`. |

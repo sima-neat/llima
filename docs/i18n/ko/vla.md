@@ -40,13 +40,17 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
   [Quantizing a VLA for LLiMa](quantizing_vla.md)를 참조하세요. 지정하지 않으면 모든 그래프가 BF16입니다.
 - `--data`는 정책을 학습한 LeRobot 데이터셋을 가리킵니다. LLiMa는 빌드 확인에 쓰이는
   기록된 요청(픽스처) 8개를 기대 액션과 함께 기록합니다. `--num_fixtures`로 개수를 바꿀 수 있습니다.
+- `--tokenizer`는 LLiMa가 정책 백본의 Hugging Face 저장소에서 읽는 파일, 즉 `config.json`,
+  `preprocessor_config.json`(GR00T)과 토크나이저 파일(π0.5는 토크나이저만)을 담은 폴더를 가리킵니다.
+  지정하면 LLiMa는 그 폴더에서만 읽고, 지정하지 않으면 로컬 Hugging Face 캐시에서 읽습니다.
+  재개하는 빌드에는 같은 파일을 담은 폴더를 지정해야 합니다.
 
 SmolVLA에는 두 가지가 더 필요합니다:
 
 - LeRobot 프로세서 파일에 `observation.state`와 `action` 통계가 들어 있는 파인튜닝된 정책.
   사전 학습 체크포인트 `lerobot/smolvla_base`에는 이 통계가 없어 거부됩니다;
-- 로컬 Hugging Face 캐시에 체크포인트의 `vlm_model_name` 아래로 저장된 SmolVLM 백본의 설정과
-  토크나이저. 한 번 다운로드하세요:
+- 체크포인트의 `vlm_model_name`이 가리키는 SmolVLM 백본의 설정과 토크나이저. 로컬 Hugging Face
+  캐시에, 또는 `--tokenizer smolvlm2`로 지정할 폴더(`--local-dir smolvlm2`)에 한 번 다운로드하세요:
 
 ``` console
 hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.json tokenizer_config.json special_tokens_map.json added_tokens.json vocab.json merges.txt
@@ -116,7 +120,8 @@ DiT 블록에는 INT4 가중치를 권장합니다.
 | `<checkpoint> has no config.json` | 디렉터리가 저장된 정책이 아닙니다. | LeRobot이 정책을 저장한 디렉터리를 `llima-compile`에 지정하세요. |
 | `<checkpoint> has no <file>; LeRobot saves it with the policy` | 프로세서 또는 통계 파일이 없습니다. | 가중치만이 아니라 정책 디렉터리 전체를 복사하세요. |
 | `Unknown action-model family '<name>'; known: ...` | 체크포인트의 정책 유형이 지원되지 않습니다. | 위에 나열된 정책 중 하나를 사용하세요. |
-| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | SmolVLM 백본 파일을 다운로드하지 않았습니다. | 메시지가 출력하는 `hf download` 명령을 실행하세요. |
+| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | SmolVLM 백본 파일을 다운로드하지 않았습니다. | 메시지가 출력하는 `hf download` 명령을 실행하거나, 파일을 담은 폴더를 `--tokenizer`로 지정하세요. |
+| `<family>: the --tokenizer folder <dir> has no <files>; ...` | `--tokenizer`로 지정한 폴더에 정책이 읽는 파일이 없습니다. | 메시지에 나온 파일을 백본의 Hugging Face 저장소에서 그 폴더로 다운로드하세요. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data`가 LeRobot 데이터셋을 가리키지 않습니다. | 데이터셋의 루트 디렉터리를 전달하세요. |
 | `resume would change the package written from other inputs: ...` | 원래 빌드와 다른 옵션, 체크포인트 파일 또는 도구 버전으로 `--resume`이 지정되었습니다. | 같은 것을 전달하거나 `--resume` 없이 다시 빌드하세요. |
 | `fixture <id> (episode <e>, frame <f>) was recorded from another dataset: ...` | 유지된 픽스처를 기록한 데이터셋과 샘플이 다른 데이터셋으로 `--resume`이 지정되었습니다. | 픽스처를 기록한 데이터셋을 전달하거나 `--resume` 없이 다시 빌드하세요. |
