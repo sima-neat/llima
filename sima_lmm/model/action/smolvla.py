@@ -2,7 +2,7 @@
 
 Everything here is read from the checkpoint's config.json, its LeRobot processor files
 and the SmolVLM backbone it names (``vlm_model_name``, config and tokenizer from the
-local Hugging Face cache):
+``ActionCompileOptions.tokenizer`` folder, else from the local Hugging Face cache):
 
 * backbone: SmolVLM, first ``num_vlm_layers`` text layers, prefix-only, per-layer K/V out;
 * prefix: per camera the image tokens (``empty_cameras`` slots, masked in every request,
@@ -31,7 +31,7 @@ from sima_lmm.model.action import lerobot
 from sima_lmm.model.action.conditioning import Conditioning, EulerSchedule, concat_mlp_fold
 from sima_lmm.model.action.image import PADDING_LEFT_TOP
 from sima_lmm.model.action.family import (
-    ActionCompileOptions, ActionFamily,
+    ActionCompileOptions, ActionFamily, backbone_files_error,
 )
 from sima_lmm.model.action.prefix_layout import (
     ExpertAttention,
@@ -427,16 +427,25 @@ def backbone_directory(policy: Mapping[str, Any]) -> Path:
     except LocalEntryNotFoundError as error:
         raise FileNotFoundError(
             f"The SmolVLA backbone {repository} is not in the local Hugging Face cache; download its "
-            f"config and tokenizer files (hf download {repository} config.json {' '.join(TOKENIZER_FILES)})"
+            f"config and tokenizer files (hf download {repository} config.json {' '.join(TOKENIZER_FILES)}), "
+            "or pass a folder holding them with --tokenizer"
         ) from error
-    if not (directory / "config.json").is_file():
-        raise FileNotFoundError(f"The SmolVLA backbone directory {directory} has no config.json")
     return directory
 
 
+# The backbone files SmolVLA cannot do without.
+_REQUIRED_FILES = ("config.json", "tokenizer.json")
+
+
 def load(checkpoint: Path, policy: dict[str, Any], options: ActionCompileOptions) -> SmolVla:
-    """A SmolVLA checkpoint (its config.json read by the caller) and its backbone's config."""
+    """A SmolVLA checkpoint (its config.json read by the caller) and its backbone's config, from
+    ``options.tokenizer`` when given, else from the local Hugging Face cache."""
     checkpoint = Path(checkpoint)
-    backbone = backbone_directory(policy)
+    backbone = Path(options.tokenizer) if options.tokenizer is not None else backbone_directory(policy)
+    missing = [name for name in _REQUIRED_FILES if not (backbone / name).is_file()]
+    if missing and options.tokenizer is not None:
+        raise backbone_files_error("SmolVLA", backbone, missing)
+    if missing:
+        raise FileNotFoundError(f"The SmolVLA backbone directory {backbone} has no {', '.join(missing)}")
     vlm = json.loads((backbone / "config.json").read_text())
     return SmolVla(checkpoint=checkpoint, policy=policy, vlm=vlm, backbone=backbone, options=options)

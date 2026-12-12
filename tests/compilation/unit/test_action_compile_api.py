@@ -37,6 +37,8 @@ def test_fixture_options_are_checked(tmp_path):
         ActionCompileOptions(num_fixtures=0)
     with pytest.raises(ValueError, match="is not a LeRobot dataset"):
         ActionCompileOptions(dataset=tmp_path)
+    with pytest.raises(ValueError, match="--tokenizer .* is not a directory"):
+        ActionCompileOptions(tokenizer=tmp_path / "missing")
 
 
 def test_cli_passes_the_dataset_as_an_action_option(tmp_path, monkeypatch):
@@ -56,7 +58,28 @@ def test_cli_passes_the_dataset_as_an_action_option(tmp_path, monkeypatch):
     assert calls[0]["action_options"] == ActionCompileOptions(dataset=tmp_path / "ds", num_fixtures=3)
 
 
-@pytest.mark.parametrize("option, value", [("--data", "ds"), ("--num_fixtures", "3")])
+def test_cli_passes_the_tokenizer_folder_as_an_action_option(tmp_path, monkeypatch, capsys):
+    import sys
+
+    from sima_lmm.host import compile_lmm
+
+    patch_family(monkeypatch)
+    checkpoint, tokenizer = write_checkpoint(tmp_path)
+    calls = []
+    monkeypatch.setattr(compile_lmm, "gen_files", lambda *args, **kwargs: calls.append(kwargs))
+    command = ["llima-compile", str(checkpoint), "-o", str(tmp_path / "out"), "-j", "1", "--tokenizer"]
+    monkeypatch.setattr(sys, "argv", [*command, str(tokenizer)])
+    compile_lmm.main()
+    assert calls[0]["action_options"] == ActionCompileOptions(tokenizer=tokenizer)
+    # A path that is not a folder is refused before anything is compiled.
+    monkeypatch.setattr(sys, "argv", [*command, str(tmp_path / "missing")])
+    with pytest.raises(SystemExit):
+        compile_lmm.main()
+    assert f"--tokenizer {tmp_path / 'missing'} is not a directory" in capsys.readouterr().err
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("option, value", [("--data", "ds"), ("--num_fixtures", "3"), ("--tokenizer", "backbone")])
 def test_cli_refuses_action_options_for_other_models(tmp_path, monkeypatch, capsys, option, value):
     import sys
 

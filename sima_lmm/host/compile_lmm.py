@@ -384,6 +384,11 @@ def main():
         "--num_fixtures", type=int, metavar="N",
         help="Fixtures written from --data, spread over its episodes (default: 8)"
     )
+    group.add_argument(
+        "--tokenizer", type=Path, metavar="DIR",
+        help="Folder holding the policy backbone's config.json and tokenizer files, as its Hugging Face "
+             "repository publishes them (default: the local Hugging Face cache)"
+    )
 
     group = parser.add_argument_group("Advanced options")
     group.add_argument(
@@ -424,11 +429,11 @@ def main():
             parser.error("--num_fixtures needs --data: the requests are recorded from the dataset")
         try:
             fixtures = {} if args.num_fixtures is None else {"num_fixtures": args.num_fixtures}
-            action_options = ActionCompileOptions(dataset=args.data, **fixtures)
+            action_options = ActionCompileOptions(dataset=args.data, tokenizer=args.tokenizer, **fixtures)
         except ValueError as exc:
             parser.error(str(exc))
     else:
-        for option in ("data", "num_fixtures"):
+        for option in ("data", "num_fixtures", "tokenizer"):
             if getattr(args, option) is not None:
                 parser.error(f"--{option} applies to action-model checkpoints only")
         for name, default in (("max_num_tokens", 4096), ("language_group_size", 128),

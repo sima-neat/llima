@@ -23,7 +23,7 @@ import numpy as np
 
 from sima_lmm.model.action.dit_head import DIT, DitHeadConfig, step_tables
 from sima_lmm.model.action.conditioning import EulerSchedule
-from sima_lmm.model.action.family import ActionCompileOptions, ActionFamily
+from sima_lmm.model.action.family import ActionCompileOptions, ActionFamily, backbone_files_error
 from sima_lmm.model.action.gr00t_eagle import EAGLE_BLOCK2A_2B_V2, EAGLE_WEIGHT_RENAMES
 from sima_lmm.model.action.gr00t_lerobot import action_names, write_lerobot_pipelines
 from sima_lmm.model.action.prefix_layout import PrefixSegment, PrefixTokenMask, SegmentKind
@@ -772,13 +772,16 @@ def _backbone_dir(policy: dict[str, Any], options: ActionCompileOptions, config_
         except LocalEntryNotFoundError as error:
             raise FileNotFoundError(
                 f"The GR00T backbone {name} is not in the local Hugging Face cache; download its "
-                f"{', '.join(_BACKBONE_FILES)} or pass that directory (ActionCompileOptions.tokenizer)"
+                f"{', '.join(_BACKBONE_FILES)}, or pass a folder holding them with --tokenizer"
             ) from error
-    for name in ("preprocessor_config.json",) + (() if config_given else ("config.json",)):
-        if not (directory / name).is_file():
-            raise FileNotFoundError(f"The GR00T backbone directory has no {name}: {directory}")
+    missing = [name for name in ("preprocessor_config.json",) + (() if config_given else ("config.json",))
+               if not (directory / name).is_file()]
     if not ((directory / "tokenizer.json").is_file() or (directory / "vocab.json").is_file()):
-        raise FileNotFoundError(f"The GR00T backbone directory has no tokenizer.json or vocab.json: {directory}")
+        missing.append("tokenizer.json or vocab.json")
+    if missing and options.tokenizer is not None:
+        raise backbone_files_error("GR00T", directory, missing)
+    if missing:
+        raise FileNotFoundError(f"The GR00T backbone directory has no {', '.join(missing)}: {directory}")
     return directory
 
 

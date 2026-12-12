@@ -761,6 +761,19 @@ def test_gr00t_family_refuses_camera_history(tmp_path):
         gr00t.load(checkpoint, _policy(checkpoint), ActionCompileOptions(tokenizer=backbone, embodiment="new_embodiment"))
 
 
+def test_gr00t_tokenizer_folder_names_the_missing_files(tmp_path, monkeypatch):
+    import huggingface_hub
+
+    checkpoint, backbone = _checkpoint(tmp_path)
+    # With the folder given, the Hugging Face cache is never looked at.
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *args, **kwargs: pytest.fail("cache read"))
+    (backbone / "preprocessor_config.json").unlink()
+    (backbone / "tokenizer.json").unlink()
+    with pytest.raises(FileNotFoundError, match=r"GR00T: the --tokenizer folder \S*backbone has no "
+                                                r"preprocessor_config\.json, tokenizer\.json or vocab\.json; pass"):
+        gr00t.load(checkpoint, _policy(checkpoint), ActionCompileOptions(tokenizer=backbone, camera_size=(64, 64)))
+
+
 def test_gr00t_square_torch_transform_is_refused(tmp_path):
     checkpoint, backbone = _checkpoint(tmp_path)
     _set_kwargs(checkpoint, lambda kwargs: kwargs.update(use_albumentations=False))
