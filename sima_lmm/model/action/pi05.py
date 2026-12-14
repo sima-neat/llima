@@ -29,7 +29,7 @@ from sima_lmm.model.action import lerobot
 from sima_lmm.model.action.conditioning import Conditioning, EulerSchedule, sinusoidal_embedding
 from sima_lmm.model.action.image import PADDING_CENTER
 from sima_lmm.model.action.family import (
-    ActionCompileOptions, ActionFamily, with_optional_prefix,
+    ActionCompileOptions, ActionFamily, backbone_files_error, with_optional_prefix,
 )
 from sima_lmm.model.action.prefix_layout import (
     ExpertAttention, PrefixSegment, SegmentKind, SuffixAttention,
@@ -197,13 +197,15 @@ class Pi05(ActionFamily):
             except LocalEntryNotFoundError as error:
                 raise FileNotFoundError(
                     f"The pi0.5 tokenizer {name} is not in the local Hugging Face cache; download its "
-                    "tokenizer files, or pass a directory holding tokenizer.json or tokenizer.model "
-                    "(ActionCompileOptions.tokenizer)"
+                    "tokenizer files, or pass a folder holding tokenizer.json or tokenizer.model "
+                    "with --tokenizer"
                 ) from error
         source = Path(source)
         files = [p for p in source.iterdir() if p.name.startswith("tokenizer")
                  or p.name in ("special_tokens_map.json", "added_tokens.json")] if source.is_dir() else []
         if not any(p.name in ("tokenizer.json", "tokenizer.model") for p in files):
+            if self.options.tokenizer is not None:
+                raise backbone_files_error("pi0.5", source, ["tokenizer.json or tokenizer.model"])
             raise FileNotFoundError(f"{source} holds neither tokenizer.json nor tokenizer.model")
         staging.mkdir(parents=True, exist_ok=True)
         for path in files:

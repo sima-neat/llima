@@ -45,14 +45,19 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
 - `--data` は、ポリシーの学習に使った LeRobot データセットを指定します。LLiMa は、ビルドの確認に使う
   8 個の記録済みリクエスト（フィクスチャ）を、期待されるアクションとともに書き出します。
   `--num_fixtures` で個数を変更できます。
+- `--tokenizer` は、LLiMa がポリシーのバックボーンの Hugging Face リポジトリから読み込むファイル
+  （`config.json`、`preprocessor_config.json`（GR00T）、トークナイザーのファイル。π0.5 はトークナイザーのみ）を
+  置いたフォルダーを指定します。指定すると LLiMa はそのフォルダーからのみ読み込み、指定しない場合は
+  ローカルの Hugging Face キャッシュから読み込みます。再開するビルドには、同じファイルを持つフォルダーを指定してください。
 
 SmolVLA には、さらに 2 つ必要なものがあります。
 
 - LeRobot のプロセッサファイルに `observation.state` と `action` の統計情報を持つ、
   ファインチューニング済みのポリシー。事前学習チェックポイント `lerobot/smolvla_base` には
   統計情報がないため、拒否されます。
-- ローカルの Hugging Face キャッシュ内の、チェックポイントの `vlm_model_name` にある SmolVLM
-  バックボーンの設定とトークナイザー。一度だけダウンロードしてください。
+- チェックポイントの `vlm_model_name` が示す SmolVLM バックボーンの設定とトークナイザー。
+  ローカルの Hugging Face キャッシュに、またはフォルダー（`--local-dir smolvlm2`）に一度だけダウンロードし、
+  フォルダーの場合は `--tokenizer smolvlm2` で指定してください。
 
 ``` console
 hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.json tokenizer_config.json special_tokens_map.json added_tokens.json vocab.json merges.txt
@@ -245,7 +250,8 @@ OpenFly のコントラクトには、さらに次のフィールドがありま
 | `<checkpoint> has no config.json` | ディレクトリが保存済みのポリシーではありません。 | LeRobot がポリシーを保存したディレクトリを `llima-compile` に指定してください。 |
 | `<checkpoint> has no <file>; LeRobot saves it with the policy` | プロセッサまたは統計情報のファイルがありません。 | 重みだけでなく、ポリシーのディレクトリ全体をコピーしてください。 |
 | `Unknown action-model family '<name>'; known: ...` | チェックポイントのポリシーの種類がサポートされていません。 | 上記のポリシーのいずれかを使用してください。 |
-| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | SmolVLM バックボーンのファイルがダウンロードされていません。 | メッセージに表示される `hf download` コマンドを実行してください。 |
+| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | SmolVLM バックボーンのファイルがダウンロードされていません。 | メッセージに表示される `hf download` コマンドを実行するか、ファイルを置いたフォルダーを `--tokenizer` で指定してください。 |
+| `<family>: the --tokenizer folder <dir> has no <files>; ...` | `--tokenizer` で指定したフォルダーに、ポリシーが読み込むファイルがありません。 | 示されたファイルをバックボーンの Hugging Face リポジトリからそのフォルダーにダウンロードしてください。 |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` が LeRobot データセットを指していません。 | データセットのルートディレクトリを渡してください。 |
 | `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | `--embodiment` または `--camera_size` が、それを使わないファミリーに指定されました。 | そのオプションを外してください。 |
 | `--<option> applies to action-model checkpoints only` | ポリシーではないモデルにポリシー用のオプションが指定されました。 | そのオプションを外してください。 |

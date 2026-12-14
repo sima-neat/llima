@@ -119,7 +119,7 @@ from sima_lmm.host.compile_lmm import gen_files
 from sima_lmm.model.action.family import ActionCompileOptions
 
 options = ActionCompileOptions(
-    tokenizer=Path("paligemma_tokenizer"),  # default: the tokenizer named by the checkpoint, from the HF cache
+    tokenizer=Path("paligemma_tokenizer"),  # --tokenizer: backbone config and tokenizer; default: the HF cache
     num_steps=None,                          # default: the checkpoint's denoising steps
     layers_per_graph=None,                   # default: the whole action expert in one graph
     dataset=None,                            # --data: LeRobot dataset for fixtures and the robot section

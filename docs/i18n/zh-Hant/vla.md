@@ -42,14 +42,18 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
   [為 LLiMa 量化 VLA](quantizing_vla.md)。若未指定，所有圖都是 BF16。
 - `--data` 指向策略訓練時使用的 LeRobot 資料集。LLiMa 會寫出八個記錄的請求（fixture）
   及其預期動作，用來檢查建置結果。`--num_fixtures` 可變更數量。
+- `--tokenizer` 指向一個資料夾，內含 LLiMa 從策略骨幹的 Hugging Face 儲存庫讀取的檔案：
+  `config.json`、`preprocessor_config.json`（GR00T）與權杖化器檔案（π0.5 只讀取權杖化器）。
+  指定後 LLiMa 只從該資料夾讀取；未指定時則從本機 Hugging Face 快取讀取。
+  恢復的建置必須指定含有相同檔案的資料夾。
 
 SmolVLA 還需要兩項條件：
 
 - 經過微調、且其 LeRobot 處理器檔案含有 `observation.state` 與 `action`
   統計資料的策略。預訓練檢查點 `lerobot/smolvla_base` 沒有這些統計資料，
   因此會被拒絕；
-- 本機 Hugging Face 快取中，位於檢查點 `vlm_model_name` 之下的 SmolVLM 骨幹設定
-  與權杖化器。請下載一次：
+- 檢查點 `vlm_model_name` 所指的 SmolVLM 骨幹設定與權杖化器。請下載一次，
+  放入本機 Hugging Face 快取，或放入資料夾（`--local-dir smolvlm2`）並以 `--tokenizer smolvlm2` 指定：
 
 ``` console
 hf download HuggingFaceTB/SmolVLM2-500M-Video-Instruct config.json tokenizer.json tokenizer_config.json special_tokens_map.json added_tokens.json vocab.json merges.txt
@@ -223,7 +227,8 @@ OpenFly 的合約還包含：
 | `<checkpoint> has no config.json` | 該目錄不是已儲存的策略。 | 將 `llima-compile` 指向 LeRobot 儲存策略的目錄。 |
 | `<checkpoint> has no <file>; LeRobot saves it with the policy` | 缺少處理器或統計資料檔案。 | 複製整個策略目錄，而不只是權重。 |
 | `Unknown action-model family '<name>'; known: ...` | 不支援該檢查點的策略類型。 | 使用上方列出的其中一種策略。 |
-| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | 尚未下載 SmolVLM 骨幹檔案。 | 執行訊息中顯示的 `hf download` 指令。 |
+| `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | 尚未下載 SmolVLM 骨幹檔案。 | 執行訊息中顯示的 `hf download` 指令，或以 `--tokenizer` 指定含有這些檔案的資料夾。 |
+| `<family>: the --tokenizer folder <dir> has no <files>; ...` | 以 `--tokenizer` 指定的資料夾缺少策略讀取的檔案。 | 從骨幹的 Hugging Face 儲存庫將所列檔案下載到該資料夾。 |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` 未指向 LeRobot 資料集。 | 傳入資料集的根目錄。 |
 | `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | 為不使用 `--embodiment` 或 `--camera_size` 的系列指定了該選項。 | 省略該選項。 |
 | `--<option> applies to action-model checkpoints only` | 為非策略的模型指定了策略選項。 | 省略該選項。 |

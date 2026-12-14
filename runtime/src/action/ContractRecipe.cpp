@@ -114,10 +114,6 @@ namespace simaai::llima::action
         // C: the encoder resize, the normalization (Hugging Face's fused rescale and normalize on byte values,
         // as normalized_bf16_table computes it) and the patch order.
         CameraStep last;
-        last.sampler        = encoder == second ? CameraStep::Sampler::Identity :
-                              camera.encoder_resize == CameraSpec::EncoderResize::PillowBicubic ?
-                                                  CameraStep::Sampler::BicubicAntialiasedQ22 :
-                                                  CameraStep::Sampler::BicubicAntialiasedQ15;
         last.source         = whole(second);
         last.destination    = whole(encoder);
         last.width          = camera.width;
@@ -146,6 +142,13 @@ namespace simaai::llima::action
                 break;
             case ImageProcessor::PatchLayout::Plain: break;
         }
+        // At equal sizes the encoder's bicubic skips both axes: a copy, as Identity. A step that writes patches
+        // keeps the bicubic there all the same, since Preproc writes patches only with its exact samplers.
+        const bool copy = encoder == second && !last.patches;
+        last.sampler    = copy ? CameraStep::Sampler::Identity :
+                          camera.encoder_resize == CameraSpec::EncoderResize::PillowBicubic ?
+                                 CameraStep::Sampler::BicubicAntialiasedQ22 :
+                                 CameraStep::Sampler::BicubicAntialiasedQ15;
         steps.push_back(last);
         return steps;
     }

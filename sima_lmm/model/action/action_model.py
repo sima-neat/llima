@@ -87,7 +87,7 @@ _OTHER_MODEL_CONFIGS = ("vlm_config.json", "whisper_config.json")
 
 # How the compiler's command line spells an option, for messages.
 _OPTION_FLAGS = {"dataset": "--data", "num_fixtures": "--num_fixtures", "quantize_embeddings": "--quantize_embeddings",
-                 "precision": "the precisions (configuration file)", "tokenizer": "the staged tokenizer",
+                 "precision": "the precisions (configuration file)", "tokenizer": "--tokenizer",
                  "node_precision": "the per-node precisions (configuration file)",
                  "configuration": "the configuration file (-c) the fixtures' instructions come from"}
 
@@ -743,6 +743,10 @@ class ActionModel(BaseModel):
         staged = sorted(p for p in self.hf_model.hf_cache.iterdir()
                         if p.is_file() and p.name not in ("config.json", "preprocessor_config.json"))
         record["tokenizer"] = _digest(staged)  # what was staged, wherever it came from
+        if self.options.tokenizer is not None:
+            # The backbone's files are read from the folder (configuration included), not only the
+            # staged tokenizer: recorded like the checkpoint, by file digests, whatever its path.
+            record["tokenizer"] = {"files": self.backbone_folder_digests, "staged": record["tokenizer"]}
         if self.options.dataset is not None:
             dataset = Path(self.options.dataset)
             record["dataset"] = {"name": dataset.name, "info": _sha256(dataset / "meta" / "info.json")}
@@ -763,6 +767,14 @@ class ActionModel(BaseModel):
         if nodes:
             record["node_precision"] = nodes
         return record
+
+    @cached_property
+    def backbone_folder_digests(self) -> dict[str, str]:
+        """The configuration and tokenizer files of the --tokenizer folder (name -> sha256): its
+        .json, .txt and .model files, which are all the families read from it; read once per run."""
+        folder = Path(self.options.tokenizer)
+        return {p.name: _sha256(p) for p in sorted(folder.iterdir())
+                if p.is_file() and p.suffix in (".json", ".txt", ".model")}
 
     @cached_property
     def checkpoint_digests(self) -> dict[str, str]:

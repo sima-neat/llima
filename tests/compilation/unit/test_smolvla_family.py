@@ -259,6 +259,20 @@ def test_load_reads_the_backbone_from_the_hugging_face_cache(checkpoint, backbon
     assert family.prefix_tokens == 3 * 64 + 49
 
 
+def test_load_reads_the_backbone_from_the_tokenizer_folder_alone(checkpoint, backbone, monkeypatch):
+    def no_cache(policy):
+        raise AssertionError("the Hugging Face cache was read")
+
+    monkeypatch.setattr(smolvla, "backbone_directory", no_cache)
+    policy = json.loads((checkpoint / "config.json").read_text())
+    family = smolvla.load(checkpoint, policy, ActionCompileOptions(tokenizer=backbone))
+    assert family.vlm == VLM and family.backbone == backbone
+    (backbone / "tokenizer.json").unlink()
+    with pytest.raises(FileNotFoundError, match=r"SmolVLA: the --tokenizer folder \S*backbone has no tokenizer\.json; "
+                                                r"download them from the backbone's Hugging Face repository"):
+        smolvla.load(checkpoint, policy, ActionCompileOptions(tokenizer=backbone))
+
+
 def test_quantized_embeddings_are_refused_for_the_state_row(checkpoint, backbone, monkeypatch, tmp_path):
     # The state encoder writes its prefix row as BF16 with no INT8 scale beside it.
     monkeypatch.setattr(smolvla, "backbone_directory", lambda policy: backbone)

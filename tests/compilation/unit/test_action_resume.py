@@ -380,3 +380,22 @@ def test_a_converted_tokenizer_carries_no_machine_path_and_resumes(tmp_path, mon
     # and the resume is accepted.
     model = build_model(tmp_path, monkeypatch, tokenizer=tokenizer)
     write_package(model, monkeypatch, resume=True)
+
+
+def test_resume_compares_the_tokenizer_folder_by_its_files(tmp_path, monkeypatch):
+    import shutil
+
+    import huggingface_hub
+
+    write_package(build_model(tmp_path, monkeypatch), monkeypatch)
+    # The same files in another folder: accepted, as for a moved checkpoint.
+    moved = shutil.copytree(tmp_path / "tokenizer", tmp_path / "moved")
+    write_package(build_model(tmp_path, monkeypatch, tokenizer=moved), monkeypatch, resume=True)
+    # A backbone file pi0.5 does not stage still makes it another folder: refused.
+    (moved / "config.json").write_text("{}")
+    with pytest.raises(ValueError, match=r"--tokenizer was \{\"files\": .*\}, is now \{\"files\": .*\"config\.json\""):
+        write_package(build_model(tmp_path, monkeypatch, tokenizer=moved), monkeypatch, resume=True)
+    # The flag dropped, the same tokenizer files from the Hugging Face cache: refused.
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", lambda *args, **kwargs: str(tmp_path / "tokenizer"))
+    with pytest.raises(ValueError, match=r"--tokenizer was \{\"files\": .*\}, is now \"[0-9a-f]{64}\""):
+        write_package(build_model(tmp_path, monkeypatch, tokenizer=None), monkeypatch, resume=True)

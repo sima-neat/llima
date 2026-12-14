@@ -1801,6 +1801,11 @@ namespace
                                recipe_backbone("vlm-eagle", 252, 252, 14, 0, 1),
                                n16,
                                { { 256, 256 }, { 480, 640 }, { 640, 480 }, { 301, 199 } } });
+            auto square   = n17;
+            square.key    = "n17_square";
+            square.height = square.width = 256;
+            models.push_back(
+                { "GR00T N1.7 square", recipe_backbone("vlm-qwen3_vl", 256, 256, 16, 2, 2), square, { { 256, 256 } } });
         }
         unsigned seed = 1;
         for (auto& model : models)
@@ -1879,6 +1884,18 @@ namespace
             const auto wide = recipe(models[3], 480, 640);
             require(wide.size() == 3 && wide[0].source == ImageRect { 0, -80, 640, 640 } && wide[0].width == 256,
                     "GR00T N1.6 480 x 640: a letterbox reaching outside the frame: " + describe(wide));
+        }
+        {
+            // The encoder input has the cropped frame's size: the patch step keeps the encoder's bicubic (a copy
+            // at equal sizes), never Identity, which Preproc refuses for patch output.
+            const auto steps = recipe(models[4], 256, 256);
+            require(steps.size() == 2 && steps[0].sampler == Sampler::AreaOpenCv
+                        && steps[0].source == ImageRect { 6, 6, 243, 243 } && steps[0].width == 256
+                        && steps[1].sampler == Sampler::BicubicAntialiasedQ15
+                        && steps[1].source == ImageRect { 0, 0, 256, 256 }
+                        && steps[1].destination == ImageRect { 0, 0, 256, 256 }
+                        && steps[1].patches == CameraStep::Patches { 16, 2, 2, CameraStep::PatchOrder::ChannelMajor },
+                    "GR00T N1.7 256 x 256 with a 256 x 256 encoder: " + describe(steps));
         }
         // The source size each camera input reports always has a recipe: the compiled frame size for a fixed-size
         // camera, the encoder canvas for an any-size one; a fixed-size camera refuses every other size.

@@ -406,6 +406,11 @@ def main():
              "camera (default: read from --data; one of the two is then required). Refused for "
              "families with a fixed image size"
     )
+    group.add_argument(
+        "--tokenizer", type=Path, metavar="DIR",
+        help="Folder holding the policy backbone's config.json and tokenizer files, as its Hugging Face "
+             "repository publishes them (default: the local Hugging Face cache)"
+    )
 
     group = parser.add_argument_group("Advanced options")
     group.add_argument(
@@ -454,14 +459,16 @@ def main():
                     raise ValueError(f"--camera_size must be HxW, got {args.camera_size!r}")
                 camera_size = (int(height), int(width))
             fixtures = {} if args.num_fixtures is None else {"num_fixtures": args.num_fixtures}
-            action_options = ActionCompileOptions(dataset=args.data, embodiment=args.embodiment,
+            action_options = ActionCompileOptions(dataset=args.data, tokenizer=args.tokenizer,
+                                                  embodiment=args.embodiment,
                                                   camera_size=camera_size,
                                                   max_instruction_tokens=args.max_instruction_tokens, **fixtures)
             check_family_options(family, action_options)
         except ValueError as exc:
             parser.error(str(exc))
     else:
-        for option in ("data", "num_fixtures", "embodiment", "camera_size", "max_instruction_tokens"):
+        for option in ("data", "num_fixtures", "embodiment", "camera_size", "max_instruction_tokens",
+                       "tokenizer"):
             if getattr(args, option) is not None:
                 parser.error(f"--{option} applies to action-model checkpoints only")
         for name, default in (("max_num_tokens", 4096), ("language_group_size", 128),

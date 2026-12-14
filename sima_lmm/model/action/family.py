@@ -42,8 +42,12 @@ class ActionCompileOptions:
     """Compile options of an action model (the compiler's Python API).
 
     Attributes:
-        tokenizer: Directory holding the instruction tokenizer (tokenizer.json or a
-            SentencePiece tokenizer.model). None reads it from the local Hugging Face cache.
+        tokenizer: Directory holding the backbone's files as its Hugging Face repository
+            publishes them (llima-compile's --tokenizer): the instruction tokenizer
+            (tokenizer.json, or a SentencePiece tokenizer.model for pi0.5) and the backbone's
+            config.json (SmolVLA, GR00T; GR00T also reads preprocessor_config.json). Every
+            family reads these files from it alone. None reads them from the local Hugging
+            Face cache.
         num_steps: Euler steps to compile; None keeps the checkpoint's.
         layers_per_graph: Head layers per compiled graph; None takes the family default.
         embodiment: Embodiment to compile, for families whose checkpoints are trained on
@@ -83,6 +87,17 @@ class ActionCompileOptions:
             raise ValueError(f"camera_size must be a positive (height, width), got {self.camera_size}")
         if self.dataset is not None and not (Path(self.dataset) / "meta" / "info.json").is_file():
             raise ValueError(f"{self.dataset} is not a LeRobot dataset (no meta/info.json)")
+        if self.tokenizer is not None and not Path(self.tokenizer).is_dir():
+            raise ValueError(f"--tokenizer {self.tokenizer} is not a directory")
+
+
+def backbone_files_error(family: str, folder: Path, missing: Sequence[str]) -> FileNotFoundError:
+    """The error for a folder given with --tokenizer (ActionCompileOptions.tokenizer) that lacks
+    files a family reads; ``missing`` lists them, alternatives joined by "or"."""
+    return FileNotFoundError(
+        f"{family}: the --tokenizer folder {folder} has no {', '.join(missing)}; download them from the "
+        "backbone's Hugging Face repository into it (ActionCompileOptions.tokenizer in the Python API)"
+    )
 
 
 @dataclass(frozen=True)
