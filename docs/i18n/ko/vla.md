@@ -45,7 +45,8 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
 - `--tokenizer`는 LLiMa가 정책 백본의 Hugging Face 저장소에서 읽는 파일, 즉 `config.json`,
   `preprocessor_config.json`(GR00T)과 토크나이저 파일(π0.5는 토크나이저만)을 담은 폴더를 가리킵니다.
   지정하면 LLiMa는 그 폴더에서만 읽고, 지정하지 않으면 로컬 Hugging Face 캐시에서 읽습니다.
-  재개하는 빌드에는 같은 파일을 담은 폴더를 지정해야 합니다.
+  재개하는 빌드에는 같은 파일을 담은 폴더를 지정해야 합니다. OpenFly 체크포인트는 자체 토크나이저
+  파일을 담고 있으므로 OpenFly는 이 플래그를 거부합니다.
 
 SmolVLA에는 두 가지가 더 필요합니다:
 
@@ -240,7 +241,7 @@ OpenFly 계약에는 다음도 있습니다.
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | SmolVLM 백본 파일을 다운로드하지 않았습니다. | 메시지가 출력하는 `hf download` 명령을 실행하거나, 파일을 담은 폴더를 `--tokenizer`로 지정하세요. |
 | `<family>: the --tokenizer folder <dir> has no <files>; ...` | `--tokenizer`로 지정한 폴더에 정책이 읽는 파일이 없습니다. | 메시지에 나온 파일을 백본의 Hugging Face 저장소에서 그 폴더로 다운로드하세요. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data`가 LeRobot 데이터셋을 가리키지 않습니다. | 데이터셋의 루트 디렉터리를 전달하세요. |
-| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | 이를 사용하지 않는 계열에 `--embodiment` 또는 `--camera_size`가 지정되었습니다. | 옵션을 빼세요. |
+| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | 이를 사용하지 않는 계열에 `--embodiment`, `--camera_size` 또는 `--tokenizer`가 지정되었습니다. | 옵션을 빼세요. |
 | `--<option> applies to action-model checkpoints only` | 정책이 아닌 모델에 정책 옵션이 지정되었습니다. | 옵션을 빼세요. |
 | `memory.mode ... only the causal rule is supported`, 또는 `... has no mode (memory.mode)` | 정책 계약의 memory 블록이 다른 이벤트 규칙을 명시하거나 규칙이 없습니다. | 이 LLiMa로 패키지를 다시 컴파일하세요. |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | 기록된 비행의 지시문이 컴파일된 지시문 행보다 깁니다. | 더 큰 `--max_instruction_tokens`로 컴파일하거나, `-c` 파일의 `get_episode_instruction`에서 그 비행에 대해 더 짧은 지시문을 반환하세요. |

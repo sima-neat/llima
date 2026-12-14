@@ -49,6 +49,7 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
   політики: її `config.json`, `preprocessor_config.json` (GR00T) і файлами токенізатора
   (π0.5 читає лише токенізатор). Тоді LLiMa читає їх лише з цієї теки; без нього — з
   локального кешу Hugging Face. Відновленій збірці треба передати теку з тими самими файлами.
+  Контрольні точки OpenFly містять власні файли токенізатора, тож OpenFly відхиляє цей прапорець.
 
 Для SmolVLA потрібні ще дві речі:
 
@@ -256,7 +257,7 @@ FAIL. Кожен записаний запит також містить зап�
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | Файли основи SmolVLM не завантажено. | Виконайте команду `hf download`, яку виводить повідомлення, або передайте теку з файлами через `--tokenizer`. |
 | `<family>: the --tokenizer folder <dir> has no <files>; ...` | У теці, переданій через `--tokenizer`, бракує файлів, які читає політика. | Завантажте названі файли з репозиторію Hugging Face основи в цю теку. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` не вказує на набір даних LeRobot. | Передайте кореневий каталог набору даних. |
-| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | `--embodiment` або `--camera_size` передано для сімейства, яке його не використовує. | Не передавайте цей параметр. |
+| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | `--embodiment`, `--camera_size` або `--tokenizer` передано для сімейства, яке його не використовує. | Не передавайте цей параметр. |
 | `--<option> applies to action-model checkpoints only` | Параметр політики передано для моделі, яка не є політикою. | Не передавайте цей параметр. |
 | `memory.mode ... only the causal rule is supported`, або `... has no mode (memory.mode)` | Блок пам’яті в контракті політики вказує інше правило подій або не вказує жодного. | Скомпілюйте пакет знову з цією версією LLiMa. |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | Інструкція записаного польоту довша за скомпільовані рядки інструкції. | Скомпілюйте з більшим `--max_instruction_tokens` або поверніть коротшу інструкцію для цього польоту з `get_episode_instruction` у файлі `-c`. |

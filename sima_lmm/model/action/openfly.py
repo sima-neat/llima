@@ -725,6 +725,7 @@ REFERENCE_RULES = {"prior_reads": "post_norm"}
 
 
 # Family-specific compile options OpenFly reads (family.FAMILY_OPTIONS): the environment and the camera size.
+# Not the tokenizer folder: the checkpoint holds its own tokenizer files and backbone configuration.
 OPTIONS = frozenset({"embodiment", "camera_size"})
 
 

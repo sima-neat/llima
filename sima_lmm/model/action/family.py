@@ -34,7 +34,7 @@ if TYPE_CHECKING:
 FAMILY_MODULES: tuple[str, ...] = ("pi05", "smolvla", "gr00t", "openfly")
 
 # ActionCompileOptions fields that only some families read (each family module's OPTIONS).
-FAMILY_OPTIONS: tuple[str, ...] = ("embodiment", "camera_size")
+FAMILY_OPTIONS: tuple[str, ...] = ("embodiment", "camera_size", "tokenizer")
 
 
 @dataclass(frozen=True)
@@ -45,9 +45,10 @@ class ActionCompileOptions:
         tokenizer: Directory holding the backbone's files as its Hugging Face repository
             publishes them (llima-compile's --tokenizer): the instruction tokenizer
             (tokenizer.json, or a SentencePiece tokenizer.model for pi0.5) and the backbone's
-            config.json (SmolVLA, GR00T; GR00T also reads preprocessor_config.json). Every
-            family reads these files from it alone. None reads them from the local Hugging
-            Face cache.
+            config.json (SmolVLA, GR00T; GR00T also reads preprocessor_config.json). A family
+            that reads these files reads them from it alone; a family whose checkpoint holds
+            its own tokenizer files refuses it (family OPTIONS). None reads them from the local
+            Hugging Face cache.
         num_steps: Euler steps to compile; None keeps the checkpoint's.
         layers_per_graph: Head layers per compiled graph; None takes the family default.
         embodiment: Embodiment to compile, for families whose checkpoints are trained on

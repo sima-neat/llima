@@ -345,6 +345,10 @@ class Pi05(ActionFamily):
         lerobot.copy_policy_files(self.checkpoint, directory)
 
 
+# Family-specific compile options pi0.5 reads (family.FAMILY_OPTIONS): the tokenizer's folder.
+OPTIONS = frozenset({"tokenizer"})
+
+
 def matches(policy: dict[str, Any]) -> bool:
     return policy.get("type") == FAMILY
 

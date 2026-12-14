@@ -407,6 +407,10 @@ class SmolVla(ActionFamily):
         lerobot.copy_policy_files(self.checkpoint, directory)
 
 
+# Family-specific compile options SmolVLA reads (family.FAMILY_OPTIONS): the backbone's files folder.
+OPTIONS = frozenset({"tokenizer"})
+
+
 # ------------------------------------------------------------------------ files
 
 

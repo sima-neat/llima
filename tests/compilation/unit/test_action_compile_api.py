@@ -210,6 +210,31 @@ def test_family_options_are_passed_to_a_family_that_reads_them(tmp_path, monkeyp
                                                           max_instruction_tokens=12)
 
 
+def test_tokenizer_folder_is_refused_for_a_family_whose_checkpoint_holds_its_tokenizer(tmp_path, monkeypatch,
+                                                                                       capsys):
+    from sima_lmm.model.action.action_model import ActionModel
+    from tests.compilation.helpers import tiny_openfly
+
+    checkpoint = tmp_path / "openfly"
+    tiny_openfly.build(checkpoint)
+    (tmp_path / "backbone").mkdir()
+    with pytest.raises(SystemExit):
+        _cli(monkeypatch, checkpoint, tmp_path / "out", "--embodiment", "env_gs_ecust", "--camera_size", "480x640",
+             "--tokenizer", str(tmp_path / "backbone"))
+    assert "tokenizer does not apply to openfly checkpoints (llima-compile --tokenizer)" in capsys.readouterr().err
+    options = ActionCompileOptions(tokenizer=tmp_path / "backbone", embodiment="env_gs_ecust", camera_size=(480, 640))
+    with pytest.raises(ValueError, match=r"^tokenizer does not apply to openfly checkpoints"):
+        ActionModel.from_checkpoint(checkpoint, tmp_path / "out" / "sima_files", options)
+
+
+@pytest.mark.parametrize("name", ["pi05", "smolvla", "gr00t"])
+def test_tokenizer_folder_is_accepted_for_families_that_read_backbone_files(tmp_path, name):
+    from sima_lmm.model.action.family import check_family_options, family_options
+
+    assert "tokenizer" in family_options(name)
+    check_family_options(name, ActionCompileOptions(tokenizer=tmp_path))
+
+
 def test_max_instruction_tokens_is_passed_for_every_family_and_checked(tmp_path, monkeypatch, capsys):
     patch_family(monkeypatch)
     checkpoint, _ = write_checkpoint(tmp_path)

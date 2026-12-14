@@ -409,7 +409,8 @@ def main():
     group.add_argument(
         "--tokenizer", type=Path, metavar="DIR",
         help="Folder holding the policy backbone's config.json and tokenizer files, as its Hugging Face "
-             "repository publishes them (default: the local Hugging Face cache)"
+             "repository publishes them (default: the local Hugging Face cache). Refused for families whose "
+             "checkpoint holds its own tokenizer files"
     )
 
     group = parser.add_argument_group("Advanced options")

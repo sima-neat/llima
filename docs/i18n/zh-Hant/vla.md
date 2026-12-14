@@ -45,7 +45,7 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
 - `--tokenizer` 指向一個資料夾，內含 LLiMa 從策略骨幹的 Hugging Face 儲存庫讀取的檔案：
   `config.json`、`preprocessor_config.json`（GR00T）與權杖化器檔案（π0.5 只讀取權杖化器）。
   指定後 LLiMa 只從該資料夾讀取；未指定時則從本機 Hugging Face 快取讀取。
-  恢復的建置必須指定含有相同檔案的資料夾。
+  恢復的建置必須指定含有相同檔案的資料夾。OpenFly 檢查點內含自己的權杖化器檔案，因此 OpenFly 會拒絕此旗標。
 
 SmolVLA 還需要兩項條件：
 
@@ -230,7 +230,7 @@ OpenFly 的合約還包含：
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | 尚未下載 SmolVLM 骨幹檔案。 | 執行訊息中顯示的 `hf download` 指令，或以 `--tokenizer` 指定含有這些檔案的資料夾。 |
 | `<family>: the --tokenizer folder <dir> has no <files>; ...` | 以 `--tokenizer` 指定的資料夾缺少策略讀取的檔案。 | 從骨幹的 Hugging Face 儲存庫將所列檔案下載到該資料夾。 |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` 未指向 LeRobot 資料集。 | 傳入資料集的根目錄。 |
-| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | 為不使用 `--embodiment` 或 `--camera_size` 的系列指定了該選項。 | 省略該選項。 |
+| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | 為不使用 `--embodiment`、`--camera_size` 或 `--tokenizer` 的系列指定了該選項。 | 省略該選項。 |
 | `--<option> applies to action-model checkpoints only` | 為非策略的模型指定了策略選項。 | 省略該選項。 |
 | `memory.mode ... only the causal rule is supported`，或 `... has no mode (memory.mode)` | 策略合約的記憶區塊指定了其他事件規則，或未指定規則。 | 以此版本的 LLiMa 重新編譯套件。 |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | 某段記錄飛行的指令長於編譯後的指令列。 | 以較大的 `--max_instruction_tokens` 編譯，或在 `-c` 檔案的 `get_episode_instruction` 中為該飛行傳回較短的指令。 |

@@ -49,7 +49,8 @@ llima-compile -c layers.py -o pi05_out ./pi05_checkpoint --data ./libero_dataset
   backbone's Hugging Face repository: its `config.json`, `preprocessor_config.json`
   (GR00T) and tokenizer files (π0.5 reads only the tokenizer). LLiMa then reads them
   from that folder only; without it, from the local Hugging Face cache. A resumed
-  build must be given a folder with the same files.
+  build must be given a folder with the same files. OpenFly checkpoints hold their own
+  tokenizer files, so OpenFly refuses the flag.
 
 SmolVLA needs two more things:
 
@@ -257,7 +258,7 @@ frames yourself.
 | `The SmolVLA backbone <repository> is not in the local Hugging Face cache; ...` | The SmolVLM backbone files were not downloaded. | Run the `hf download` command the message prints, or pass a folder holding the files with `--tokenizer`. |
 | `<family>: the --tokenizer folder <dir> has no <files>; ...` | The folder given with `--tokenizer` lacks files the policy reads. | Download the named files from the backbone's Hugging Face repository into the folder. |
 | `<dir> is not a LeRobot dataset (no meta/info.json)` | `--data` does not point at a LeRobot dataset. | Pass the dataset's root directory. |
-| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | `--embodiment` or `--camera_size` was given for a family that does not use it. | Leave the option out. |
+| `<option> does not apply to <family> checkpoints (llima-compile --<option>)` | `--embodiment`, `--camera_size` or `--tokenizer` was given for a family that does not use it. | Leave the option out. |
 | `--<option> applies to action-model checkpoints only` | A policy option was given for a model that is not a policy. | Leave the option out. |
 | `memory.mode ... only the causal rule is supported`, or `... has no mode (memory.mode)` | The policy contract's memory block states another event rule, or none. | Compile the package again with this LLiMa. |
 | `episode <n> (environment <name>): its instruction needs about <k> prompt tokens; the model is compiled for <m> ...` | A recorded flight's instruction is longer than the compiled instruction rows. | Compile with a larger `--max_instruction_tokens`, or return a shorter instruction for that flight from `get_episode_instruction` in the `-c` file. |

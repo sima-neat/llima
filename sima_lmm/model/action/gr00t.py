@@ -205,8 +205,9 @@ def _read_json(path: Path) -> Any:
         raise FileNotFoundError(f"GR00T checkpoint file missing: {path}") from None
 
 
-# Family-specific compile options GR00T reads (family.FAMILY_OPTIONS).
-OPTIONS = frozenset({"embodiment", "camera_size"})
+# Family-specific compile options GR00T reads (family.FAMILY_OPTIONS): the embodiment, the camera
+# size and the backbone's files folder.
+OPTIONS = frozenset({"embodiment", "camera_size", "tokenizer"})
 
 
 def matches(config: dict[str, Any]) -> bool:
