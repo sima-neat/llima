@@ -60,6 +60,12 @@ namespace
             require(run(chat, "a", false, true) == a, "switching contexts changed A output");
             require(run(other, "b", false, true) == b, "switching contexts changed B output");
         }
+        // The shorter chat is a prefix of the longer one. Its answer must not come from the old response.
+        auto longer = chat;
+        longer.add_response("Paris");
+        longer.add_query("Thanks.");
+        run(longer, "a", false, true);
+        require(run(chat, "a", false, true) == a, "a longer chat changed the shorter chat's output");
         for (const auto id : { std::optional<std::string> { "c" }, std::optional<std::string> {} })
         {
             require_throws<CacheCapacityError>([&] { run(chat, id, true, false); },
