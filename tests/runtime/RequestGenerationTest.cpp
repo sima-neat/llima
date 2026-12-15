@@ -163,6 +163,11 @@ int main(int argc, char** argv)
         const auto gold_b = generate(b);
         require(!gold_a.empty() && !gold_b.empty(), "Fresh references are empty");
         require(generate(a) == gold_a && generate(b) == gold_b, "Branched prompt reuse changed output");
+        // The next cached token after this prefix is old prompt text, not a prediction.
+        auto longer = a;
+        longer.insert(longer.end(), b.begin(), b.end());
+        generate(longer);
+        require(generate(a) == gold_a, "A longer prompt changed the output of its prefix");
 
         if (!cfg.lm_cfg.is_spec_decode())
         {
