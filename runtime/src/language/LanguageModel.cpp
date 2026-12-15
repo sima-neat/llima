@@ -423,6 +423,7 @@ namespace simaai::llima
             }
         }
         active_cache_->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
+        active_cache_->cached_prompt_len = num_input_tokens;
         auto duration = timer_ttft.value().stop();
         if (num_input_tokens < request_control_->get_limits().max_num_tokens)
         {

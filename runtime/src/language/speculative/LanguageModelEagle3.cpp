@@ -1059,6 +1059,7 @@ namespace simaai::llima
         // input_ids still matches the pre-root-token prefill length.
         active_cache_->cached_token_ids.assign(input_ids.begin(), input_ids.end());
         draft_lm.active_cache_->cached_token_ids.assign(input_ids.begin(), input_ids.end());
+        active_cache_->cached_prompt_len            = num_input_tokens;
         active_cache_->cached_first_generated_token = root_token;
 
         input_ids.push_back(root_token);

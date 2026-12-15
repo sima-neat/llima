@@ -444,6 +444,7 @@ namespace simaai::llima
         active_cache_->kv_cache_len          = prompt_len;
         draft_lm.active_cache_->kv_cache_len = prompt_len;
         active_cache_->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
+        active_cache_->cached_prompt_len                     = prompt_len;
         draft_lm.active_cache_->cached_token_ids             = active_cache_->cached_token_ids;
         active_cache_->cached_first_generated_token          = anchor;
         draft_lm.active_cache_->cached_first_generated_token = anchor;
