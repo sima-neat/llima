@@ -22,6 +22,15 @@ namespace simaai::llima
     struct RuntimeRelocation;
     class LayerExecutor;
 
+    // One relocation port binding: size bytes of buffer starting at offset.
+    struct MlaRelocBinding
+    {
+        MlaBuffer* buffer                             = nullptr;
+        uint64_t offset                               = 0;
+        uint64_t size                                 = 0;
+        bool operator==(const MlaRelocBinding&) const = default;
+    };
+
     void connect_mla_rt(const std::vector<std::string>& args);
     void disconnect_mla_rt();
 
@@ -31,6 +40,7 @@ namespace simaai::llima
     {
         friend class LanguageModel;
         friend class LayerExecutor;
+        friend struct MlaModelTestAccess;
 
     public:
 
@@ -69,7 +79,7 @@ namespace simaai::llima
     private:
 
         void record_cache_bindings(std::map<std::string, std::vector<MlaBuffer**>>& bindings);
-        std::shared_ptr<const RuntimeRelocation> prepare_reloc(const std::map<std::string, MlaBuffer*>& buffers,
+        std::shared_ptr<const RuntimeRelocation> prepare_reloc(const std::map<std::string, MlaRelocBinding>& relocs,
                                                                bool complete_sections = false);
         void refresh_reloc();
         void log_inputs_and_outputs(const std::string& name, std::map<uint8_t, MlaBufferSlice>* fm_map_ptr);
@@ -79,7 +89,7 @@ namespace simaai::llima
         std::shared_ptr<RuntimeProgram> program_;
         std::vector<MlaBufferSlice> ifms_;
         std::vector<MlaBufferSlice> ofms_;
-        std::map<std::string, MlaBuffer*> reloc_buffers_;
+        std::map<std::string, MlaRelocBinding> reloc_buffers_;
         std::shared_ptr<const RuntimeRelocation> relocation_;
 
         static inline bool s_profile               = false;

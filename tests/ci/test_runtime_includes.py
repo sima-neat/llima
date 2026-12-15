@@ -4,7 +4,9 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from tools.ci.check_runtime_includes import check
+from tools.ci.check_runtime_includes import INCLUDE, check
+
+ROOT = Path(__file__).resolve().parents[2]
 
 
 class RuntimeIncludesTest(unittest.TestCase):
@@ -56,6 +58,15 @@ class RuntimeIncludesTest(unittest.TestCase):
     def test_private_includes_must_use_the_src_root(self):
         self.assertTrue(self.errors({"runtime/src/language/model.cpp": '#include "state.hpp"',
                                     "runtime/src/language/state.hpp": ""}))
+
+    def test_runtime_reaches_mla_rt_only_through_runner(self):
+        sources = [path for path in (ROOT / "runtime").rglob("*")
+                   if path.suffix in {".c", ".cc", ".cpp", ".h", ".hpp"}]
+        self.assertTrue(sources)
+        offenders = [str(path.relative_to(ROOT)) for path in sources
+                     if any(name.rsplit("/", 1)[-1] == "gst-api.h"
+                            for name in INCLUDE.findall(path.read_text(encoding="utf-8")))]
+        self.assertEqual(offenders, [])
 
 
 if __name__ == "__main__":

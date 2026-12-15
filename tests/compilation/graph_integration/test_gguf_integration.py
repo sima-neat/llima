@@ -10,13 +10,14 @@ from sima_lmm.model.language_cache_model import LanguageCacheModel
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
 from tests.compilation.cases import GGUF_GRAPH_CASES, GgufGraphCase
+from tests.compilation.helpers.graph_inputs import make_language_graph_inputs
 from tests.compilation.helpers.model_factory import load_hf_model
 from tests.compilation.helpers.output_comparison import assert_outputs_close
 
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_graph_integration]
 
-INPUT_SHAPES = {
+SAMPLE_SHAPES = {
     "pre": ((1, 1, 1, 1152), (1, 1, 1, 128), (1, 1, 1, 128)),
     "cache": ((1, 4, 1, 256), (1, 1, 3, 256), (1, 1, 3, 256)),
     "post": ((1, 1, 1, 1152), (1, 1, 1, 1024)),
@@ -89,11 +90,7 @@ def test_quantized_gguf_graph_matches_reference_source(
     tmp_path: Path,
     case: GgufGraphCase,
 ):
-    rng = np.random.default_rng(1)
-    inputs = [
-        rng.uniform(-1.0, 1.0, shape).astype(np.float32)
-        for shape in INPUT_SHAPES[case.component]
-    ]
+    inputs = make_language_graph_inputs(case.component, SAMPLE_SHAPES[case.component])
 
     reference_outputs = _generate_and_run(
         case,

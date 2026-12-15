@@ -50,6 +50,8 @@ EXCEPTIONS = {
     ("runtime/src/Setup.cpp", "runtime/include/sima_lmm/ImageProcessor.hpp"):
         "Startup reads image-processor environment settings.",
 }
+# HTTP owns uploaded files for as long as a streaming response uses them.
+PRIVATE_FRONTEND_UTILITIES = {("runtime/src/frontends/Web.cpp", "runtime/src/AudioDecode.hpp")}
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 
 
@@ -89,7 +91,8 @@ def check(root: Path) -> list[str]:
             is_private = target.is_relative_to(private.resolve())
             if is_private and name != target.relative_to(private.resolve()).as_posix():
                 errors.append(f"{location}: include private headers from runtime/src: {target_relative}")
-            if is_private and (source.is_relative_to(public) or
+            frontend_utility = (relative.as_posix(), target_relative.as_posix()) in PRIVATE_FRONTEND_UTILITIES
+            if is_private and not frontend_utility and (source.is_relative_to(public) or
                                origin in {"frontends", "bindings"} and component(target_relative) != "frontends"):
                 errors.append(f"{location}: private model header {target_relative} is not part of the public API")
             if target.is_relative_to(public.resolve()) and target.name not in PUBLIC_COMPONENTS:

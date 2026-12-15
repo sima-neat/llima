@@ -53,6 +53,7 @@ namespace simaai::llima
             else { begin_ = {}; }
         };
         void start() { begin_ = std::chrono::steady_clock::now(); };
+        void include_elapsed(std::chrono::steady_clock::duration elapsed) { begin_ -= elapsed; }
 
         template <typename T_Type = std::ratio<1, 1>>
         double stop(bool restart = false)

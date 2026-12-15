@@ -55,7 +55,7 @@ auto result = model.generate(chat, {
 2. **`VlmHelper` and `Tokenizer` prepare the prompt.** The helper applies the model's chat template, and the tokenizer converts the formatted text to token IDs. The facade validates the prepared prompt before claiming a cache slot.
 3. **`RequestScope` selects a `SequenceCache`.** The call activates the slot for `geography`. A later request with the same ID and a matching prompt prefix can reuse the saved calculations. A different ID selects its own saved state.
 4. **`LanguageModel` generates tokens.** During prefill, it processes prompt tokens whose state it cannot reuse. During decoding, it generates the answer. With a draft attached, it selects the model's speculative decoding method.
-5. **`LayerExecutor` and `MlaModelWithBuffer` run the compiled programs.** The executor connects each stage to its inputs and outputs. `MlaModelWithBuffer` queues the programs and runs them on the Modalix accelerator.
+5. **`LayerExecutor` and `MlaModelWithBuffer` run the compiled programs.** The executor connects each stage to its inputs and outputs. `MlaModelWithBuffer` queues the programs through the Runner MLA backend, which runs them on the Modalix accelerator.
 6. **`TextStreamer` delivers callbacks and `ChatResult` carries the final answer.** With a text callback, the caller can receive chunks during generation. The request finishes its callbacks before `generate()` returns the decoded text, token IDs, metrics, and finish reason.
 
 | Owner | What it holds | Lifetime |
