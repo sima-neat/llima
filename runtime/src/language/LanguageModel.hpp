@@ -322,7 +322,7 @@ namespace simaai::llima
                                               ChronoTimer timer_ttft,
                                               GenerationPerformanceResult* performance_result,
                                               uint16_t stable_prefix_token_count);
-        void stop_eagle3_at_cache_limit(LanguageModel& draft);
+        void stop_eagle3_at_cache_limit(LanguageModel& draft, bool stopped);
         std::optional<std::vector<uint32_t>>
         run_model_eagle3_speculative_decoding(LanguageModel& draft_lm,
                                               std::span<const uint32_t> input_token_ids,
