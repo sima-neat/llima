@@ -186,6 +186,30 @@ def test_multi_image_order_and_lossless_transport():
     assert identities[0]["sha256"] != identities[1]["sha256"]
 
 
+def test_one_image_with_several_numbered_tags_is_answered_and_counted(tmp_path, monkeypatch):
+    config, peer, _ = prepared_config(tmp_path, monkeypatch)
+    image = Image.new("RGB", (12, 8), "red")
+    questions = ["Scene data.<image 1>With L1.<image 2>Which?", "<image 1>Scene: which?", "Scene?"]
+    rows = [{"index": i, "image": image, "question": question, "answer": "A", "category": "math",
+             "l2_category": "geometry"} for i, question in enumerate(questions)]
+    datasets.DatasetDict({"val": datasets.Dataset.from_list(rows)}).save_to_disk(tmp_path / "mmstar")
+    config.accuracy.manifest.write_text(json.dumps({"schema_version": 1, "tasks": {
+        "mmstar": {"revision": "a" * 40, "local_path": "mmstar", "split": "val"}}}))
+    config.tasks = ["mmstar"]
+    try:
+        report = run_vlm_accuracy(config)
+    finally:
+        peer.close()
+    assert report["status"] == "complete"
+    counts = report["counts"]["mmstar"]
+    assert (counts["answered"], counts["scored"], counts["unsupported"]) == (3, 3, 0)
+    assert counts["image_tags_as_text"] == 1
+    answers = [json.loads(line) for line in (config.output_path / "accuracy-answers.jsonl").read_text().splitlines()]
+    assert ["image_tags_as_text" in row["images"][0] for row in answers] == [True, False, False]
+    assert [part["type"] for part in answers[0]["content"]] == ["image", "text"]
+    assert answers[0]["content"][1]["text"].startswith("Scene data.<image 1>With L1.<image 2>Which?")
+
+
 def test_teardown_failure_marks_report_failed(tmp_path, monkeypatch):
     config, peer, _ = prepared_config(tmp_path, monkeypatch)
 
@@ -209,6 +233,8 @@ def test_teardown_failure_marks_report_failed(tmp_path, monkeypatch):
     ("<image>", []), ("<image><image>", [Image.new("RGB", (2, 2))]),
     ("<image 2>", [Image.new("RGB", (2, 2))]), ("hello", ["video.mp4"]),
     ("hello", [Image.new("RGB", (2, 2)), None]),
+    ("<image 1><image>", [Image.new("RGB", (2, 2))]),
+    ("<image 1><image 2><image 3>", [Image.new("RGB", (2, 2))] * 2),
 ])
 def test_unsupported_visuals_are_rejected(context, visuals):
     with pytest.raises(UnsupportedInput):
