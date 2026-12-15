@@ -392,6 +392,7 @@ Models are retained on the runner between CI runs.
 The `runtime.cache_slots` unit test checks bounded named and legacy slot assignment
 without a model. `runtime.cache_contexts` uses the selected text model to
 alternate two independent contexts, compare cold and warm outputs and metrics,
+repeat a chat after a longer one that starts with it,
 reject over-capacity requests, remove and reuse slots, clear assignments, and
 verify that cancellation leaves the other context reusable. Both are included
 in the runtime extras package.

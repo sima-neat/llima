@@ -178,6 +178,14 @@ int main(int argc, char** argv)
             require(!direct.run_model(b, { .stop = stopped.get_token() })
                         && LanguageModelTestAccess::get_kv_cache_len(direct) == cached,
                     "A pre-cancelled token request changed the cache");
+            // Continuing after the complete answer must predict a new token, not repeat the answer's first one.
+            auto continued = a;
+            continued.insert(continued.end(), output->begin(), output->end());
+            const TokenRunOptions one_token { .max_total_tokens = static_cast<uint16_t>(continued.size() + 1) };
+            const auto warm = direct.run_model(continued, one_token);
+            LanguageModelTestAccess::reset_cache(direct);
+            const auto cold = direct.run_model(continued, one_token);
+            require(warm && cold && *warm == *cold, "Continuing a complete answer reused its first token");
         }
         const auto workspace = first->get_workspace_memory_bytes();
 
