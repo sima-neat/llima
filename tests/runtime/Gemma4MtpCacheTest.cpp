@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -208,8 +209,11 @@ int main(int argc, char** argv)
             const auto default_stop_tokens = helper.get_stop_token_ids();
             const auto default_stop        = std::find_if(public_reference.begin(), public_reference.end(),
                                                           [&](uint32_t token) { return default_stop_tokens.contains(token); });
+            // Profiling times a later stop token, but returned token IDs omit it, as in ordinary decoding.
+            const size_t default_sampled = static_cast<size_t>(std::distance(public_reference.begin(), default_stop))
+                                           + (default_stop == public_reference.end() ? 0 : 1);
             const std::vector<uint32_t> default_reference(
-                public_reference.begin(), default_stop == public_reference.end() ? default_stop : default_stop + 1);
+                public_reference.begin(), default_stop == public_reference.begin() ? default_stop + 1 : default_stop);
             VisionLanguageModel target(target_dir, { .max_cache_slots = 2 }), draft(argv[2]);
             target.set_draft_vlm(&draft);
             const TokenGenerationOptions options { .max_new_tokens = 16 };
@@ -223,7 +227,8 @@ int main(int argc, char** argv)
             require(public_reference.size() > 1, "Stop-token test needs multiple output tokens");
             const uint32_t stop_token = public_reference[1];
             const auto stop           = std::find(public_reference.begin(), public_reference.end(), stop_token);
-            const std::vector<uint32_t> stopped_reference(public_reference.begin(), stop + 1);
+            const std::vector<uint32_t> stopped_reference(public_reference.begin(),
+                                                          stop == public_reference.begin() ? stop + 1 : stop);
             require(target.run_model(public_prompt, { .max_new_tokens = 16, .stop_token_ids = std::set { stop_token } })
                         == stopped_reference,
                     "Public MTP generation ignored the stop-token override");
@@ -231,8 +236,7 @@ int main(int argc, char** argv)
                     "Public MTP generation did not restore its default stop tokens");
             const auto performance =
                 target.run_model_for_ttnt(public_prompt, { .max_new_tokens = options.max_new_tokens });
-            require(performance.generated_tokens == default_reference.size()
-                        && performance.accepted_draft_tokens.has_value(),
+            require(performance.generated_tokens == default_sampled && performance.accepted_draft_tokens.has_value(),
                     "Public timing request did not dispatch through MTP");
 
             bool rejected_empty = false;

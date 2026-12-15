@@ -27,6 +27,12 @@ target_link_libraries(sima_lmm_eagle3_tree_test PRIVATE Eigen3::Eigen)
 add_test(NAME runtime.eagle3_tree COMMAND sima_lmm_eagle3_tree_test)
 set_tests_properties(runtime.eagle3_tree PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
 
+add_executable(sima_lmm_stop_tokens_test StopTokensTest.cpp)
+target_compile_features(sima_lmm_stop_tokens_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_stop_tokens_test PRIVATE "${test_support_dir}" "${runtime_dir}/src")
+add_test(NAME runtime.stop_tokens COMMAND sima_lmm_stop_tokens_test)
+set_tests_properties(runtime.stop_tokens PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
 add_executable(sima_lmm_cache_slots_test CacheSlotsTest.cpp)
 target_compile_features(sima_lmm_cache_slots_test PRIVATE cxx_std_20)
 target_include_directories(sima_lmm_cache_slots_test PRIVATE "${test_support_dir}"
