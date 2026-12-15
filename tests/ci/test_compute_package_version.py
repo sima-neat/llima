@@ -20,6 +20,9 @@ class ComputePackageVersionTests(unittest.TestCase):
         (self.directory / "tools").mkdir()
         (self.directory / "deps").mkdir()
         shutil.copy(ROOT / "tools/compute_package_version.sh", self.directory / "tools")
+        # The script asks release_version.py, and through it package_version.py, about release tags.
+        for name in ("release_version.py", "package_version.py"):
+            shutil.copy(ROOT / "tools" / name, self.directory / "tools")
         (self.directory / "deps/manifest.json").write_text('{"package-version": "0.7.0"}')
 
     def lock(self, runner_version):
