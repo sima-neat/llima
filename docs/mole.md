@@ -123,7 +123,7 @@ On the DevKit, omit `--board_ip`. No host model assets are needed. Use matching 
 | `--enable_thinking` | Enable the model's native thinking template; disabled by default. |
 | `--accuracy_manifest` | Use pinned dataset revisions or prepared local datasets, as below. |
 
-Run text and image tasks separately, using individual task names. Image accuracy supports ordinary VLMs with greedy decoding. Audio/video, multi-turn, visual few-shot and repeated-request tasks are unsupported. Inputs plus the output budget must fit the requested and compiled context; inputs are not truncated. Multiple images retain their task-defined order. Native EOS stops generation; task string stops trim the returned answer.
+Run text and image tasks separately, using individual task names. Image accuracy supports ordinary VLMs with greedy decoding. Audio/video, multi-turn, visual few-shot and repeated-request tasks are unsupported. Inputs plus the output budget must fit the requested and compiled context; inputs are not truncated. Multiple images retain their task-defined order. A question with one image and several `<image N>` tags is answered with the image first and the tags kept as text; `image_tags_as_text` in `accuracy.json` counts these questions. Native EOS stops generation; task string stops trim the returned answer.
 
 #### Prepared image datasets
 
