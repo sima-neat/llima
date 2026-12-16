@@ -187,6 +187,7 @@ namespace simaai::llima
         {};
         std::shared_ptr<SpeculativePairTag> speculative_pair;
         std::vector<uint32_t> offload_prompt_ids;
+        uint16_t pooled_grid_side  = 0;
         bool offload_chunk_staging = false;
         std::vector<uint32_t> prompt_per_layer_token_ids;
         LanguageModel::DflashScratch dflash;

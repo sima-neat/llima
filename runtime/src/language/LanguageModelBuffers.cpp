@@ -314,8 +314,51 @@ namespace simaai::llima
                               { num_tokens, cfg_.lm_cfg.hidden_size });
             }
 
-            // Mixture-of-Experts working buffers (router outputs + per-expert outputs).
-            if (cfg_.lm_cfg.is_moe())
+            // Streamed MoE: router outputs, two ping-pong accumulators, per-slot weights (decode)
+            // or the chain's per-expert token weights (prefill).
+            if (cfg_.lm_cfg.is_streamed_moe())
+            {
+                const uint16_t num_experts = cfg_.lm_cfg.moe_cfg.value().num_experts;
+                const uint16_t top_k       = cfg_.lm_cfg.moe_cfg.value().num_experts_per_tok;
+                const uint32_t hidden      = cfg_.lm_cfg.hidden_size;
+                define_buffer(fmt::format("n{}_router_values", num_tokens), { num_tokens, top_k });
+                define_buffer(fmt::format("n{}_router_indices", num_tokens), { num_tokens, top_k }, "int32");
+                define_buffer(fmt::format("n{}_norm_hidden", num_tokens), { num_tokens, hidden });
+                define_buffer(fmt::format("n{}_moe_acc0", num_tokens), { num_tokens, hidden });
+                define_buffer(fmt::format("n{}_moe_acc1", num_tokens), { num_tokens, hidden });
+                if (num_tokens == 1)
+                {
+                    for (uint16_t j = 0; j < top_k; ++j) { define_buffer(fmt::format("n1_moe_w{}", j), { 1, 1 }); }
+                    if (cfg_.lm_cfg.moe_cfg.value().host_topk)
+                    {
+                        define_buffer("n1_router_logits", { 1, num_experts });
+                        // All slot weights in one buffer: one upload per layer instead of top_k.
+                        define_buffer("n1_moe_wslots", { top_k, 1 });
+                    }
+                    define_buffer("n1_moe_acc_final", { 1, hidden });
+                }
+                else
+                {
+                    const auto packed      = get_env_string("SIMA_LLIMA_EXPERT_PREFILL_PACK_TOKENS", std::string {});
+                    const auto packed_rows = packed.empty() ? 0ul : std::stoul(packed);
+                    if (packed_rows != 0 && packed_rows != 4 && packed_rows != 8 && packed_rows != 16)
+                    {
+                        throw std::runtime_error(
+                            "Packed expert candidate requires 4, 8, or 16 rows and a matching four-input ELF");
+                    }
+                    expert_packed_tokens_ = static_cast<uint16_t>(packed_rows);
+                    if (expert_packed_tokens_)
+                    {
+                        const size_t jobs =
+                            num_experts + static_cast<size_t>(num_tokens) * top_k / expert_packed_tokens_;
+                        define_buffer(fmt::format("n{}_moe_selectors", num_tokens),
+                                      { jobs * expert_packed_tokens_, num_tokens });
+                    }
+                    define_buffer(fmt::format("n{}_moe_chain_weights", num_tokens),
+                                  { static_cast<uint32_t>(num_experts) * num_tokens, 1 });
+                }
+            }
+            else if (cfg_.lm_cfg.is_moe())
             {
                 const uint16_t num_experts = cfg_.lm_cfg.moe_cfg.value().num_experts;
                 const uint16_t top_k       = cfg_.lm_cfg.moe_cfg.value().num_experts_per_tok;

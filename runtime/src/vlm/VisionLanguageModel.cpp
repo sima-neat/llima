@@ -285,10 +285,21 @@ namespace simaai::llima
         }
         stage_chat_inputs(request, input, chat ? options.images : std::span<const ImageInput>(prepared_images));
 
-        const auto limit = get_context_limit(input.input_token_ids.size(), options.max_new_tokens,
-                                             get_config().pipeline_cfg.max_num_tokens);
-        auto ids         = models.get_target().generate_tokens(request, input.input_token_ids, limit, timer_ttft,
-                                                               &result.performance, input.stable_prefix_token_count);
+        auto max_new_tokens = options.max_new_tokens;
+        if (!max_new_tokens && get_config().lm_cfg.is_streamed_moe())
+        {
+            const auto cap = get_env_string("SIMA_LLIMA_MAX_NEW_TOKENS");
+            if (!cap.empty())
+            {
+                const auto n = std::stoul(cap);
+                if (n > UINT16_MAX) throw std::invalid_argument("SIMA_LLIMA_MAX_NEW_TOKENS exceeds 65535");
+                max_new_tokens = static_cast<uint16_t>(n);
+            }
+        }
+        const auto limit =
+            get_context_limit(input.input_token_ids.size(), max_new_tokens, get_config().pipeline_cfg.max_num_tokens);
+        auto ids = models.get_target().generate_tokens(request, input.input_token_ids, limit, timer_ttft,
+                                                       &result.performance, input.stable_prefix_token_count);
         request.finish(&result.performance);
 
         if (request.is_cancelled())

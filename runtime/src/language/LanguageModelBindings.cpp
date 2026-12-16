@@ -251,7 +251,8 @@ namespace simaai::llima
         if (layer_idx < cfg_.lm_cfg.num_hidden_layers - 1)
         {
             post_ofms.emplace_back(&get_buffer(fmt::format("n{}_buffer1", num_tokens)));
-            post_elf_path = reserve_elf(fmt::format("n{}_post_layer{}", num_tokens, layer_idx));
+            if (!cfg_.lm_cfg.is_moe())
+                post_elf_path = reserve_elf(fmt::format("n{}_post_layer{}", num_tokens, layer_idx));
         }
         else
         {
@@ -259,7 +260,8 @@ namespace simaai::llima
             // because only the final valid prompt row needs a prediction.
             const uint16_t post_num_tokens =
                 use_single_post_for_target_group ? single_num_tokens : (cfg_.lm_cfg.is_spec_decode() ? num_tokens : 1);
-            post_elf_path = reserve_elf(fmt::format("n{}_post_layer{}", post_num_tokens, layer_idx));
+            if (!cfg_.lm_cfg.is_moe())
+                post_elf_path = reserve_elf(fmt::format("n{}_post_layer{}", post_num_tokens, layer_idx));
 
             if (cfg_.lm_cfg.lm_head_num_splits == 1)
             {
@@ -320,7 +322,8 @@ namespace simaai::llima
                 post_ofms.emplace_back(&get_buffer(fmt::format("n{}_buffer5", num_tokens)));
             }
         }
-        if (cfg_.lm_cfg.is_moe()) { define_moe_post_models(num_tokens, layer_idx, post_ifms, post_ofms); }
+        if (cfg_.lm_cfg.is_streamed_moe()) { define_streamed_moe_models(num_tokens, layer_idx, post_ifms, post_ofms); }
+        else if (cfg_.lm_cfg.is_moe()) { define_moe_post_models(num_tokens, layer_idx, post_ifms, post_ofms); }
         else { define_model(workspace_->stages.post, key, post_elf_path, post_ifms, post_ofms); }
     }
 
@@ -492,6 +495,155 @@ namespace simaai::llima
         }
         define_model(workspace_->stages.linear, model_key,
                      reserve_elf(fmt::format("n{}_layer{}_linear", num_tokens, layer_idx)), linear_ifms, linear_ofms);
+
+        // Streamed MoE: the linear unit stops at the residual sum in n{N}_buffer1; the router
+        // reads it and the expert chain writes the layer output back there.
+        if (cfg_.lm_cfg.is_streamed_moe() && !workspace_->stages.router.contains(model_key))
+        {
+            const std::vector<MlaBufferSlice> hidden { MlaBufferSlice {
+                &get_buffer(fmt::format("n{}_buffer1", num_tokens)) } };
+            define_streamed_moe_models(num_tokens, layer_idx, hidden, hidden);
+        }
+    }
+
+
+    void LanguageModel::define_streamed_moe_models(uint16_t num_tokens,
+                                                   uint8_t layer_idx,
+                                                   const std::vector<MlaBufferSlice>& router_ifms,
+                                                   const std::vector<MlaBufferSlice>& post_ofms)
+    {
+        const auto& moe      = cfg_.lm_cfg.moe_cfg.value();
+        const uint16_t top_k = moe.num_experts_per_tok;
+        const bool is_last   = (layer_idx == cfg_.lm_cfg.num_hidden_layers - 1);
+        // The last layer runs single-token, like the dense and weighted-sum MoE paths.
+        const uint16_t moe_nt = is_last ? 1 : num_tokens;
+        const LayerProgramKey model_key { num_tokens, layer_idx };
+
+        std::vector<MlaBufferSlice> router_ofms {
+            MlaBufferSlice { &get_buffer(fmt::format("n{}_router_values", moe_nt)) },
+            MlaBufferSlice { &get_buffer(fmt::format("n{}_router_indices", moe_nt)) },
+            MlaBufferSlice { &get_buffer(fmt::format("n{}_moe_acc0", moe_nt)) },
+            MlaBufferSlice { &get_buffer(fmt::format("n{}_norm_hidden", moe_nt)) },
+        };
+        if (moe_nt == 1 && moe.host_topk)
+        {
+            // Decode router emits the expert logits; the host selects the experts.
+            router_ofms = {
+                MlaBufferSlice { &get_buffer("n1_router_logits") },
+                MlaBufferSlice { &get_buffer("n1_moe_acc0") },
+                MlaBufferSlice { &get_buffer("n1_norm_hidden") },
+            };
+        }
+        else if (moe_nt == 1)
+        {
+            // Single-token routers also emit each slot's weight as its own tensor, bound as
+            // the template's weight input without a host round-trip.
+            for (uint16_t j = 0; j < top_k; ++j)
+            {
+                router_ofms.emplace_back(MlaBufferSlice { &get_buffer(fmt::format("n1_moe_w{}", j)) });
+            }
+        }
+        define_model(workspace_->stages.router, model_key,
+                     reserve_elf(fmt::format("n{}_router_layer{}", moe_nt, layer_idx)), router_ifms, router_ofms);
+
+        if (is_last)
+        {
+            // The chain ends in a scratch accumulator; the final head turns it into logits.
+            MlaBufferSlice final_acc { &get_buffer("n1_moe_acc_final") };
+            streamed_moe_output_.insert_or_assign(model_key, final_acc);
+            define_model(final_head_model_map_, model_key, reserve_elf(fmt::format("n1_final_head_layer{}", layer_idx)),
+                         { final_acc }, post_ofms);
+        }
+        else { streamed_moe_output_.insert_or_assign(model_key, post_ofms.at(0)); }
+
+        if (!expert_widths_.contains(moe_nt))
+        {
+            if (!expert_options_loaded_)
+            {
+                expert_options_ = ExpertStreamingOptions::from_env(devkit_dir_.parent_path() / "expert_files", top_k);
+                expert_options_loaded_ = true;
+            }
+            auto& width    = expert_widths_[moe_nt];
+            const auto dir = expert_options_.dir / fmt::format("n{}", moe_nt);
+            width.index    = std::make_unique<ExpertIndex>(ExpertIndex::load(dir));
+            if (width.index->num_tokens != moe_nt)
+                throw std::invalid_argument("Expert index has the wrong token width");
+            if (width.index->num_layers != cfg_.lm_cfg.num_hidden_layers || width.index->num_experts != moe.num_experts)
+            {
+                throw std::runtime_error(fmt::format(
+                    "Expert records in {} have {} layers x {} experts; model has {} x {}", dir.string(),
+                    width.index->num_layers, width.index->num_experts, cfg_.lm_cfg.num_hidden_layers, moe.num_experts));
+            }
+            // Default bindings only fix the template's IFM/OFM shapes; every job overrides them.
+            std::vector<MlaBufferSlice> ifms {
+                MlaBufferSlice { &get_buffer(fmt::format("n{}_norm_hidden", moe_nt)) },
+                moe_nt == 1 ? MlaBufferSlice { &get_buffer("n1_moe_w0") } :
+                              MlaBufferSlice { &get_buffer(fmt::format("n{}_moe_chain_weights", moe_nt)),
+                                               { 0, 0 },
+                                               { moe_nt, 1 } },
+                MlaBufferSlice { &get_buffer(fmt::format("n{}_moe_acc0", moe_nt)) },
+            };
+            if (moe_nt > 1 && expert_packed_tokens_)
+            {
+                ifms.emplace_back(&get_buffer(fmt::format("n{}_moe_selectors", moe_nt)), std::vector<uint32_t> { 0, 0 },
+                                  std::vector<uint32_t> { expert_packed_tokens_, moe_nt });
+            }
+            const std::vector<MlaBufferSlice> ofms {
+                MlaBufferSlice { &get_buffer(fmt::format("n{}_moe_acc1", moe_nt)) },
+            };
+            uint32_t num_slots = expert_options_.slots;
+            // Expert skipping (SIMA_LLIMA_EXPERT_MIN_WEIGHT, read later) runs a variable number of
+            // experts per layer, so it keeps the per-expert jobs.
+            const bool skips_experts = !get_env_string("SIMA_LLIMA_EXPERT_MIN_WEIGHT", std::string {}).empty();
+            const auto fused_elf =
+                moe_nt == 1 && expert_options_.fused && !skips_experts && has_elf("n1_moe_expert_fused_template") ?
+                    std::optional(reserve_elf("n1_moe_expert_fused_template")) :
+                    std::nullopt;
+            const bool fused = fused_elf.has_value();
+            if (fused)
+            {
+                const auto group_text      = get_env_string("SIMA_LLIMA_EXPERT_FUSED_GROUP", std::string {});
+                const uint32_t fused_group = group_text.empty() ? top_k : std::stoul(group_text);
+                if (!fused_group || fused_group > top_k || top_k % fused_group)
+                {
+                    throw std::invalid_argument("Fused expert group must divide top_k and match the compiled template");
+                }
+                std::vector<MlaBufferSlice> fused_ifms {
+                    MlaBufferSlice { &get_buffer("n1_norm_hidden") },
+                    MlaBufferSlice { &get_buffer("n1_moe_acc0") },
+                };
+                for (uint16_t j = 0; j < fused_group; ++j)
+                {
+                    fused_ifms.emplace_back(moe.host_topk ?
+                                                MlaBufferSlice { &get_buffer("n1_moe_wslots"), { j, 0 }, { 1, 1 } } :
+                                                MlaBufferSlice { &get_buffer(fmt::format("n1_moe_w{}", j)) });
+                }
+                width.fused =
+                    std::make_unique<FusedExpertTemplate>(*width.index, *fused_elf, fused_group,
+                                                          std::max<uint32_t>(2, top_k / fused_group), fused_ifms, ofms);
+                // The per-expert pool is then only a fallback; keep it minimal (fast startup).
+                if (num_slots == 0) num_slots = top_k;
+            }
+            if (moe_nt == 1 && num_slots == 0)
+            {
+                // Default: one slot per decode cache entry (bind once).
+                const uint64_t all = width.index->record_size * width.index->num_layers * width.index->num_experts;
+                num_slots =
+                    static_cast<uint32_t>(std::min(expert_options_.cache_bytes, all) / width.index->record_size);
+                num_slots = std::max<uint32_t>(num_slots, moe.num_experts_per_tok);
+            }
+            if (moe_nt != 1)
+            {
+                // Default: one slot per prefill cache entry, so slots stay bound to their entry.
+                const uint64_t entries =
+                    std::max<uint64_t>(1, expert_options_.prefill_cache_bytes / width.index->record_size);
+                num_slots = expert_options_.prefill_slots ? expert_options_.prefill_slots :
+                                                            static_cast<uint32_t>(std::min<uint64_t>(entries, 4096));
+                num_slots = std::max(num_slots, expert_options_.prefill_batch);
+            }
+            width.slots = std::make_unique<ExpertSlotPool>(
+                *width.index, reserve_elf(fmt::format("n{}_moe_expert_template", moe_nt)), num_slots, ifms, ofms);
+        }
     }
 
 

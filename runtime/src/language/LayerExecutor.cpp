@@ -196,7 +196,9 @@ namespace simaai::llima
             {
                 programs.pre.add_to_queue(bindings.input);
                 programs.cache.add_to_queue(bindings.cache);
-                model.run_moe_post(bindings.post_input, width, layer);
+                if (cfg.is_streamed_moe()) model.run_streamed_moe_post(bindings.post_input, width, layer);
+                else
+                    model.run_moe_post(bindings.post_input, width, layer);
             }
             else { queue_attention(programs, bindings); }
             return;
@@ -214,6 +216,10 @@ namespace simaai::llima
             program.bind_ifm(1, scales, { scale_row, 0 });
         }
         program.add_to_queue(bindings.input, bindings.output);
+        if (type == LayerType::LinearAttention && cfg.is_streamed_moe())
+        {
+            model.run_streamed_moe_post(nullptr, width, layer);
+        }
         if (type == LayerType::Conv && output == LayerOutput::LogitsRow)
         {
             Overrides row;

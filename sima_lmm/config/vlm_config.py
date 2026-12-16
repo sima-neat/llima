@@ -18,6 +18,9 @@ _VISION_MODEL_TYPE_ALIASES = {
     "qwen2_5_vl_vision": "qwen2_5_vl",
     "qwen3_vl_vision": "qwen3_vl",
     "qwen3_5_vision": "qwen3_5",
+    # The MoE checkpoint inherits the dense Qwen3.5 vision tower.
+    "qwen3_5_moe": "qwen3_5",
+    "qwen3_5_moe_vision": "qwen3_5",
     "smolvlm_vision": "siglip",
 }
 
@@ -1318,7 +1321,12 @@ class VlmConfig(BaseConfig):
         vlm_cfg.model_name = source_model_name
 
         if is_vlm:
-            vlm_cfg.model_type = VlmArchType(f"vlm-{model_type}")
+            # Keep the language model's MoE configuration unchanged; select the
+            # shared Qwen3.5 multimodal preprocessing/runtime family.
+            vlm_cfg.model_type = (
+                VlmArchType.VLM_QWEN3_5_VL if model_type == "qwen3_5_moe"
+                else VlmArchType(f"vlm-{model_type}")
+            )
             if image_resolution is None and vlm_cfg.vm_cfg.arch in (
                     VisionArchType.QWEN2_VISION_ENCODER,
                     VisionArchType.QWEN3_VISION_ENCODER,

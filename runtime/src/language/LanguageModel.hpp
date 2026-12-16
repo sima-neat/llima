@@ -25,6 +25,7 @@
 #include "TextStreamer.hpp"
 #include "VlmConfig.hpp"
 #include "language/CacheSlots.hpp"
+#include "language/ExpertStreaming.hpp"
 #include "language/RopeUtils.hpp"
 #include "language/speculative/EagleHelpers.hpp"
 #include <spdlog/logger.h>
@@ -481,7 +482,7 @@ namespace simaai::llima
                          std::optional<ChronoTimer> timer_ttft,
                          std::vector<double>* durations,
                          uint32_t* cached_prompt_tokens = nullptr);
-        void decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations);
+        std::optional<uint32_t> decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations);
         void notify_first_token(uint32_t token_id, double duration);
         void notify_new_token(uint32_t token_id, double duration, bool from_draft = false);
         void notify_cache_full() const;
@@ -499,6 +500,65 @@ namespace simaai::llima
         // Preresolved handles + staging for the MoE host round-trip, one per MoE variant.
         struct MoeHostCache;
         std::vector<MoeHostCache> moe_host_;
+        // Streamed MoE (Qwen3-Next): router (+ shared expert) seeds an accumulator, then one
+        // expert-template job per selected expert adds weight * expert(norm_hidden). The last
+        // job writes the layer output; the last layer adds the final head.
+        void define_streamed_moe_models(uint16_t num_tokens,
+                                        uint8_t layer_idx,
+                                        const std::vector<MlaBufferSlice>& router_ifms,
+                                        const std::vector<MlaBufferSlice>& post_ofms);
+        void run_streamed_moe_post(std::map<uint8_t, MlaBufferSlice>* ifm_map, uint16_t num_tokens, uint8_t layer_idx);
+        // Queues one accumulate job per expert in chain order (rebinding template slots
+        // between queue flushes when the chain is longer than the slot pool).
+        // while_reading runs once, after the cached experts are submitted and before waiting
+        // for this layer's storage reads (idle host time).
+        void queue_expert_chain(uint16_t moe_nt,
+                                uint8_t layer_idx,
+                                std::span<const uint32_t> experts,
+                                std::span<const MlaBufferSlice> weights,
+                                const MlaBufferSlice& output,
+                                const std::function<void()>& while_reading = {},
+                                std::span<const MlaBufferSlice> selectors  = {});
+        void init_expert_streaming();
+        void expert_selftest();
+        bool expert_trace_ = false;
+        bool expert_stats_ = false;
+        std::chrono::steady_clock::time_point router_done_;
+        // Next-layer prediction started during a decode layer, consumed while the next layer's
+        // router runs on the MLA.
+        // Approximation, off by default: decode skips experts whose routing weight is below
+        // this (SIMA_LLIMA_EXPERT_MIN_WEIGHT); the remaining weights are not renormalized.
+        float expert_min_weight_ = 0.0f;
+        void issue_prefetch(uint8_t layer_idx, const std::vector<uint32_t>& predicted);
+        void flush(ExpertPhaseStats& stats); // run queued jobs (Runner dispatch), timed
+        std::unique_ptr<ExpertPredictor> expert_predictor_;
+        int moe_phase_                 = 0;    // 0 prefill, 1 decode
+        bool prefetch_early_           = true; // SIMA_LLIMA_EXPERT_PREFETCH_EARLY
+        uint16_t moe_valid_rows_       = 1;    // prompt rows in the current chunk
+        uint16_t short_prefill_tokens_ = 0;    // SIMA_LLIMA_SHORT_PREFILL_TOKENS
+        // Streamed MoE: prompts this short run token by token on the decode models, which use
+        // the larger decode expert cache, instead of a padded 128-token chunk.
+        bool use_token_prefill(int new_tokens) const
+        {
+            return cfg_.lm_cfg.is_streamed_moe() && new_tokens > 0 && new_tokens <= short_prefill_tokens_;
+        }
+        ExpertPhaseStats moe_stats_[2];
+        void report_moe_stats(int phase, double seconds, uint64_t tokens);
+
+
+        // Decode routing on the host (MixtureOfExpertsConfig::host_topk): fills indices with the
+        // top_k experts from n1_router_logits and returns their weights.
+        std::vector<Eigen::bfloat16> host_topk(std::vector<int32_t>& indices);
+        // Streamed MoE state. Slot pools are keyed by token width; the final head by
+        // {1, last_layer, 0}; the layer output of each router is kept for its expert chain.
+        std::map<uint16_t, ExpertWidthState> expert_widths_;
+        bool expert_options_loaded_ = false;
+        LayerPrograms final_head_model_map_;
+        std::map<LayerProgramKey, MlaBufferSlice> streamed_moe_output_;
+        ExpertStreamingOptions expert_options_;
+        uint16_t expert_packed_tokens_ = 0;
+        // Destroy the worker before any of the state captured by prediction tasks.
+        std::unique_ptr<BackgroundWorker> prediction_worker_;
         void init_moe_host_cache();
         MoeHostCache& get_moe_host(uint16_t moe_nt);
     };

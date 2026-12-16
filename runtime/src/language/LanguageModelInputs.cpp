@@ -11,6 +11,7 @@ namespace simaai::llima
 
     LanguageModel::MediaOutputMaps LanguageModel::create_input_buffers(std::span<const uint32_t> input_token_ids)
     {
+        workspace_->pooled_grid_side = 0;
         // Log.
         logger_->info("Input token ids: [{}]", fmt::join(input_token_ids, ", "));
 
@@ -190,7 +191,8 @@ namespace simaai::llima
                 else
                 {
                     ++num_images;
-                    token_idx += cfg_.mm_cfg.value().mm_tokens_per_image;
+                    const auto side = workspace_->pooled_grid_side;
+                    token_idx += side ? side * side : cfg_.mm_cfg.value().mm_tokens_per_image;
                 }
             }
             else
@@ -231,8 +233,15 @@ namespace simaai::llima
         {
             // Previous or current input has image.
             logger_->info("Update rope table");
-            auto rope_table =
-                calc_mrope_with_image(cfg_, assets_->master_rope_table, image_token_id_.value(), input_token_ids);
+            std::optional<VlmConfig> compact;
+            if (const auto side = workspace_->pooled_grid_side; side && num_images)
+            {
+                compact.emplace(cfg_);
+                compact->mm_cfg->mm_tokens_per_image = side * side;
+                compact->vm_cfg->num_spatial_patches.assign(2, 2 * side);
+            }
+            auto rope_table = calc_mrope_with_image(compact ? *compact : cfg_, assets_->master_rope_table,
+                                                    image_token_id_.value(), input_token_ids);
             upload_rope_tables(rope_table);
         }
         workspace_->rope.has_image_positions = num_images > 0;

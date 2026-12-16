@@ -17,6 +17,7 @@
 #include "language/LanguageModelState.hpp"
 #include "language/LayerExecutor.hpp"
 #include "language/RequestScope.hpp"
+#include "language/VisualGridMerge.hpp"
 #include "language/speculative/EagleHelpers.hpp"
 
 
@@ -75,16 +76,26 @@ namespace simaai::llima
             throw std::runtime_error("EAGLE3 speculative decoding does not support sliding-window attention");
         }
 
-        use_group_token_models_ = (cfg_.pipeline_cfg.input_token_group_offsets.has_value()
-                                   && !cfg_.pipeline_cfg.input_token_group_offsets.value().empty()
-                                   // Gemma4 MTP assistants only execute their speculative-width path. Their
-                                   // serialized pipeline config retains target group offsets, but the compiler
-                                   // intentionally does not emit grouped assistant pre/cache/post models.
-                                   && !cfg_.lm_cfg.is_gemma4_mtp_draft());
+        use_group_token_models_ =
+            (cfg_.pipeline_cfg.input_token_group_offsets.has_value()
+             && !cfg_.pipeline_cfg.input_token_group_offsets.value().empty()
+             // Gemma4 MTP assistants only execute their speculative-width path. Their
+             // serialized pipeline config retains target group offsets, but the compiler
+             // intentionally does not emit grouped assistant pre/cache/post models.
+             && !cfg_.lm_cfg.is_gemma4_mtp_draft()
+             && !(cfg_.lm_cfg.is_streamed_moe() && get_env_flag("SIMA_LLIMA_TOKEN_PREFILL_ONLY")));
         // The compiler emits logits for all drafts and MTP targets, regardless of return_logits.
         lm_head_returns_logits_ = cfg_.lm_cfg.lm_head_num_splits != 1 || cfg_.pipeline_cfg.return_logits
                                   || cfg_.lm_cfg.is_speculative_draft() || cfg_.lm_cfg.is_gemma4_mtp_target();
 
+        if (cfg_.lm_cfg.is_streamed_moe())
+        {
+            const auto& moe = *cfg_.lm_cfg.moe_cfg;
+            if (!moe.num_experts_per_tok || moe.num_experts_per_tok > moe.num_experts || cfg_.lm_cfg.is_spec_decode()
+                || cfg_.lm_cfg.layer_types.empty() || cfg_.lm_cfg.layer_types.back() != LayerType::FullAttention)
+                throw std::invalid_argument(
+                    "Streamed MoE requires valid top-k, ordinary decoding and a final attention layer");
+        }
         initialize();
         workspace_->publish_buffer_bytes();
     }
@@ -109,7 +120,8 @@ namespace simaai::llima
         MlaModelWithBuffer::load_all_models(elf_dir_ / cfg_.language_model_name, files_.get());
 
         // Resolve the MoE host round-trip handles once (buffers allocated above).
-        if (cfg_.lm_cfg.is_moe()) { init_moe_host_cache(); }
+        if (cfg_.lm_cfg.is_streamed_moe()) { init_expert_streaming(); }
+        else if (cfg_.lm_cfg.is_moe()) { init_moe_host_cache(); }
 
         assets_->load();
 
@@ -192,6 +204,23 @@ namespace simaai::llima
         auto& max_tokens = state.limits.max_num_tokens;
         if (limit) { max_tokens = std::min(*limit, cfg_.pipeline_cfg.max_num_tokens); }
         auto* draft = request.get_draft();
+        std::vector<uint32_t> pooled;
+        if (image_token_id_ && std::getenv("COUPANG_VISUAL_GRID")
+            && std::find(ids.begin(), ids.end(), *image_token_id_) != ids.end())
+        {
+            if (const auto side = visual_grid_side(cfg_))
+            {
+                if (draft) throw std::invalid_argument("Spatial pooling requires ordinary generation");
+                if (max_tokens < ids.size()) throw std::invalid_argument("Visual prompt exceeds original context");
+                pooled.assign(ids.begin(), ids.end());
+                merge_visual_grid(pooled, *image_token_id_, &get_buffer("input_embeds"), side);
+                if (limit) max_tokens -= ids.size() - pooled.size();
+                workspace_->pooled_grid_side = side;
+                ids                          = pooled;
+                stable_prefix                = 0;
+                request.invalidate_prompt_reuse();
+            }
+        }
         if (!draft) { return run_model_ordinary(ids, timer, stable_prefix, performance); }
         draft->request_control_->require_active_request();
         if (performance)
@@ -251,10 +280,18 @@ namespace simaai::llima
             else
             {
                 // Decode.
-                decode(input_token_ids.size(), token_id, durations);
+                const auto started = std::chrono::steady_clock::now();
+                const auto tail    = decode(input_token_ids.size(), token_id, durations);
+                if (expert_stats_)
+                {
+                    report_moe_stats(1,
+                                     std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
+                                     active_cache_->cached_token_ids.size() - output_token_id_begin);
+                }
                 output_token_ids =
                     std::vector<uint32_t>(active_cache_->cached_token_ids.begin() + output_token_id_begin,
                                           active_cache_->cached_token_ids.end());
+                if (tail) output_token_ids->push_back(*tail);
             }
         }
 
@@ -339,6 +376,9 @@ namespace simaai::llima
         uint32_t next_token_id {};
         uint16_t last_group_valid_tokens = 0;
         num_cached_tokens                = prepare_state_checkpoints_for_prefill(num_cached_tokens);
+        const auto prefill_start         = std::chrono::steady_clock::now();
+        moe_phase_                       = 0;
+        moe_stats_[0].reset();
 
         if (num_input_tokens == num_cached_tokens)
         {
@@ -350,7 +390,7 @@ namespace simaai::llima
             }
             else { next_token_id = active_cache_->cached_first_generated_token; }
         }
-        else if (use_group_token_models_)
+        else if (use_group_token_models_ && !use_token_prefill(num_input_tokens - num_cached_tokens))
         {
             const auto& offsets    = cfg_.pipeline_cfg.input_token_group_offsets.value();
             const auto& num_tokens = cfg_.pipeline_cfg.input_token_group_size;
@@ -423,6 +463,13 @@ namespace simaai::llima
             }
         }
         active_cache_->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
+        if (expert_stats_ && cfg_.lm_cfg.is_streamed_moe())
+        {
+            report_moe_stats(0, std::chrono::duration<double>(std::chrono::steady_clock::now() - prefill_start).count(),
+                             num_input_tokens - num_cached_tokens);
+        }
+        moe_phase_ = 1;
+        moe_stats_[1].reset();
         auto duration = timer_ttft.value().stop();
         if (num_input_tokens < request_control_->get_limits().max_num_tokens)
         {
@@ -434,23 +481,31 @@ namespace simaai::llima
     }
 
 
-    void LanguageModel::decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations)
+    std::optional<uint32_t>
+    LanguageModel::decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations)
     {
         request_control_->require_active_request();
         ChronoTimer timer_tps(true);
+        const bool skip_unused = cfg_.lm_cfg.is_streamed_moe() && get_env_flag("SIMA_LLIMA_SKIP_UNUSED_LAST_DECODE");
         uint16_t token_idx;
         for (token_idx = num_input_tokens; token_idx < request_control_->get_limits().max_num_tokens; ++token_idx)
         {
             if (request_control_->is_cancelled())
             {
                 notify_interrupt();
-                return;
+                return std::nullopt;
+            }
+            // Only tokens actually passed through the model belong in the KV cache.
+            if (skip_unused && token_idx + 1 == request_control_->get_limits().max_num_tokens)
+            {
+                notify_cache_full();
+                return token_id;
             }
             auto next_token_id = run_model_once(1, token_idx, num_input_tokens, token_id);
             if (request_control_->is_cancelled())
             {
                 notify_interrupt();
-                return;
+                return std::nullopt;
             }
             active_cache_->cached_token_ids.emplace_back(token_id);
             token_id = next_token_id;
@@ -463,13 +518,14 @@ namespace simaai::llima
                 if (request_control_->get_limits().stop_token_ids.contains(token_id))
                 {
                     notify_stop();
-                    return;
+                    return std::nullopt;
                 }
             }
         }
 
         // Check if cache is full.
         if (token_idx == request_control_->get_limits().max_num_tokens) { notify_cache_full(); }
+        return std::nullopt;
     }
 
 
@@ -528,6 +584,8 @@ namespace simaai::llima
         logger_->info("Processing token no. {}-{}", token_idx, next_token_idx);
 
         upload_group_future_token_masks(num_tokens, token_idx);
+        // A compacted image can end inside a group. Never route its padding through experts.
+        moe_valid_rows_ = num_tokens > 1 ? next_token_idx - token_idx : 1;
 
         const auto input = select_step_input(num_tokens, token_idx, use_input_tokens, token_id);
         queue_step_layers(num_tokens, token_idx, next_token_idx, num_input_tokens, token_id, input);
