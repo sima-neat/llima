@@ -1,11 +1,15 @@
 #include "language/AudioGeneration.hpp"
+#include "RuntimeUtils.hpp"
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -215,6 +219,31 @@ namespace
         std::fill(pcm.begin(), pcm.end(), 1e38f);
         assert(std::isnan(extractor.process(pcm).values[0]));
     }
+
+    void planner_serialization()
+    {
+        auto requires_planner_lock = [](auto action) {
+            std::unique_lock planner_lock(get_fftw_planner_mutex());
+            std::promise<void> started;
+            auto operation = std::async(std::launch::async, [&] {
+                started.set_value();
+                action();
+            });
+            started.get_future().wait();
+            const bool blocked = operation.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;
+            planner_lock.unlock();
+            operation.get();
+            assert(blocked);
+        };
+        std::vector<float> analysis_window(400, 1.f), filters(128 * 257, 0.f);
+        std::unique_ptr<AudioFeatureExtractor> extractor;
+        requires_planner_lock([&] { extractor = std::make_unique<AudioFeatureExtractor>(analysis_window, filters); });
+        requires_planner_lock([&] { extractor.reset(); });
+        std::vector<float> synthesis_window(AudioWaveformSynthesizer::FftSize, 1.f);
+        std::unique_ptr<AudioWaveformSynthesizer> synthesizer;
+        requires_planner_lock([&] { synthesizer = std::make_unique<AudioWaveformSynthesizer>(synthesis_window); });
+        requires_planner_lock([&] { synthesizer.reset(); });
+    }
 } // namespace
 
 std::vector<float> read_floats(const char* path)
@@ -273,5 +302,6 @@ int main(int argc, char** argv)
     sampling();
     waveform();
     frontend();
+    planner_serialization();
     std::cout << "Audio generation and waveform checks passed\n";
 }

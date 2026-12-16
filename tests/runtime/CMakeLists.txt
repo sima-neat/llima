@@ -1,6 +1,7 @@
 # These are internal runtime tests; private headers are never exported to consumers.
 include_directories("${PROJECT_SOURCE_DIR}/runtime/src")
 add_subdirectory(host)
+find_package(Threads REQUIRED)
 install(TARGETS sima_lmm_attention_cache_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_eagle3_tree_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
@@ -10,7 +11,7 @@ install(TARGETS sima_lmm_rope_tables_test RUNTIME DESTINATION lib/sima-lmm/tests
 
 add_executable(sima_lmm_audio_generation_test AudioGenerationTest.cpp
     "${PROJECT_SOURCE_DIR}/runtime/src/language/AudioGeneration.cpp")
-target_link_libraries(sima_lmm_audio_generation_test PRIVATE PkgConfig::FFTW3)
+target_link_libraries(sima_lmm_audio_generation_test PRIVATE PkgConfig::FFTW3 Threads::Threads)
 target_compile_options(sima_lmm_audio_generation_test PRIVATE -UNDEBUG)
 add_test(NAME runtime.audio_generation COMMAND sima_lmm_audio_generation_test)
 set_tests_properties(runtime.audio_generation PROPERTIES LABELS "devkit;runtime;unit;audio" TIMEOUT 30)
