@@ -12,6 +12,7 @@
 #include "language/LanguageModelState.hpp"
 #include "language/RequestScope.hpp"
 #include "vlm/AudioModel.hpp"
+#include "vlm/ImageTokenMerge.hpp"
 #include "vlm/VisionModel.hpp"
 #include "vlm/VlmHelper.hpp"
 
@@ -25,7 +26,29 @@ namespace simaai::llima
     {
         std::weak_ptr<ModelResources<VlmConfig>> resources;
         std::vector<std::vector<std::byte>> outputs;
+        // The merge fraction the outputs were reduced with, and the kept tokens' grid cells.
+        double token_merge = 0.0;
+        std::vector<uint16_t> cells;
     };
+
+    namespace
+    {
+
+        // One image's vision outputs reduced by image token merging, and the kept tokens' grid cells.
+        std::vector<std::vector<std::byte>> merge_image_tokens(const VlmConfig& cfg,
+                                                               double fraction,
+                                                               const std::vector<std::vector<std::byte>>& outputs,
+                                                               std::vector<uint16_t>& cells)
+        {
+            const VisionOutputLayout layout { cfg.mm_cfg.value().mm_tokens_per_image, cfg.lm_cfg.hidden_size,
+                                              cfg.pipeline_cfg.quantize_embeddings };
+            const auto plan = plan_image_token_merge(read_vision_embeddings(outputs, layout), layout.num_tokens,
+                                                     layout.hidden_size, fraction);
+            cells           = plan.cells;
+            return merge_vision_outputs(outputs, layout, plan);
+        }
+
+    } // namespace
 
     // Shared language model, prompt helper, streamer and request lock.
     // Targets retain an attached draft's runtime after the draft wrapper is destroyed.
@@ -190,15 +213,44 @@ namespace simaai::llima
         encoded.reserve(images.size());
         for (const auto& pixels : images)
         {
-            auto tensor     = language_->helper.preprocess_image(pixels);
-            auto data       = std::make_shared<EncodedImageData>();
-            data->resources = vision_model_->resources_;
-            data->outputs   = vision_model_->encode(tensor);
+            auto tensor       = language_->helper.preprocess_image(pixels);
+            auto data         = std::make_shared<EncodedImageData>();
+            data->resources   = vision_model_->resources_;
+            data->outputs     = vision_model_->encode(tensor);
+            data->token_merge = language_->helper.get_image_token_merge();
+            if (data->token_merge > 0.0)
+            {
+                data->outputs = merge_image_tokens(get_config(), data->token_merge, data->outputs, data->cells);
+            }
             EncodedImage image;
             image.data_ = std::move(data);
             encoded.emplace_back(std::move(image));
         }
         return encoded;
+    }
+
+    void VisionLanguageModel::set_image_token_merge(double fraction)
+    {
+        auto lock = acquire_idle_lock(language_->run_mutex, "Model settings");
+        // One bipartite matching merges at most every other token.
+        if (!(fraction >= 0.0 && fraction <= 0.5))
+        {
+            throw std::invalid_argument("The image token merge fraction must be between 0 and 0.5");
+        }
+        const auto& cfg = get_config();
+        // Validated on Qwen2.5-VL and Qwen3-VL, whose M-RoPE positions let kept tokens keep their grid cells.
+        if (fraction > 0.0
+            && (!vision_model_ || (cfg.model_type != "vlm-qwen2_5_vl" && cfg.model_type != "vlm-qwen3_vl")
+                || cfg.lm_cfg.rope_cfg.rope_scaling.rope_type != "mrope"))
+        {
+            throw std::invalid_argument(fmt::format(
+                "Image token merging supports Qwen2.5-VL and Qwen3-VL models; {} is not supported", cfg.model_type));
+        }
+        if (fraction > 0.0 && language_->draft)
+        {
+            throw std::invalid_argument("Image token merging does not support speculative decoding yet");
+        }
+        language_->helper.set_image_token_merge(fraction);
     }
 
     ChatResult VisionLanguageModel::generate(const Chat& chat, const GenerationOptions& options)
@@ -416,6 +468,12 @@ namespace simaai::llima
                 {
                     throw std::invalid_argument("Encoded image belongs to a different model package");
                 }
+                if (image.data_->token_merge != prompt.image_token_merge)
+                {
+                    throw std::invalid_argument(
+                        fmt::format("Encoded image was merged with fraction {}, but the chat merges {}",
+                                    image.data_->token_merge, prompt.image_token_merge));
+                }
             }
         }
     }
@@ -427,9 +485,39 @@ namespace simaai::llima
     {
         if (request.is_cancelled()) { return; }
 
+        const auto encoded_image = [&](size_t i) -> const EncodedImageData* {
+            const auto* image = images.empty() ? nullptr : std::get_if<EncodedImage>(&images[i]);
+            return image ? image->data_.get() : nullptr;
+        };
+        // With image token merging, encode and merge the images first: their kept tokens decide each
+        // image's span of the prompt.
+        const auto merge_start = std::chrono::steady_clock::now();
+        std::vector<ImageTokenLayout> layouts;
+        std::vector<std::vector<std::vector<std::byte>>> merged;
+        if (prompt.image_token_merge > 0.0 && !prompt.image_tensors.empty())
+        {
+            if (language_->draft)
+            {
+                throw std::invalid_argument("Image token merging does not support speculative decoding yet");
+            }
+            layouts.resize(prompt.image_tensors.size());
+            merged.resize(prompt.image_tensors.size());
+            for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
+            {
+                if (request.is_cancelled()) { return; }
+                if (const auto* encoded = encoded_image(i)) { layouts[i].cells = encoded->cells; }
+                else
+                {
+                    merged[i] = merge_image_tokens(get_config(), prompt.image_token_merge,
+                                                   vision_model_->encode(prompt.image_tensors[i]), layouts[i].cells);
+                }
+            }
+        }
+        const auto merge_time = std::chrono::steady_clock::now() - merge_start;
+
         // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
         // vision models.
-        auto outputs = language_->model->create_input_buffers(prompt.input_token_ids);
+        auto outputs = language_->model->create_input_buffers(prompt.input_token_ids, layouts);
         if (outputs.audio.size() != prompt.audio_tensors.size())
         {
             throw std::invalid_argument("Audio attachments do not match the prompt");
@@ -454,17 +542,18 @@ namespace simaai::llima
         // Encode the image tensors to embeddings. The image embeddings are directly written to the
         // input embeddings for the language models.
         ChronoTimer timer_image_encode(true);
+        timer_image_encode.include_elapsed(merge_time);
         for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
         {
             if (request.is_cancelled()) { return; }
             auto& destinations  = outputs.images.at(i);
-            const auto* encoded = images.empty() ? nullptr : std::get_if<EncodedImage>(&images[i]);
-            if (!encoded)
+            const auto* encoded = encoded_image(i);
+            if (!encoded && merged.empty())
             {
                 vision_model_->run_model(prompt.image_tensors[i], &destinations);
                 continue;
             }
-            const auto& outputs = encoded->data_->outputs;
+            const auto& outputs = encoded ? encoded->outputs : merged[i];
             if (outputs.size() != destinations.size())
             {
                 throw std::invalid_argument("Encoded image output count mismatch");
@@ -577,6 +666,10 @@ namespace simaai::llima
         if (draft == this) { throw std::invalid_argument("A model cannot draft for itself"); }
         const auto next = draft ? draft->language_ : nullptr;
         if (language_->draft == next) { return; }
+        if (next && language_->helper.get_image_token_merge() > 0.0)
+        {
+            throw std::invalid_argument("Image token merging does not support speculative decoding yet");
+        }
         if (next)
         {
             auto next_lock = acquire_idle_lock(next->run_mutex, "Model settings");

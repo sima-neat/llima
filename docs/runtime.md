@@ -55,6 +55,7 @@ modalix:~$ llima run <model> [options]
 |----|----|
 | `model` | Model ID or path (e.g., `Qwen3-VL-8B-Instruct-a16w4`). |
 | `--stt_model_path` | Path to the elf files for a Speech-to-Text model (optional). |
+| `--image_token_merge` | Merge this fraction (at most 0.5) of each image's tokens after the vision encoder. See the token merging section below. |
 
 For all available options, run `llima run -h`.
 
@@ -69,6 +70,30 @@ offloading and fail if the raw files are missing or invalid.
 
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
+```
+
+## Shorten image prompts with token merging
+
+`--image_token_merge FRACTION`, or `VisionLanguageModel::set_image_token_merge(fraction)` in C++, merges that
+fraction of each image's tokens after the vision encoder. This is ToMe (Bolya et al., 2023): an image's tokens
+split into two alternating sets, and the most similar pairs across them are averaged into one token. Prompts
+become shorter, and kept tokens keep their positions in the image grid.
+
+- **Models:** Qwen2.5-VL and Qwen3-VL. Other models are rejected.
+- **Fraction:** at most 0.5. 0, the default, turns merging off.
+- **Speed:** prefill runs in fixed groups of tokens (128 for the published Qwen models), so time drops only when
+  merging removes a whole group, and the merge itself adds 10–20 ms per image. On Modalix at 0.25, single-image
+  questions were about 18 % faster on Qwen2.5-VL-3B and about 7 % slower on Qwen3-VL-2B, whose images are 196
+  tokens. Prompts with several images gain the most, and so do multi-turn chats, which prefill their images again
+  on every turn.
+- **Speculative decoding:** a target with a draft model is rejected.
+- **Accuracy:** merging changes the model's input, so answers can change. Check your task at the fraction you
+  choose; 0.25 is a common starting point.
+- **Reused images:** an `EncodedImage` from `encode_images()` keeps the fraction it was encoded with. Using it
+  at another fraction raises `std::invalid_argument`.
+
+``` console
+modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
 ```
 
 ## Interactive Commands

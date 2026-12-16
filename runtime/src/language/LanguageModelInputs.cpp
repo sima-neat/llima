@@ -9,10 +9,12 @@
 namespace simaai::llima
 {
 
-    LanguageModel::MediaOutputMaps LanguageModel::create_input_buffers(std::span<const uint32_t> input_token_ids)
+    LanguageModel::MediaOutputMaps LanguageModel::create_input_buffers(std::span<const uint32_t> input_token_ids,
+                                                                       std::span<const ImageTokenLayout> image_layouts)
     {
         // Log.
         logger_->info("Input token ids: [{}]", fmt::join(input_token_ids, ", "));
+        workspace_->image_layouts.assign(image_layouts.begin(), image_layouts.end());
 
         // Determine the shape of the buffer for input embeds.
         const auto num_input_tokens    = input_token_ids.size();
@@ -97,14 +99,25 @@ namespace simaai::llima
             }
 
             // Find all the start idx of the image tokens and create the ofm_maps for each image.
-            auto mm_tokens_per_image = cfg_.mm_cfg.value().mm_tokens_per_image;
-            uint32_t token_idx       = 0;
+            uint32_t token_idx = 0;
             do {
                 auto it = std::find(input_token_ids.begin() + token_idx, input_token_ids.end(), image_token_id_);
                 if (it == input_token_ids.end()) { break; }
 
                 // Move the token_idx to the start of an image.
-                token_idx = std::distance(input_token_ids.begin(), it);
+                token_idx                      = std::distance(input_token_ids.begin(), it);
+                const auto mm_tokens_per_image = static_cast<uint32_t>(get_image_token_rows(outputs.images.size()));
+                if (!image_layouts.empty())
+                {
+                    // A merged image is one contiguous span of its kept tokens.
+                    const auto span_end =
+                        std::find_if(it, input_token_ids.end(), [this](uint32_t id) { return id != image_token_id_; });
+                    if (outputs.images.size() >= image_layouts.size()
+                        || std::distance(it, span_end) != mm_tokens_per_image)
+                    {
+                        throw std::invalid_argument("The prompt's image tokens do not match the merged images");
+                    }
+                }
 
                 // Fill the ofm map.
                 auto ofm_map                      = embedding_outputs(token_idx, mm_tokens_per_image);
@@ -118,11 +131,22 @@ namespace simaai::llima
                                               std::vector<uint32_t> { mm_tokens_per_image, cfg_.lm_cfg.hidden_size }));
                 }
                 outputs.images.emplace_back(std::move(ofm_map));
-                token_idx += cfg_.mm_cfg.value().mm_tokens_per_image;
+                token_idx += mm_tokens_per_image;
             } while (token_idx < input_token_ids.size());
+            if (!image_layouts.empty() && outputs.images.size() != image_layouts.size())
+            {
+                throw std::invalid_argument("The prompt's image tokens do not match the merged images");
+            }
         }
         workspace_->publish_buffer_bytes();
         return outputs;
+    }
+
+    size_t LanguageModel::get_image_token_rows(size_t image_idx) const
+    {
+        const auto& layouts = workspace_->image_layouts;
+        if (image_idx < layouts.size() && !layouts[image_idx].cells.empty()) { return layouts[image_idx].cells.size(); }
+        return cfg_.mm_cfg.value().mm_tokens_per_image;
     }
 
     void LanguageModel::prepare_offloaded_prompt(uint16_t num_tokens, uint16_t token_idx)
@@ -189,8 +213,8 @@ namespace simaai::llima
                 }
                 else
                 {
+                    token_idx += get_image_token_rows(num_images);
                     ++num_images;
-                    token_idx += cfg_.mm_cfg.value().mm_tokens_per_image;
                 }
             }
             else
@@ -231,8 +255,8 @@ namespace simaai::llima
         {
             // Previous or current input has image.
             logger_->info("Update rope table");
-            auto rope_table =
-                calc_mrope_with_image(cfg_, assets_->master_rope_table, image_token_id_.value(), input_token_ids);
+            auto rope_table = calc_mrope_with_image(cfg_, assets_->master_rope_table, image_token_id_.value(),
+                                                    input_token_ids, workspace_->image_layouts);
             upload_rope_tables(rope_table);
         }
         workspace_->rope.has_image_positions = num_images > 0;

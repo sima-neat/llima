@@ -48,3 +48,10 @@ target_link_libraries(sima_lmm_rope_tables_test PRIVATE Eigen3::Eigen nlohmann_j
 target_compile_definitions(sima_lmm_rope_tables_test PRIVATE FMT_HEADER_ONLY SPDLOG_FMT_EXTERNAL)
 add_test(NAME runtime.rope_tables COMMAND sima_lmm_rope_tables_test)
 set_tests_properties(runtime.rope_tables PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
+add_executable(sima_lmm_image_token_merge_test ImageTokenMergeTest.cpp "${runtime_dir}/src/vlm/ImageTokenMerge.cpp")
+target_compile_features(sima_lmm_image_token_merge_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_image_token_merge_test PRIVATE "${test_support_dir}" "${runtime_dir}/src")
+target_link_libraries(sima_lmm_image_token_merge_test PRIVATE Eigen3::Eigen)
+add_test(NAME runtime.image_token_merge COMMAND sima_lmm_image_token_merge_test)
+set_tests_properties(runtime.image_token_merge PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)

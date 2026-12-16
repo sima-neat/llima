@@ -42,6 +42,7 @@ modalix:~$ llima run <model> [options]
 |----|----|
 | `model` | 模型 ID 或路徑（例如：`Qwen3-VL-8B-Instruct-a16w4`）。 |
 | `--stt_model_path` | 語音轉文字模型的 ELF 檔案路徑（選用）。 |
+| `--image_token_merge` | 在視覺編碼器之後，合併每張影像中指定比例（最多 0.5）的權杖。請參閱下方的權杖合併章節。 |
 
 若要查看所有可用的選項，請執行 `llima run -h`。
 
@@ -56,6 +57,29 @@ modalix:~$ llima run <model> [options]
 
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
+```
+
+## 以權杖合併縮短影像提示詞
+
+`--image_token_merge FRACTION`（在 C++ 中為 `VisionLanguageModel::set_image_token_merge(fraction)`）會在視覺編碼器之後，合併每張影像中指定比例的權杖。
+這就是 ToMe（Bolya et al., 2023）：將影像的權杖交錯分成兩組，並將兩組之間最相似的配對平均為一個權杖。
+提示詞因此變短，保留的權杖仍維持其在影像網格中的位置。
+
+- **模型：** Qwen2.5-VL 與 Qwen3-VL。
+  其他模型會被拒絕。
+- **比例：** 最多 0.5。
+  預設值 0 會關閉合併。
+- **速度：** 預填（prefill）以固定的權杖群組執行（已發布的 Qwen 模型為 128），因此只有在合併移除整個群組時才會縮短時間，而合併本身每張影像需要 10–20 ms。
+  在 Modalix 上以 0.25 執行時，單張影像的問題在 Qwen2.5-VL-3B 上約快 18%，在影像為 196 個權杖的 Qwen3-VL-2B 上約慢 7%。
+  包含多張影像的提示詞，以及每一輪都會重新預填影像的多輪對話，獲益最多。
+- **推測解碼：** 帶有草稿模型的目標模型會被拒絕。
+- **準確度：** 合併會改變模型的輸入，因此答案可能改變。
+  請以所選比例檢查您的任務；0.25 是常見的起點。
+- **重複使用的影像：** `encode_images()` 產生的 `EncodedImage` 會保留其編碼時的比例。
+  以其他比例使用時會引發 `std::invalid_argument`。
+
+``` console
+modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
 ```
 
 ## 互動式指令

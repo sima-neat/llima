@@ -188,6 +188,8 @@ namespace simaai::llima
         std::shared_ptr<SpeculativePairTag> speculative_pair;
         std::vector<uint32_t> offload_prompt_ids;
         bool offload_chunk_staging = false;
+        // Image layouts of the prompt staged by create_input_buffers; empty without image token merging.
+        std::vector<ImageTokenLayout> image_layouts;
         std::vector<uint32_t> prompt_per_layer_token_ids;
         LanguageModel::DflashScratch dflash;
 

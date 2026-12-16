@@ -156,6 +156,34 @@ int main()
             const auto full = calc_mrope_with_image(
                 full_cfg, calc_freq_real_imag(16, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, true), 9, ids);
             require_expansion(half, full, 16, 16, 16, 32, interleaved ? "interleaved mrope" : "mrope");
+
+            // Image token merging: an image that keeps cells 0, 2 and 3 of its 2x2 grid. Its tokens take
+            // the full prompt's rows of those cells, and the text after it the same positions.
+            const std::vector<uint32_t> merged_ids = { 1, 2, 3, 9, 9, 9, 4, 5 };
+            const std::vector<ImageTokenLayout> layouts { { { 0, 2, 3 } } };
+            for (const bool wide : { false, true })
+            {
+                const auto& cfg    = wide ? full_cfg : half_cfg;
+                const auto master  = calc_freq_real_imag(16, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, wide);
+                const auto whole   = calc_mrope_with_image(cfg, master, 9, ids);
+                const auto merged  = calc_mrope_with_image(cfg, master, 9, merged_ids, layouts);
+                const size_t width = wide ? 32 : 16;
+                const std::vector<size_t> full_rows = { 0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+                for (size_t row = 0; row < full_rows.size(); ++row)
+                {
+                    for (size_t c = 0; c < width; ++c)
+                    {
+                        require(bits(merged.re[row * width + c]) == bits(whole.re[full_rows[row] * width + c])
+                                    && bits(merged.im[row * width + c]) == bits(whole.im[full_rows[row] * width + c]),
+                                "merged image rows do not follow their grid cells");
+                    }
+                }
+                // A layout cell outside the grid is rejected.
+                const std::vector<ImageTokenLayout> bad { { { 0, 2, 4 } } };
+                require(simaai::llima::test::throws<std::runtime_error>(
+                            [&] { calc_mrope_with_image(cfg, master, 9, merged_ids, bad); }),
+                        "a cell outside the image grid was accepted");
+            }
         }
 
         std::cout << "PASS rope_tables\n";

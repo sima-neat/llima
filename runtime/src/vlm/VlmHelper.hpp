@@ -31,7 +31,8 @@ namespace simaai::llima
         std::vector<uint32_t> input_token_ids;
         uint16_t stable_prefix_token_count;
         std::vector<std::vector<Eigen::bfloat16>> image_tensors;
-        uint32_t image_count = 0;
+        uint32_t image_count     = 0;
+        double image_token_merge = 0.0; // Merge fraction the image placeholders were expanded with.
         std::vector<AudioInput> audio_tensors;
         std::chrono::steady_clock::duration preprocessing_time {};
     };
@@ -61,6 +62,9 @@ namespace simaai::llima
         [[nodiscard]] bool is_thinking_enabled() const { return enable_thinking_; }
         void set_reasoning_effort(std::string reasoning_effort) { reasoning_effort_ = std::move(reasoning_effort); }
         [[nodiscard]] const std::string& get_reasoning_effort() const { return reasoning_effort_; }
+        // Fraction of each image's tokens merged away after the vision encoder.
+        void set_image_token_merge(double fraction) { image_token_merge_ = fraction; }
+        [[nodiscard]] double get_image_token_merge() const { return image_token_merge_; }
         PreprocessedChat preprocess(const Chat& chat);
         PreprocessedChat preprocess(const Chat& chat, bool load_images);
         std::vector<Eigen::bfloat16> preprocess_image(const cv::Mat& image);
@@ -91,6 +95,7 @@ namespace simaai::llima
         std::optional<std::string> system_prompt_;
         bool enable_thinking_;
         std::string reasoning_effort_;
+        double image_token_merge_ = 0.0;
         std::string bos_token_;
         std::set<uint32_t> stop_token_ids_;
         std::optional<uint32_t> image_token_id_;

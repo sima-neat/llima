@@ -25,6 +25,7 @@
 #include "TextStreamer.hpp"
 #include "VlmConfig.hpp"
 #include "language/CacheSlots.hpp"
+#include "language/ImageTokenLayout.hpp"
 #include "language/RopeUtils.hpp"
 #include "language/speculative/EagleHelpers.hpp"
 #include <spdlog/logger.h>
@@ -126,7 +127,11 @@ namespace simaai::llima
             std::vector<std::map<uint8_t, MlaBufferSlice>> images;
             std::vector<std::map<uint8_t, MlaBufferSlice>> audio;
         };
-        MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids);
+        // image_layouts, when given, holds each image's tokens after image token merging, in prompt order.
+        MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids,
+                                             std::span<const ImageTokenLayout> image_layouts = {});
+        // Prompt rows of an image of the staged prompt: its kept tokens after merging, or the full grid.
+        [[nodiscard]] size_t get_image_token_rows(size_t image_idx) const;
         uint32_t run_model_once(uint16_t num_tokens,
                                 uint16_t token_idx,
                                 uint16_t num_input_tokens,
