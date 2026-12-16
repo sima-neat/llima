@@ -137,3 +137,5 @@ sima_lmm_lfm2_audio_prefill_test BUNDLE /tmp/hidden.f32
 先前使用 SDK 3.0.0 的最佳化 15 秒設定暖機測量，在 1.58 秒問題上約為首字 101 ms／首個 PCM 366 ms；完整 15 秒輸入則約為 268／534 ms。這些選定測量不含擷取、網路與播放，且早於最新 develop 執行階段遷移。它們不是 p99、首個可聽見單字時間，也不是即時保證。
 
 首個音訊低於 200 ms 的目標、80 ms 生成期限、更廣泛的音質、逐字完全對齊及長時間工作階段／資源行為仍未驗證。30 秒開發設定的全長 ASR 與數值行為仍有待解決，因此不是已驗證的客戶設定。目前的建置／裝置證據使用 SDK 3.0.0，但此分支要求 3.0.1，對應發行版本的驗證仍未完成。現有文字／VLM 介面及成品格式均保留；音訊套件仍屬實驗性。
+
+DevKit CI 會以完整模型執行 ASR、TTS 和語音對話。固定版本的測試資料在 CTest 前準備；若資料遺失或損毀，工作便會失敗。準備方式、資料來源與必要的 `runtime.lfm_audio.lfm25` 測試請參閱[測試指南](https://github.com/sima-neat/llima/blob/develop/tests/README.md#full-lfm-audio-runtime-regression)。

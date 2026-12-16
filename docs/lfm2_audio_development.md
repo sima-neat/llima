@@ -244,3 +244,5 @@ and numerical behavior and is not a validated customer configuration. The
 available build/device evidence uses SDK 3.0.0; the branch requires 3.0.1, and
 matching-release validation remains open. Existing text/VLM interfaces and
 artifact formats are retained; the audio bundle is experimental.
+
+DevKit CI runs the full model through ASR, TTS and speech-to-speech. Pinned fixtures are prepared before CTest; missing or corrupt fixtures fail the job. See [the test guide](https://github.com/sima-neat/llima/blob/develop/tests/README.md#full-lfm-audio-runtime-regression) for preparation, provenance and the required `runtime.lfm_audio.lfm25` case.

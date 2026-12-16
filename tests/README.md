@@ -643,3 +643,45 @@ When adding runtime coverage:
 - High-memory compiler cases execute separately from the standard matrix.
 - Generated compiler payloads and extracted runtime-test workspaces are
   temporary.
+
+### Full LFM audio runtime regression
+
+DevKit CI prepares pinned INT8-weight/BF16-activation, 15-second LFM fixtures
+before CTest. `tests/runtime/lfm_audio_models.json` records checkpoint revisions,
+compiled profiles, complete ELF counts and SHA-256 manifest pins. Preparation
+reads the approved production Vulcan cache and checks every archive part and
+extracted file. Models remain on NVMe, outside Git. Missing or corrupt fixtures
+fail the job; these cases never skip.
+
+The bootstrap job uses the existing OIDC publisher role. It copies verified
+assets from an unpublished GitHub draft release only when the immutable cache
+manifest is absent. Draft access is confined to that job; the DevKit job reads
+the approved cache without a GitHub write credential. A replacement fixture needs
+a new manifest digest and a reviewed index update.
+
+`runtime.lfm_audio.lfm25` loads all 104 ELF units and exercises ASR, TTS and
+speech-to-speech through the installed public `AudioModel` API. The LibriSpeech
+input and transcript are pinned, with CC BY 4.0 attribution in the fixture.
+Checks cover natural EOS, exact normalized ASR text, finite audible PCM, no
+internal quiet interval or silent tail of two seconds, repeatable speech after cancellation or
+callback failures, concurrent-call rejection and invalid input. This functional
+gate does not measure human naturalness or replace paired WER. CI publishes the
+CTest JUnit report so execution can be audited.
+
+On Modalix, use the production artifact base URL resolved by Vulcan configuration
+(the same `ARTIFACT_BASE_URL` used in CI):
+
+```bash
+python3 /path/to/extras/lib/sima-lmm/tests/prepare_lfm_audio_models.py \
+  --base-url "$ARTIFACT_BASE_URL"
+ctest --test-dir /path/to/extras/lib/sima-lmm/tests \
+  -R '^runtime.lfm_audio\.' --output-on-failure --no-tests=error -j 1
+```
+
+`SIMA_TEST_LLIMA_LFM_AUDIO_ROOT` changes the default fixture root
+(`/media/nvme/llima/lfm-audio`) for preparation and execution. Build-tree CTest
+uses the same fixtures. The binary also accepts an optional ASR transcript:
+
+```bash
+sima_lmm_audio_model_test BUNDLE INPUT_16K_F32 "EXPECTED TRANSCRIPT"
+```

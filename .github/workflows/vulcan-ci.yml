@@ -49,6 +49,7 @@ jobs:
             tests.ci.test_compute_package_version \
             tests.ci.test_resolve_dependencies \
             tests.ci.test_runtime_includes \
+            tests.ci.test_lfm_audio_fixtures \
             tests.test_ci_sysroot \
             tests.test_platform_package_boundary
           python3 -m venv "${RUNNER_TEMP}/installer-test-venv"
@@ -647,6 +648,30 @@ jobs:
       artifact_bucket: ${{ needs.resolve-model-cache-config.outputs.artifact_bucket }}
       aws_region: ${{ needs.resolve-model-cache-config.outputs.aws_region }}
 
+  cache-lfm-audio-fixtures:
+    name: Prepare immutable LFM audio cache
+    if: ${{ needs.resolve-test-scope.outputs.run_devkit == 'true' }}
+    needs: [resolve-test-scope, resolve-model-cache-config]
+    runs-on: ubuntu-latest
+    environment: ${{ needs.resolve-model-cache-config.outputs.vulcan_env }}
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure approved cache publisher
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ needs.resolve-model-cache-config.outputs.aws_region }}
+          role-to-assume: ${{ needs.resolve-model-cache-config.outputs.artifact_publisher_role_arn }}
+          role-session-name: llima-audio-fixtures-${{ github.run_id }}
+      - name: Verify or bootstrap pinned fixtures
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_BUCKET: ${{ needs.resolve-model-cache-config.outputs.artifact_bucket }}
+          ARTIFACT_KMS_KEY_ID: ${{ needs.resolve-model-cache-config.outputs.artifact_kms_key_id }}
+        run: python3 tools/ci/publish_lfm_audio_fixtures.py
+
   test-devkit:
     name: Test LLiMa Runtime on DevKit
     if: ${{ needs.resolve-test-scope.outputs.run_devkit == 'true' }}
@@ -654,6 +679,8 @@ jobs:
       - resolve-test-scope
       - resolve-vulcan-config
       - resolve-test-runner
+      - resolve-model-cache-config
+      - cache-lfm-audio-fixtures
       - publish-vulcan-artifacts
     runs-on:
       group: ${{ needs.resolve-test-runner.outputs.modalix_runner_group }}
@@ -752,6 +779,7 @@ jobs:
           test -x "${test_dir}/sima_lmm_vision_generation_test"
           test -x "${test_dir}/sima_lmm_asr_transcription_test"
           test -x "${test_dir}/sima_lmm_tool_call_parser_test"
+          test -x "${test_dir}/sima_lmm_audio_model_test"
 
           python3 - <<'PY'
           from pathlib import Path
@@ -763,6 +791,7 @@ jobs:
               "sima_lmm_vision_generation_test",
               "sima_lmm_asr_transcription_test",
               "sima_lmm_tool_call_parser_test",
+              "sima_lmm_audio_model_test",
           )
 
           for name in test_binaries:
@@ -816,6 +845,14 @@ jobs:
             printf 'SIMA_TEST_LLIMA_LORA_MODEL=%s\n' "${SIMA_TEST_LLIMA_LORA_MODEL}"
           } >> "${GITHUB_ENV}"
 
+      - name: Prepare full LFM audio models
+        env:
+          ARTIFACT_BASE_URL: ${{ needs.resolve-model-cache-config.outputs.artifact_base_url }}
+        run: |
+          set -euo pipefail
+          python3 _work/runtime-tests/lib/sima-lmm/tests/prepare_lfm_audio_models.py \
+            --base-url "${ARTIFACT_BASE_URL}"
+
       - name: Run packaged C++ runtime tests
         run: |
           set -euo pipefail
@@ -830,7 +867,8 @@ jobs:
             --no-tests=error \
             --timeout 900 \
             -j 1 \
-            -L devkit
+            -L devkit \
+            --output-junit "${GITHUB_WORKSPACE}/_work/lfm-runtime-results.xml"
 
       - name: Run packaged Python runtime tests
         run: |
@@ -857,6 +895,15 @@ jobs:
                   -q \
                   share/sima-lmm/tests/runtime
           )
+
+      - name: Upload runtime test results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-ctest-results
+          path: _work/lfm-runtime-results.xml
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Clean runtime test workspace
         if: ${{ always() }}

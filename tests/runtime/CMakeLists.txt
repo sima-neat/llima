@@ -23,6 +23,13 @@ foreach(audio_test IN ITEMS sima_lmm_lfm2_audio_smoke sima_lmm_lfm2_audio_prefil
     target_link_libraries(${audio_test} PRIVATE sima_lmm_runtime)
     set_target_properties(${audio_test} PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
 endforeach()
+add_test(NAME runtime.lfm_audio.lfm25
+    COMMAND /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/run_lfm_audio_test.py
+            $<TARGET_FILE:sima_lmm_audio_model_test> lfm25)
+set_tests_properties(runtime.lfm_audio.lfm25 PROPERTIES
+    LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
+install(FILES prepare_lfm_audio_models.py run_lfm_audio_test.py lfm_audio_models.json
+    DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
 add_executable(sima_lmm_embedding_offload_generation_test EmbeddingOffloadGenerationTest.cpp)
 target_link_libraries(sima_lmm_embedding_offload_generation_test PRIVATE sima_lmm_runtime)
@@ -243,6 +250,7 @@ install(
         AudioGenerationTest.cpp
         AudioComponentTest.cpp
         AudioModelTest.cpp
+        AudioTestUtils.hpp
         Lfm2AudioSmoke.cpp
         Lfm2AudioPrefillTest.cpp
         EmbeddingOffloadGenerationTest.cpp

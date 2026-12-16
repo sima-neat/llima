@@ -1,4 +1,5 @@
 #include "language/AudioGeneration.hpp"
+#include "AudioTestUtils.hpp"
 #include "RuntimeUtils.hpp"
 
 #include <algorithm>
@@ -320,6 +321,31 @@ namespace
         assert(extractor.process(pcm).values == actual.values);
     }
 
+    void generated_audio_validation()
+    {
+        const std::vector<float> tone(24000, 0.1f);
+        auto short_tail = tone;
+        short_tail.resize(short_tail.size() + 12000);
+        audio_test::check_audio(short_tail);
+        auto long_tail = tone;
+        long_tail.resize(long_tail.size() + 52000);
+        auto internal_gap = long_tail;
+        internal_gap.insert(internal_gap.end(), tone.begin(), tone.end());
+        for (const auto& invalid : { std::vector<float>(), std::vector<float>(24000), long_tail, internal_gap })
+        {
+            bool rejected = false;
+            try
+            {
+                audio_test::check_audio(invalid);
+            }
+            catch (const std::runtime_error&)
+            {
+                rejected = true;
+            }
+            assert(rejected);
+        }
+    }
+
     void planner_serialization()
     {
         auto requires_planner_lock = [](auto action) {
@@ -410,5 +436,6 @@ int main(int argc, char** argv)
     frontend();
     lfm3_frontend();
     planner_serialization();
+    generated_audio_validation();
     std::cout << "Audio generation and waveform checks passed\n";
 }
