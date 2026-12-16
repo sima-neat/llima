@@ -682,6 +682,7 @@ jobs:
       - resolve-model-cache-config
       - cache-lfm-audio-fixtures
       - publish-vulcan-artifacts
+    environment: ${{ needs.resolve-model-cache-config.outputs.vulcan_env }}
     runs-on:
       group: ${{ needs.resolve-test-runner.outputs.modalix_runner_group }}
       labels: ${{ fromJSON(needs.resolve-test-runner.outputs.runner_labels) }}
@@ -845,13 +846,29 @@ jobs:
             printf 'SIMA_TEST_LLIMA_LORA_MODEL=%s\n' "${SIMA_TEST_LLIMA_LORA_MODEL}"
           } >> "${GITHUB_ENV}"
 
+      - name: Configure read-only private model cache access
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ needs.resolve-model-cache-config.outputs.aws_region }}
+          role-to-assume: ${{ needs.resolve-model-cache-config.outputs.artifact_publisher_role_arn }}
+          role-session-name: llima-audio-reader-${{ github.run_id }}
+          inline-session-policy: >-
+            {"Version":"2012-10-17","Statement":[
+              {"Effect":"Allow","Action":"s3:GetObject",
+               "Resource":"arn:aws:s3:::${{ needs.resolve-model-cache-config.outputs.artifact_bucket }}/llima-safetensors/_runtime-fixtures/*"},
+              {"Effect":"Allow","Action":"kms:Decrypt","Resource":"*"}
+            ]}
+
       - name: Prepare full LFM audio models
         env:
-          ARTIFACT_BASE_URL: ${{ needs.resolve-model-cache-config.outputs.artifact_base_url }}
+          ARTIFACT_BUCKET: ${{ needs.resolve-model-cache-config.outputs.artifact_bucket }}
         run: |
           set -euo pipefail
-          python3 _work/runtime-tests/lib/sima-lmm/tests/prepare_lfm_audio_models.py \
-            --base-url "${ARTIFACT_BASE_URL}"
+          python3 -m venv _work/lfm-fixture-venv
+          _work/lfm-fixture-venv/bin/python -m pip install --no-cache-dir 'boto3>=1.35,<2'
+          _work/lfm-fixture-venv/bin/python \
+            _work/runtime-tests/lib/sima-lmm/tests/prepare_lfm_audio_models.py \
+            --s3-bucket "${ARTIFACT_BUCKET}"
 
       - name: Run packaged C++ runtime tests
         run: |
@@ -913,6 +930,7 @@ jobs:
             "_work/llima-install"
             "_work/runtime-tests"
             "_work/runtime-test-venv"
+            "_work/lfm-fixture-venv"
           )
           for cleanup_path in "${cleanup_paths[@]}"; do
             if [[ -e "${cleanup_path}" || -L "${cleanup_path}" ]]; then

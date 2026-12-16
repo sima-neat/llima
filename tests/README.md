@@ -649,14 +649,14 @@ When adding runtime coverage:
 DevKit CI prepares pinned INT8-weight/BF16-activation, 15-second LFM fixtures
 before CTest. `tests/runtime/lfm_audio_models.json` records checkpoint revisions,
 compiled profiles, complete ELF counts and SHA-256 manifest pins. Preparation
-reads the approved production Vulcan cache and checks every archive part and
+reads the approved private production Vulcan model cache and checks every archive part and
 extracted file. Models remain on NVMe, outside Git. Missing or corrupt fixtures
 fail the job; these cases never skip.
 
 The bootstrap job uses the existing OIDC publisher role. It copies verified
 assets from an unpublished GitHub draft release only when the immutable cache
-manifest is absent. Draft access is confined to that job; the DevKit job reads
-the approved cache without a GitHub write credential. A replacement fixture needs
+manifest is absent. Draft access is confined to that job; the DevKit job uses a scoped OIDC session limited to S3 reads and KMS decryption.
+Only the isolated preparation environment needs `boto3`; CTest needs no SDK Python. A replacement fixture needs
 a new manifest digest and a reviewed index update.
 
 `runtime.lfm_audio.lfm25` loads all 104 ELF units and exercises ASR, TTS and
@@ -668,12 +668,12 @@ callback failures, concurrent-call rejection and invalid input. This functional
 gate does not measure human naturalness or replace paired WER. CI publishes the
 CTest JUnit report so execution can be audited.
 
-On Modalix, use the production artifact base URL resolved by Vulcan configuration
-(the same `ARTIFACT_BASE_URL` used in CI):
+On Modalix, use an authorized AWS read session for the private production model
+cache and install `boto3` in the preparation environment (separate from CTest):
 
 ```bash
 python3 /path/to/extras/lib/sima-lmm/tests/prepare_lfm_audio_models.py \
-  --base-url "$ARTIFACT_BASE_URL"
+  --s3-bucket "$ARTIFACT_BUCKET"
 ctest --test-dir /path/to/extras/lib/sima-lmm/tests \
   -R '^runtime.lfm_audio\.' --output-on-failure --no-tests=error -j 1
 ```
