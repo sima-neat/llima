@@ -203,13 +203,15 @@ def _expert_inputs(vla, pad, next_position, rng):
     }
 
 
-@pytest.mark.parametrize("layers_per_graph", [4, 2, 1])
-def test_mixed_expert_graphs_match_transformers(layers_per_graph):
+def _expert_step(layers_per_graph: int, fused: bool):
+    """(the expert graphs' output, the reference's) on one set of inputs; ``fused``: the expert
+    configuration's fused_graph_forms."""
     from sima_lmm.model.action.conditioning import concat_mlp_fold
     from sima_lmm.model.action.expert_model import ActionExpertModel, TIME_BIAS
 
     rng = np.random.default_rng(7)
     vla = _mixed_vla(layers_per_graph)
+    vla.expert.fused_graph_forms = fused
     config, layers, params = _expert_modules()
     hf = tiny.local_model(params)
     pad = np.zeros(TOKENS, bool)
@@ -227,8 +229,23 @@ def test_mixed_expert_graphs_match_transformers(layers_per_graph):
         feeds = {name: hidden if name == "hidden" else inputs[name] for name in part.input_specs()}
         hidden = part.build_graph(quantizable=True).run(**feeds)[0]
         assert hidden.shape == part.output_shapes()[0]
-    want = _expert_reference(config, layers, params, inputs, pad, next_position)
-    np.testing.assert_allclose(hidden[0, 0], want, rtol=2e-4, atol=2e-4)
+    return hidden[0, 0], _expert_reference(config, layers, params, inputs, pad, next_position)
+
+
+@pytest.mark.parametrize("fused", [False, True])
+@pytest.mark.parametrize("layers_per_graph", [4, 2, 1])
+def test_mixed_expert_graphs_match_transformers(layers_per_graph, fused):
+    got, want = _expert_step(layers_per_graph, fused)
+    np.testing.assert_allclose(got, want, rtol=2e-4, atol=2e-4)
+
+
+def test_fused_expert_graph_equals_the_unfused_graph():
+    """The suffix layers as one chunk of the chunked delta rule and the attention layers' q|gate
+    rows permuted: the same function, the products' constants regrouped (FP32 rounding)."""
+    fused, _ = _expert_step(4, True)
+    base, _ = _expert_step(4, False)
+    np.testing.assert_allclose(fused, base, rtol=1e-5, atol=1e-5)
+    assert np.abs(fused - base).max() <= 1e-5 * np.abs(base).max()
 
 
 def test_mixed_expert_ports_and_layer_kinds():

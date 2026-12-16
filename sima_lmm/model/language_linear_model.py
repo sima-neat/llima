@@ -32,6 +32,20 @@ class GatedDeltaNetBuilder:
         cost grows linearly with the rows instead of with their cube."""
         return getattr(self.cfg, "gated_delta_chunk_rows", None)
 
+    @property
+    def _delta_chunk(self) -> int | None:
+        """Rows per chunk of the chunked delta rule, or None for the single-chunk graph (and a
+        single row). With the configuration's ``fused_graph_forms``, rows that fit one chunk are
+        one chunk of the chunked delta rule (its forms: per-head scalars without a channel slice
+        per head, one [q; k].k product, native slices for the inverse's unaligned blocks, the
+        output gate token-major; the products' constants regrouped)."""
+        tokens, chunk = self.gated_delta_tokens, self.gated_delta_chunk_rows
+        if tokens == 1:
+            return None
+        if chunk is not None and chunk < tokens:
+            return chunk
+        return tokens if getattr(self.cfg, "fused_graph_forms", False) else None
+
     def build_gated_delta_mixer(
         self,
         graph: ModelGraph,
@@ -67,7 +81,8 @@ class GatedDeltaNetBuilder:
         linear_cfg = self.cfg.lm_cfg.linear_attn_cfg
         tokens = self.gated_delta_tokens
         repeat = linear_cfg.num_value_heads // linear_cfg.num_key_heads
-        chunked = tokens > 1 and self.gated_delta_chunk_rows is not None and self.gated_delta_chunk_rows < tokens
+        chunk = self._delta_chunk
+        chunked = chunk is not None
         if valid_mask is not None and mask_input:
             norm_input = graph.mul(norm_input, valid_mask)
             output_mask = None
@@ -163,12 +178,11 @@ class GatedDeltaNetBuilder:
             core_attn_out, linear_delta_state_out = self._build_decode_delta(
                 graph, query, key, value, beta, decay, delta_state,
             )
-        elif self.gated_delta_chunk_rows is not None and self.gated_delta_chunk_rows < tokens:
+        elif chunked:
             if emit_resolver_inputs:
                 raise ValueError("DFlash resolver inputs need a single-chunk Gated DeltaNet mixer")
             core_attn_out, linear_delta_state_out = self._build_chunked_delta(
-                graph, query_unscaled, key_unscaled, value, beta, g, delta_state,
-                self.gated_delta_chunk_rows,
+                graph, query_unscaled, key_unscaled, value, beta, g, delta_state, chunk,
             )
         else:
             (
@@ -781,6 +795,8 @@ class GatedDeltaNetBuilder:
         def fold(node: Node, width: int) -> Node:
             """(1, heads, rows, width) as (1, count x heads, chunk, width), chunk-major; the
             last chunk padded with zero rows."""
+            if count == 1 and padded == rows:
+                return node
             blocks = [graph.slice(node, start=i * chunk, stop=min((i + 1) * chunk, rows), axis=2)
                       for i in range(count)]
             if padded != rows:
