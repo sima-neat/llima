@@ -45,14 +45,48 @@ ExpertIndex ExpertIndex::load(const std::filesystem::path& dir) {
         throw std::runtime_error(fmt::format("Expert index not found: {}", dir / "index.json"));
     }
     const auto json = nlohmann::json::parse(file);
-    if (json.at("format") != "sima-llima-expert-records/1") {
+    // Version 2 marks virtual/transformed records. Older runtimes must reject
+    // those indices instead of reading source files with the destination stride.
+    const auto format = json.at("format").get<std::string>();
+    if (format != "sima-llima-expert-records/1" && format != "sima-llima-expert-records/2") {
         throw std::runtime_error(fmt::format("Unsupported expert record format in {}", dir));
     }
     ExpertIndex index;
     index.dir = dir;
     index.num_layers = json.at("num_layers");
     index.num_experts = json.at("num_experts");
+    index.num_tokens = json.value("num_tokens", 1u);
     index.record_size = json.at("record_size");
+    index.source_record_size = json.value("source_record_size", index.record_size);
+    if (json.contains("record_copies")) {
+        for (const auto& item : json.at("record_copies")) {
+            ExpertIndex::RecordCopy copy{item.at("source"), item.at("destination"), item.at("size")};
+            if (!copy.size || copy.source % 64 || copy.destination % 64 || copy.size % 64
+                || copy.source > index.source_record_size
+                || copy.size > index.source_record_size - copy.source
+                || copy.destination > index.record_size || copy.size > index.record_size - copy.destination) {
+                throw std::invalid_argument("Expert record copy exceeds source or destination bounds");
+            }
+            for (const auto& previous : index.record_copies) {
+                if (copy.destination < previous.destination + previous.size
+                    && previous.destination < copy.destination + copy.size) {
+                    throw std::invalid_argument("Expert record copies overlap in destination");
+                }
+            }
+            index.record_copies.push_back(copy);
+        }
+    }
+    if (json.contains("requantize_config")) {
+        index.requantize_config = std::filesystem::weakly_canonical(dir / json.at("requantize_config").get<std::string>());
+        index.requantizer = std::make_shared<ExpertRequantizer>(index.requantize_config);
+        if (!index.record_copies.empty() || index.requantizer->source_size != index.source_record_size
+            || index.requantizer->destination_size != index.record_size) {
+            throw std::invalid_argument("Incompatible expert requantization configuration");
+        }
+    }
+    if (!index.requantizer && index.record_copies.empty() && index.source_record_size != index.record_size) {
+        throw std::invalid_argument("Different source record size requires record copies");
+    }
     index.alignment = json.at("section_alignment");
     for (const auto& section : json.at("sections")) {
         index.sections.push_back({section.at("name"), section.at("offset"), section.at("size")});
@@ -61,7 +95,7 @@ ExpertIndex ExpertIndex::load(const std::filesystem::path& dir) {
     for (const auto& [layer, name] : json.at("layer_files").items()) {
         index.layer_files.at(std::stoul(layer)) = dir / name.get<std::string>();
     }
-    if (index.record_size % index.alignment) {
+    if (!index.alignment || index.record_size % index.alignment || index.source_record_size % index.alignment) {
         throw std::runtime_error("Expert record size must be a multiple of its alignment");
     }
     return index;
@@ -79,6 +113,15 @@ ExpertCache::ExpertCache(const ExpertIndex& index, uint64_t capacity_bytes, uint
         static_cast<uint64_t>(index.num_layers) * index.num_experts
     );
     if (num_records == 0) throw std::invalid_argument("Expert cache holds no records");
+    if (index.num_tokens > 1 && env_u64("SIMA_LLIMA_EXPERT_PREFILL_RETAIN_PREFIX", 0)) {
+        const uint64_t scratch = env_u64("SIMA_LLIMA_EXPERT_PREFILL_SCRATCH_RECORDS", 512);
+        if (scratch == 0 || scratch >= num_records) {
+            throw std::invalid_argument("Prefill retained cache needs a positive scratch pool smaller than the cache");
+        }
+        _protected_records = static_cast<uint32_t>(num_records - scratch);
+        spdlog::info("Prefill retained cache: {} fixed expert records, {} evictable scratch records",
+                     _protected_records, scratch);
+    }
     const uint64_t num_slabs = (num_records + records_per_slab - 1) / records_per_slab;
     _entries.reserve(num_records);
     for (uint64_t s = 0; s < num_slabs; ++s) {
@@ -116,7 +159,14 @@ uint32_t ExpertCache::acquire(ExpertKey key, bool& miss, bool low_priority) {
     // Evict the least-recently-used entry not needed by the current batch.
     uint32_t victim = std::numeric_limits<uint32_t>::max();
     uint64_t oldest = std::numeric_limits<uint64_t>::max();
-    for (uint32_t i = 0; i < _entries.size(); ++i) {
+    // A fixed admission set survives a prompt's cyclic layer scans. Its entries are
+    // never used for other keys; all remaining keys share the ordinary pinned LRU pool.
+    if (k >= 0 && static_cast<uint64_t>(k) < _protected_records) {
+        victim = static_cast<uint32_t>(k);
+        if (_entries[victim].key >= 0) throw std::logic_error("Retained expert cache key mismatch");
+    }
+    const bool fixed_entry = victim != std::numeric_limits<uint32_t>::max();
+    for (uint32_t i = _protected_records; !fixed_entry && i < _entries.size(); ++i) {
         const auto& entry = _entries[i];
         // Pinned by one of the last _pin_batches batches (0 = never acquired).
         if (entry.pinned_epoch != 0 && entry.pinned_epoch + _pin_batches > _epoch) continue;
@@ -164,9 +214,9 @@ struct ExpertStore::Impl {
     void read_one(const Request& request, uint64_t chunk, uint8_t* bounce) {
         const int fd = fds.at(request.key.layer);
         const uint64_t begin = chunk * chunk_size;
-        if (begin >= index.record_size) return;
-        const uint64_t size = std::min(chunk_size, index.record_size - begin);
-        const off_t offset = static_cast<off_t>(request.key.expert) * index.record_size + begin;
+        if (begin >= index.source_record_size) return;
+        const uint64_t size = std::min(chunk_size, index.source_record_size - begin);
+        const off_t offset = static_cast<off_t>(request.key.expert) * index.source_record_size + begin;
         uint64_t done = 0;
         while (done < size) {
             const ssize_t n = pread(fd, bounce + done, size - done, offset + done);
@@ -178,12 +228,34 @@ struct ExpertStore::Impl {
             }
             done += static_cast<uint64_t>(n);
         }
-        request.entry->slab->upload_raw(bounce, request.entry->offset + begin, size, true);
+        if (index.requantizer) {
+            std::vector<uint8_t> converted(index.record_size);
+            index.requantizer->convert({bounce, size}, converted);
+            request.entry->slab->upload_raw(converted.data(), request.entry->offset, index.record_size, true);
+        } else if (!index.record_copies.empty()) {
+            // Copy each intersection directly into its final MLA location. Destination
+            // ranges are disjoint and cache-line aligned; the batch barrier waits for
+            // every chunk before the expert can execute. Alignment gaps are not ELF
+            // relocation payloads and need not be materialized on each cache miss.
+            for (const auto& copy : index.record_copies) {
+                const uint64_t first = std::max(begin, copy.source);
+                const uint64_t last = std::min(begin + size, copy.source + copy.size);
+                if (first < last) {
+                    request.entry->slab->upload_raw(
+                        bounce + first - begin,
+                        request.entry->offset + copy.destination + first - copy.source,
+                        last - first, true
+                    );
+                }
+            }
+        } else {
+            request.entry->slab->upload_raw(bounce, request.entry->offset + begin, size, true);
+        }
     }
 
     void worker() {
         void* raw = nullptr;
-        if (posix_memalign(&raw, index.alignment, index.record_size) != 0) {
+        if (posix_memalign(&raw, index.alignment, index.source_record_size) != 0) {
             throw std::bad_alloc();
         }
         std::unique_ptr<uint8_t, decltype(&std::free)> bounce(static_cast<uint8_t*>(raw), &std::free);
@@ -213,8 +285,9 @@ struct ExpertStore::Impl {
 ExpertStore::ExpertStore(const ExpertIndex& index, uint32_t io_threads)
     : _impl(std::make_unique<Impl>(index)) {
     for (const auto& path : index.layer_files) {
-        int fd = path.empty() ? -1 : open(path.c_str(), O_RDONLY | O_DIRECT);
-        bool direct = fd >= 0;
+        const bool buffered = env_u64("SIMA_LLIMA_EXPERT_BUFFERED_IO", 0) != 0;
+        int fd = path.empty() ? -1 : open(path.c_str(), O_RDONLY | (buffered ? 0 : O_DIRECT));
+        bool direct = !buffered && fd >= 0;
         if (fd < 0 && !path.empty()) fd = open(path.c_str(), O_RDONLY);  // e.g. tmpfs, NFS
         if (fd < 0 && !path.empty()) {
             throw std::runtime_error(fmt::format("Cannot open expert file {}: {}", path,
@@ -246,8 +319,8 @@ void ExpertStore::start(std::span<const Request> requests) {
     _impl->next = 0;
     // Split records only when there are fewer records than threads to keep busy.
     const uint64_t threads = _impl->threads.size();
-    _impl->chunks = requests.size() >= threads ? 1 : (threads + requests.size() - 1) / requests.size();
-    _impl->chunk_size = ((_impl->index.record_size + _impl->chunks - 1) / _impl->chunks + 4095) / 4096 * 4096;
+    _impl->chunks = (_impl->index.requantizer || requests.size() >= threads) ? 1 : (threads + requests.size() - 1) / requests.size();
+    _impl->chunk_size = ((_impl->index.source_record_size + _impl->chunks - 1) / _impl->chunks + 4095) / 4096 * 4096;
     _impl->remaining = requests.size() * _impl->chunks;
     _impl->parts_left.assign(requests.size(), _impl->chunks);
     _impl->error.clear();

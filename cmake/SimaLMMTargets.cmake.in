@@ -4,9 +4,23 @@ endif()
 
 add_library(SimaLMM::sima_lmm_runtime SHARED IMPORTED)
 
+# A private runtime prefix contains LLiMa headers. The SDK supplies Eigen
+# and SiMa headers in its sysroot when they are absent from this prefix.
+set(_sima_lmm_includes "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@")
+foreach(_sima_lmm_dep IN ITEMS eigen3 simaai)
+  set(_sima_lmm_dir "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@/${_sima_lmm_dep}")
+  if(NOT IS_DIRECTORY "${_sima_lmm_dir}" AND CMAKE_SYSROOT AND
+     IS_DIRECTORY "${CMAKE_SYSROOT}/usr/include/${_sima_lmm_dep}")
+    set(_sima_lmm_dir "${CMAKE_SYSROOT}/usr/include/${_sima_lmm_dep}")
+  endif()
+  list(APPEND _sima_lmm_includes "${_sima_lmm_dir}")
+endforeach()
+unset(_sima_lmm_dir)
+
 set_target_properties(SimaLMM::sima_lmm_runtime PROPERTIES
   IMPORTED_LOCATION "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_LIBDIR@/libsima_lmm_runtime.so"
-  INTERFACE_INCLUDE_DIRECTORIES "${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@;${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@/eigen3;${PACKAGE_PREFIX_DIR}/@CMAKE_INSTALL_INCLUDEDIR@/simaai"
+  INTERFACE_INCLUDE_DIRECTORIES "${_sima_lmm_includes}"
   INTERFACE_LINK_LIBRARIES "fmt::fmt;spdlog::spdlog"
   INTERFACE_COMPILE_FEATURES cxx_std_20
 )
+unset(_sima_lmm_includes)

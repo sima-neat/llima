@@ -290,6 +290,7 @@ class LanguageModel : public BaseModel<VlmConfig> {
         size_t _eagle3_stable_kv = 0;
 
     private:
+        std::optional<uint32_t> _run_model_decode_with_tail(uint16_t num_input_tokens, uint32_t token_id);
         std::shared_ptr<EmbeddingOffload> _embedding_offload;
         void _gather_embedding_rows(
             std::span<const uint32_t> ids, MLABuffer& destination,
@@ -415,7 +416,8 @@ class LanguageModel : public BaseModel<VlmConfig> {
             std::span<const uint32_t> experts,
             std::span<const MLABufferSlice> weights,
             const MLABufferSlice& output,
-            const std::function<void()>& while_reading = {}
+            const std::function<void()>& while_reading = {},
+            std::span<const MLABufferSlice> selectors = {}
         );
         void _init_expert_streaming();
         void _expert_selftest();
@@ -659,6 +661,7 @@ class LanguageModel : public BaseModel<VlmConfig> {
         LanguageModelMap _final_head_model_map;
         std::map<LanguageModelMapKey, MLABufferSlice> _streamed_moe_output;
         ExpertStreamingOptions _expert_options;
+        uint16_t _expert_packed_tokens = 0;
         void _init_moe_host_cache();
         MoeHostCache& _get_moe_host(uint16_t moe_nt);
 

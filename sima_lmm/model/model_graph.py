@@ -1092,7 +1092,7 @@ class ModelGraph(SimaBuilder):
             input_spatial_shape=ifm_type.shape[1:-1],
             batch_size=1,
             input_type=ifm_type.scalar,
-            reloc_block_quantize=relocatable and reloc_block_quantize,
+            **({"reloc_block_quantize": True} if relocatable and reloc_block_quantize else {}),
         )
         conv = self.create_conv_node(
             ifm,

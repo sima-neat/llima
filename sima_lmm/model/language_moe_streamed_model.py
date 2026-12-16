@@ -14,7 +14,7 @@ instead of compiling one model per expert. The final head applies the output nor
 
 from dataclasses import dataclass
 
-from sima_lmm.model.base import LayerConfiguration
+from sima_lmm.model.base import LayerConfiguration, FileGenPrecision
 from sima_lmm.model.language_part_base import LanguagePostBaseModel
 from sima_lmm.model.model_graph import ModelGraph
 
@@ -56,7 +56,7 @@ class LanguageMoeExpertTemplateModel(LanguagePostBaseModel):
         )
         gate, up, down = (
             lambda node, proj=proj: graph.linear(
-                f"{base}.{proj}", node, relocatable=True, reloc_block_quantize=True
+                f"{base}.{proj}", node, relocatable=True, reloc_block_quantize=layer_cfg["precision"] == FileGenPrecision.A_BF16_W_INT4
             )
             for proj in EXPERT_PROJECTIONS
         )
@@ -97,7 +97,7 @@ class LanguageMoeFusedExpertTemplateModel(LanguagePostBaseModel):
                 self.hf_model.language_model_param_base_name, TEMPLATE_LAYER_IDX, j
             )
             gate_name, up_name, down_name = (f"{base}.{proj}" for proj in EXPERT_PROJECTIONS)
-            reloc = {"relocatable": True, "reloc_block_quantize": True}
+            reloc = {"relocatable": True, "reloc_block_quantize": layer_cfg["precision"] == FileGenPrecision.A_BF16_W_INT4}
             gate = graph.linear(gate_name, x, **reloc)
             up = graph.linear(up_name, x, **reloc)
             hidden = graph.mul(graph.activation(gate, self.cfg.lm_cfg.mlp_cfg.act), up)

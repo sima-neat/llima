@@ -805,7 +805,7 @@ void LanguageModel::_define_streamed_moe_models(
             ));
         }
         // Default bindings only fix the template's IFM/OFM shapes; every job overrides them.
-        const std::vector<MLABufferSlice> ifms{
+        std::vector<MLABufferSlice> ifms{
             MLABufferSlice{&get_buffer(fmt::format("n{}_norm_hidden", moe_nt))},
             moe_nt == 1
                 ? MLABufferSlice{&get_buffer("n1_moe_w0")}
@@ -813,6 +813,11 @@ void LanguageModel::_define_streamed_moe_models(
                                  {0, 0}, {moe_nt, 1}},
             MLABufferSlice{&get_buffer(fmt::format("n{}_moe_acc0", moe_nt))},
         };
+        if (moe_nt > 1 && _expert_packed_tokens) {
+            ifms.emplace_back(&get_buffer(fmt::format("n{}_moe_selectors", moe_nt)),
+                              std::vector<uint32_t>{0, 0},
+                              std::vector<uint32_t>{_expert_packed_tokens, moe_nt});
+        }
         const std::vector<MLABufferSlice> ofms{
             MLABufferSlice{&get_buffer(fmt::format("n{}_moe_acc1", moe_nt))},
         };
@@ -826,17 +831,22 @@ void LanguageModel::_define_streamed_moe_models(
             ? _get_elf_path_expert_fused_template() : std::nullopt;
         const bool fused = fused_elf.has_value();
         if (fused) {
+            const auto group_text = get_env_var("SIMA_LLIMA_EXPERT_FUSED_GROUP", std::string{});
+            const uint32_t fused_group = group_text.empty() ? top_k : std::stoul(group_text);
+            if (!fused_group || fused_group > top_k || top_k % fused_group) {
+                throw std::invalid_argument("Fused expert group must divide top_k and match the compiled template");
+            }
             std::vector<MLABufferSlice> fused_ifms{
                 MLABufferSlice{&get_buffer("n1_norm_hidden")},
                 MLABufferSlice{&get_buffer("n1_moe_acc0")},
             };
-            for (uint16_t j = 0; j < top_k; ++j) {
+            for (uint16_t j = 0; j < fused_group; ++j) {
                 fused_ifms.emplace_back(moe.host_topk
                     ? MLABufferSlice{&get_buffer("n1_moe_wslots"), {j, 0}, {1, 1}}
                     : MLABufferSlice{&get_buffer(fmt::format("n1_moe_w{}", j))});
             }
             width.fused = std::make_unique<FusedExpertTemplate>(
-                *width.index, *fused_elf, top_k, 2, fused_ifms, ofms
+                *width.index, *fused_elf, fused_group, std::max<uint32_t>(2, top_k / fused_group), fused_ifms, ofms
             );
             // The per-expert pool is then only a fallback; keep it minimal (fast startup).
             if (num_slots == 0) num_slots = top_k;

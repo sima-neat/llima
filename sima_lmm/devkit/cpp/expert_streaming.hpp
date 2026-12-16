@@ -33,6 +33,7 @@
 #include <string>
 #include <vector>
 
+#include "expert_requantize.hpp"
 #include "mla_buffer.hpp"
 #include "mla_model.hpp"
 
@@ -49,7 +50,17 @@ struct ExpertIndex {
     std::filesystem::path dir;
     uint32_t num_layers = 0;
     uint32_t num_experts = 0;
+    uint32_t num_tokens = 1;
     uint64_t record_size = 0;
+    struct RecordCopy {
+        uint64_t source = 0, destination = 0, size = 0;
+        bool operator==(const RecordCopy&) const = default;
+    };
+    // Optional byte-preserving layout conversion from existing on-disk records.
+    uint64_t source_record_size = 0;
+    std::vector<RecordCopy> record_copies;
+    std::filesystem::path requantize_config;
+    std::shared_ptr<const ExpertRequantizer> requantizer;
     uint64_t alignment = 4096;
     std::vector<ExpertSection> sections;              // reloc order
     std::vector<std::filesystem::path> layer_files;   // indexed by layer
@@ -110,6 +121,7 @@ class ExpertCache {
         uint64_t _hits = 0;
         uint64_t _misses = 0;
         uint32_t _pin_batches = 2;
+        uint32_t _protected_records = 0;
         mutable std::mutex _mutex;
 };
 
@@ -379,7 +391,7 @@ class BackgroundWorker {
 // Everything streamed MoE keeps for one token width.
 struct ExpertWidthState {
     std::unique_ptr<ExpertIndex> index;
-    std::unique_ptr<ExpertCache> cache;
+    std::shared_ptr<ExpertCache> cache;
     std::unique_ptr<ExpertStore> store;
     std::unique_ptr<ExpertSlotPool> slots;
     // Decode only: all top_k experts of a layer as one job (SIMA_LLIMA_EXPERT_FUSED=1).

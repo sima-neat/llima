@@ -21,6 +21,7 @@
 
 #include "eagle_helpers.hpp"
 #include "language_model.hpp"
+#include "visual_grid_merge.hpp"
 #include "utils.hpp"
 
 namespace simaai {
@@ -414,6 +415,21 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model(
     std::optional<std::set<uint32_t>> override_stop_token_ids,
     uint16_t stable_prefix_token_count
 ) {
+    std::vector<uint32_t> compact_ids;
+    if (_image_token_id && std::getenv("COUPANG_VISUAL_GRID") &&
+        std::find(input_token_ids.begin(),input_token_ids.end(),*_image_token_id)!=input_token_ids.end()) {
+        if (const auto side = visual_grid_side(_cfg)) {
+            if (override_max_num_tokens && *override_max_num_tokens < input_token_ids.size())
+                throw std::invalid_argument("Visual prompt exceeds original context");
+            compact_ids.assign(input_token_ids.begin(),input_token_ids.end());
+            merge_visual_grid(compact_ids,*_image_token_id,&get_buffer("input_embeds"),side);
+            if (override_max_num_tokens)
+                *override_max_num_tokens -= input_token_ids.size()-compact_ids.size();
+            input_token_ids = compact_ids;
+            stable_prefix_token_count = 0;
+            clear_cached_token_ids();
+        }
+    }
     // Update the state.
     _is_running = true;
 
@@ -445,10 +461,11 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model(
             output_token_ids = std::vector<uint32_t>{token_id};
         } else {
             // Decode.
-            run_model_decode(input_token_ids.size(), token_id);
+            const auto uncached_tail = _run_model_decode_with_tail(input_token_ids.size(), token_id);
             output_token_ids = std::vector<uint32_t>(
                 _cached_token_ids.begin() + output_token_id_begin, _cached_token_ids.end()
             );
+            if (uncached_tail) output_token_ids->push_back(*uncached_tail);
         }
     }
 
@@ -656,7 +673,11 @@ uint32_t LanguageModel::run_model_prefill(
 }
 
 
-void LanguageModel::run_model_decode(
+void LanguageModel::run_model_decode(uint16_t num_input_tokens, uint32_t token_id) {
+    (void)_run_model_decode_with_tail(num_input_tokens, token_id);
+}
+
+std::optional<uint32_t> LanguageModel::_run_model_decode_with_tail(
     uint16_t num_input_tokens, uint32_t token_id
 ) {
     ChronoTimer timer_tps(true);
@@ -674,7 +695,15 @@ void LanguageModel::run_model_decode(
             }
         }
     } decode_report{this, num_input_tokens, &token_idx};
+    const bool skip_unused = get_env_var("SIMA_LLIMA_SKIP_UNUSED_LAST_DECODE", false);
     for (token_idx = num_input_tokens; token_idx < _max_num_tokens; ++token_idx ) {
+        // Prefill already emitted one token. At the output cap, this final token
+        // need not be fed back through the model merely to append it to the cache.
+        // Return it separately; cached token IDs continue to describe computed state.
+        if (skip_unused && token_idx + 1 == _max_num_tokens) {
+            _notify_cache_full();
+            return token_id;
+        }
         auto next_token_id = run_model_once(1, token_idx, num_input_tokens, token_id);
         _cached_token_ids.emplace_back(token_id);
         token_id = next_token_id;
@@ -684,12 +713,12 @@ void LanguageModel::run_model_decode(
             _notify_new_token(next_token_id, duration);
             if (_stop_token_ids.contains(token_id)) {
                 _notify_stop();
-                return;
+                return std::nullopt;
             }
         }
         if (!_is_running.load(std::memory_order_relaxed)) {
             _notify_interrupt();
-            return;
+            return std::nullopt;
         }
     }
 
@@ -697,6 +726,7 @@ void LanguageModel::run_model_decode(
     if (token_idx == _max_num_tokens) {
         _notify_cache_full();
     }
+    return std::nullopt;
 }
 
 
@@ -2456,6 +2486,17 @@ void LanguageModel::_define_buffers() {
                 }
                 define_buffer("n1_moe_acc_final", {1, hidden});
             } else {
+                const auto packed = get_env_var("SIMA_LLIMA_EXPERT_PREFILL_PACK_TOKENS", std::string{});
+                const auto packed_rows = packed.empty() ? 0ul : std::stoul(packed);
+                if (packed_rows != 0 && packed_rows != 4 && packed_rows != 8 && packed_rows != 16) {
+                    throw std::runtime_error("Packed expert candidate requires 4, 8, or 16 rows and a matching four-input ELF");
+                }
+                _expert_packed_tokens = static_cast<uint16_t>(packed_rows);
+                if (_expert_packed_tokens) {
+                    const size_t jobs = num_experts + static_cast<size_t>(num_tokens) * top_k / _expert_packed_tokens;
+                    define_buffer(fmt::format("n{}_moe_selectors", num_tokens),
+                                  {jobs * _expert_packed_tokens, num_tokens});
+                }
                 define_buffer(
                     fmt::format("n{}_moe_chain_weights", num_tokens),
                     {static_cast<uint32_t>(num_experts) * num_tokens, 1}
@@ -3478,7 +3519,8 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
     while (token_idx < num_input_tokens) {
         const auto& token_id = input_token_ids[token_idx];
         if (_image_token_id.has_value() && token_id == _image_token_id.value()) {
-            auto next_token_idx = token_idx + _cfg.mm_cfg.value().mm_tokens_per_image;
+            const auto side = visual_grid_side(_cfg);
+            auto next_token_idx = token_idx + (side ? side*side : _cfg.mm_cfg.value().mm_tokens_per_image);
             ++num_images;
             token_idx = next_token_idx;
         } else {
@@ -3513,8 +3555,14 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
     ) {
         // Previous or current input has image.
         _logger->info("Update rope table");
+        std::optional<VlmConfig> compact;
+        if (const auto side = visual_grid_side(_cfg); side && num_images) {
+            compact.emplace(_cfg);
+            compact->mm_cfg->mm_tokens_per_image = side*side;
+            compact->vm_cfg->num_spatial_patches.assign(2, 2*side);
+        }
         auto rope_table = calc_mrope_with_image(
-            _cfg, _master_rope_table, _image_token_id.value(), input_token_ids
+            compact ? *compact : _cfg, _master_rope_table, _image_token_id.value(), input_token_ids
         );
         get_buffer("global_freq_real").upload(rope_table.re.data());
         get_buffer("global_freq_imag").upload(rope_table.im.data());
@@ -3831,12 +3879,48 @@ namespace simaai {
 namespace llima {
 
 void LanguageModel::_init_expert_streaming() {
+    const auto shared_budget_text = get_env_var("SIMA_LLIMA_EXPERT_SHARED_CACHE_BYTES", std::string{});
+    std::shared_ptr<ExpertCache> shared_cache;
+    if (!shared_budget_text.empty()) {
+        const uint64_t shared_budget = std::stoull(shared_budget_text);
+        if (!shared_budget || _expert_widths.empty()) {
+            throw std::invalid_argument("Shared expert cache needs a positive budget and expert widths");
+        }
+        // Prefer the prefill index so the existing retained-prefix admission policy is kept.
+        const ExpertIndex* reference = nullptr;
+        for (const auto& [nt, width] : _expert_widths) {
+            if (!reference || nt > reference->num_tokens) reference = width.index.get();
+        }
+        for (const auto& [nt, width] : _expert_widths) {
+            const auto& index = *width.index;
+            bool compatible = index.num_layers == reference->num_layers
+                && index.num_experts == reference->num_experts
+                && index.record_size == reference->record_size
+                && index.source_record_size == reference->source_record_size
+                && index.record_copies == reference->record_copies
+                && index.requantize_config == reference->requantize_config
+                && index.alignment == reference->alignment
+                && index.sections.size() == reference->sections.size()
+                && index.layer_files.size() == reference->layer_files.size();
+            for (size_t i = 0; compatible && i < index.sections.size(); ++i) {
+                const auto& a = index.sections[i]; const auto& b = reference->sections[i];
+                compatible = a.name == b.name && a.offset == b.offset && a.size == b.size;
+            }
+            for (size_t i = 0; compatible && i < index.layer_files.size(); ++i) {
+                compatible = std::filesystem::equivalent(index.layer_files[i], reference->layer_files[i]);
+            }
+            if (!compatible) {
+                throw std::invalid_argument("Shared expert cache requires identical record layouts and the same weight files for every width");
+            }
+        }
+        shared_cache = std::make_shared<ExpertCache>(*reference, shared_budget, _expert_options.slab_bytes);
+    }
     for (auto& [num_tokens, width] : _expert_widths) {
         const auto& index = *width.index;
         const uint64_t all_records = index.record_size * index.num_layers * index.num_experts;
         const uint64_t budget = num_tokens == 1
             ? _expert_options.cache_bytes : _expert_options.prefill_cache_bytes;
-        width.cache = std::make_unique<ExpertCache>(
+        width.cache = shared_cache ? shared_cache : std::make_shared<ExpertCache>(
             index, std::min(budget, all_records), _expert_options.slab_bytes
         );
         width.store = std::make_unique<ExpertStore>(index, _expert_options.io_threads);
@@ -3845,6 +3929,30 @@ void LanguageModel::_init_expert_streaming() {
             num_tokens, index.dir, width.slots->num_slots(), _expert_options.io_threads,
             width.fused ? "on" : "off"
         );
+    }
+    if (get_env_var("SIMA_LLIMA_EXPERT_PRELOAD_ALL", false)) {
+        if (!shared_cache) throw std::invalid_argument("Expert preload requires a shared cache");
+        auto& width = _expert_widths.at(1);
+        const auto& index = *width.index;
+        const uint64_t count = uint64_t(index.num_layers) * index.num_experts;
+        if (width.cache->num_entries() != count) {
+            throw std::invalid_argument("Expert preload requires capacity for every trained expert");
+        }
+        const auto start = std::chrono::steady_clock::now();
+        for (uint32_t layer = 0; layer < index.num_layers; ++layer) {
+            width.cache->begin_batch();
+            std::vector<ExpertStore::Request> requests;
+            requests.reserve(index.num_experts);
+            for (uint32_t expert = 0; expert < index.num_experts; ++expert) {
+                bool miss = false;
+                const auto entry = width.cache->acquire({layer, expert}, miss);
+                if (miss) requests.push_back({{layer, expert}, &width.cache->entry(entry)});
+            }
+            width.store->read(requests);
+            _logger->info("Expert preload: {}/{} layers", layer + 1, index.num_layers);
+        }
+        _logger->info("Expert preload complete: {} records in {:.3f}s (model initialization)",
+            count, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
     }
     _expert_trace = get_env_var("SIMA_LLIMA_EXPERT_TRACE", false);
     _prefetch_early = get_env_var("SIMA_LLIMA_EXPERT_PREFETCH_EARLY", true);
@@ -3947,7 +4055,8 @@ void LanguageModel::_queue_expert_chain(
     std::span<const uint32_t> experts,
     std::span<const MLABufferSlice> weights,
     const MLABufferSlice& output,
-    const std::function<void()>& while_reading
+    const std::function<void()>& while_reading,
+    std::span<const MLABufferSlice> selectors
 ) {
     // Experts run in batches of one slot each. Within a batch, experts already in the cache are
     // queued and submitted first, so the MLA runs them while the misses are read from storage.
@@ -4019,9 +4128,10 @@ void LanguageModel::_queue_expert_chain(
         return batch;
     };
 
-    if (moe_nt == 1 && width.fused && experts.size() == width.fused->num_slots()) {
-        // Fused decode: one job runs every expert of the layer. It needs all records, so the
-        // misses (and this layer's prefetched experts) are waited for before it is queued.
+    if (moe_nt == 1 && width.fused && !experts.empty()
+        && experts.size() % width.fused->num_slots() == 0 && pool.num_slots() >= experts.size()) {
+        // Fused decode keeps every selected expert in order, using one or more groups.
+        // All records are pinned before any group is queued.
         Batch batch = prepare(0);
         if (while_reading) while_reading();
         bool any_prefetched = false;
@@ -4044,13 +4154,18 @@ void LanguageModel::_queue_expert_chain(
         auto& fused = *width.fused;
         const uint64_t fused_rebinds = fused.rebinds();
         const uint64_t fused_rebind_ns = fused.rebind_ns();
-        auto& model = fused.bind(batch.entries, cache);
-        if (_expert_trace) {
-            spdlog::info("fused expert job layer {} experts {}", layer_idx, fmt::join(experts, ","));
+        const size_t group = fused.num_slots();
+        int current = 0;
+        for (size_t begin = 0; begin < experts.size(); begin += group) {
+            auto& model = fused.bind(std::span<const uint32_t>(batch.entries).subspan(begin, group), cache);
+            std::map<uint8_t, MLABufferSlice> ifm{{0, MLABufferSlice{norm_hidden}}, {1, MLABufferSlice{acc[current]}}};
+            for (size_t j = 0; j < group; ++j) ifm.emplace(static_cast<uint8_t>(j + 2), weights[begin + j]);
+            const bool last = begin + group == experts.size();
+            std::map<uint8_t, MLABufferSlice> ofm{{0, last ? MLABufferSlice{output} : MLABufferSlice{acc[1 - current]}}};
+            model.add_to_queue(&ifm, &ofm);
+            if (!_batched_dispatch) MLAModelWithBuffer::submit_queue();
+            current = 1 - current;
         }
-        std::map<uint8_t, MLABufferSlice> ofm{{0, output}};
-        model.add_to_queue(nullptr, &ofm);
-        if (!_batched_dispatch) MLAModelWithBuffer::submit_queue();
         stats.first_submit_ns += ns_since(_router_done);
         stats.expert_jobs += experts.size();
         stats.rebinds += fused.rebinds() - fused_rebinds;
@@ -4067,6 +4182,10 @@ void LanguageModel::_queue_expert_chain(
             {1, weights[j]},
             {2, MLABufferSlice{acc[current]}},
         };
+        if (!selectors.empty()) {
+            if (selectors.size() != experts.size()) throw std::logic_error("Packed selector/job mismatch");
+            ifm.emplace(3, selectors[j]);
+        }
         std::map<uint8_t, MLABufferSlice> ofm{
             {0, last ? output : MLABufferSlice{acc[1 - current]}},
         };
@@ -4196,6 +4315,36 @@ void LanguageModel::_run_streamed_moe_post(
     _router_done = std::chrono::steady_clock::now();
     ++stats.layers;
 
+    // Opt-in diagnostics for comparing grouped and token-wise prefill. Disabled
+    // during benchmarks; downloads synchronize the accelerator queue.
+    const char* trace_directory = std::getenv("COUPANG_MOE_TRACE_DIR");
+    static std::map<std::pair<int, int>, uint64_t> trace_steps;
+    const uint64_t trace_step = trace_directory
+        ? trace_steps[{_moe_phase, layer_idx}]++ : 0;
+    const auto trace_buffer = [&](const char* label, MLABuffer& buffer) {
+        if (!trace_directory) return;
+        std::filesystem::create_directories(trace_directory);
+        std::vector<uint8_t> bytes(buffer.get_num_elems() * buffer.get_elem_size());
+        buffer.download(bytes.data());
+        const auto path = std::filesystem::path(trace_directory) / fmt::format(
+            "phase{}_step{}_n{}_layer{}_{}.bin", _moe_phase,
+            trace_step,
+            num_tokens, layer_idx, label
+        );
+        std::ofstream file(path, std::ios::binary);
+        file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        if (!file) throw std::runtime_error("Failed to write MoE diagnostic trace");
+    };
+    if (trace_directory) {
+        trace_buffer("norm", get_buffer(fmt::format("n{}_norm_hidden", moe_nt)));
+        trace_buffer("seed", get_buffer(fmt::format("n{}_moe_acc0", moe_nt)));
+        if (is_last) {
+            trace_buffer("last_input", get_buffer(fmt::format("n{}_buffer1", num_tokens)));
+            trace_buffer("last_attention", get_buffer(fmt::format("n{}_buffer3", num_tokens)));
+            trace_buffer("last_gate", get_buffer(fmt::format("n{}_buffer_gate", num_tokens)));
+        }
+    }
+
     std::vector<int32_t> indices(static_cast<size_t>(moe_nt) * top_k);
     std::vector<Eigen::bfloat16> slot_values;  // decode: the selected experts' weights
     if (moe_nt == 1 && moe.host_topk) {
@@ -4218,6 +4367,7 @@ void LanguageModel::_run_streamed_moe_post(
 
     std::vector<uint32_t> experts;
     std::vector<MLABufferSlice> weights;
+    std::vector<MLABufferSlice> selectors;
     if (moe_nt == 1) {
         if (_expert_min_weight > 0.0f && slot_values.empty()) {
             slot_values.resize(top_k);
@@ -4269,6 +4419,36 @@ void LanguageModel::_run_streamed_moe_post(
                 std::vector<uint32_t>{moe_nt, 1}
             );
         }
+        if (_expert_packed_tokens) {
+            auto& selector_buffer = get_buffer(fmt::format("n{}_moe_selectors", moe_nt));
+            std::vector<Eigen::bfloat16> selection(selector_buffer.get_num_elems(), Eigen::bfloat16(0.0f));
+            std::vector<uint32_t> packed_experts;
+            std::vector<MLABufferSlice> packed_weights;
+            for (size_t k = 0; k < experts.size(); ++k) {
+                std::vector<uint16_t> rows;
+                for (uint16_t t = 0; t < valid_rows; ++t) {
+                    if (float(token_weights[k * moe_nt + t]) != 0.0f) rows.push_back(t);
+                }
+                for (size_t begin = 0; begin < rows.size(); begin += _expert_packed_tokens) {
+                    const size_t job = packed_experts.size();
+                    const size_t end = std::min(rows.size(), begin + _expert_packed_tokens);
+                    if ((job + 1) * _expert_packed_tokens * moe_nt > selection.size()) {
+                        throw std::logic_error("Packed expert selector capacity exceeded");
+                    }
+                    for (size_t r = begin; r < end; ++r) {
+                        selection[(job * _expert_packed_tokens + r - begin) * moe_nt + rows[r]] = Eigen::bfloat16(1.0f);
+                    }
+                    packed_experts.push_back(experts[k]);
+                    packed_weights.push_back(weights[k]);
+                    selectors.emplace_back(&selector_buffer,
+                        std::vector<uint32_t>{static_cast<uint32_t>(job * _expert_packed_tokens), 0},
+                        std::vector<uint32_t>{_expert_packed_tokens, moe_nt});
+                }
+            }
+            selector_buffer.upload(selection.data());
+            experts = std::move(packed_experts);
+            weights = std::move(packed_weights);
+        }
     }
 
     // Decode read-ahead: from this layer's normalized hidden state, predict the experts of the
@@ -4299,8 +4479,13 @@ void LanguageModel::_run_streamed_moe_post(
     if (prefetch && _prefetch_early) start_prediction();
     _queue_expert_chain(
         moe_nt, layer_idx, experts, weights, _streamed_moe_output.at(model_key),
-        prefetch && !_prefetch_early ? std::function<void()>(start_prediction) : std::function<void()>{}
+        prefetch && !_prefetch_early ? std::function<void()>(start_prediction) : std::function<void()>{},
+        selectors
     );
+    if (trace_directory) {
+        _flush(stats);
+        trace_buffer("output", *_streamed_moe_output.at(model_key).get_buf_ptr());
+    }
     if (is_last) {
         _final_head_model_map.at(model_key).add_to_queue();
     }
@@ -4357,7 +4542,7 @@ void LanguageModel::_report_moe_stats(int phase, double seconds, uint64_t tokens
     uint64_t add_now = 0, submit_now = 0, reap_now = 0, jobs_now = 0;
     MLAModelWithBuffer::host_counters(add_now, submit_now, reap_now, jobs_now);
     const double lookups = double(s.hits + s.misses);
-    const uint64_t record = _expert_widths.at(phase == 0 && _use_group_token_models ? _cfg.pipeline_cfg.input_token_group_size : 1).index->record_size;
+    const uint64_t record = _expert_widths.at(phase == 0 && _use_group_token_models ? _cfg.pipeline_cfg.input_token_group_size : 1).index->source_record_size;
     const std::string line = fmt::format(
         "[moe-stats] {} tokens={} time={:.3f}s | layers={} expert_jobs={} hits={} misses={} "
         "hit_rate={:.1f}% nvme={:.2f}GB | mla_wait={:.0f}ms nvme_read={:.0f}ms rebind={:.0f}ms "
