@@ -28,6 +28,11 @@ add_test(NAME runtime.lfm_audio.lfm25
             $<TARGET_FILE:sima_lmm_audio_model_test> lfm25)
 set_tests_properties(runtime.lfm_audio.lfm25 PROPERTIES
     LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
+add_test(NAME runtime.lfm_audio.lfm3
+    COMMAND /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/run_lfm_audio_test.py
+            $<TARGET_FILE:sima_lmm_audio_model_test> lfm3)
+set_tests_properties(runtime.lfm_audio.lfm3 PROPERTIES
+    LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
 install(FILES prepare_lfm_audio_models.py run_lfm_audio_test.py lfm_audio_models.json
     DESTINATION lib/sima-lmm/tests COMPONENT extras)
 

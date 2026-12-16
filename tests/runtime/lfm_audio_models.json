@@ -15,6 +15,21 @@
       },
       "manifest_sha256": "5eacd0ef5b94c14ad9bc8107f955f00c1b0fc5fafbc0c5adf47b1af94b1b5a0b",
       "manifest_asset_id": 889124869
+    },
+    {
+      "model": "lfm3",
+      "checkpoint": "LiquidAI/LFM3-Audio-2B",
+      "revision": "58b8831d765fdb2e68e67595b0ff638616c7f8ce",
+      "precision": "A_BF16_W_INT8",
+      "elf_count": 120,
+      "options": {
+        "context_length": 1024,
+        "group_size": 64,
+        "audio_frames": 1501,
+        "decoder_frames": 1
+      },
+      "manifest_sha256": "e008c853c73e8ae54decd38233816730d734be7ffd90a8eafc33af28ceb967ee",
+      "manifest_asset_id": 889153349
     }
   ]
 }

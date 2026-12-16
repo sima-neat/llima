@@ -92,3 +92,5 @@ LFM3 骨幹預填保留完整的 64-token 投影，同時以 32-token 區域評�
 只有一個獨立資料列的骨幹 RMS 正規化會評估兩個相同資料列，再回傳第一列。多頭 query/key 正規化維持原有形狀。對長前綴中分離出的輸入，單列 MLA 正規化與量化 SDK 的捨入結果不同。雙列形式保留 SDK 數學、權重、epsilon 及公開形狀，同時選用一致的批次核心。
 
 請分別測量首個可見文字、首個音訊碼、首個 PCM 及完成時間。伺服器計時不含錄音、上傳、網路與播放。首個 PCM 可能很小聲，亦應以真實語音檢查可聽起點、句子涵蓋、自然 EOS、長低音量區段與持續輸出速度。元件計時與合成比較不能證明即時效能。
+
+DevKit CI 也會以全部 120 個已編譯 ELF 執行必要的 `runtime.lfm_audio.lfm3` 測試，透過已安裝的公開 API 檢查 ASR、TTS、語音對話、自然 EOS 與復原。固定版本測試資料與準備方式請參閱[測試指南](https://github.com/sima-neat/llima/blob/develop/tests/README.md#full-lfm-audio-runtime-regression)。

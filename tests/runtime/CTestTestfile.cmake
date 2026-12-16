@@ -134,3 +134,8 @@ add_test(runtime.lfm_audio.lfm25 "/usr/bin/python3" "./run_lfm_audio_test.py"
          "./sima_lmm_audio_model_test" lfm25)
 set_tests_properties(runtime.lfm_audio.lfm25 PROPERTIES
     LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
+
+add_test(runtime.lfm_audio.lfm3 "/usr/bin/python3" "./run_lfm_audio_test.py"
+         "./sima_lmm_audio_model_test" lfm3)
+set_tests_properties(runtime.lfm_audio.lfm3 PROPERTIES
+    LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)

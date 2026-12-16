@@ -160,3 +160,5 @@ separately. Server timings exclude recording, upload, networking and playback.
 First PCM may be quiet; also check audible onset, sentence coverage, natural
 EOS, long quiet runs and sustained output rate with real speech. Component
 timings and synthetic comparisons do not establish real-time performance.
+
+DevKit CI also runs the required `runtime.lfm_audio.lfm3` case on all 120 compiled ELF units. It checks ASR, TTS, speech-to-speech, natural EOS and recovery through the installed public API. See [the test guide](https://github.com/sima-neat/llima/blob/develop/tests/README.md#full-lfm-audio-runtime-regression) for pinned fixtures and preparation.

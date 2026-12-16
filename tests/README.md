@@ -659,7 +659,8 @@ manifest is absent. Draft access is confined to that job; the DevKit job reads
 the approved cache without a GitHub write credential. A replacement fixture needs
 a new manifest digest and a reviewed index update.
 
-`runtime.lfm_audio.lfm25` loads all 104 ELF units and exercises ASR, TTS and
+`runtime.lfm_audio.lfm25` loads all 104 LFM2.5 ELF units;
+`runtime.lfm_audio.lfm3` loads all 120 LFM3 ELF units. Both exercise ASR, TTS and
 speech-to-speech through the installed public `AudioModel` API. The LibriSpeech
 input and transcript are pinned, with CC BY 4.0 attribution in the fixture.
 Checks cover natural EOS, exact normalized ASR text, finite audible PCM, no

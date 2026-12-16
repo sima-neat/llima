@@ -8,7 +8,7 @@
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
     "docs/lfm2_audio_development.md": "4cc93d1368fd08e2fea150580e93b6dbda66d8c6e1515788a412cf5e01cb6f9a",
-    "docs/lfm3_audio_development.md": "380620afdddb4e3fc58205fc997481132cd23eca893d081800960372ba478555"
+    "docs/lfm3_audio_development.md": "79c40e301a7310f55b1cb7777a2b7dafa40093194c0590826bdaa2ebc0aeb905"
   },
   "ko": {
     "docs/compilation_genai.md": "a04785e8190834ff51d2f463b2dc0df7a27885bdeb069fa780a35b1b2cc722f7",
@@ -19,7 +19,7 @@
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
     "docs/lfm2_audio_development.md": "4cc93d1368fd08e2fea150580e93b6dbda66d8c6e1515788a412cf5e01cb6f9a",
-    "docs/lfm3_audio_development.md": "380620afdddb4e3fc58205fc997481132cd23eca893d081800960372ba478555"
+    "docs/lfm3_audio_development.md": "79c40e301a7310f55b1cb7777a2b7dafa40093194c0590826bdaa2ebc0aeb905"
   },
   "uk": {
     "docs/compilation_genai.md": "a04785e8190834ff51d2f463b2dc0df7a27885bdeb069fa780a35b1b2cc722f7",
@@ -30,7 +30,7 @@
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
     "docs/lfm2_audio_development.md": "4cc93d1368fd08e2fea150580e93b6dbda66d8c6e1515788a412cf5e01cb6f9a",
-    "docs/lfm3_audio_development.md": "380620afdddb4e3fc58205fc997481132cd23eca893d081800960372ba478555"
+    "docs/lfm3_audio_development.md": "79c40e301a7310f55b1cb7777a2b7dafa40093194c0590826bdaa2ebc0aeb905"
   },
   "zh-Hant": {
     "docs/compilation_genai.md": "a04785e8190834ff51d2f463b2dc0df7a27885bdeb069fa780a35b1b2cc722f7",
@@ -41,6 +41,6 @@
     "docs/runtime.md": "9d096a3d089a52e028e2efa037dd5798f49650ec89cd7ecdb44269c1faa9ad05",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533",
     "docs/lfm2_audio_development.md": "4cc93d1368fd08e2fea150580e93b6dbda66d8c6e1515788a412cf5e01cb6f9a",
-    "docs/lfm3_audio_development.md": "380620afdddb4e3fc58205fc997481132cd23eca893d081800960372ba478555"
+    "docs/lfm3_audio_development.md": "79c40e301a7310f55b1cb7777a2b7dafa40093194c0590826bdaa2ebc0aeb905"
   }
 }
