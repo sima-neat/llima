@@ -1,3 +1,6 @@
+#include "AudioTestUtils.hpp"
+
+#include <cctype>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -13,14 +16,30 @@ namespace
     {
         if (!condition) { throw std::runtime_error(message); }
     }
+    std::string normalize(const std::string& text)
+    {
+        std::string result;
+        for (unsigned char c : text)
+        {
+            if (std::isalnum(c)) { result += static_cast<char>(std::tolower(c)); }
+            else if (std::isspace(c) && !result.empty() && result.back() != ' ') { result += ' '; }
+        }
+        if (!result.empty() && result.back() == ' ') { result.pop_back(); }
+        return result;
+    }
+
+
 } // namespace
 
-// Manual model-backed check, also built as a consumer of installed core/dev packages.
+// Model-backed consumer of the installed public API; fixtures are prepared before CTest.
 int main(int argc, char** argv)
 {
     try
     {
-        if (argc != 3) { throw std::invalid_argument("Usage: sima_lmm_audio_model_test BUNDLE INPUT_16K_F32"); }
+        if (argc != 3 && argc != 4)
+        {
+            throw std::invalid_argument("Usage: sima_lmm_audio_model_test BUNDLE INPUT_16K_F32 [ASR_TRANSCRIPT]");
+        }
         const auto bytes = std::filesystem::file_size(argv[2]);
         require(bytes && bytes % sizeof(float) == 0, "Invalid PCM fixture");
         std::vector<float> pcm(bytes / sizeof(float));
@@ -32,7 +51,8 @@ int main(int argc, char** argv)
                     && info.output_sample_rate == 24000,
                 "Invalid model metadata");
         AudioRequest request;
-        request.pcm = pcm;
+        request.pcm            = pcm;
+        request.max_new_tokens = 512;
         std::vector<float> reference;
         AudioCallbacks callbacks;
         callbacks.pcm = [&](std::span<const float> samples) {
@@ -43,6 +63,9 @@ int main(int argc, char** argv)
         require(first.stop_reason == AudioStopReason::EndOfSequence && !first.text.empty()
                     && first.samples == reference.size() && first.samples > 0 && first.first_pcm_ms.has_value(),
                 "Speech generation did not complete");
+
+        audio_test::check_audio(reference);
+        std::cout << "S2S: " << first.text << "; first PCM " << *first.first_pcm_ms << " ms\n";
 
         std::stop_source cancellation;
         request.stop             = cancellation.get_token();
@@ -106,6 +129,29 @@ int main(int argc, char** argv)
         const auto second = model.generate(request, callbacks);
         require(second.stop_reason == first.stop_reason && second.text == first.text && repeated == reference,
                 "Request state or sampling seed leaked after cancellation/failure");
+
+        if (argc == 4)
+        {
+            AudioRequest asr;
+            asr.task              = AudioTask::Asr;
+            asr.pcm               = pcm;
+            const auto transcript = model.generate(asr);
+            std::cout << "ASR: " << transcript.text << '\n';
+            require(transcript.stop_reason == AudioStopReason::EndOfSequence && transcript.samples == 0
+                        && normalize(transcript.text) == normalize(argv[3]),
+                    "ASR did not match the pinned transcript");
+            AudioRequest tts;
+            tts.task           = AudioTask::Tts;
+            tts.text           = "Two plus four equals six. Have a nice day.";
+            tts.max_new_tokens = 512;
+            repeated.clear();
+            const auto spoken = model.generate(tts, callbacks);
+            require(spoken.stop_reason == AudioStopReason::EndOfSequence && spoken.samples == repeated.size()
+                        && spoken.first_pcm_ms.has_value(),
+                    "TTS did not finish naturally");
+            audio_test::check_audio(repeated);
+            std::cout << "TTS: " << spoken.samples << " samples; first PCM " << *spoken.first_pcm_ms << " ms\n";
+        }
 
         std::vector<float> invalid_pcm { std::numeric_limits<float>::quiet_NaN() };
         request.pcm   = invalid_pcm;

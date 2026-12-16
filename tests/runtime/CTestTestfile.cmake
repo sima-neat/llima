@@ -129,3 +129,8 @@ set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;ge
 add_test(runtime.outstanding_mla_jobs "./sima_lmm_outstanding_mla_jobs_test")
 set_tests_properties(runtime.outstanding_mla_jobs PROPERTIES
     LABELS "devkit;runtime;mla;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+
+add_test(runtime.lfm_audio.lfm25 "/usr/bin/python3" "./run_lfm_audio_test.py"
+         "./sima_lmm_audio_model_test" lfm25)
+set_tests_properties(runtime.lfm_audio.lfm25 PROPERTIES
+    LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
