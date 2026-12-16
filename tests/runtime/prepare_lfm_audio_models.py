@@ -9,7 +9,6 @@ from pathlib import Path, PurePosixPath
 import shutil
 import tarfile
 import tempfile
-import urllib.request
 
 DEFAULT_ROOT = "/media/nvme/llima/lfm-audio"
 INDEX = Path(__file__).with_name("lfm_audio_models.json")
@@ -105,7 +104,7 @@ def extract(archive, destination, manifest):
 
 
 def cache_key(spec):
-    return f'llima-audio-runtime/{spec["model"]}/{spec["manifest_sha256"]}'
+    return f'llima-safetensors/_runtime-fixtures/{spec["model"]}/{spec["manifest_sha256"]}'
 
 
 def prepared(root, spec):
@@ -115,17 +114,22 @@ def prepared(root, spec):
     return target / "payload", manifest
 
 
-def prepare(root, spec, base_url):
-    if not base_url.startswith("https://"):
-        raise ValueError("Fixture cache requires HTTPS")
+def open_cache(bucket, key):
+    import boto3
+    return boto3.client("s3").get_object(Bucket=bucket, Key=key)["Body"]
+
+
+def prepare(root, spec, bucket):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", bucket):
+        raise ValueError("A valid private model-cache bucket is required")
     target = root / spec["model"] / spec["manifest_sha256"]
     if target.exists():
         payload, _ = prepared(root, spec)
         print(f'Verified {spec["model"]}: {spec["elf_count"]} ELF units at {payload}', flush=True)
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    url = base_url.rstrip("/") + "/" + cache_key(spec)
-    with urllib.request.urlopen(url + "/manifest.json", timeout=120) as response:
+    prefix = cache_key(spec)
+    with open_cache(bucket, prefix + "/manifest.json") as response:
         data = response.read(1_000_001)
     if len(data) > 1_000_000:
         raise ValueError("Fixture manifest is too large")
@@ -136,7 +140,7 @@ def prepare(root, spec, base_url):
         with archive.open("wb") as output:
             for part in manifest["chunks"]:
                 size, checksum = 0, hashlib.sha256()
-                with urllib.request.urlopen(url + "/" + part["file"], timeout=300) as response:
+                with open_cache(bucket, prefix + "/" + part["file"]) as response:
                     while block := response.read(1024 * 1024):
                         size += len(block)
                         if size > part["size"]:
@@ -155,9 +159,9 @@ def prepare(root, spec, base_url):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base-url", required=True)
+    parser.add_argument("--s3-bucket", required=True)
     parser.add_argument("--index", type=Path, default=INDEX)
     parser.add_argument("--root", type=Path, default=Path(os.environ.get("SIMA_TEST_LLIMA_LFM_AUDIO_ROOT", DEFAULT_ROOT)))
     args = parser.parse_args()
     for fixture in load_index(args.index):
-        prepare(args.root, fixture, args.base_url)
+        prepare(args.root, fixture, args.s3_bucket)

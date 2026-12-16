@@ -87,9 +87,9 @@ class LfmAudioFixturesTest(unittest.TestCase):
         self.assertFalse((self.root / "escape").exists())
 
     def test_corrupt_download_never_commits_fixture(self):
-        with patch.object(fixtures.urllib.request, "urlopen", side_effect=[io.BytesIO(self.data), io.BytesIO(b"bad")]):
+        with patch.object(fixtures, "open_cache", side_effect=[io.BytesIO(self.data), io.BytesIO(b"bad")]):
             with self.assertRaisesRegex(ValueError, "Oversized fixture part"):
-                fixtures.prepare(self.root, self.spec, "https://cache.example")
+                fixtures.prepare(self.root, self.spec, "test-cache")
         target = self.root / self.spec["model"] / self.spec["manifest_sha256"]
         self.assertFalse(target.exists())
         self.assertEqual(list(target.parent.iterdir()), [])
@@ -105,6 +105,17 @@ class LfmAudioFixturesTest(unittest.TestCase):
         self.manifest["elf_count"] = 2
         with self.assertRaisesRegex(ValueError, "Compiled model contract"):
             fixtures.verify_tree(destination, self.manifest)
+
+    def test_fixture_cache_is_private_and_devkit_session_is_read_only(self):
+        self.assertTrue(fixtures.cache_key(self.spec).startswith("llima-safetensors/_runtime-fixtures/"))
+        workflow = (ROOT / ".github/workflows/vulcan-ci.yml").read_text()
+        policy = workflow.split("inline-session-policy: >-", 1)[1].split("\n\n", 1)[0]
+        statements = json.loads(policy)["Statement"]
+        self.assertEqual({s["Action"] for s in statements}, {"s3:GetObject", "kms:Decrypt"})
+        self.assertIn("/llima-safetensors/_runtime-fixtures/*", statements[0]["Resource"])
+        preparation = workflow.split("      - name: Prepare full LFM audio models", 1)[1].split("      - name:", 1)[0]
+        self.assertIn("--s3-bucket", preparation)
+        self.assertNotIn("--base-url", preparation)
 
     def test_each_reviewed_model_is_required_in_both_ctest_manifests(self):
         models = json.loads((ROOT / "tests/runtime/lfm_audio_models.json").read_text())["models"]
