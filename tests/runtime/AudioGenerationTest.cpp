@@ -1,11 +1,15 @@
 #include "language/AudioGeneration.hpp"
+#include "RuntimeUtils.hpp"
 
 #include <algorithm>
 #include <cassert>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string>
 
@@ -260,6 +264,90 @@ namespace
         std::fill(pcm.begin(), pcm.end(), 1e38f);
         assert(std::isnan(extractor.process(pcm).values[0]));
     }
+
+    void lfm3_frontend()
+    {
+        constexpr float pi = 3.14159265358979323846f;
+        std::vector<float> window(400), filters(128 * 201, 0.f), pcm(511);
+        for (size_t index = 0; index < window.size(); ++index)
+        {
+            window[index] = .5f * (1.f - std::cos(2.f * pi * static_cast<float>(index) / 400.f));
+        }
+        for (size_t index = 0; index < pcm.size(); ++index) { pcm[index] = (static_cast<int>(index % 29) - 14) / 16.f; }
+        filters[201]           = 1.f;
+        filters[2 * 201 + 200] = 1.f;
+        filters[3 * 201]       = 1.f;
+        filters[3 * 201 + 37]  = .5f;
+        filters[3 * 201 + 200] = 2.f;
+        const std::array<float, 5> triangle { .2f, .4f, 1.f, .4f, .2f };
+        std::copy(triangle.begin(), triangle.end(), filters.begin() + 4 * 201 + 91);
+        for (size_t index = 0; index < 201; ++index) { filters[5 * 201 + index] = (index % 11) / 16.f; }
+        AudioFeatureExtractor extractor(window, filters, true);
+        const auto actual = extractor.process(pcm);
+        // Pinned checkpoint 58b8831d feature extractor, periodic Hann and these synthetic filters.
+        const std::array<float, 12> expected { -2.f,         -2.f,        -.136043668f, .740984559f,
+                                               -.193316579f, .481368423f, .330494344f,  .786705196f,
+                                               .889839351f,  .924150705f, 1.821540117f, 1.821562290f };
+        assert(actual.frames == 2 && actual.values.size() == 128 * 2);
+        for (size_t index = 0; index < expected.size(); ++index)
+        {
+            assert(std::abs(actual.values[index] - expected[index]) < 3e-5f);
+        }
+        for (size_t index = expected.size(); index < actual.values.size(); ++index)
+        {
+            assert(actual.values[index] == -2.f);
+        }
+        const std::array<std::pair<size_t, size_t>, 13> boundaries { { { 1, 1 },
+                                                                       { 159, 1 },
+                                                                       { 160, 1 },
+                                                                       { 161, 1 },
+                                                                       { 399, 1 },
+                                                                       { 400, 1 },
+                                                                       { 401, 2 },
+                                                                       { 559, 2 },
+                                                                       { 560, 2 },
+                                                                       { 561, 3 },
+                                                                       { 240399, 1501 },
+                                                                       { 240400, 1501 },
+                                                                       { 240401, 1502 } } };
+        for (const auto [samples, frames] : boundaries)
+        {
+            const auto silence = extractor.process(std::vector<float>(samples, 0.f));
+            assert(silence.frames == frames && silence.values.size() == 128 * frames);
+            assert(
+                std::all_of(silence.values.begin(), silence.values.end(), [](float value) { return value == -2.f; }));
+        }
+        assert(extractor.process(pcm).values == actual.values);
+    }
+
+    void planner_serialization()
+    {
+        auto requires_planner_lock = [](auto action) {
+            std::unique_lock planner_lock(get_fftw_planner_mutex());
+            std::promise<void> started;
+            auto operation = std::async(std::launch::async, [&] {
+                started.set_value();
+                action();
+            });
+            started.get_future().wait();
+            const bool blocked = operation.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout;
+            planner_lock.unlock();
+            operation.get();
+            assert(blocked);
+        };
+        for (bool lfm3 : { false, true })
+        {
+            std::vector<float> analysis_window(400, 1.f), filters(128 * (lfm3 ? 201 : 257), 0.f);
+            std::unique_ptr<AudioFeatureExtractor> extractor;
+            requires_planner_lock(
+                [&] { extractor = std::make_unique<AudioFeatureExtractor>(analysis_window, filters, lfm3); });
+            requires_planner_lock([&] { extractor.reset(); });
+        }
+        std::vector<float> synthesis_window(AudioWaveformSynthesizer::FftSize, 1.f);
+        std::unique_ptr<AudioWaveformSynthesizer> synthesizer;
+        requires_planner_lock([&] { synthesizer = std::make_unique<AudioWaveformSynthesizer>(synthesis_window); });
+        requires_planner_lock([&] { synthesizer.reset(); });
+    }
 } // namespace
 
 std::vector<float> read_floats(const char* path)
@@ -320,5 +408,7 @@ int main(int argc, char** argv)
     sampling();
     waveform();
     frontend();
+    lfm3_frontend();
+    planner_serialization();
     std::cout << "Audio generation and waveform checks passed\n";
 }

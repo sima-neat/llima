@@ -1,4 +1,5 @@
 #include "language/AudioGeneration.hpp"
+#include "RuntimeUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -306,6 +307,7 @@ namespace simaai::llima
                 fftw_free(time);
                 throw std::bad_alloc();
             }
+            std::lock_guard planner_lock(get_fftw_planner_mutex());
             plan = fftw_plan_dft_c2r_1d(FftSize, frequency, time, FFTW_ESTIMATE);
             if (!plan)
             {
@@ -316,6 +318,7 @@ namespace simaai::llima
         }
         ~Impl()
         {
+            std::lock_guard planner_lock(get_fftw_planner_mutex());
             if (plan) { fftw_destroy_plan(plan); }
             fftw_free(frequency);
             fftw_free(time);
@@ -441,6 +444,7 @@ namespace simaai::llima
                 fftw_free(frequency);
                 throw std::bad_alloc();
             }
+            std::lock_guard planner_lock(get_fftw_planner_mutex());
             plan = fftw_plan_dft_r2c_1d(fft_size, time, frequency, FFTW_ESTIMATE);
             if (!plan)
             {
@@ -451,6 +455,7 @@ namespace simaai::llima
         }
         ~Impl()
         {
+            std::lock_guard planner_lock(get_fftw_planner_mutex());
             if (plan) { fftw_destroy_plan(plan); }
             fftw_free(time);
             fftw_free(frequency);
