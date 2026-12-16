@@ -48,14 +48,17 @@ namespace simaai::llima
              std::optional<std::filesystem::path> draft_model_path,
              std::optional<std::string> system_prompt,
              std::optional<std::string> chat_template,
-             bool enable_thinking) :
+             bool enable_thinking,
+             std::optional<double> image_token_merge) :
         instance_("WEB"),
         models_(vlm_model_path,
                 draft_model_path,
                 whisper_model_path,
                 ModelOptions { .system_prompt = std::move(system_prompt), .chat_template = std::move(chat_template) }),
         enable_thinking_(enable_thinking), logger_(make_component_logger("WEB")), sigint_(*this)
-    {}
+    {
+        if (image_token_merge) { models_.target->set_image_token_merge(*image_token_merge); }
+    }
 
 
     Web::~Web()

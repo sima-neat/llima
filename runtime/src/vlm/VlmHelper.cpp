@@ -10,6 +10,7 @@
 
 #include "AudioDecode.hpp"
 #include "Utils.hpp"
+#include "language/ImageTokenLayout.hpp"
 #include "vlm/VlmHelper.hpp"
 
 
@@ -202,7 +203,9 @@ namespace simaai::llima
             {
                 std::string search = "<|image_pad|>";
                 std::string replace;
-                for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i)
+                const auto num_tokens =
+                    count_kept_image_tokens(vlm_cfg_.mm_cfg.value().mm_tokens_per_image, image_token_merge_);
+                for (size_t i = 0; i < num_tokens; ++i)
                 {
                     // Use <|image_pad|> instead of <|placeholder|> so that the language model can find
                     // the image_token locations.
@@ -375,6 +378,7 @@ namespace simaai::llima
                  stable_prefix_token_count,
                  std::move(image_tensors),
                  num_images,
+                 image_token_merge_,
                  std::move(audio_tensors) };
     }
 

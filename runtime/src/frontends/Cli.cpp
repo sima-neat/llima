@@ -34,7 +34,8 @@ help               : print this page.
              std::optional<std::filesystem::path> whisper_model_path,
              std::optional<std::filesystem::path> draft_model_path,
              std::optional<std::string> system_prompt,
-             std::optional<std::string> chat_template) :
+             std::optional<std::string> chat_template,
+             std::optional<double> image_token_merge) :
         instance_("CLI"),
         models_(vlm_model_path,
                 draft_model_path,
@@ -43,6 +44,7 @@ help               : print this page.
         sigint_(*this)
     {
         if (models_.whisper) { models_.whisper->set_performance_summary_enabled(true); }
+        if (image_token_merge) { models_.target->set_image_token_merge(*image_token_merge); }
     }
 
 

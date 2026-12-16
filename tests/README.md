@@ -409,8 +409,15 @@ activation. It is also included in the runtime extras package.
 The `runtime.rope_tables` unit test checks the RoPE frequency tables without a
 model: a `vlm_config.json` without `rope_full_width` selects the half-width
 tables, and the full-width tables are the signed expansion of the half-width
-ones for full, partial, proportional, LongRoPE and mRoPE rotation. It also runs
-on a development host with the host tests above.
+ones for full, partial, proportional, LongRoPE and mRoPE rotation, and that
+merged image tokens keep their grid positions. It also runs on a development
+host with the host tests above.
+
+The `runtime.image_token_merge` unit test checks image token merging without a
+model: the bipartite matching against a reference case, that every plan keeps
+the number of tokens the prompt reserves, and the merged BF16 and int8
+embeddings and deepstack features. It also runs on a development host and is
+included in the runtime extras package.
 
 ### C++ runtime tests
 

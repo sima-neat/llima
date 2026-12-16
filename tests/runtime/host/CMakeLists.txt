@@ -72,3 +72,10 @@ target_include_directories(sima_lmm_pcie_expert_server_test PRIVATE "${runtime_d
 target_link_libraries(sima_lmm_pcie_expert_server_test PRIVATE Threads::Threads)
 add_test(NAME runtime.pcie_expert_server COMMAND sima_lmm_pcie_expert_server_test "${CMAKE_CURRENT_BINARY_DIR}")
 set_tests_properties(runtime.pcie_expert_server PROPERTIES LABELS "runtime;unit" TIMEOUT 60)
+
+add_executable(sima_lmm_image_token_merge_test ImageTokenMergeTest.cpp "${runtime_dir}/src/vlm/ImageTokenMerge.cpp")
+target_compile_features(sima_lmm_image_token_merge_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_image_token_merge_test PRIVATE "${test_support_dir}" "${runtime_dir}/src")
+target_link_libraries(sima_lmm_image_token_merge_test PRIVATE Eigen3::Eigen)
+add_test(NAME runtime.image_token_merge COMMAND sima_lmm_image_token_merge_test)
+set_tests_properties(runtime.image_token_merge PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)

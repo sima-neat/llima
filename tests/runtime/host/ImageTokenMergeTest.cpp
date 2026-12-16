@@ -1,0 +1,199 @@
+#include "vlm/ImageTokenMerge.hpp"
+#include "TestSupport.hpp"
+#include "language/ImageTokenLayout.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <stdexcept>
+#include <vector>
+
+#include <Eigen/Dense>
+
+using namespace simaai::llima;
+using simaai::llima::test::require;
+using simaai::llima::test::throws;
+
+namespace
+{
+
+    std::vector<std::byte> bf16_rows(const std::vector<float>& x, size_t rows, size_t dim, size_t stride)
+    {
+        std::vector<std::byte> bytes(rows * stride, std::byte { 0 });
+        for (size_t t = 0; t < rows; ++t)
+        {
+            for (size_t c = 0; c < dim; ++c)
+            {
+                const Eigen::bfloat16 value(x[t * dim + c]);
+                std::memcpy(bytes.data() + t * stride + c * sizeof(value), &value, sizeof(value));
+            }
+        }
+        return bytes;
+    }
+
+    float bf16_at(const std::vector<std::byte>& bytes, size_t stride, size_t row, size_t col)
+    {
+        Eigen::bfloat16 value;
+        std::memcpy(&value, bytes.data() + row * stride + col * sizeof(value), sizeof(value));
+        return static_cast<float>(value);
+    }
+
+    // The fixed input of the reference case: 14 tokens of 5 channels.
+    std::vector<float> reference_rows()
+    {
+        std::vector<float> x(14 * 5);
+        for (size_t t = 0; t < 14; ++t)
+        {
+            for (size_t c = 0; c < 5; ++c)
+            {
+                x[t * 5 + c] = static_cast<float>(std::sin(t * 0.37 + c * 1.3) + 0.1 * std::cos(t * t * 0.11 + c));
+            }
+        }
+        return x;
+    }
+
+} // namespace
+
+int main()
+{
+    try
+    {
+        require(count_kept_image_tokens(180, 0.25) == 135 && count_kept_image_tokens(91, 0.25) == 69
+                    && count_kept_image_tokens(1024, 0.25) == 768 && count_kept_image_tokens(64, 0.0) == 64,
+                "count_kept_image_tokens");
+
+        // Against a numpy port of ToMe (Bolya et al.) on the reference input: at 25 %, sources 6, 10 and
+        // 0 merge into 7, 11 and 1.
+        const auto x    = reference_rows();
+        const auto plan = plan_image_token_merge(x, 14, 5, 0.25);
+        require(plan.cells == std::vector<uint16_t>({ 1, 2, 3, 4, 5, 7, 8, 9, 11, 12, 13 }), "kept cells");
+        require(plan.groups.size() == plan.cells.size(), "one group per kept token");
+        require(plan.groups[0] == std::vector<uint16_t>({ 1, 0 }) && plan.groups[5] == std::vector<uint16_t>({ 7, 6 })
+                    && plan.groups[8] == std::vector<uint16_t>({ 11, 10 }),
+                "merged groups");
+        require(plan_image_token_merge(x, 14, 5, 0.0).cells.size() == 14, "fraction 0 keeps every token");
+        require(plan_image_token_merge(x, 14, 5, 0.5).cells.size() == 7, "fraction 0.5 merges every source");
+        require(throws<std::invalid_argument>([&] { plan_image_token_merge(x, 14, 5, 0.6); }), "fraction above 0.5");
+        require(throws<std::invalid_argument>([&] { plan_image_token_merge(x, 13, 5, 0.25); }), "short rows");
+
+        // The prompt holds count_kept_image_tokens placeholders per image, so every plan must keep exactly
+        // that many tokens, in grid order, and average each token into exactly one group.
+        for (const size_t n : { 1, 2, 3, 13, 14, 196, 257 })
+        {
+            std::vector<float> rows(n * 4);
+            for (size_t i = 0; i < rows.size(); ++i) { rows[i] = static_cast<float>(std::sin(i * 0.73) + 0.01 * i); }
+            for (const double fraction : { 0.0, 0.1, 0.25, 1.0 / 3.0, 0.5 })
+            {
+                const auto merge = plan_image_token_merge(rows, n, 4, fraction);
+                std::vector<int> uses(n, 0);
+                for (const auto& group : merge.groups)
+                {
+                    for (const auto t : group) { ++uses[t]; }
+                }
+                require(merge.cells.size() == count_kept_image_tokens(n, fraction)
+                            && std::is_sorted(merge.cells.begin(), merge.cells.end())
+                            && std::all_of(uses.begin(), uses.end(), [](int count) { return count == 1; }),
+                        "plans keep count_kept_image_tokens tokens and partition the image");
+            }
+        }
+
+        // BF16 embeddings with padded rows: a kept token is its group's mean; the others keep their bytes.
+        const size_t dim = 5, bf16_stride = 16;
+        const std::vector<std::vector<std::byte>> bf16_outputs { bf16_rows(x, 14, dim, bf16_stride) };
+        const VisionOutputLayout bf16_layout { 14, dim, false };
+        const auto merged_bf16 = merge_vision_outputs(bf16_outputs, bf16_layout, plan);
+        require(merged_bf16.size() == 1 && merged_bf16[0].size() == plan.cells.size() * bf16_stride, "BF16 shape");
+        for (size_t k = 0; k < plan.cells.size(); ++k)
+        {
+            for (size_t c = 0; c < dim; ++c)
+            {
+                float mean = 0.0f;
+                for (const auto t : plan.groups[k]) { mean += bf16_at(bf16_outputs[0], bf16_stride, t, c); }
+                mean /= static_cast<float>(plan.groups[k].size());
+                require(bf16_at(merged_bf16[0], bf16_stride, k, c) == static_cast<float>(Eigen::bfloat16(mean)),
+                        "BF16 merged rows are the group means");
+            }
+            if (plan.groups[k].size() == 1)
+            {
+                require(std::memcmp(merged_bf16[0].data() + k * bf16_stride,
+                                    bf16_outputs[0].data() + plan.cells[k] * bf16_stride, bf16_stride)
+                            == 0,
+                        "BF16 rows nothing merged into keep their bytes");
+            }
+        }
+
+        // int8 embeddings with BF16 absmax scales in 16-byte rows, then a BF16 deepstack feature.
+        const size_t scale_stride = 16;
+        std::vector<std::byte> values(14 * dim), scales(14 * scale_stride, std::byte { 0xab });
+        for (size_t t = 0; t < 14; ++t)
+        {
+            float amax = 0.0f;
+            for (size_t c = 0; c < dim; ++c) { amax = std::max(amax, std::abs(x[t * dim + c])); }
+            const Eigen::bfloat16 scale(amax);
+            std::memcpy(scales.data() + t * scale_stride, &scale, sizeof(scale));
+            for (size_t c = 0; c < dim; ++c)
+            {
+                const auto q = static_cast<int8_t>(
+                    std::clamp(std::nearbyint(x[t * dim + c] * 127.0f / static_cast<float>(scale)), -127.0f, 127.0f));
+                std::memcpy(values.data() + t * dim + c, &q, 1);
+            }
+        }
+        std::vector<float> deep(x.size());
+        for (size_t i = 0; i < x.size(); ++i) { deep[i] = 2.0f * x[i] - 0.5f; }
+        const std::vector<std::vector<std::byte>> int8_outputs { values, scales,
+                                                                 bf16_rows(deep, 14, dim, bf16_stride) };
+        const VisionOutputLayout int8_layout { 14, dim, true };
+        const auto embeddings  = read_vision_embeddings(int8_outputs, int8_layout);
+        const auto int8_plan   = plan_image_token_merge(embeddings, 14, dim, 0.25);
+        const auto merged_int8 = merge_vision_outputs(int8_outputs, int8_layout, int8_plan);
+        require(merged_int8.size() == 3 && merged_int8[0].size() == int8_plan.cells.size() * dim
+                    && merged_int8[1].size() == int8_plan.cells.size() * scale_stride
+                    && merged_int8[2].size() == int8_plan.cells.size() * bf16_stride,
+                "int8 shapes");
+        const auto merged_embeddings = read_vision_embeddings(merged_int8, { int8_plan.cells.size(), dim, true });
+        for (size_t k = 0; k < int8_plan.cells.size(); ++k)
+        {
+            const size_t t = int8_plan.cells[k];
+            if (int8_plan.groups[k].size() == 1)
+            {
+                require(std::memcmp(merged_int8[0].data() + k * dim, values.data() + t * dim, dim) == 0
+                            && std::memcmp(merged_int8[1].data() + k * scale_stride, scales.data() + t * scale_stride,
+                                           scale_stride)
+                                   == 0,
+                        "int8 rows nothing merged into keep their bytes");
+                continue;
+            }
+            Eigen::bfloat16 scale;
+            std::memcpy(&scale, merged_int8[1].data() + k * scale_stride, sizeof(scale));
+            for (size_t c = 0; c < dim; ++c)
+            {
+                float mean = 0.0f, deep_mean = 0.0f;
+                for (const auto s : int8_plan.groups[k])
+                {
+                    mean += embeddings[s * dim + c];
+                    deep_mean += bf16_at(int8_outputs[2], bf16_stride, s, c);
+                }
+                mean /= static_cast<float>(int8_plan.groups[k].size());
+                deep_mean /= static_cast<float>(int8_plan.groups[k].size());
+                require(std::abs(merged_embeddings[k * dim + c] - mean)
+                            <= 0.5f * static_cast<float>(scale) / 127.0f + 1e-6f,
+                        "merged int8 rows are the group means within half a step");
+                require(bf16_at(merged_int8[2], bf16_stride, k, c) == static_cast<float>(Eigen::bfloat16(deep_mean)),
+                        "deepstack features merge with the same groups");
+            }
+        }
+        require(throws<std::invalid_argument>([&] {
+                    merge_vision_outputs(std::vector<std::vector<std::byte>> { values }, int8_layout, int8_plan);
+                }),
+                "int8 outputs without scales");
+
+        std::cout << "PASS image_token_merge\n";
+        return 0;
+    }
+    catch (const std::exception& error)
+    {
+        std::cerr << "FAIL image_token_merge: " << error.what() << '\n';
+        return 1;
+    }
+}

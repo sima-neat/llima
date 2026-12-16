@@ -132,6 +132,7 @@ def run_model(args: argparse.Namespace) -> int:
                 draft_model_path,
                 system_prompt,
                 chat_template,
+                image_token_merge=args.image_token_merge,
             )
         else:
             demo = WEB(
@@ -140,6 +141,7 @@ def run_model(args: argparse.Namespace) -> int:
                 draft_model_path,
                 system_prompt,
                 chat_template,
+                image_token_merge=args.image_token_merge,
             )
     except Exception:
         msg = "Failed to create VLM or STT model"
@@ -242,6 +244,13 @@ def benchmark_model(args: argparse.Namespace) -> int:
         sima_log_info("Finalize done.")
 
 
+def _image_token_merge_fraction(value: str) -> float:
+    fraction = float(value)
+    if not 0.0 <= fraction <= 0.5:
+        raise argparse.ArgumentTypeError("must be between 0 and 0.5")
+    return fraction
+
+
 def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
     run_parser = subparsers.add_parser("run", help="Run a model")
     run_parser.add_argument("model", type=str, help="Model path or model ID")
@@ -272,6 +281,14 @@ def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
         type=Path,
         default=None,
         help="Path to the file with chat template.",
+    )
+    run_parser.add_argument(
+        "--image_token_merge",
+        type=_image_token_merge_fraction,
+        default=None,
+        metavar="FRACTION",
+        help="Merge this fraction (at most 0.5) of each image's tokens after the vision encoder "
+        "to shorten prompts (ToMe). Qwen vision-language models only.",
     )
     run_parser.add_argument("--log_level", type=str, default=None, help="Logging level")
     run_parser.set_defaults(func=run_model)
