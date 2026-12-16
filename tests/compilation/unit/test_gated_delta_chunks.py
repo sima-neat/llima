@@ -253,13 +253,31 @@ def test_chunks_take_per_head_scalars_without_per_head_channel_slices(monkeypatc
 
 def test_chunks_add_full_shape_constants(monkeypatch, layer):
     """Every addition of the chunked layer has operands of one shape (the identity of the
-    inverse, dt_bias: no broadcast)."""
+    inverse: no broadcast)."""
     from sima_lmm.model.model_graph import tensor_type
 
     _, params = layer
     shapes = _recorded(monkeypatch, params, 32, "add",
                        lambda lhs, rhs, *_, **__: tuple(tensor_type(lhs).shape) == tuple(tensor_type(rhs).shape))
     assert shapes and all(shapes)
+
+
+def test_chunks_fold_the_gate_constants(monkeypatch, layer):
+    """The chunked mixer adds dt_bias in the fused A/B projection's bias and multiplies -exp(A_log)
+    into the 0/1 widening constant: no addition or multiplication of two per-head tensors, as
+    the single chunk has. The equality tests above check the values."""
+    from sima_lmm.model.model_graph import tensor_type
+
+    _, params = layer
+    heads = tiny.backbone_config(TOKENS).lm_cfg.linear_attn_cfg.num_value_heads
+
+    def per_head(lhs, rhs, *_, **__):  # (1, 1, rows, heads) with (1, 1, rows or 1, heads)
+        shapes = [tensor_type(node).shape for node in (lhs, rhs)]
+        return all(shape[1] == 1 and shape[-1] == heads for shape in shapes)
+
+    for method in ("add", "mul"):
+        assert sum(_recorded(monkeypatch, params, 32, method, per_head)) == 0
+        assert sum(_recorded(monkeypatch, params, None, method, per_head)) >= 1
 
 
 def test_chunks_scale_the_gates_instead_of_q_and_k(monkeypatch, layer):

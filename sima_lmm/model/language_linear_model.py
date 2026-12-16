@@ -87,7 +87,11 @@ class GatedDeltaNetBuilder:
         z = graph.linear(
             f"{linear_base}.in_proj_z", norm_input, lora_rank=lora_rank, merged_lora=merged_lora
         )
-        a, b = self._build_ab_projections(graph, linear_base, norm_input, merged_lora)
+        dt_bias = graph.parameter(f"{linear_base}.dt_bias").astype(np.float32)
+        neg_a = -np.exp(graph.parameter(f"{linear_base}.A_log").astype(np.float32))
+        # The chunked mixer folds dt_bias into the A projection's bias when the projection is fused.
+        a, b, a_biased = self._build_ab_projections(
+            graph, linear_base, norm_input, merged_lora, a_bias=dt_bias if chunked else None)
 
         if qkv_split is not None:
             (q_flat, k_flat, v_flat), linear_conv_state_out = self._build_split_qkv_convolution(
@@ -139,19 +143,15 @@ class GatedDeltaNetBuilder:
         if not chunked and output_mask is not None:
             beta = graph.mul(beta, output_mask)
 
-        dt_bias = graph.constant(np.broadcast_to(
-            graph.parameter(f"{linear_base}.dt_bias").astype(np.float32).reshape(1, 1, 1, -1), per_head_shape,
-        ))
-        a_dt = graph.add(a, dt_bias)
+        a_dt = a if a_biased else graph.add(a, graph.constant(np.broadcast_to(
+            dt_bias.reshape(1, 1, 1, -1), per_head_shape)))
         softplus = graph.softplus(a_dt)
-        neg_a = graph.constant(np.broadcast_to(
-            (-np.exp(graph.parameter(f"{linear_base}.A_log").astype(np.float32))).reshape(1, 1, 1, -1),
-            per_head_shape,
-        ))
-        g = graph.mul(softplus, neg_a)
-        if chunked and output_mask is not None:
-            g = graph.mul(g, output_mask)
-        g = split_scalars(graph, g)
+        if chunked:  # -exp(A_log) goes into the 0/1 widening constant of _scalar_heads
+            g = softplus if output_mask is None else graph.mul(softplus, output_mask)
+            g = self._scalar_heads(graph, g, neg_a)
+        else:
+            g = graph.mul(softplus, graph.constant(np.broadcast_to(neg_a.reshape(1, 1, 1, -1), per_head_shape)))
+            g = split_scalars(graph, g)
         if not chunked and output_mask is not None:
             g = graph.mul(g, output_mask)
 
@@ -254,14 +254,17 @@ class GatedDeltaNetBuilder:
         linear_base: str,
         norm_input: Node,
         merged_lora: bool,
-    ) -> tuple[Node, Node]:
+        a_bias: np.ndarray | None = None,
+    ) -> tuple[Node, Node, bool]:
+        """The A and B projections, and whether ``a_bias`` (per head; None = none) was added to A's
+        bias: only in the fused projection (exact in FP32; integer weights quantize it with the bias)."""
         lora_ranks = {"a": None, "b": None}
         if self.cfg.lm_cfg.lora_cfg is not None:
             lora_ranks = {
                 key: self.cfg.lm_cfg.get_lora_rank(linear_base, f"in_proj_{key}") for key in lora_ranks
             }
         if any(rank is not None for rank in lora_ranks.values()):
-            return tuple(
+            return (*(
                 graph.linear(
                     f"{linear_base}.in_proj_{key}",
                     norm_input,
@@ -269,11 +272,16 @@ class GatedDeltaNetBuilder:
                     merged_lora=merged_lora,
                 )
                 for key in ("a", "b")
-            )
+            ), False)
 
         params = self._get_ab_projection_params(linear_base)
         if params is None:
-            return tuple(graph.linear(f"{linear_base}.in_proj_{key}", norm_input) for key in ("a", "b"))
+            return (*(graph.linear(f"{linear_base}.in_proj_{key}", norm_input) for key in ("a", "b")), False)
+        heads = self.cfg.lm_cfg.linear_attn_cfg.num_value_heads
+        if a_bias is not None:
+            bias_name = f"{linear_base}.in_proj_ab.bias"
+            bias = params.get(bias_name, np.zeros(2 * heads, dtype=np.float32)).astype(np.float32)
+            params[bias_name] = np.concatenate([bias[:heads] + a_bias, bias[heads:]])
         # Fused A/B weights are synthesized locally, outside the model weight source.
         ab = graph._build_conv(
             f"{linear_base}.in_proj_ab",
@@ -281,10 +289,10 @@ class GatedDeltaNetBuilder:
             get_param_func=params.__getitem__,
             check_param_func=params.__contains__,
         )
-        heads = self.cfg.lm_cfg.linear_attn_cfg.num_value_heads
         return (
             graph.slice(ab, start=0, stop=heads, axis=3),
             graph.slice(ab, start=heads, stop=2 * heads, axis=3),
+            a_bias is not None,
         )
 
     def _get_qkv_split_params(self, linear_base: str) -> list[tuple[str, dict, str, dict]] | None:
@@ -375,14 +383,17 @@ class GatedDeltaNetBuilder:
         return outputs, state_out
 
     @staticmethod
-    def _scalar_heads(graph: ModelGraph, node: Node) -> Node:
+    def _scalar_heads(graph: ModelGraph, node: Node, scale: np.ndarray | None = None) -> Node:
         """(1, 1, rows, heads) of one scalar per head as (1, heads, rows, 1), without a channel
         slice per head (each one a selector convolution that quantizes its input): each head
         widened to one 16-channel block by a 0/1 product, the blocks split into heads, and their
-        first channel taken by a 0/1 product. Products with 1 and 0 only: exact."""
+        first channel taken by a 0/1 product. Products with 1 and 0 only: exact. ``scale`` (one
+        per head) multiplies the widening constant: one nonzero term per output, so one
+        rounding, as a separate multiplication."""
         heads = tensor_type(node).shape[-1]
         width = mla_row_size
-        widen = np.kron(np.eye(heads, dtype=np.float32), np.ones((1, width), dtype=np.float32))
+        diagonal = np.eye(heads, dtype=np.float32) if scale is None else np.diag(scale.astype(np.float32))
+        widen = np.kron(diagonal, np.ones((1, width), dtype=np.float32))
         wide = graph.matmul(node, graph.constant(widen.reshape(1, 1, heads, heads * width)))
         first = np.zeros((1, 1, width, 1), dtype=np.float32)
         first[0, 0, 0, 0] = 1.0
