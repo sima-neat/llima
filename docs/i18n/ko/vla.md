@@ -17,7 +17,7 @@ LLiMa는 Modalix용 vision-language-action(VLA) 로봇 정책을 컴파일합니
 | π0.5 | LeRobot `type: pi05`, LIBERO로 파인튜닝 | 2 × 256 × 256 | 10 | 50 × 7 | INT8([레이어 설정](quantizing_vla.md#choosing-precisions-with-a-configuration-file), 첫 번째 예) | 약 309 ms | 0.9969 / 0.0157 |
 | GR00T N1.6 | Isaac-GR00T `Gr00tN1d6`, RoboCasa | 3 × 256 × 256 | 4 | 16 × 12 | INT8, INT4 DiT 블록([레이어 설정](quantizing_vla.md#choosing-precisions-with-a-configuration-file), GR00T 예) | 227.8 ms | 0.9986 / 0.0124 |
 | GR00T N1.7 | Isaac-GR00T `Gr00tN1d7`, SO-101로 파인튜닝 | 2 × 480 × 640 | 4 | 16 × 6 | INT8, INT4 DiT 블록([레이어 설정](quantizing_vla.md#choosing-precisions-with-a-configuration-file), GR00T 예) | 188.1 ms | 0.9980 / 0.0095 |
-| OpenFly | OpenFlyV2, 환경 하나, 짧은 지시문 빌드 | 1 × 896 × 896 | 1 | 12 × 4 | INT8 가중치, BF16 활성화 | 58 ms | 0.9976 / 0.011 |
+| OpenFly | OpenFlyV2, 환경 하나 | 1 × 카메라 높이 × 너비(컴파일 시 크기, 예: 1080 × 1920) | 1 | 12 × 4 | INT8 가중치, BF16 활성화 | —[^openfly] | —[^openfly] |
 
 Modalix DevKit, 플랫폼 릴리스 3.0.0에서 측정했습니다. 카메라 열은 카메라 수와 각 요청에서
 보내는 프레임 크기(높이 × 너비)를 나타냅니다. 요청당 시간은 카메라 프레임 입력부터 액션 출력까지의
@@ -25,9 +25,11 @@ Modalix DevKit, 플랫폼 릴리스 3.0.0에서 측정했습니다. 카메라 �
 
 정확도는 정책의 데이터셋에서 기록한 8개 요청에 대해 DevKit의 액션을 부동소수점 정책과 비교한 것으로,
 평균 코사인 유사도(1이면 동일)와 평균 절대 오차이며 둘 다 정책의 정규화된 액션 단위입니다.
-OpenFly는 기록된 48개 요청으로 비교하며, 컴파일된 그래프는 840 MB를 차지합니다.
+OpenFly는 `--data`로 컴파일한 빌드에서는 그 빌드의 기록된 요청으로, 그 밖에는 레퍼런스 구현과 비교합니다.
 어느 그래프에든 INT8 또는 INT4 가중치가 있는 빌드는 코사인 0.995 이상, 오차 0.03 이하에서 통과하며,
 모든 그래프가 BF16으로 유지되는 빌드에는 0.999와 0.01 기준이 적용됩니다.
+
+[^openfly]: 내부 하드웨어에서 레퍼런스 구현과 비교해 검증했습니다.
 
 ## 정책 컴파일
 
@@ -118,7 +120,7 @@ llima-compile -o openfly_out ./openfly_checkpoint --embodiment <environment> --c
 
 ### 짧은 지시문과 긴 지시문
 
-기본적으로 정책은 학습된 길이만큼, 즉 주변 텍스트를 포함해 최대 293개 토큰의 지시문을 받으며, 모든
+기본적으로 정책은 주변 텍스트를 포함해 최대 349개 토큰의 지시문을 받으며, 모든
 요청이 전체 프리픽스를 실행합니다. 지시문이 짧다면 지시문 행을 줄여 컴파일하세요. 모든 요청이 빨라지고,
 더 긴 지시문은 잘리지 않고 거부됩니다.
 
@@ -130,12 +132,13 @@ llima-compile -o openfly_short ./openfly_checkpoint --embodiment <environment> -
 `--max_instruction_tokens`는 지시문의 토큰과 그 주변의 고정 텍스트(약 8개 토큰)를 함께 세므로,
 가장 긴 지시문에 8을 더한 값을 담을 수 있는 값을 고르세요.
 
-896 × 896 카메라를 쓰는 Modalix DevKit에서 요청당 중앙값 시간은 다음과 같습니다.
+1920 × 1080 카메라에서는 두 빌드가 다음 프리픽스로 컴파일됩니다. 모든 요청의 시간은 프리픽스 행 수에
+따라 늘어나므로 짧은 지시문 빌드가 더 빠릅니다.
 
-| 빌드 | 프리픽스 행 | 지시문 최대 길이 | 에피소드 기억 | 요청당 시간 |
-| --- | --- | --- | --- | --- |
-| 짧은 지시문 | 224 | 약 56개 토큰 | 예 | 58 ms |
-| 긴 지시문(BF16) | 384 | 293개 토큰 | 아니요 | 189 ms |
+| 빌드 | 프리픽스 행 | 지시문 최대 길이 |
+| --- | --- | --- |
+| 기본값 | 512 | 349개 토큰 |
+| `--max_instruction_tokens 64` | 224 | 약 56개 토큰 |
 
 ### 에피소드 기억
 

@@ -18,7 +18,7 @@ cube", and returns a chunk of actions for the robot to execute.
 | π0.5 | LeRobot `type: pi05`, fine-tuned on LIBERO | 2 × 256 × 256 | 10 | 50 × 7 | INT8 ([layer configuration](quantizing_vla.md#choosing-precisions-with-a-configuration-file), first example) | about 309 ms | 0.9969 / 0.0157 |
 | GR00T N1.6 | Isaac-GR00T `Gr00tN1d6`, RoboCasa | 3 × 256 × 256 | 4 | 16 × 12 | INT8, INT4 DiT blocks ([layer configuration](quantizing_vla.md#choosing-precisions-with-a-configuration-file), GR00T example) | 227.8 ms | 0.9986 / 0.0124 |
 | GR00T N1.7 | Isaac-GR00T `Gr00tN1d7`, fine-tuned on SO-101 | 2 × 480 × 640 | 4 | 16 × 6 | INT8, INT4 DiT blocks ([layer configuration](quantizing_vla.md#choosing-precisions-with-a-configuration-file), GR00T example) | 188.1 ms | 0.9980 / 0.0095 |
-| OpenFly | OpenFlyV2, one environment, short-instruction build | 1 × 896 × 896 | 1 | 12 × 4 | INT8 weights, BF16 activations | 58 ms | 0.9976 / 0.011 |
+| OpenFly | OpenFlyV2, one environment | 1 × camera height × width (compile-time size, for example 1080 × 1920) | 1 | 12 × 4 | INT8 weights, BF16 activations | —[^openfly] | —[^openfly] |
 
 Measured on a Modalix DevKit, platform release 3.0.0. Cameras gives the number of
 cameras and the frame size (height × width) sent in each request. Time per request is
@@ -27,9 +27,12 @@ the median time from camera frames in to actions out, camera preprocessing inclu
 Accuracy compares the DevKit's actions with the floating-point policy on eight
 requests recorded from the policy's dataset: the mean cosine similarity (1 is
 identical) and the mean absolute error, both in the policy's normalized action units.
-OpenFly is compared on 48 recorded requests; its compiled graphs take 840 MB.
+OpenFly is compared on the build's recorded requests when it was compiled with `--data`,
+and otherwise against its reference implementation.
 A build with INT8 or INT4 weights in any graph passes at a cosine of 0.995 or more and
 an error of 0.03 or less; a build whose graphs all stay BF16 is held to 0.999 and 0.01.
+
+[^openfly]: Validated on internal hardware against the reference implementation.
 
 ## Compile a policy
 
@@ -127,10 +130,9 @@ detected, and a frame of another size is refused.
 
 ### Short and long instructions
 
-By default the policy holds instructions of up to 293 tokens with the text around them, as long
-as it was trained for; every request then runs the full prefix. When your instructions are
-short, compile with fewer instruction rows: every request gets faster, and a longer instruction
-is refused, never cut.
+By default the policy holds instructions of up to 349 tokens with the text around them; every
+request then runs the full prefix. When your instructions are short, compile with fewer
+instruction rows: every request gets faster, and a longer instruction is refused, never cut.
 
 ``` console
 llima-compile -o openfly_short ./openfly_checkpoint --embodiment <environment> --camera_size 1080x1920 \
@@ -140,12 +142,13 @@ llima-compile -o openfly_short ./openfly_checkpoint --embodiment <environment> -
 `--max_instruction_tokens` counts the instruction's tokens and the fixed text around it
 (about eight tokens), so choose a value that holds your longest instruction plus eight.
 
-On a Modalix DevKit with an 896 × 896 camera, the median time per request is:
+With a 1920 × 1080 camera, the two builds compile these prefixes; the time of every request
+grows with the prefix rows, so the short build is faster:
 
-| Build | Prefix rows | Instructions up to | Episode memory | Time per request |
-| --- | --- | --- | --- | --- |
-| Short instructions | 224 | about 56 tokens | yes | 58 ms |
-| Long instructions (BF16) | 384 | 293 tokens | no | 189 ms |
+| Build | Prefix rows | Instructions up to |
+| --- | --- | --- |
+| Default | 512 | 349 tokens |
+| `--max_instruction_tokens 64` | 224 | about 56 tokens |
 
 ### Episode memory
 

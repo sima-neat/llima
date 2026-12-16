@@ -17,7 +17,7 @@ LLiMa 可為 Modalix 編譯視覺-語言-動作（VLA）機器人策略。策略
 | π0.5 | LeRobot `type: pi05`，在 LIBERO 上微調 | 2 × 256 × 256 | 10 | 50 × 7 | INT8（[層設定](quantizing_vla.md#choosing-precisions-with-a-configuration-file)，第一個範例） | 約 309 ms | 0.9969 / 0.0157 |
 | GR00T N1.6 | Isaac-GR00T `Gr00tN1d6`，RoboCasa | 3 × 256 × 256 | 4 | 16 × 12 | INT8，DiT 區塊為 INT4（[層設定](quantizing_vla.md#choosing-precisions-with-a-configuration-file)，GR00T 範例） | 227.8 ms | 0.9986 / 0.0124 |
 | GR00T N1.7 | Isaac-GR00T `Gr00tN1d7`，在 SO-101 上微調 | 2 × 480 × 640 | 4 | 16 × 6 | INT8，DiT 區塊為 INT4（[層設定](quantizing_vla.md#choosing-precisions-with-a-configuration-file)，GR00T 範例） | 188.1 ms | 0.9980 / 0.0095 |
-| OpenFly | OpenFlyV2，單一環境，短指令建置 | 1 × 896 × 896 | 1 | 12 × 4 | INT8 權重，BF16 激活值 | 58 ms | 0.9976 / 0.011 |
+| OpenFly | OpenFlyV2，單一環境 | 1 × 攝影機高度 × 寬度（編譯時的尺寸，例如 1080 × 1920） | 1 | 12 × 4 | INT8 權重，BF16 激活值 | —[^openfly] | —[^openfly] |
 
 以上數值在 Modalix DevKit（平台版本 3.0.0）上量測。「攝影機」欄列出每個請求送出的攝影機數量
 與影格尺寸（高 × 寬）。每個請求的時間是從輸入攝影機影格到輸出動作的中位數時間，
@@ -25,9 +25,11 @@ LLiMa 可為 Modalix 編譯視覺-語言-動作（VLA）機器人策略。策略
 
 準確度是在從策略資料集中記錄的八個請求上，比較 DevKit 的動作與浮點策略的動作：
 平均餘弦相似度（1 表示完全相同）與平均絕對誤差，兩者皆以策略的正規化動作單位計算。
-OpenFly 則在 48 個記錄的請求上比較；其編譯後的圖占用 840 MB。
+OpenFly 若以 `--data` 編譯，則在該建置記錄的請求上比較，否則與參考實作比較。
 任何圖使用 INT8 或 INT4 權重的建置，在餘弦達 0.995 以上且誤差不超過 0.03 時通過；
 所有圖都維持 BF16 的建置，標準則為 0.999 與 0.01。
+
+[^openfly]: 已在內部硬體上與參考實作比對驗證。
 
 ## 編譯策略
 
@@ -115,7 +117,7 @@ llima-compile -o openfly_out ./openfly_checkpoint --embodiment <environment> --c
 
 ### 短指令與長指令
 
-預設情況下，策略可容納最多 293 個權杖的指令（含其周圍文字），與訓練時的長度相同；此時每個請求都會執行
+預設情況下，策略可容納最多 349 個權杖的指令（含其周圍文字）；此時每個請求都會執行
 完整的前綴。若您的指令很短，請以較少的指令列編譯：每個請求都會變快，而較長的指令會被拒絕，絕不截斷。
 
 ``` console
@@ -126,12 +128,12 @@ llima-compile -o openfly_short ./openfly_checkpoint --embodiment <environment> -
 `--max_instruction_tokens` 計算指令的權杖以及其周圍的固定文字（約八個權杖），因此請選擇能容納最長指令
 再加八的值。
 
-在使用 896 × 896 攝影機的 Modalix DevKit 上，每個請求的中位數時間如下：
+使用 1920 × 1080 攝影機時，兩種建置會編譯出以下前綴；每個請求的時間隨前綴列數增加，因此短指令建置較快：
 
-| 建置 | 前綴列數 | 指令上限 | 回合記憶 | 每個請求的時間 |
-| --- | --- | --- | --- | --- |
-| 短指令 | 224 | 約 56 個權杖 | 是 | 58 ms |
-| 長指令（BF16） | 384 | 293 個權杖 | 否 | 189 ms |
+| 建置 | 前綴列數 | 指令上限 |
+| --- | --- | --- |
+| 預設 | 512 | 349 個權杖 |
+| `--max_instruction_tokens 64` | 224 | 約 56 個權杖 |
 
 ### 回合記憶
 
