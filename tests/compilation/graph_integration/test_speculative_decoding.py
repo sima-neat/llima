@@ -1,7 +1,6 @@
 import logging
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from afe.ir.defines import NodeName, get_expected_tensor_value
@@ -20,6 +19,7 @@ from tests.compilation.cases import (
     SPECULATIVE_TARGET_MODEL,
     SpeculativeGraphCase,
 )
+from tests.compilation.helpers.graph_inputs import make_language_graph_inputs
 from tests.compilation.helpers.model_factory import load_speculative_draft_model
 from tests.compilation.helpers.output_comparison import assert_outputs_close
 
@@ -118,11 +118,8 @@ def test_speculative_staged_and_direct_generation_are_equivalent(
         tmp_path,
         model_inputs_path,
     )
-    model, gen_config, shapes = _build_component(case, draft_model)
-    rng = np.random.default_rng(1)
-    inputs = [
-        rng.uniform(-1.0, 1.0, shape).astype(np.float32) for shape in shapes
-    ]
+    model, gen_config, sample_shapes = _build_component(case, draft_model)
+    inputs = make_language_graph_inputs(case.component, sample_shapes)
 
     draft_model.gen_files(
         FileGenMode.SOURCE_TO_FP,

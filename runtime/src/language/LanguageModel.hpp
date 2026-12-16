@@ -92,7 +92,8 @@ namespace simaai::llima
                       std::optional<uint32_t> pad_token_id,
                       TextStreamer& text_streamer,
                       std::shared_ptr<FileProvider> file_provider = nullptr,
-                      size_t max_cache_slots                      = 1);
+                      size_t max_cache_slots                      = 1,
+                      std::optional<uint32_t> audio_token_id      = {});
         ~LanguageModel();
 
         // Stages raw input tokens for ordinary or speculative decoding. Callers serialize access.
@@ -120,7 +121,12 @@ namespace simaai::llima
         friend class LayerExecutor;
         friend struct LanguageModelTestAccess;
 
-        std::vector<std::map<uint8_t, MlaBufferSlice>> create_input_buffers(std::span<const uint32_t> input_token_ids);
+        struct MediaOutputMaps
+        {
+            std::vector<std::map<uint8_t, MlaBufferSlice>> images;
+            std::vector<std::map<uint8_t, MlaBufferSlice>> audio;
+        };
+        MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids);
         uint32_t run_model_once(uint16_t num_tokens,
                                 uint16_t token_idx,
                                 uint16_t num_input_tokens,
@@ -251,12 +257,10 @@ namespace simaai::llima
         [[nodiscard]] bool is_paired_with(const LanguageModel& draft) const;
         [[nodiscard]] std::vector<uint8_t> validate_pair(const LanguageModel& draft) const;
         void commit_pair(LanguageModel& draft, std::vector<uint8_t> mtp_layers);
-        void invalidate_cache_slots(bool reset_slots);
         void validate_eagle3_target() const;
         void validate_dflash_pair(const LanguageModel& draft) const;
         [[nodiscard]] std::vector<uint8_t> validate_mtp_pair(const LanguageModel& draft) const;
         void bind_adapter(const std::shared_ptr<LoraAdapter>& adapter);
-        void set_image_identity(std::string identity);
 
         std::shared_ptr<LanguageAssets> assets_;
         const VlmConfig& cfg_;
@@ -327,7 +331,7 @@ namespace simaai::llima
                                               GenerationPerformanceResult* performance_result);
         void initialize();
         void finalize();
-        void define_buffer_freq_table(const std::string& name, uint32_t rope_dimension_count);
+        void define_buffer_freq_table(const std::string& name, LayerType layer_type);
         [[nodiscard]] bool has_linear_attention_layers() const;
         [[nodiscard]] const LinearAttentionConfig& get_linear_attn_cfg() const;
         void define_buffers();
@@ -486,6 +490,9 @@ namespace simaai::llima
 
         std::optional<uint32_t> image_token_id_;
         std::optional<uint32_t> pad_token_id_;
+        std::optional<uint32_t> audio_token_id_;
+
+        bool is_media_token(uint32_t token) const { return token == image_token_id_ || token == audio_token_id_; }
         bool use_group_token_models_;
         bool lm_head_returns_logits_;
 

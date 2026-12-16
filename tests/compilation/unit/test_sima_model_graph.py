@@ -10,8 +10,10 @@ from afe.ir.defines import Status, TensorValue, TupleValue, get_expected_tensor_
 from afe.ir.execute import create_node_executor, create_node_quant_executor
 from afe.ir.operations import BatchMatmulOp, ConvAddActivationOp, StridedSliceOp
 from afe.ir.serializer import load_awesomenet
+from afe.ir.sima_builder import SimaBuilder
 from afe.ir.tensor_type import ScalarType, TensorType
 from sima_lmm.model.model_graph import ModelGraph, tensor_type, activation_dtype, activation_type
+from sima_lmm.utils import expand_rope_tables, rope_channel_layout
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
@@ -229,6 +231,41 @@ def test_slice_keeps_integer_channels_on_native_path(quantizable):
         assert tensor_type(output) == TensorType(ScalarType.int8, (1, 1, 2, 40))
 
 
+@pytest.mark.parametrize("quantizable", [True, False])
+@pytest.mark.parametrize(
+    "perm",
+    [
+        list(range(32, 64)) + list(range(32)),
+        [int(p) for p in np.random.default_rng(5).permutation(64)],
+    ],
+    ids=["rotate_half", "unaligned"],
+)
+def test_channel_permute_reorders_channels(quantizable, perm):
+    shape = (1, 1, 3, 64)
+    graph = ModelGraph(_source(), {"x": shape}, quantizable)
+    output = graph.channel_permute(graph.inputs["x"], perm)
+    assert type(output.ir.operation).__name__ == "ChannelPermuteOp"
+    x = np.arange(np.prod(shape)).reshape(shape).astype(activation_dtype(quantizable))
+    execute = (
+        create_node_executor(False) if quantizable else create_node_quant_executor(False, False)
+    )
+    actual, = graph.finish([output]).run({"x": x}, node_callable=execute)
+    np.testing.assert_array_equal(actual, x[..., perm].astype(np.float32))
+
+
+def test_channel_permute_rejects_non_permutation():
+    graph = ModelGraph(_source(), {"x": (1, 1, 2, 4)}, True)
+    with pytest.raises(ValueError, match="must reorder range"):
+        graph.channel_permute(graph.inputs["x"], [0, 1, 1, 3])
+
+
+def test_channel_permute_requires_sdk_channel_permute_op(monkeypatch):
+    monkeypatch.delattr(SimaBuilder, "create_channel_permute_node", raising=False)
+    graph = ModelGraph(_source(), {"x": (1, 1, 2, 4)}, True)
+    with pytest.raises(RuntimeError, match="ChannelPermuteOp"):
+        graph.channel_permute(graph.inputs["x"], [1, 0, 3, 2])
+
+
 def test_model_graph_requires_an_output():
     graph = ModelGraph(_source(), {"input": (1, 1, 1, 32)}, quantizable=True)
     with pytest.raises(ValueError, match="at least one output"):
@@ -322,6 +359,34 @@ def test_linear_preserves_quantized_weight_layout_and_metadata(block_size):
     np.testing.assert_array_equal(attrs.requant.sc_correction, scales.T)
 
 
+@pytest.mark.parametrize("weight_dtype,block_size", [(np.int8, None), (int4, 16)])
+def test_prequantized_linear_lora_branch_uses_int8_relocations(weight_dtype, block_size):
+    weights = np.full((16, 48), 2, dtype=weight_dtype)
+    scales = np.full((16, 48 // (block_size or 48)), 0.5, dtype=np.float32)
+    params = {"proj.weight": (scales, weights, block_size) if block_size else (scales, weights)}
+    graph = ModelGraph(_source(params), {"x": (1, 1, 2, 48)}, False)
+    output = graph.linear("proj", graph.inputs["x"], lora_rank=4)
+    reference = graph._build_conv("proj", graph.inputs["x"])
+    net = graph.finish([output, reference])
+    convs = [node.ir.quant_attrs for node in net.nodes["MLA_0"].ir.nodes.values()
+             if isinstance(node.ir.operation, ConvAddActivationOp)]
+    # A floating branch would compile to BF16 filters without scale sections.
+    assert None not in convs
+    lora = {attrs.conv_attrs.reloc_name: attrs for attrs in convs if attrs.conv_attrs.reloc_name}
+    shapes = {"lora_A": (1, 1, 48, 1, 4), "lora_B": (1, 1, 4, 1, 16)}
+    assert lora.keys() == {f"base_model.model.proj.{part}.weight" for part in shapes}
+    for part, shape in shapes.items():
+        attrs = lora[f"base_model.model.proj.{part}.weight"]
+        # Adapter compilation fills per-channel INT8 filter and scale sections.
+        assert attrs.weight_quant_data.dtype == np.int8
+        assert attrs.weight_quant_data.shape == shape
+        assert not attrs.weight_quant_data.any()
+        np.testing.assert_array_equal(attrs.requant.sc_correction, np.ones((1, shape[-1])))
+    x = np.linspace(-0.5, 0.5, 96).reshape(1, 1, 2, 48).astype(activation_dtype(False))
+    actual, expected = graph.run(x=x)
+    np.testing.assert_array_equal(actual, expected)
+
+
 @pytest.mark.parametrize(
     "dtype,tokens,channels,relocatable,clipped,padded",
     [
@@ -365,22 +430,41 @@ def test_linear_padding_preserves_grouped_projection(dtype, tokens, channels, re
     np.testing.assert_array_equal(actual, expected)
 
 
-@pytest.mark.parametrize("proportional", [False, True])
-def test_rope_preserves_nonrotary_channels(proportional):
-    specs = {"x": (1, 2, 3, 64), "cos": (1, 1, 3, 16), "sin": (1, 1, 3, 16)}
+@pytest.mark.parametrize(
+    ("rope_dimension_count", "head_dim", "proportional"),
+    [(7, 16, False), (0, 16, False), (18, 16, False), (8, 15, True)],
+    ids=["odd", "zero", "too_wide", "proportional_odd_head"],
+)
+def test_rope_channel_layout_rejects_invalid_widths(rope_dimension_count, head_dim, proportional):
+    with pytest.raises(ValueError, match="RoPE dimension must be positive, even"):
+        rope_channel_layout(rope_dimension_count, head_dim, proportional)
+
+
+@pytest.mark.parametrize(
+    ("rope_dim", "proportional"),
+    [(64, False), (32, False), (32, True)],
+    ids=["full", "partial", "proportional"],
+)
+def test_rope_rotates_channel_pairs(rope_dim, proportional):
+    shape = (1, 2, 3, 64)
+    half = rope_dim // 2
+    specs = {"x": shape, "cos": (1, 1, 3, 64), "sin": (1, 1, 3, 64)}
     graph = ModelGraph(_source(), specs, True)
     output = graph.rope(
-        graph.inputs["x"], graph.inputs["cos"], graph.inputs["sin"], 32, proportional=proportional
+        graph.inputs["x"], graph.inputs["cos"], graph.inputs["sin"], rope_dim,
+        proportional=proportional,
     )
     net = graph.finish([output])
     rng = np.random.default_rng(3)
-    inputs = {name: rng.normal(size=shape).astype(np.float32) for name, shape in specs.items()}
-    expected = inputs["x"].copy()
-    start = 32 if proportional else 16
-    real, imag = inputs["x"][..., :16], inputs["x"][..., start : start + 16]
-    expected[..., :16] = real * inputs["cos"] - imag * inputs["sin"]
-    expected[..., start : start + 16] = real * inputs["sin"] + imag * inputs["cos"]
-    np.testing.assert_array_equal(_run(net, inputs), expected)
+    x = rng.normal(size=shape).astype(np.float32)
+    cos, sin = (rng.normal(size=(1, 1, 3, half)).astype(np.float32) for _ in range(2))
+    full_cos, full_sin = expand_rope_tables(cos, sin, 64, rope_dim, proportional)
+    expected = x.copy()
+    start = 32 if proportional else half
+    real, imag = x[..., :half], x[..., start : start + half]
+    expected[..., :half] = real * cos - imag * sin
+    expected[..., start : start + half] = real * sin + imag * cos
+    np.testing.assert_array_equal(_run(net, {"x": x, "cos": full_cos, "sin": full_sin}), expected)
 
 
 @pytest.mark.parametrize("quantizable", [True, False])

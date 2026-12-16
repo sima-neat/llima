@@ -240,21 +240,31 @@ class GraphRegressionCase:
         return f"{prefix}:{model}:{self.component}"
 
 
+# The baseline is the latest published develop LLiMa wheel, whose pre graphs take half-width
+# freq_real / freq_imag inputs. Set this back to "required" once a develop wheel that computes RoPE
+# as a channel permutation (#371, head_dim-wide freq_real / freq_imag) is published.
+_ROPE_TABLE_TRANSITION: RegressionMode = "informative"
+
 GRAPH_REGRESSION_CASES = (
+    GraphRegressionCase(
+        "models--google--gemma-4-E2B-it", "audio", (240, 240), mode="informative"
+    ),
     *(
         GraphRegressionCase(
             "models--HuggingFaceTB--SmolVLM2-256M-Video-Instruct", component, mode="informative"
         )
         for component in ("pre", "cache", "post", "vision")
     ),
-    GraphRegressionCase("models--meta-llama--Llama-3.2-1B-Instruct", "pre"),
+    GraphRegressionCase(
+        "models--meta-llama--Llama-3.2-1B-Instruct", "pre", mode=_ROPE_TABLE_TRANSITION
+    ),
     GraphRegressionCase("models--meta-llama--Llama-3.2-1B-Instruct", "cache"),
     GraphRegressionCase("models--meta-llama--Llama-3.2-1B-Instruct", "post"),
-    GraphRegressionCase("models--google--gemma-3-1b-it", "pre"),
+    GraphRegressionCase("models--google--gemma-3-1b-it", "pre", mode=_ROPE_TABLE_TRANSITION),
     GraphRegressionCase("models--google--gemma-3-1b-it", "cache"),
     GraphRegressionCase("models--google--gemma-3-1b-it", "post"),
     GraphRegressionCase(
-        "models--google--gemma-4-E2B-it", "pre", (240, 240)
+        "models--google--gemma-4-E2B-it", "pre", (240, 240), mode=_ROPE_TABLE_TRANSITION
     ),
     GraphRegressionCase(
         "models--google--gemma-4-E2B-it", "cache", (240, 240)
@@ -266,7 +276,7 @@ GRAPH_REGRESSION_CASES = (
         "models--google--gemma-4-E2B-it", "per_layer", (240, 240)
     ),
     GraphRegressionCase(
-        "models--mistralai--Mistral-7B-Instruct-v0.3", "pre"
+        "models--mistralai--Mistral-7B-Instruct-v0.3", "pre", mode=_ROPE_TABLE_TRANSITION
     ),
     GraphRegressionCase(
         "models--mistralai--Mistral-7B-Instruct-v0.3", "cache"
@@ -274,13 +284,15 @@ GRAPH_REGRESSION_CASES = (
     GraphRegressionCase(
         "models--mistralai--Mistral-7B-Instruct-v0.3", "post"
     ),
-    GraphRegressionCase("models--microsoft--Phi-3.5-mini-instruct", "pre"),
+    GraphRegressionCase(
+        "models--microsoft--Phi-3.5-mini-instruct", "pre", mode=_ROPE_TABLE_TRANSITION
+    ),
     GraphRegressionCase("models--microsoft--Phi-3.5-mini-instruct", "cache"),
     GraphRegressionCase("models--microsoft--Phi-3.5-mini-instruct", "post"),
-    GraphRegressionCase("models--Qwen--Qwen2.5-0.5B-Instruct", "pre"),
+    GraphRegressionCase("models--Qwen--Qwen2.5-0.5B-Instruct", "pre", mode=_ROPE_TABLE_TRANSITION),
     GraphRegressionCase("models--Qwen--Qwen2.5-0.5B-Instruct", "cache"),
     GraphRegressionCase("models--Qwen--Qwen2.5-0.5B-Instruct", "post"),
-    GraphRegressionCase("models--Qwen--Qwen3-0.6B", "pre"),
+    GraphRegressionCase("models--Qwen--Qwen3-0.6B", "pre", mode=_ROPE_TABLE_TRANSITION),
     GraphRegressionCase("models--Qwen--Qwen3-0.6B", "cache"),
     GraphRegressionCase("models--Qwen--Qwen3-0.6B", "post"),
     GraphRegressionCase("models--LiquidAI--LFM2-350M", "conv"),
@@ -296,6 +308,7 @@ GRAPH_REGRESSION_CASES = (
         "pre",
         (224, 224),
         layer_index=3,
+        mode=_ROPE_TABLE_TRANSITION,
     ),
     GraphRegressionCase(
         "models--Qwen--Qwen3.5-0.8B",
@@ -328,6 +341,7 @@ GRAPH_REGRESSION_CASES = (
         "models--lmsys--SGLang-EAGLE3-Llama-3.1-8B-Instruct-SpecForge",
         "pre",
         target_model_folder="models--meta-llama--Llama-3.1-8B-Instruct",
+        mode=_ROPE_TABLE_TRANSITION,
     ),
     GraphRegressionCase(
         "models--lmsys--SGLang-EAGLE3-Llama-3.1-8B-Instruct-SpecForge",
@@ -351,7 +365,7 @@ GRAPH_REGRESSION_CASES = (
 class GraphPathCase:
     component: Literal["pre", "cache", "post"]
     layer_index: int
-    input_shapes: tuple[tuple[int, ...], ...]
+    sample_shapes: tuple[tuple[int, ...], ...]
     tolerance: float = 0.01
     concatenate_outputs: bool = False
 

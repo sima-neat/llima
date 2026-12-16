@@ -63,7 +63,8 @@
                     20
                 ],
                 "mrope_interleaved": true
-            }
+            },
+            "rope_full_width": true
         },
         "attn_cfg": {
             "num_attention_heads": 16,

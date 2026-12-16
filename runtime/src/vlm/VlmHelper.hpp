@@ -1,5 +1,6 @@
 #pragma once
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -16,6 +17,7 @@
 #include "ImageProcessor.hpp"
 #include "Tokenizer.hpp"
 #include "VlmConfig.hpp"
+#include "vlm/AudioPreprocessing.hpp"
 
 
 namespace simaai::llima
@@ -30,6 +32,8 @@ namespace simaai::llima
         uint16_t stable_prefix_token_count;
         std::vector<std::vector<Eigen::bfloat16>> image_tensors;
         uint32_t image_count = 0;
+        std::vector<AudioInput> audio_tensors;
+        std::chrono::steady_clock::duration preprocessing_time {};
     };
 
     // Formats and tokenizes chat prompts and preprocesses media for execution.
@@ -61,11 +65,13 @@ namespace simaai::llima
         PreprocessedChat preprocess(const Chat& chat, bool load_images);
         std::vector<Eigen::bfloat16> preprocess_image(const cv::Mat& image);
 
-        [[nodiscard]] bool is_multimodal() const { return vlm_cfg_.is_multimodal(); }
+        [[nodiscard]] bool is_multimodal() const { return vlm_cfg_.is_multimodal() || supports_audio(); }
         [[nodiscard]] bool supports_image() const { return vlm_cfg_.supports_image(); }
+        [[nodiscard]] bool supports_audio() const { return vlm_cfg_.supports_audio(); }
         Tokenizer* get_tokenizer() { return tokenizer_ptr_.get(); }
         [[nodiscard]] std::set<uint32_t> get_stop_token_ids() const { return stop_token_ids_; }
         [[nodiscard]] std::optional<uint32_t> get_image_token_id() const { return image_token_id_; }
+        [[nodiscard]] std::optional<uint32_t> get_audio_token_id() const { return audio_token_id_; }
         [[nodiscard]] std::optional<uint32_t> get_pad_token_id() const { return pad_token_id_; }
 
     private:
@@ -89,6 +95,11 @@ namespace simaai::llima
         std::set<uint32_t> stop_token_ids_;
         std::optional<uint32_t> image_token_id_;
         std::optional<uint32_t> pad_token_id_;
+        std::optional<uint32_t> audio_token_id_;
+        std::string audio_token_;
+        std::string audio_begin_token_;
+        std::string audio_end_token_;
+        std::unique_ptr<Gemma4AudioPreprocessor> audio_processor_ptr_;
     };
 
 } // namespace simaai::llima
