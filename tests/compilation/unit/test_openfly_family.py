@@ -80,6 +80,21 @@ def test_image_size_follows_the_reference_pixel_budget(checkpoint):
     assert openfly.smart_resize(480, 640, 32, 32768, 65536) == (192, 288)
 
 
+def test_whole_frame_prefix_is_eight_delta_chunks(checkpoint):
+    # The reference's budget (32,768 to 65,536 pixels) keeps a whole 1920 x 1080 frame's aspect: 192 x 320,
+    # 60 image rows. With the memory slot (76 rows), the reference's system text (20 rows) and its fixed
+    # language text (8 rows) the prefix is 512 rows.
+    policy = {**json.loads((checkpoint / "config.json").read_text()),
+              "image_min_pixels": 32768, "image_max_pixels": 65536}
+    family = openfly.OpenFly(checkpoint, policy, ActionCompileOptions(embodiment="env_airsim_18",
+                                                                       camera_size=(1080, 1920)))
+    assert family.image_size == (192, 320) and family.tokens_per_image == 60
+    memory, _, image, _ = family.prefix_segments()
+    assert openfly.INSTRUCTION_TOKENS == 348
+    rows = memory.rows + 20 + image.rows + openfly.INSTRUCTION_TOKENS + 8
+    assert rows == 512 == 8 * openfly.PREFIX_DELTA_CHUNK_ROWS
+
+
 def test_prompt_follows_the_chat_template(checkpoint):
     family = _family(checkpoint)
     before, after = family.prompt_parts
