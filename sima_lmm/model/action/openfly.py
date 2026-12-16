@@ -59,9 +59,11 @@ INSTRUCTION_TEXT = "Instruction:{task}; <|history_token|>"
 IMAGE_PAD = "<|image_pad|>"
 # Instruction rows compiled (the instruction's own tokens; the fixed text around it is added). The
 # reference never truncates. With the fixed text (8 tokens counted without an instruction, 7 with one)
-# the language segment has 300 rows and a first request's prefix exactly 384 (system 20 + image 64);
-# it holds instructions up to 293 tokens, above the longest test-flight instruction (288).
-INSTRUCTION_TOKENS = 292
+# the language segment has 356 rows. The 1,100 instructions of the reference's fixed test set
+# (configs/eval/fixed_test_1100.json) take 32 to 344 language rows (median 86): all of them fit.
+# With the flight memory (76 rows), the system text (20) and a 1920 x 1080 camera (60 image rows)
+# the prefix is 512 rows, eight chunks of the delta rule.
+INSTRUCTION_TOKENS = 348
 # Recorded episodes of a policy with memory (llima-compile --data): requests per episode, each after
 # the previous request's whole chunk (the horizon, 12 steps) was executed. Episodes too short are skipped.
 EPISODE_REQUESTS = 4
