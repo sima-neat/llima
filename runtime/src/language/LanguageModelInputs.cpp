@@ -319,13 +319,13 @@ namespace simaai::llima
 
     void LanguageModel::upload_rope_tables(const RopeTable& global, const RopeTable* local)
     {
-        const auto& rope = workspace_->rope;
-        rope.global_real->upload(global.re.data());
-        rope.global_imag->upload(global.im.data());
+        // By name: a prefix-only model binds its layers to separate per-row tables.
+        get_buffer("global_freq_real").upload(global.re.data());
+        get_buffer("global_freq_imag").upload(global.im.data());
         if (local)
         {
-            rope.local_real->upload(local->re.data());
-            rope.local_imag->upload(local->im.data());
+            get_buffer("local_freq_real").upload(local->re.data());
+            get_buffer("local_freq_imag").upload(local->im.data());
         }
     }
 
@@ -350,9 +350,21 @@ namespace simaai::llima
             std::copy_n(host.re.data() + source, dim, real_rows.data() + row * dim);
             std::copy_n(host.im.data() + source, dim, imag_rows.data() + row * dim);
         }
-        const auto bytes = real_rows.size() * sizeof(Eigen::bfloat16);
-        real.upload_raw(real_rows.data(), 0, bytes);
-        imag.upload_raw(imag_rows.data(), 0, bytes);
+        // Rows start every row stride: MLA rows are padded to 16 bytes.
+        const size_t row_bytes = dim * sizeof(Eigen::bfloat16);
+        const auto stride      = real.get_buf_len(std::vector<uint32_t> { 1, static_cast<uint32_t>(dim) });
+        for (auto [buffer, rows] : { std::pair { &real, &real_rows }, std::pair { &imag, &imag_rows } })
+        {
+            if (stride == row_bytes) { buffer->upload_raw(rows->data(), 0, rows->size() * sizeof(Eigen::bfloat16)); }
+            else
+            {
+                for (size_t row = 0; row < width; ++row)
+                {
+                    buffer->upload_raw(rows->data() + row * dim, row * stride, row_bytes, false);
+                }
+                buffer->flush_cache(0, width * stride);
+            }
+        }
     }
 
     LanguageModel::StepInput LanguageModel::decode_embedding(uint32_t token_id)

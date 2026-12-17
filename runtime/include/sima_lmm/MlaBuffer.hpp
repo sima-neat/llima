@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <initializer_list>
 #include <istream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -31,6 +32,10 @@ namespace simaai::llima
         MlaBuffer& operator=(const MlaBuffer&) = delete;
         MlaBuffer(MlaBuffer&&)                 = delete;
         MlaBuffer& operator=(MlaBuffer&&)      = delete;
+        // A buffer the caller owns: `shape` of `dtype` at byte `offset` of a dma-buf, for the MLA only (no CPU
+        // mapping; host transfers throw). Holds a duplicate of the fd, so the dma-buf stays alive while adopted.
+        static std::unique_ptr<MlaBuffer>
+        adopt(std::string name, int dmabuf_fd, uint64_t offset, std::vector<size_t> shape, std::string dtype);
         void allocate();
         void try_allocate()
         {
@@ -61,7 +66,8 @@ namespace simaai::llima
         [[nodiscard]] uint8_t get_elem_size() const { return elem_size_; }
         [[nodiscard]] const std::vector<size_t>& get_shape() const { return shape_; }
         [[nodiscard]] size_t get_num_elems() const { return size_ / elem_size_; }
-        [[nodiscard]] size_t get_allocation_size() const { return size_padded_; }
+        // The bytes from the dma-buf's start to this buffer's end (an adopted buffer starts at its offset).
+        [[nodiscard]] size_t get_allocation_size() const { return base_offset_ + size_padded_; }
         [[nodiscard]] void* get_virtual_addr() const { return virtual_addr_; }
         [[nodiscard]] uint64_t get_allocation_generation() const { return allocation_generation_; }
         [[nodiscard]] int get_dmabuf_fd() const;
@@ -92,6 +98,8 @@ namespace simaai::llima
         std::vector<uint64_t> stride_;
         SimaaiDmabufT* simaai_dmabuf_ptr_ { nullptr };
         uint64_t allocation_generation_ = 0;
+        int adopted_fd_                 = -1; // A duplicate of an adopted dma-buf's fd.
+        uint64_t base_offset_           = 0;  // Byte offset of an adopted buffer in its dma-buf.
         uint64_t physical_addr_         = 0;
         void* virtual_addr_ { nullptr };
     };
