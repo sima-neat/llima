@@ -145,6 +145,15 @@ namespace
         }
         // A DFlash verification block follows the last text token.
         for (size_t i = 0; i < 16; ++i) { check_row(row + i, pos + i, pos + i, pos + i); }
+
+        // A 1x14 grid still spans 14 positions after merging down to seven tokens.
+        cfg.vm_cfg->num_spatial_patches = { 2, 28 };
+        cfg.mm_cfg->mm_tokens_per_image = 14;
+        const std::vector<uint32_t> narrow_ids(7, 9);
+        const std::vector<ImageTokenLayout> narrow_layout { { { 1, 3, 5, 7, 9, 11, 13 } } };
+        simaai::llima::test::require_throws<std::invalid_argument>(
+            [&] { calc_mrope_with_image(cfg, master, 9, narrow_ids, narrow_layout); },
+            "Merged single-row grid exceeded the master M-RoPE table");
     }
 } // namespace
 
