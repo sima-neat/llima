@@ -1,5 +1,6 @@
 """`llima run` on an action model: dispatch to the device check and refused options (no device)."""
 
+import importlib
 import sys
 import types
 from pathlib import Path
@@ -10,6 +11,10 @@ from sima_lmm.devkit.model_manager import LocalModelStore, ModelManager
 
 
 pytestmark = pytest.mark.no_hardware
+
+
+# These modules take the C++ extension's names when they are imported.
+EXTENSION_USERS = ("sima_lmm.devkit.utils", "sima_lmm.devkit.devkit_demo")
 
 
 class FakeActionCheck:
@@ -33,16 +38,19 @@ def demo(monkeypatch, tmp_path: Path):
     extension.connect_cpp = lambda *args: None
     extension.disconnect_cpp = lambda: None
     monkeypatch.setitem(sys.modules, "sima_lmm.devkit.cpp_ext", extension)
-    for name in ("sima_lmm.devkit.utils", "sima_lmm.devkit.devkit_demo"):
+    for name in EXTENSION_USERS:
         monkeypatch.delitem(sys.modules, name, raising=False)
-    from sima_lmm.devkit import devkit_demo
+    devkit_demo = importlib.import_module("sima_lmm.devkit.devkit_demo")
 
     monkeypatch.setattr(devkit_demo, "MODEL_MANAGER",
                         ModelManager(store=LocalModelStore(tmp_path / "models", "LLIMA_TEST_MODELS_PATH")))
     monkeypatch.setattr(devkit_demo, "_kill_existing_llima_session", lambda: None)
     monkeypatch.setattr(devkit_demo, "_init_logging", lambda mode, level: None)
     FakeActionCheck.runs = []
-    return devkit_demo
+    yield devkit_demo
+    # They hold the fake extension: a later test must import them with the real one.
+    for name in EXTENSION_USERS:
+        sys.modules.pop(name, None)
 
 
 def action_package(root: Path) -> Path:
