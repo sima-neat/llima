@@ -10,6 +10,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "mla/ElfPortOrder.hpp"
+
 namespace simaai::llima
 {
 
@@ -82,6 +84,9 @@ namespace simaai::llima
         std::map<std::filesystem::path, size_t> path_to_index;
         std::vector<std::filesystem::path> paths;
         std::vector<std::unique_ptr<runner::DirectMlaModel>> models;
+        // Per program, the ELF's binding order of its ports, read when the program loads; Runner binds
+        // positionally in this order.
+        std::vector<ElfPortOrder> port_orders;
         std::vector<std::weak_ptr<RuntimeProgram>> programs;
         std::vector<RuntimeSlot> ring;
         size_t ring_ports = 0;
@@ -92,6 +97,16 @@ namespace simaai::llima
         uint64_t connection_generation = 0;
         // Allocation identity follows storage when recurrent state swaps buffers.
         std::unordered_map<uint64_t, std::shared_ptr<RuntimeBufferImport>> imported_buffers;
+        // The last non-empty run_queue(): jobs, summed MLA tile time and wall time from first submit to
+        // last wait. Phase timing resets it under execution_mutex before each queue it measures.
+        struct QueueStats
+        {
+            size_t jobs        = 0;
+            uint64_t tile_us   = 0;
+            uint64_t wall_us   = 0;
+            uint64_t submit_us = 0; // Host time preparing and submitting jobs (binding checks, DMA-BUF lookups).
+            uint64_t reap_us   = 0; // Summed per-job submit-to-reap time that Runner reports.
+        } last_queue;
         // Zeroed allocation that every zero relocation port reads at offset 0; those relocations own it.
         std::weak_ptr<RuntimeBufferImport> zero_import;
         size_t zero_bytes = 0;

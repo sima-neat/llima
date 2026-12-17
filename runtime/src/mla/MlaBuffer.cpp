@@ -1,14 +1,22 @@
 #include <atomic>
+#include <cerrno>
+#include <cstring>
+#include <memory>
+
+#include <fcntl.h>
 #include <fstream>
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <unistd.h>
 #include <utility>
 
 #include <fmt/ranges.h>
 #include <simaai/simaai_heap.h>
 
 #include "MlaBuffer.hpp"
+#include "mla/DmaBufRange.hpp"
+#include "mla/SliceExtent.hpp"
 
 
 namespace simaai::llima
@@ -136,7 +144,32 @@ namespace simaai::llima
 
     MlaBuffer::~MlaBuffer()
     {
-        if (simaai_dmabuf_ptr_) { free(); }
+        if (simaai_dmabuf_ptr_ || adopted_fd_ >= 0) { free(); }
+    }
+
+
+    std::unique_ptr<MlaBuffer>
+    MlaBuffer::adopt(std::string name, int dmabuf_fd, uint64_t offset, std::vector<size_t> shape, std::string dtype)
+    {
+        auto buffer = std::make_unique<MlaBuffer>(std::move(name), std::move(shape), std::move(dtype), false);
+        if (offset % MlaRowSize != 0)
+        {
+            throw std::invalid_argument(fmt::format("{}: offset {} is not a multiple of {} bytes, the MLA's DMA "
+                                                    "address alignment",
+                                                    buffer->name_, offset, MlaRowSize));
+        }
+        buffer->adopted_fd_ = fcntl(dmabuf_fd, F_DUPFD_CLOEXEC, 0);
+        if (buffer->adopted_fd_ < 0)
+        {
+            throw std::invalid_argument(fmt::format("{}: dma-buf fd {} cannot be duplicated: {}", buffer->name_,
+                                                    dmabuf_fd, std::strerror(errno)));
+        }
+        // The MLA must stay inside the caller's dma-buf.
+        check_dmabuf_range(offset, buffer->size_padded_, dmabuf_size(buffer->adopted_fd_, buffer->name_),
+                           buffer->name_);
+        buffer->base_offset_           = offset;
+        buffer->allocation_generation_ = s_next_allocation_generation.fetch_add(1, std::memory_order_relaxed);
+        return buffer;
     }
 
 
@@ -189,6 +222,14 @@ namespace simaai::llima
 
     void MlaBuffer::free()
     {
+        if (adopted_fd_ >= 0)
+        {
+            release_mla_buffer_import(this);
+            close(adopted_fd_);
+            adopted_fd_            = -1;
+            allocation_generation_ = 0;
+            return;
+        }
         if (simaai_dmabuf_ptr_ == nullptr) { return; }
         release_mla_buffer_import(this);
         simaai_dmabuf_free(simaai_dmabuf_ptr_);
@@ -201,6 +242,7 @@ namespace simaai::llima
 
     int MlaBuffer::get_dmabuf_fd() const
     {
+        if (adopted_fd_ >= 0) { return adopted_fd_; }
         if (!simaai_dmabuf_ptr_) { throw std::logic_error("cannot get the dma-buf fd of an unallocated MLA buffer"); }
         const int fd = simaai_dmabuf_get_fd(simaai_dmabuf_ptr_);
         if (fd < 0) { throw std::runtime_error(fmt::format("Failed to get dma-buf fd for MLA buffer {}", name_)); }
@@ -392,7 +434,7 @@ namespace simaai::llima
 
     uint64_t MlaBuffer::get_buf_addr_offset(const std::optional<std::vector<uint32_t>>& begin) const
     {
-        if (!begin.has_value()) { return 0; }
+        if (!begin.has_value()) { return base_offset_; }
         if (begin->size() != shape_.size())
         {
             throw std::invalid_argument(fmt::format("Buffer {} slice rank {} does not match allocation rank {}", name_,
@@ -430,7 +472,7 @@ namespace simaai::llima
         }
         const uint64_t byte_offset = element_offset * elem_size_;
         if (byte_offset >= size_padded_) { throw std::out_of_range("MLA buffer slice starts outside allocation"); }
-        return byte_offset;
+        return base_offset_ + byte_offset;
     }
 
 
@@ -640,16 +682,15 @@ namespace simaai::llima
 
         assert(buf_ptr_ != nullptr);
         const uint64_t byte_offset = buf_ptr_->get_buf_addr_offset(begins_);
-        const uint64_t num_bytes   = buf_ptr_->get_buf_len(shapes_);
         /*
          * Size and offset are individually checked by MLABuffer.  Check their
          * combined envelope as well: a small slice near the end of an allocation
-         * must not make a file export read beyond the mapped dma-buf.
+         * must not make a file export read beyond the mapped dma-buf.  A slice
+         * without a shape (rows from a begin on) runs to the end of the buffer.
          */
-        if (byte_offset > buf_ptr_->get_allocation_size() || num_bytes > buf_ptr_->get_allocation_size() - byte_offset)
-        {
-            throw std::out_of_range("MLA buffer slice export exceeds allocation");
-        }
+        const uint64_t num_bytes =
+            slice_extent(byte_offset, shapes_ ? std::optional<uint64_t>(buf_ptr_->get_buf_len(shapes_)) : std::nullopt,
+                         buf_ptr_->get_allocation_size());
         if (num_bytes > static_cast<uint64_t>(std::numeric_limits<std::streamsize>::max()))
         {
             throw std::overflow_error("MLA buffer slice is too large for stream I/O");

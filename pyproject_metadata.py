@@ -16,9 +16,13 @@ def _version_info(version):
     }
 
 
-def _version_info_from_manifest():
+def _manifest():
     manifest = Path(__file__).parent / "deps" / "manifest.json"
-    version = str(json.loads(manifest.read_text(encoding="utf-8")).get("package-version", "")).strip()
+    return json.loads(manifest.read_text(encoding="utf-8"))
+
+
+def _version_info_from_manifest():
+    version = str(_manifest().get("package-version", "")).strip()
     return _version_info(version), version
 
 
@@ -58,6 +62,9 @@ def get_version(pkg_dir):
         if proc.returncode != 0:
             raise RuntimeError("ERROR: unable to execute git log")
         vinfo['git_hash'] = proc.stdout.read().decode('utf-8').rstrip()
+
+    # The platform the compiled models target (sima_lmm.utils.llima_versions).
+    vinfo["platform"] = str(_manifest().get("platform-version", "")).strip()
 
     if not os.path.exists(pkg_dir):
         os.makedirs(pkg_dir)

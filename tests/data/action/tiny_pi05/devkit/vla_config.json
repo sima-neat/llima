@@ -1,0 +1,288 @@
+{
+  "backbone": {
+    "audio_cfg": null,
+    "language_model_name": "tiny_pi05_language",
+    "lm_cfg": {
+      "arch": "gemma",
+      "attn_cfg": {
+        "attention_bias": false,
+        "attention_dropout": 0.0,
+        "attn_output_gate": false,
+        "head_dim": 16,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "query_pre_attn_scalar": 0,
+        "sliding_head_dim": null,
+        "sliding_window": 0,
+        "swa_enable": false
+      },
+      "attn_logit_softcapping": null,
+      "conv_L_cache": 3,
+      "conv_bias": false,
+      "data_type": "float32",
+      "draft_vocab_size": 0,
+      "final_logit_softcapping": null,
+      "hidden_size": 32,
+      "hidden_size_per_layer_input": 0,
+      "layer_types": [
+        "full_attention",
+        "full_attention"
+      ],
+      "linear_attn_cfg": null,
+      "lm_head_num_splits": 1,
+      "lm_head_split_dim": 64,
+      "lora_cfg": null,
+      "mlp_cfg": {
+        "act": "gelu_pytorch_tanh",
+        "intermediate_size": 64,
+        "mlp_bias": false,
+        "num_layers": 3,
+        "swiglu_limit": null
+      },
+      "model_type": "gemma",
+      "moe_cfg": null,
+      "num_hidden_layers": 2,
+      "num_kv_shared_layers": 0,
+      "rms_norm_eps": 1e-06,
+      "rms_norm_unit_offset": true,
+      "rope_cfg": {
+        "rope_dimension_count": 16,
+        "rope_full_width": true,
+        "rope_local_base_freq": 10000.0,
+        "rope_scaling": {
+          "attention_factor": null,
+          "beta_fast": 32.0,
+          "beta_slow": 1.0,
+          "factor": 1.0,
+          "high_freq_factor": 0,
+          "long_factor": null,
+          "low_freq_factor": 0,
+          "mrope_interleaved": false,
+          "mrope_section": null,
+          "original_max_position_embeddings": 0,
+          "rope_type": "default",
+          "short_factor": null,
+          "truncate": true
+        },
+        "rope_theta": 10000.0,
+        "sliding_rope_dimension_count": null
+      },
+      "speculative_decoding_cfg": null,
+      "token_cfg": {
+        "vocab_size": 64
+      },
+      "use_double_wide_mlp": false
+    },
+    "mm_cfg": {
+      "downsample_factor": 1,
+      "hidden_act": null,
+      "mm_tokens_per_image": 256,
+      "num_layers": 1,
+      "proj_dim": 32,
+      "projector_layer_norm_eps": null,
+      "projector_use_layernorm": true,
+      "unshuffle_channel_major": false
+    },
+    "model_name": "tiny_pi05",
+    "model_type": "vlm-paligemma",
+    "pipeline_cfg": {
+      "chat_template": null,
+      "future_token_mask_size": 1,
+      "input_token_group_offsets": [
+        0
+      ],
+      "input_token_group_size": 520,
+      "long_context_future_token_mask_size": null,
+      "max_num_tokens": 528,
+      "quantize_embeddings": false,
+      "quantize_kv_cache": false,
+      "return_logits": false,
+      "system_prompt": null
+    },
+    "vision_model_name": [
+      "tiny_pi05_vision_layer0"
+    ],
+    "vm_cfg": {
+      "arch": "siglip",
+      "cls_embed": false,
+      "deepstack_visual_indexes": [],
+      "fullatt_block_indexes": [],
+      "hidden_act": "gelu_pytorch_tanh",
+      "hidden_size": 16,
+      "image_size": 224,
+      "intermediate_size": 32,
+      "layer_norm_eps": 1e-06,
+      "model_type": "siglip_vision_model",
+      "num_attention_heads": 2,
+      "num_hidden_layers": 1,
+      "num_position_embeddings": 0,
+      "patch_size": 14,
+      "rope_theta": 10000.0,
+      "spatial_merge_size": 0,
+      "temporal_patch_size": 0,
+      "window_size": 0
+    }
+  },
+  "family": "pi05",
+  "head": {
+    "action_dim": 3,
+    "action_lanes": 8,
+    "conditioning": "adarms",
+    "expert_layers": [
+      {
+        "attention": "joint",
+        "kv_layer": 0
+      },
+      {
+        "attention": "joint",
+        "kv_layer": 1
+      }
+    ],
+    "graphs": [
+      [
+        0,
+        2
+      ]
+    ],
+    "horizon": 4,
+    "layers_per_graph": 2,
+    "lm_cfg": {
+      "arch": "gemma",
+      "attn_cfg": {
+        "attention_bias": false,
+        "attention_dropout": 0.0,
+        "attn_output_gate": false,
+        "head_dim": 16,
+        "num_attention_heads": 2,
+        "num_key_value_heads": 1,
+        "query_pre_attn_scalar": 0,
+        "sliding_head_dim": null,
+        "sliding_window": 0,
+        "swa_enable": false
+      },
+      "attn_logit_softcapping": null,
+      "conv_L_cache": 3,
+      "conv_bias": false,
+      "data_type": "float32",
+      "draft_vocab_size": 0,
+      "final_logit_softcapping": null,
+      "hidden_size": 32,
+      "hidden_size_per_layer_input": 0,
+      "layer_types": [
+        "full_attention",
+        "full_attention"
+      ],
+      "linear_attn_cfg": null,
+      "lm_head_num_splits": 1,
+      "lm_head_split_dim": 64,
+      "lora_cfg": null,
+      "mlp_cfg": {
+        "act": "gelu_pytorch_tanh",
+        "intermediate_size": 64,
+        "mlp_bias": false,
+        "num_layers": 3,
+        "swiglu_limit": null
+      },
+      "model_type": "gemma",
+      "moe_cfg": null,
+      "num_hidden_layers": 2,
+      "num_kv_shared_layers": 0,
+      "rms_norm_eps": 1e-06,
+      "rms_norm_unit_offset": true,
+      "rope_cfg": {
+        "rope_dimension_count": 16,
+        "rope_full_width": true,
+        "rope_local_base_freq": 10000.0,
+        "rope_scaling": {
+          "attention_factor": null,
+          "beta_fast": 32.0,
+          "beta_slow": 1.0,
+          "factor": 1.0,
+          "high_freq_factor": 0,
+          "long_factor": null,
+          "low_freq_factor": 0,
+          "mrope_interleaved": false,
+          "mrope_section": null,
+          "original_max_position_embeddings": 0,
+          "rope_type": "default",
+          "short_factor": null,
+          "truncate": true
+        },
+        "rope_theta": 10000.0,
+        "sliding_rope_dimension_count": null
+      },
+      "speculative_decoding_cfg": null,
+      "token_cfg": {
+        "vocab_size": 64
+      },
+      "use_double_wide_mlp": false
+    },
+    "num_layers": 2,
+    "suffix_attention": "bidirectional",
+    "time_embedding": {
+      "dim": 32,
+      "max_period": 4.0,
+      "min_period": 0.004
+    },
+    "type": "expert"
+  },
+  "integrator": {
+    "dt": -0.3333333333333333,
+    "method": "euler",
+    "num_steps": 3,
+    "t_start": 1.0
+  },
+  "model_type": "vla-pi05",
+  "policy_contract": "devkit/policy_contract.json",
+  "prefix": {
+    "kv_dtype": "bfloat16",
+    "num_layers": 2,
+    "outputs": [
+      "kv"
+    ],
+    "rows": 520,
+    "segments": [
+      {
+        "att": 0,
+        "key": "observation.images.image",
+        "kind": "image",
+        "rows": 256
+      },
+      {
+        "att": 0,
+        "key": "observation.images.wrist",
+        "kind": "image",
+        "rows": 256
+      },
+      {
+        "att": 0,
+        "key": "observation.language",
+        "kind": "language",
+        "rows": 8
+      }
+    ],
+    "tokens": 520
+  },
+  "schema": 1,
+  "source_type": "pi05",
+  "step_tables": {
+    "adarms_l0": {
+      "dtype": "float32",
+      "file": "npy_files/step_adarms_l0.npy",
+      "port": "adarms",
+      "row": "step",
+      "shape": [
+        3,
+        5,
+        96
+      ],
+      "unit": "tiny_pi05_action_expert_l0"
+    }
+  },
+  "task": "vision_language_action",
+  "versions": {
+    "llima": "0.0.0",
+    "model_sdk": "0.0.0",
+    "platform": "0.0.0"
+  }
+}

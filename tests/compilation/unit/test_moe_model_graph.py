@@ -47,7 +47,8 @@ def _config(arch, *, norm_topk_prob=False, quantize_embeddings=False):
     pipeline.quantize_embeddings = quantize_embeddings
     pipeline.quantize_kv_cache = False
     pipeline.return_logits = True
-    return SimpleNamespace(lm_cfg=lm, pipeline_cfg=pipeline, model_type="llm-test", vm_cfg=None)
+    return SimpleNamespace(lm_cfg=lm, pipeline_cfg=pipeline, model_type="llm-test", vm_cfg=None,
+                           attention_mask_input=False)
 
 
 def _model(cls, cfg, params, path, **kwargs):

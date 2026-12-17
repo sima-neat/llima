@@ -229,7 +229,7 @@ class LanguagePostModel(LanguagePostBaseModel):
         if needs_deepstack and mla_input_deepstack is not None:
             final_output = graph.add(final_output, mla_input_deepstack)
 
-        if self.layer_idx == self.cfg.lm_cfg.num_hidden_layers - 1:
+        if self.layer_idx == self.cfg.lm_cfg.num_hidden_layers - 1 and getattr(self.cfg, "lm_head_in_last_layer", True):
             outputs = self._build_post_transformer(graph, final_output)
         else:
             outputs = [final_output]
