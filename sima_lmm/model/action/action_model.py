@@ -46,7 +46,7 @@ from sima_lmm.model.action.source_prior import SourcePriorModel
 from sima_lmm.model.action.state_encoder import StateEncoderModel
 from sima_lmm.model.action.prefix_layout import SegmentKind, instruction_rows, limit_instruction
 from sima_lmm.model.action.family import (
-    ActionCompileOptions, ActionFamily, find_action_family, load_action_family, read_policy_config,
+    ActionCompileOptions, ActionFamily, family_options, find_action_family, load_action_family, read_policy_config,
 )
 from sima_lmm.model.action.vla_config import (
     ACTION_HEAD_PARTS, POLICY_CONTRACT_FILE_NAME, Bind, UNITS_FILE_NAME, UNITS_SCHEMA, VLA_CONFIG_FILE_NAME,
@@ -283,7 +283,7 @@ class ActionModel(BaseModel):
         if name is None:
             raise ValueError(f"{checkpoint} is not a supported action-model checkpoint")
         policy = read_policy_config(checkpoint)
-        if options.camera_size is None and options.dataset is not None:
+        if options.camera_size is None and options.dataset is not None and "camera_size" in family_options(name):
             from sima_lmm.model.action.fixtures import dataset_camera_size
 
             options = dataclasses.replace(options, camera_size=dataset_camera_size(Path(options.dataset)))

@@ -205,6 +205,10 @@ def _read_json(path: Path) -> Any:
         raise FileNotFoundError(f"GR00T checkpoint file missing: {path}") from None
 
 
+# Family-specific compile options GR00T reads (family.family_options): the embodiment and the camera size.
+OPTIONS = frozenset({"embodiment", "camera_size"})
+
+
 def matches(config: dict[str, Any]) -> bool:
     """Whether a checkpoint config.json describes a GR00T policy."""
     return config.get("model_type") in VERSIONS

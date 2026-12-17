@@ -3,7 +3,8 @@
 A family is a module ``sima_lmm.model.action.<family>`` with
 
 * ``matches(policy_config: dict) -> bool``: whether a checkpoint's config.json is this family;
-* ``load(checkpoint: Path, options: ActionCompileOptions) -> ActionFamily``.
+* ``load(checkpoint: Path, options: ActionCompileOptions) -> ActionFamily``;
+* optionally ``OPTIONS: frozenset[str]``, the family-specific options it reads.
 
 The returned object answers everything the generic compiler needs (ActionFamily). Versions
 inside a family are configuration; nothing outside the family module names a family.
@@ -214,6 +215,13 @@ def family_of(policy: dict[str, Any]) -> str | None:
         if module.matches(policy):
             return name
     return None
+
+
+def family_options(name: str) -> frozenset[str]:
+    """The family-specific options (its module's OPTIONS) a family reads."""
+    if name not in FAMILY_MODULES:
+        raise ValueError(f"Unknown action-model family {name!r}; known: {', '.join(FAMILY_MODULES)}")
+    return frozenset(getattr(importlib.import_module(f"sima_lmm.model.action.{name}"), "OPTIONS", ()))
 
 
 def load_action_family(
