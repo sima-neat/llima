@@ -327,6 +327,12 @@ namespace simaai::llima
                                     &image_layouts[image_idx].cells :
                                     nullptr;
             const size_t num_image_tokens = cells ? cells->size() : mm_tokens_per_image;
+            // Text and decode rows use the rest of the master table. The image's position span
+            // must fit its token span, otherwise the final rows would read past that table.
+            if (num_image_tokens < max_num_grids_hw)
+            {
+                throw std::invalid_argument("Image token merging must retain at least the longest grid dimension");
+            }
             if (token_idx + num_image_tokens > input_token_ids.size())
             {
                 throw std::runtime_error("Not enough of input tokens for image " + std::to_string(image_idx));
