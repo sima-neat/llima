@@ -299,3 +299,18 @@ def test_lora_remote_root_destination_keeps_root(
     assert script.splitlines()[0] == "test -d /elf_files || exit 5"
     assert "mkdir -p -- /npy_files" in script
     assert copies[0][1] == "devkit:/npy_files"
+
+
+def test_action_model_deploy_copies_fixtures(tmp_path: Path, monkeypatch) -> None:
+    source = tmp_path / "policy_out"
+    for name in ("devkit", "mpk", "npy_files", "policy", "fixtures/s00"):
+        (source / name).mkdir(parents=True)
+    calls: list = []
+    monkeypatch.setattr(deploy_lmm.subprocess, "check_call", lambda cmd, **kwargs: calls.append(cmd))
+
+    deploy_lmm._deploy_sima_files(source, "dst")
+
+    rsync = calls[-1]
+    assert rsync[0] == "rsync" and rsync[-1] == "dst"
+    assert source / "fixtures" in rsync
+    assert f"{source / 'policy'}/" in rsync

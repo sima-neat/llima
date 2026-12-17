@@ -110,6 +110,7 @@ class VlmArchType(str, ExtensibleEnum):
     LLM_QWEN2 = "llm-qwen2"
     LLM_QWEN3 = "llm-qwen3"
     VLM_CUSTOM = "vlm-custom"
+    VLM_EAGLE = "vlm-eagle"
     VLM_GEMMA3 = "vlm-gemma3"
     VLM_GEMMA4 = "vlm-gemma4"
     VLM_LFM2_VL = "vlm-lfm2_vl"
@@ -375,6 +376,10 @@ class MMConnectionConfig(BaseConfig):
         proj_dim: The number of projected tokens for an image.
         downsample_factor: Reduces vision tokens by factor² via PixelUnshuffle.
         projector_use_layernorm: Whether the LFM2 projector applies LayerNorm.
+        unshuffle_channel_major: The projector's pixel-unshuffle orders channels by input channel
+            (torch's pixel_unshuffle) instead of by position within the block.
+        projector_layer_norm_eps: Epsilon of the projector's LayerNorm; None takes the vision
+            tower's layer_norm_eps.
     """
     num_layers: int = 2
     hidden_act: str = "gelu"
@@ -382,6 +387,8 @@ class MMConnectionConfig(BaseConfig):
     proj_dim: int = 0
     downsample_factor: int = 1
     projector_use_layernorm: bool = True
+    unshuffle_channel_major: bool = False
+    projector_layer_norm_eps: float | None = None
 
     def set_config(self, vm_arch: VisionArchType, lm_hidden_size: int, model_cfg: dict):
         super().set_config(model_cfg)
@@ -1221,9 +1228,9 @@ class VlmConfig(BaseConfig):
             self.mm_cfg.set_config(vm_arch, self.lm_cfg.hidden_size, model_cfg)
         self.pipeline_cfg = PipelineConfig()
 
-    @staticmethod
+    @classmethod
     def from_hf_config(
-        model_format: ModelFormat, model_path: Path, model_cfg: dict,
+        cls, model_format: ModelFormat, model_path: Path, model_cfg: dict,
         image_resolution: list[int] | None = None
     ) -> "VlmConfig":
         """
@@ -1274,7 +1281,7 @@ class VlmConfig(BaseConfig):
             gguf_name = GgufFileType.name_from_value(gguf_type)
             data_type = LlmDataType.value_from_name(gguf_name)
 
-        vlm_cfg = VlmConfig()
+        vlm_cfg = cls()
         vlm_cfg.set_config(
             data_type, model_type, vm_arch, lm_arch, text_config, vision_config,
             model_cfg, model_format=model_format
@@ -1299,8 +1306,14 @@ class VlmConfig(BaseConfig):
                     height, width = image_resolution
                     if height * width > 262144:
                         raise RuntimeError(f"Input image resolution ({height}x{width}) exceeds the maximum allowed 262,144 pixels for single-block processing in Siglip2.")
-                    if height % 32 != 0 or width % 32 != 0:
-                        raise RuntimeError(f"Input image dimensions ({height}x{width}) must be divisible by 32 for Siglip2 based models.")
+                    # SigLIP2 towers (LFM2-VL, Eagle) reach this branch; downsample_factor is an int
+                    # field defaulting to 1, set from the configuration's downsample_factor.
+                    divisor = vlm_cfg.vm_cfg.patch_size * vlm_cfg.mm_cfg.downsample_factor
+                    if height % divisor != 0 or width % divisor != 0:
+                        raise RuntimeError(
+                            f"Input image dimensions ({height}x{width}) must be divisible by {divisor} "
+                            "(patch_size * downsample_factor) for Siglip2 based models."
+                        )
                     vlm_cfg.vm_cfg.image_size = image_resolution
                 elif vlm_cfg.vm_cfg.arch in (
                     VisionArchType.QWEN2_VISION_ENCODER,
@@ -1353,7 +1366,7 @@ class VlmConfig(BaseConfig):
                 vlm_cfg.mm_cfg.mm_tokens_per_image = (
                     vlm_cfg.vm_cfg.num_patches // vlm_cfg.mm_cfg.downsample_factor
                 ) ** 2
-            if vlm_cfg.model_type in (VlmArchType.VLM_LFM2_VL, VlmArchType.VLM_GEMMA4):
+            if vlm_cfg.model_type in (VlmArchType.VLM_LFM2_VL, VlmArchType.VLM_EAGLE, VlmArchType.VLM_GEMMA4):
                 if not vlm_cfg.vm_cfg.temporal_patch_size:
                     vlm_cfg.vm_cfg.temporal_patch_size = 1
         else:
@@ -1378,6 +1391,22 @@ class VlmConfig(BaseConfig):
     @property
     def is_multimodal(self) -> bool:
         return self.vm_cfg is not None and self.mm_cfg is not None
+
+    @property
+    def attention_mask_input(self) -> bool:
+        """Whether multi-token attention takes its mask as a model input (bidirectional prefix)."""
+        return self.model_type == VlmArchType.VLM_PALIGEMMA
+
+    @property
+    def lm_head_in_last_layer(self) -> bool:
+        """Whether the last layer's post graph also applies the final norm and the LM head."""
+        return True
+
+    @property
+    def linear_valid_mask_on_input(self) -> bool:
+        """Whether a Gated DeltaNet layer's valid mask zeroes the masked rows' mixer input
+        (as Transformers does) rather than leaving the recurrent state unchanged on them."""
+        return False
 
     @property
     def is_supported_multimodal(self) -> bool:

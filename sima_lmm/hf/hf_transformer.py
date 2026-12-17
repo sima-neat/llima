@@ -246,6 +246,9 @@ class LocalHuggingFaceModel:
     layer_names: dict
     params: dict | None = None
     compressed_tensors_config: CompressedTensorsConfig | None = None
+    # Canonical tensor name -> name stored in the safetensors files, for checkpoints whose
+    # tensors are read under other names (weight_map holds the canonical names).
+    stored_names: dict[str, str] | None = None
 
     @staticmethod
     def create_from_directory(
@@ -452,17 +455,24 @@ class LocalHuggingFaceModel:
 
     def _load_safetensors_tensor(self, safetensors_file: Path, tensor_name: str) -> np.ndarray:
         """Load one tensor without materializing every tensor in the safetensors file."""
+        if self.stored_names is not None:
+            tensor_name = self.stored_names.get(tensor_name, tensor_name)
         with safe_open(safetensors_file, framework="numpy") as f:
             return f.get_tensor(tensor_name)
 
 
     def load_all_params(self):
         self.params = dict()
+        canonical = (
+            None if self.stored_names is None
+            else {stored: name for name, stored in self.stored_names.items()}
+        )
         for safetensors_filename in set(self.weights.values()):
             with safe_open(safetensors_filename, framework="numpy") as f:
-                self.params.update(
-                    {tensor_name: f.get_tensor(tensor_name) for tensor_name in f.keys()}
-                )
+                for tensor_name in f.keys():
+                    name = tensor_name if canonical is None else canonical.get(tensor_name)
+                    if name is not None:
+                        self.params[name] = f.get_tensor(tensor_name)
 
     def unload_all_params(self):
         self.params = None

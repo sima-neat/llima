@@ -18,6 +18,13 @@ if(NOT MANIFEST_VERSION_RESULT EQUAL 0 OR SIMA_LMM_MANIFEST_VERSIONS STREQUAL ""
         "Failed to read package-version from deps/manifest.json")
 endif()
 set(SIMA_LMM_PACKAGE_BASE_VERSION "${SIMA_LMM_MANIFEST_VERSIONS}")
+execute_process(
+    COMMAND python3 -c "import json; data=json.load(open('deps/manifest.json', encoding='utf-8')); print(data['platform-version'])"
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    OUTPUT_VARIABLE SIMA_LMM_PLATFORM_VERSION
+    ERROR_QUIET
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+)
 
 if(NOT DEFINED SKBUILD_PROJECT_VERSION)
     set(SKBUILD_PROJECT_VERSION "${SIMA_LMM_PACKAGE_BASE_VERSION}")
@@ -353,6 +360,9 @@ find_library(
 file(GLOB_RECURSE SOURCES CONFIGURE_DEPENDS "runtime/src/*.cpp")
 
 add_library(${TARGET_RUNTIME} SHARED ${SOURCES})
+# Camera transforms are defined by separately rounded floating-point operations, and these loops are
+# written to be vectorized.
+set_source_files_properties(runtime/src/vlm/CameraTransform.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off;$<$<NOT:$<CONFIG:Debug>>:-O3>")
 set_target_properties(
     ${TARGET_RUNTIME}
     PROPERTIES
@@ -369,6 +379,7 @@ target_compile_definitions(
     PRIVATE
         SIMA_LMM_DEFAULT_ASSETS_DIR="${CMAKE_INSTALL_FULL_DATADIR}/sima_lmm/assets"
         SIMA_LMM_PACKAGE_VERSION="${SIMA_LMM_PACKAGE_VERSION}"
+        SIMA_LMM_PLATFORM_VERSION="${SIMA_LMM_PLATFORM_VERSION}"
 )
 
 target_compile_options(
@@ -522,6 +533,7 @@ if(SIMA_LMM_INSTALL_PYTHON_PACKAGE)
 "major: ${PROJECT_VERSION_MAJOR}
 minor: ${PROJECT_VERSION_MINOR}
 patch: ${PROJECT_VERSION_PATCH}
+platform: \"${SIMA_LMM_PLATFORM_VERSION}\"
 ")
 
     install(

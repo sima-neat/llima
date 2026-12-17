@@ -1,0 +1,131 @@
+{
+  "actions": {
+    "horizon": 4,
+    "key": "action",
+    "padded_size": 8,
+    "size": 3
+  },
+  "cameras": [
+    {
+      "height": 224,
+      "interpolation": "bilinear",
+      "key": "observation.images.image",
+      "mean": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "missing_camera_value": -1.0,
+      "optional": true,
+      "order": 0,
+      "padding": "center",
+      "range": [
+        -1.0,
+        1.0
+      ],
+      "resize": "resize_with_pad",
+      "source_height": 256,
+      "source_width": 256,
+      "std": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "width": 224
+    },
+    {
+      "height": 224,
+      "interpolation": "bilinear",
+      "key": "observation.images.wrist",
+      "mean": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "missing_camera_value": -1.0,
+      "optional": true,
+      "order": 1,
+      "padding": "center",
+      "range": [
+        -1.0,
+        1.0
+      ],
+      "resize": "resize_with_pad",
+      "source_height": 256,
+      "source_width": 256,
+      "std": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "width": 224
+    }
+  ],
+  "instruction": {
+    "add_bos": true,
+    "append_newline": false,
+    "clean_text": {
+      "replace": [
+        [
+          "_",
+          " "
+        ],
+        [
+          "\n",
+          " "
+        ]
+      ],
+      "strip": true
+    },
+    "max_tokens": 8,
+    "state_bins": 256,
+    "state_range": [
+      -1.0,
+      1.0
+    ],
+    "template": "Task: {task}, State: {state};\nAction: ",
+    "tokenizer": "devkit/tokenizer.json",
+    "truncation": "right"
+  },
+  "normalization": {
+    "action": {
+      "eps": 1e-08,
+      "key": "action",
+      "mean": [
+        0.5,
+        0.5,
+        0.5
+      ],
+      "mode": "mean_std",
+      "source": "policy_postprocessor_step_0_unnormalizer_processor.safetensors",
+      "std": [
+        2.0,
+        2.0,
+        2.0
+      ]
+    },
+    "state": {
+      "eps": 1e-08,
+      "key": "observation.state",
+      "mean": [
+        0.0,
+        1.0,
+        2.0,
+        3.0
+      ],
+      "mode": "mean_std",
+      "source": "policy_preprocessor_step_1_normalizer_processor.safetensors",
+      "std": [
+        1.0,
+        1.0,
+        1.0,
+        1.0
+      ]
+    }
+  },
+  "state": {
+    "key": "observation.state",
+    "padded_size": 8,
+    "size": 4
+  }
+}

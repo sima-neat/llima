@@ -119,6 +119,14 @@ def _deploy_sima_files(src_sima_dir: Path, dst_dir: Path | str, rsh: str | None 
     src_npy_dir = src_devkit_dir.parent / "npy_files"
     if src_npy_dir.is_dir():
         src_dirs.append(src_npy_dir)
+    # Action models: the recorded requests `llima run` checks the policy against.
+    src_fixtures_dir = src_devkit_dir.parent / "fixtures"
+    if src_fixtures_dir.is_dir():
+        src_dirs.append(src_fixtures_dir)
+    # Action models: config.json and LeRobot processor files go to the model directory's root.
+    src_policy_dir = src_devkit_dir.parent / "policy"
+    if src_policy_dir.is_dir():
+        src_dirs.append(f"{src_policy_dir}/")
 
     # Use rsync to copy the data to the destination.
     rsh_args = ["-e", rsh] if rsh else []

@@ -83,7 +83,8 @@ namespace simaai::llima
                     mask_kind = language.is_spec_decode() ? CacheMaskLayout::Speculative : CacheMaskLayout::Single;
                 }
             }
-            else if (mask_size > queries) { mask_kind = CacheMaskLayout::Group; }
+            // A prefix group always takes its explicit [queries, context] mask.
+            else if (mask_size > queries || config.prefix) { mask_kind = CacheMaskLayout::Group; }
             uint8_t next = Key + 1;
             if (config.pipeline_cfg.quantize_kv_cache) { key_scale = next++; }
             if (mask_kind != CacheMaskLayout::None) { mask = next++; }
