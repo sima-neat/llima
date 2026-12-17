@@ -19,7 +19,7 @@
 namespace simaai::llima::action
 {
 
-    // Cosine similarity, mean and maximum absolute error over all actions.
+    // Cosine similarity (two zero chunks: 1, one: 0), mean and maximum absolute error over all actions.
     struct Fidelity
     {
         double cosine   = 0.0;
