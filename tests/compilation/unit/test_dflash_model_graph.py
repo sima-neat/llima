@@ -326,3 +326,161 @@ def test_dflash_input_embedding_scale_must_be_one(model_config, dflash_cfg, expe
         )
     else:
         assert settings == {}
+
+
+def _rms_norm(values, weight, eps):
+    return values * weight / np.sqrt(np.mean(values**2, axis=-1, keepdims=True) + eps)
+
+
+def _reference_dflash2_post_graph(model, hidden, self_attn):
+    """Independent NumPy reference for the DFlash 2 draft post graph."""
+    eps = model.cfg.lm_cfg.rms_norm_eps
+    hidden_in = hidden[0, 0] if hidden.ndim == 4 else hidden
+    tokens = hidden_in.shape[0]
+    attn_in = self_attn[0, 0] if self_attn.ndim == 4 else self_attn
+
+    o_proj = attn_in @ model.get_hf_param("layers.0.self_attn.o_proj.weight").T
+    input_ln = _rms_norm(hidden_in, model.get_hf_param("layers.0.input_layernorm.weight"), eps)
+
+    attn_proj = model.get_hf_param("layers.0.attention_conv.kernel_projection.weight")
+    attn_base = model.get_hf_param("layers.0.attention_conv.base_kernel")
+    dynamic_attn = (input_ln @ attn_proj.T).reshape(tokens, 2, 2, 2)
+    attn_conv_out = _reference_dflash2_conv(o_proj, dynamic_attn[:, 1], attn_base[1], 16)
+
+    add1 = hidden_in + attn_conv_out
+    rms_norm2 = _rms_norm(add1, model.get_hf_param("layers.0.post_attention_layernorm.weight"), eps)
+
+    mlp_proj = model.get_hf_param("layers.0.mlp_conv.kernel_projection.weight")
+    mlp_base = model.get_hf_param("layers.0.mlp_conv.base_kernel")
+    dynamic_mlp = (rms_norm2 @ mlp_proj.T).reshape(tokens, 2, 2, 2)
+    mlp_conv_in = _reference_dflash2_conv(rms_norm2, dynamic_mlp[:, 0], mlp_base[0], 16)
+
+    gate = model.get_hf_param("layers.0.mlp.gate_proj.weight")
+    up = model.get_hf_param("layers.0.mlp.up_proj.weight")
+    down = model.get_hf_param("layers.0.mlp.down_proj.weight")
+    gate_out = mlp_conv_in @ gate.T
+    up_out = mlp_conv_in @ up.T
+    mlp_out = (gate_out * (1.0 / (1.0 + np.exp(-gate_out)))) * up_out @ down.T
+    mlp_conv_out = _reference_dflash2_conv(mlp_out, dynamic_mlp[:, 1], mlp_base[1], 16)
+
+    add2 = add1 + mlp_conv_out
+    norm_out = _rms_norm(add2, model.get_hf_param("norm.weight"), eps)
+    norm_out = norm_out[1:]
+
+    head = model.dflash_target_hf_model.load_np_param("lm_head.weight")
+    head_weight = head[1] if isinstance(head, tuple) else head
+    lm_head_0 = norm_out @ head_weight[0:32].T
+    lm_head_1 = norm_out @ head_weight[32:64].T
+    selector = norm_out @ model.get_hf_param("candidate_selector.hidden_projection.weight").T
+    return [lm_head_0, lm_head_1, selector]
+
+
+def test_dflash2_post_graph_matches_reference(tmp_path):
+    """Runs the DFlash 2 draft post graph and compares its outputs to an independent NumPy reference."""
+    tokens = 8
+    rng = np.random.default_rng(7)
+    hidden = rng.normal(0, 0.1, (1, 1, tokens, 32)).astype(np.float32)
+    self_attn = rng.normal(0, 0.1, (1, 1, tokens, 32)).astype(np.float32)
+
+    model = _model(LanguagePostModel, tmp_path, tokens, dflash2=True)
+    # A plain float lm_head keeps the reference a plain matmul; the convolutions under test are unchanged.
+    head_weight = rng.normal(0, 0.05, (64, 32)).astype(np.float32)
+    model.dflash_target_hf_model = SimpleNamespace(
+        param_exists=lambda name: name == "lm_head.weight", load_np_param=lambda _: head_weight,
+    )
+    net = _net(model, quantizable=False)
+    result = _run(net, {"input": hidden, "self_attn": self_attn}, quantizable=False)
+
+    expected = _reference_dflash2_post_graph(model, hidden, self_attn)
+    assert len(result) == len(expected)
+    for actual, ref in zip(result, expected):
+        np.testing.assert_allclose(
+            np.asarray(actual, np.float32).reshape(ref.shape),
+            ref,
+            rtol=0.03,
+            atol=0.03 * float(np.abs(ref).max()),
+        )
+
+
+def _make_fake_draft_model(tmp_path, *, dflash2=True):
+    from sima_lmm.config.vlm_config import (
+        LanguageModelConfig,
+        PipelineConfig,
+        SpeculativeDecodingConfig,
+        TokenEmbedConfig,
+        VlmConfig,
+    )
+    from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
+    from sima_lmm.model.base import BaseModel
+
+    spec = SpeculativeDecodingConfig(
+        method="dflash",
+        is_draft=True,
+        speculative_budget=8,
+        dflash_conv_kernel_size=2 if dflash2 else 0,
+        dflash_conv_group_size=16 if dflash2 else 0,
+        dflash_selector_rank=8 if dflash2 else 0,
+        dflash_selector_top_k=4 if dflash2 else 0,
+    )
+    lm_cfg = LanguageModelConfig(
+        arch=LlmArchType.LLAMA,
+        hidden_size=32,
+        num_hidden_layers=1,
+        layer_types=["full_attention"],
+        token_cfg=TokenEmbedConfig(vocab_size=64),
+        speculative_decoding_cfg=spec,
+    )
+    cfg = VlmConfig(
+        model_name="test_draft",
+        model_type="llm-test",
+        lm_cfg=lm_cfg,
+        pipeline_cfg=PipelineConfig(quantize_embeddings=False, quantize_kv_cache=False),
+    )
+    model = object.__new__(BaseModel)
+    model.cfg = cfg
+    model.model_name = "test_draft"
+    model.sima_path = tmp_path
+    model.hf_model = LocalHuggingFaceModel(
+        hf_cache=tmp_path, weights={}, config={}, weight_map={}, metadata={}, layer_names={},
+    )
+    model.get_language_embeddings_tensor = lambda: (None, None)
+    return model
+
+
+def test_dflash2_codebook_files_written(tmp_path):
+    """Runs gen_devkit_files for a DFlash 2 draft and checks the selector codebook file names, sizes, and bf16
+    values."""
+    model = _make_fake_draft_model(tmp_path, dflash2=True)
+    rng = np.random.default_rng(42)
+    predecessor = rng.normal(0, 1, (64, 8)).astype(np.float32)
+    successor = rng.normal(0, 1, (64, 8)).astype(np.float32)
+    model.get_hf_param = lambda name: {
+        "candidate_selector.predecessor_codebook": predecessor,
+        "candidate_selector.successor_codebook": successor,
+    }[name]
+
+    model.gen_devkit_files({})
+
+    devkit = tmp_path / "devkit"
+    pred_file = devkit / "test_draft_language_dflash2_predecessor_codebook.bin"
+    succ_file = devkit / "test_draft_language_dflash2_successor_codebook.bin"
+    assert pred_file.is_file(), f"Missing {pred_file}"
+    assert succ_file.is_file(), f"Missing {succ_file}"
+    assert pred_file.stat().st_size == 64 * 8 * 2, f"Wrong size {pred_file.stat().st_size}"
+    assert succ_file.stat().st_size == 64 * 8 * 2, f"Wrong size {succ_file.stat().st_size}"
+    np.testing.assert_array_equal(np.fromfile(pred_file, dtype=bfloat16).reshape(64, 8), predecessor.astype(bfloat16))
+    np.testing.assert_array_equal(np.fromfile(succ_file, dtype=bfloat16).reshape(64, 8), successor.astype(bfloat16))
+
+
+def test_dflash2_codebook_files_absent_for_non_dflash2(tmp_path):
+    """Runs gen_devkit_files for a DFlash draft and checks the selector codebook file output."""
+    model = _make_fake_draft_model(tmp_path, dflash2=False)
+    model.get_hf_param = lambda name: np.zeros((64, 8), np.float32)
+
+    model.gen_devkit_files({})
+
+    devkit = tmp_path / "devkit"
+    pred_file = devkit / "test_draft_language_dflash2_predecessor_codebook.bin"
+    succ_file = devkit / "test_draft_language_dflash2_successor_codebook.bin"
+    assert not pred_file.exists(), f"{pred_file} should not exist for non-DFlash 2 draft"
+    assert not succ_file.exists(), f"{succ_file} should not exist for non-DFlash 2 draft"
