@@ -1899,8 +1899,15 @@ namespace
                 "compare: mean error, worst index, cosine");
         require_throws<std::invalid_argument>([] { (void) compare(std::vector<float> { 1 }, std::vector<float> {}); },
                                               "Actions of different lengths were compared");
+        // A zero chunk matches only another zero chunk, as in the compiler's fidelity report.
+        const std::vector<float> zeros(4, 0.0f), one { 1, 0, 0, 0 };
+        require(compare(zeros, zeros).cosine == 1.0 && compare(zeros, one).cosine == 0.0
+                    && compare(one, zeros).cosine == 0.0,
+                "compare: zero chunks");
 
         const FixtureEnvelope bar { "A_BF16_W_INT8", true, true, 0.995, 0.03 };
+        const FixtureResult still { "s00", compare(zeros, zeros), compare(zeros, zeros) };
+        require(judge(std::span(&still, 1), bar).within, "judge: a zero chunk that matches meets the bar");
         const auto result = [](const char* name, double cosine, double mean_abs) {
             return FixtureResult { name, { 0.9, 0.5, 1.0, 0 }, { cosine, mean_abs, 0.1, 0 } };
         };

@@ -33,7 +33,10 @@ namespace simaai::llima::action
                 max_at  = i;
             }
         }
-        return { dot / std::sqrt(std::max(norm_a * norm_e, 1e-30)), sum / actual.size(), max_abs, max_at };
+        // A zero chunk has no direction: it matches only another zero chunk (as the compiler's fidelity report).
+        const double norm   = std::sqrt(norm_a * norm_e);
+        const double cosine = norm > 0 ? dot / norm : double(std::ranges::equal(actual, expected));
+        return { cosine, sum / actual.size(), max_abs, max_at };
     }
 
 
