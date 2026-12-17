@@ -472,6 +472,34 @@ def test_dataset_camera_size_needs_one_size(tmp_path):
         dataset_camera_size(tmp_path)
 
 
+def test_only_families_that_read_the_camera_size_take_it_from_the_dataset(tmp_path, monkeypatch):
+    """pi0.5 resizes each camera to its encoder's size: cameras of different sizes are fine. GR00T
+    compiles for one camera size, which the dataset must then give."""
+    from sima_lmm.model.action.family import ActionCompileOptions
+    from sima_lmm.model.action.host_engine import camera_input
+    from tests.compilation.helpers.tiny_pi05 import build_model
+    from tests.compilation.unit.test_dit_head import _checkpoint
+
+    sizes = {"observation.images.image": (480, 640), "observation.images.wrist": (240, 320)}
+    dataset = tmp_path / "dataset"
+    (dataset / "meta").mkdir(parents=True)
+    (dataset / "meta" / "info.json").write_text(json.dumps({"features": {
+        key: {"dtype": "video", "shape": [height, width, 3]} for key, (height, width) in sizes.items()}}))
+
+    model = build_model(tmp_path, monkeypatch, dataset=dataset)
+    assert model.options.camera_size is None
+    for camera in model.family.policy_contract()["cameras"]:
+        if camera["key"] in sizes:
+            image = np.zeros((*sizes[camera["key"]], 3), np.uint8)
+            assert camera_input(image, camera).shape == (1, camera["height"], camera["width"], 3)
+
+    (tmp_path / "gr00t").mkdir()
+    checkpoint, backbone = _checkpoint(tmp_path / "gr00t")
+    with pytest.raises(ValueError, match="cameras have different sizes"):
+        ActionModel.from_checkpoint(checkpoint, tmp_path / "gr00t" / "out" / "sima_files",
+                                    ActionCompileOptions(tokenizer=backbone, dataset=dataset))
+
+
 def test_units_wait_for_every_head_graph(tmp_path, monkeypatch):
     from sima_lmm.host.configuration_helper import default_configuration
     from tests.compilation.helpers.tiny_pi05 import build_model, write_package
