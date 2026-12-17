@@ -330,10 +330,14 @@ jobs:
         for member in \
           lib/sima-lmm/tests/sima_lmm_action_host_test \
           lib/sima-lmm/tests/sima_lmm_episode_memory_test \
+          lib/sima-lmm/tests/sima_lmm_episode_memory_stage_test \
+          lib/sima-lmm/tests/sima_lmm_program_filter_test \
+          lib/sima-lmm/tests/sima_lmm_slice_extent_test \
           lib/sima-lmm/tests/sima_lmm_elf_port_order_test \
           lib/sima-lmm/tests/sima_lmm_dmabuf_range_test \
           lib/sima-lmm/tests/sima_lmm_image_processor_test \
           lib/sima-lmm/tests/data/action/tiny_pi05/devkit/vla_config.json \
+          lib/sima-lmm/tests/data/action/flow_source/worked_cases.json \
           share/sima-lmm/tests/runtime/test_llima_run_action.py; do
           tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" "./${member}" >/dev/null
         done

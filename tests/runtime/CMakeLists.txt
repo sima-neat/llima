@@ -10,9 +10,11 @@ install(TARGETS sima_lmm_program_filter_test RUNTIME DESTINATION lib/sima-lmm/te
 install(TARGETS sima_lmm_slice_extent_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_image_processor_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_episode_memory_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_episode_memory_stage_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_dmabuf_range_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
-# runtime.action_golden reads the compile side's golden package next to the binaries.
-install(DIRECTORY "${PROJECT_SOURCE_DIR}/tests/data/action/tiny_pi05"
+# runtime.action_golden and runtime.action_flow_source read the compile side's files next to the binaries.
+install(DIRECTORY
+    "${PROJECT_SOURCE_DIR}/tests/data/action/tiny_pi05" "${PROJECT_SOURCE_DIR}/tests/data/action/flow_source"
     DESTINATION lib/sima-lmm/tests/data/action COMPONENT extras)
 install(TARGETS sima_lmm_relocation_layout_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_rope_tables_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
