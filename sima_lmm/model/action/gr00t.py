@@ -403,6 +403,11 @@ class Gr00t(ActionFamily):
         if state.get("mean_std_embedding_keys"):
             raise _error(f"embodiment {self.tag} normalizes state groups {state['mean_std_embedding_keys']} by "
                          "mean/std; per-group normalization modes are not implemented yet")
+        # Its action processor likewise returns these groups as x * std + mean, unclipped.
+        action_mean_std = self.modality["action"].get("mean_std_embedding_keys")
+        if action_mean_std:
+            raise _error(f"embodiment {self.tag} normalizes action groups {action_mean_std} by mean/std; "
+                         "per-group normalization modes are not implemented yet")
         deltas = list(self.modality["video"]["delta_indices"])
         if deltas != [0]:
             raise _error(

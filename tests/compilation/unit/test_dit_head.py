@@ -810,6 +810,19 @@ def test_gr00t_refuses_state_encodings_per_embodiment(tmp_path):
         gr00t.load(checkpoint, _policy(checkpoint), options)
 
 
+def test_gr00t_refuses_actions_normalized_by_mean_std(tmp_path):
+    """Isaac-GR00T returns the action groups in mean_std_embedding_keys as x * std + mean (its oxe_google
+    and oxe_widowx embodiments list six); the contract's bounds would return them wrong."""
+    checkpoint, backbone = _checkpoint(tmp_path)
+    options = ActionCompileOptions(tokenizer=backbone, camera_size=(64, 64))
+    action = lambda kwargs: kwargs["modality_configs"]["new_embodiment"]["action"]
+    _set_kwargs(checkpoint, lambda kwargs: action(kwargs).update(mean_std_embedding_keys=None))
+    assert gr00t.load(checkpoint, _policy(checkpoint), options).tag == "new_embodiment"
+    _set_kwargs(checkpoint, lambda kwargs: action(kwargs).update(mean_std_embedding_keys=["arm"]))
+    with pytest.raises(ValueError, match=r"action groups \['arm'\] by mean/std"):
+        gr00t.load(checkpoint, _policy(checkpoint), options)
+
+
 def test_dit_graphs_read_shared_inputs_once(head, monkeypatch):
     """The modulation table and the masks every block reads go through ModelGraph.read_once; the
     graphs' inputs keep their names and order, so units.json and the engine's bindings do not change."""
