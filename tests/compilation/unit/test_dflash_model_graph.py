@@ -286,3 +286,43 @@ def test_dflash2_settings_accept_dflash2_and_reject_mixed_configs():
     assert full_block["dflash_conv_kernel_size"] == 8
     with pytest.raises(ValueError, match="block size"):
         _dflash2_settings({"architectures": ["DFlash2DraftModel"]}, {**dflash2, "conv_kernel_size": 9}, 8, 5120, 248320)
+
+
+_DFLASH2 = {"conv_kernel_size": 2, "conv_group_size": 16, "selector_rank": 256, "selector_top_k": 16}
+
+
+@pytest.mark.parametrize(
+    ("model_config", "dflash_cfg", "expected"),
+    [
+        ({"architectures": ["DFlash2DraftModel"]}, {**_DFLASH2, "input_embedding_scale": 2.0}, None),
+        ({"architectures": ["DFlashDraftModel"]}, {"input_embedding_scale": 2.0}, None),
+        ({"architectures": ["DFlash2DraftModel"], "input_embedding_scale": 2.0}, _DFLASH2, None),
+        ({"architectures": ["DFlashDraftModel"], "input_embedding_scale": 2.0}, {}, None),
+        ({"architectures": ["DFlash2DraftModel"], "input_embedding_scale": 2.0},
+         {**_DFLASH2, "input_embedding_scale": None}, None),
+        ({"architectures": ["DFlash2DraftModel"], "input_embedding_scale": 2.0},
+         {**_DFLASH2, "input_embedding_scale": 1.0}, "settings"),
+        ({"architectures": ["DFlash2DraftModel"]}, {**_DFLASH2, "input_embedding_scale": 1}, "settings"),
+        ({"architectures": ["DFlash2DraftModel"]}, {**_DFLASH2, "input_embedding_scale": None}, "settings"),
+        ({"architectures": ["DFlash2DraftModel"]}, _DFLASH2, "settings"),
+        ({"architectures": ["DFlashDraftModel"]}, {"input_embedding_scale": 1}, {}),
+        ({"architectures": ["DFlashDraftModel"]}, {"input_embedding_scale": None}, {}),
+        ({"architectures": ["DFlashDraftModel"]}, {}, {}),
+    ],
+)
+def test_dflash_input_embedding_scale_must_be_one(model_config, dflash_cfg, expected):
+    from sima_lmm.model.vision_language_model import _dflash2_settings
+
+    if expected is None:
+        with pytest.raises(ValueError, match="input_embedding_scale"):
+            _dflash2_settings(model_config, dflash_cfg, 8, 5120, 248320)
+        return
+    settings = _dflash2_settings(model_config, dflash_cfg, 8, 5120, 248320)
+    if expected == "settings":
+        assert settings == dict(
+            dflash_conv_kernel_size=2, dflash_conv_group_size=16,
+            dflash_selector_rank=256, dflash_selector_top_k=16,
+            dflash_output_multiplier=1.0, dflash_final_logit_softcapping=0.0,
+        )
+    else:
+        assert settings == {}

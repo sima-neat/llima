@@ -51,6 +51,14 @@ def _dflash2_settings(
     if isinstance(architectures, str):
         architectures = [architectures]
     present = [key for key in _DFLASH2_KEYS if dflash_cfg.get(key) is not None]
+    # The compiler does not scale draft embeddings, so only a scale of 1 is supported.
+    scale = dflash_cfg.get("input_embedding_scale")
+    if scale is None:
+        scale = model_config.get("input_embedding_scale")
+    if scale is None:
+        scale = 1.0
+    if scale != 1.0:
+        raise ValueError(f"DFlash input_embedding_scale {scale} must be 1")
     if "DFlash2DraftModel" not in architectures:
         if present:
             raise ValueError(f"DFlash draft config sets DFlash 2 keys {present} without DFlash2DraftModel")
