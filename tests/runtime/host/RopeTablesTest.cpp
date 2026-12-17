@@ -97,12 +97,63 @@ namespace
         cfg.mm_cfg             = mm;
         return cfg;
     }
+
+    void check_qwen35_merged_positions(bool full_width)
+    {
+        // Qwen3.5-4B rotates 64 of 256 channels. Two different selections keep 147 of 196 cells each.
+        auto cfg                        = mrope_config(true, full_width);
+        cfg.pipeline_cfg.max_num_tokens = 512;
+        cfg.lm_cfg.attn_cfg.head_dim    = 256;
+        cfg.vm_cfg->num_spatial_patches = { 28, 28 };
+        cfg.mm_cfg->mm_tokens_per_image = 196;
+        auto& rope                      = cfg.lm_cfg.rope_cfg;
+        rope.rope_theta                 = 10000000;
+        rope.rope_dimension_count       = 64;
+        rope.rope_scaling.mrope_section = { 11, 11, 10 };
+        const auto master = calc_freq_real_imag(512, "mrope", rope.rope_theta, 64, 256, rope.rope_scaling, full_width);
+        std::vector<ImageTokenLayout> layouts(2);
+        std::vector<uint32_t> ids { 1, 2, 3 };
+        for (size_t image = 0; image < layouts.size(); ++image)
+        {
+            for (uint16_t cell = 0; cell < 196; ++cell)
+            {
+                if (cell % 4 != 2 * image) { layouts[image].cells.push_back(cell); }
+            }
+            ids.insert(ids.end(), 147, 9);
+            ids.push_back(4);
+        }
+        const auto table     = calc_mrope_with_image(cfg, master, 9, ids, layouts);
+        const size_t width   = full_width ? 256 : 32;
+        const auto check_row = [&](size_t row, size_t time, size_t height, size_t column) {
+            for (size_t c = 0; c < width; ++c)
+            {
+                const auto axis = (c % 32) % 3;
+                const auto pos  = axis == 1 ? height : axis == 2 ? column : time;
+                require(bits(table.re[row * width + c]) == bits(master.re[pos * width + c])
+                            && bits(table.im[row * width + c]) == bits(master.im[pos * width + c]),
+                        "Qwen3.5 merged M-RoPE position differs from the original grid");
+            }
+        };
+        size_t row = 3;
+        size_t pos = 3;
+        for (const auto& layout : layouts)
+        {
+            for (const auto cell : layout.cells) { check_row(row++, pos, pos + cell / 14, pos + cell % 14); }
+            pos += 14;
+            check_row(row++, pos, pos, pos);
+            ++pos;
+        }
+        // A DFlash verification block follows the last text token.
+        for (size_t i = 0; i < 16; ++i) { check_row(row + i, pos + i, pos + i, pos + i); }
+    }
 } // namespace
 
 int main()
 {
     try
     {
+        check_qwen35_merged_positions(false);
+        check_qwen35_merged_positions(true);
         // Models compiled before full-width tables have no rope_full_width field.
         const auto legacy = nlohmann::json::parse(R"({"rope_theta": 10000.0, "rope_local_base_freq": 10000.0})");
         require(!legacy.get<RopeConfig>().rope_full_width, "A config without rope_full_width selected full width");

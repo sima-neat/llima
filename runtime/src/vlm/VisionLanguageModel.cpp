@@ -34,6 +34,16 @@ namespace simaai::llima
     namespace
     {
 
+        void check_image_merge_draft(const VlmConfig& cfg)
+        {
+            // attach_draft validates the pair. Only the target encodes images, and DFlash consumes
+            // its hidden states in compact prompt order, independent of the target's M-RoPE positions.
+            if (cfg.model_type != "vlm-qwen3_5" || !cfg.lm_cfg.is_dflash_target())
+            {
+                throw std::invalid_argument("Image token merging with a draft requires a Qwen3.5 DFlash target");
+            }
+        }
+
         // One image's vision outputs reduced by image token merging, and the kept tokens' grid cells.
         std::vector<std::vector<std::byte>> merge_image_tokens(const VlmConfig& cfg,
                                                                double fraction,
@@ -238,18 +248,16 @@ namespace simaai::llima
             throw std::invalid_argument("The image token merge fraction must be between 0 and 0.5");
         }
         const auto& cfg = get_config();
-        // Validated on Qwen2.5-VL and Qwen3-VL, whose M-RoPE positions let kept tokens keep their grid cells.
-        if (fraction > 0.0
-            && (!vision_model_ || (cfg.model_type != "vlm-qwen2_5_vl" && cfg.model_type != "vlm-qwen3_vl")
-                || cfg.lm_cfg.rope_cfg.rope_scaling.rope_type != "mrope"))
+        // M-RoPE lets retained image tokens keep their original grid coordinates.
+        const bool supported =
+            cfg.model_type == "vlm-qwen2_5_vl" || cfg.model_type == "vlm-qwen3_vl" || cfg.model_type == "vlm-qwen3_5";
+        if (fraction > 0.0 && (!vision_model_ || !supported || cfg.lm_cfg.rope_cfg.rope_scaling.rope_type != "mrope"))
         {
             throw std::invalid_argument(fmt::format(
-                "Image token merging supports Qwen2.5-VL and Qwen3-VL models; {} is not supported", cfg.model_type));
+                "Image token merging requires Qwen2.5-VL, Qwen3-VL or Qwen3.5 with vision and M-RoPE (got {})",
+                cfg.model_type));
         }
-        if (fraction > 0.0 && language_->draft)
-        {
-            throw std::invalid_argument("Image token merging does not support speculative decoding yet");
-        }
+        if (fraction > 0.0 && language_->draft) { check_image_merge_draft(cfg); }
         language_->helper.set_image_token_merge(fraction);
     }
 
@@ -496,10 +504,8 @@ namespace simaai::llima
         std::vector<std::vector<std::vector<std::byte>>> merged;
         if (prompt.image_token_merge > 0.0 && !prompt.image_tensors.empty())
         {
-            if (language_->draft)
-            {
-                throw std::invalid_argument("Image token merging does not support speculative decoding yet");
-            }
+            // A prepared prompt may predate the current draft or merge setting.
+            if (language_->draft) { check_image_merge_draft(get_config()); }
             layouts.resize(prompt.image_tensors.size());
             merged.resize(prompt.image_tensors.size());
             for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
@@ -666,12 +672,9 @@ namespace simaai::llima
         if (draft == this) { throw std::invalid_argument("A model cannot draft for itself"); }
         const auto next = draft ? draft->language_ : nullptr;
         if (language_->draft == next) { return; }
-        if (next && language_->helper.get_image_token_merge() > 0.0)
-        {
-            throw std::invalid_argument("Image token merging does not support speculative decoding yet");
-        }
         if (next)
         {
+            if (language_->helper.get_image_token_merge() > 0.0) { check_image_merge_draft(get_config()); }
             auto next_lock = acquire_idle_lock(next->run_mutex, "Model settings");
             language_->model->attach_draft(*next->model);
         }

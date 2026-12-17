@@ -79,14 +79,15 @@ fraction of each image's tokens after the vision encoder. This is ToMe (Bolya et
 split into two alternating sets, and the most similar pairs across them are averaged into one token. Prompts
 become shorter, and kept tokens keep their positions in the image grid.
 
-- **Models:** Qwen2.5-VL and Qwen3-VL. Other models are rejected.
+- Qwen2.5-VL, Qwen3-VL and multimodal Qwen3.5 support merging. Other models are rejected.
 - **Fraction:** at most 0.5. 0, the default, turns merging off.
 - **Speed:** prefill runs in fixed groups of tokens (128 for the published Qwen models), so time drops only when
   merging removes a whole group, and the merge itself adds 10–20 ms per image. On Modalix at 0.25, single-image
   questions were about 18 % faster on Qwen2.5-VL-3B and about 7 % slower on Qwen3-VL-2B, whose images are 196
   tokens. Prompts with several images gain the most, and so do multi-turn chats, which prefill their images again
   on every turn.
-- **Speculative decoding:** a target with a draft model is rejected.
+- Only Qwen3.5 DFlash supports merging with speculative decoding. Pass the bundle directory to
+  `llima run`. In C++, set the merge fraction on the target. The draft uses the shorter sequence.
 - **Accuracy:** merging changes the model's input, so answers can change. Check your task at the fraction you
   choose; 0.25 is a common starting point.
 - **Reused images:** an `EncodedImage` from `encode_images()` keeps the fraction it was encoded with. Using it
@@ -94,6 +95,8 @@ become shorter, and kept tokens keep their positions in the image grid.
 
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-DFlash-a16w4 --image_token_merge 0.25
 ```
 
 ## Interactive Commands
