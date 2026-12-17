@@ -327,6 +327,16 @@ jobs:
           "./share/sima-lmm/tests/runtime/pytest.ini" >/dev/null
         tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" \
           "./share/sima-lmm/tests/runtime/test_model_manager.py" >/dev/null
+        for member in \
+          lib/sima-lmm/tests/sima_lmm_action_host_test \
+          lib/sima-lmm/tests/sima_lmm_flight_memory_test \
+          lib/sima-lmm/tests/sima_lmm_elf_port_order_test \
+          lib/sima-lmm/tests/sima_lmm_dmabuf_range_test \
+          lib/sima-lmm/tests/sima_lmm_image_processor_test \
+          lib/sima-lmm/tests/data/action/tiny_pi05/devkit/vla_config.json \
+          share/sima-lmm/tests/runtime/test_llima_run_action.py; do
+          tar -tzf "dist/sima-lmm-${llima_version}-Linux-extras.tar.gz" "./${member}" >/dev/null
+        done
         test -f dist/metadata.json
         test -f dist/debs/metadata.json
         test -x dist/install_llima.sh

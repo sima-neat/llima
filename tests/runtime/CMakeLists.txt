@@ -7,6 +7,11 @@ install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests
 install(TARGETS sima_lmm_action_host_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_elf_port_order_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_image_processor_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_flight_memory_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_dmabuf_range_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+# runtime.action_golden reads the compile side's golden package next to the binaries.
+install(DIRECTORY "${PROJECT_SOURCE_DIR}/tests/data/action/tiny_pi05"
+    DESTINATION lib/sima-lmm/tests/data/action COMPONENT extras)
 install(TARGETS sima_lmm_relocation_layout_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_rope_tables_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
@@ -237,6 +242,7 @@ install(
         test_cli_black_box.py
         test_http_black_box.py
         test_model_manager.py
+        test_llima_run_action.py
         test_python_runtime_lifecycle.py
         test_zmq_black_box.py
         TextGenerationTest.cpp
