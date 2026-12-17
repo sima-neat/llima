@@ -389,7 +389,8 @@ namespace
         require_throws<NonFiniteActionError>([&] { decode_bf16(encoded, decoded, "test"); }, "Inf decoded");
 
         std::vector<float> x { 1.0f, 2.0f };
-        euler_step(x, std::vector<float> { 10.0f, -10.0f }, -0.1f);
+        // The products are exact, so a fused multiply-add gives the same values as separate rounding.
+        euler_step(x, std::vector<float> { 4.0f, -4.0f }, -0.25f);
         require(x[0] == 0.0f && x[1] == 3.0f, "Euler step with signed dt");
     }
 
