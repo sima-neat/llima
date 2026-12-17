@@ -97,6 +97,15 @@ def test_cli_rejects_nonpositive_jobs(monkeypatch, capsys, jobs):
     assert "--jobs must be a positive integer" in capsys.readouterr().err
 
 
+def test_cli_rejects_abbreviated_options(monkeypatch, capsys):
+    # --no-compile would otherwise run as --no-compile_lora and start every compiler pass.
+    monkeypatch.setattr(sys, "argv", ["llima-compile", "model", "--no-compile"])
+    with pytest.raises(SystemExit) as error:
+        compile_lmm.main()
+    assert error.value.code == 2
+    assert "unrecognized arguments: --no-compile" in capsys.readouterr().err
+
+
 def test_dflash_cli_forwards_block_size(monkeypatch, tmp_path):
     (tmp_path / "model").mkdir()
     (tmp_path / "draft").mkdir()
