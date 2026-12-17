@@ -122,6 +122,8 @@ llima-compile <target-model-path> --draft_model_path <dflash-draft-path> \
     --speculative_block_size 16
 ```
 
+DFlash 2 のドラフト（`DFlash2DraftModel`、例: `z-lab/Qwen3.8-27B-DFlash2`）も同じコマンドを使用します。動的畳み込みはドラフト層にコンパイルされ、候補セレクターの 2 つのコードブックは `<model>_dflash2_predecessor_codebook.bin` と `<model>_dflash2_successor_codebook.bin`（それぞれ `vocab_size x selector_rank` の BF16）としてドラフトの `devkit/` ディレクトリに書き出されます。ランタイムは各提案行の `selector_top_k` 個のロジットを保持し、それらを通る 1 本の経路をたどるため、貪欲デコードの出力は引き続きターゲットモデルと一致します。
+
 ## システムプロンプト
 
 コンパイルされたモデル構成にシステムプロンプトを保存するには、`--system_prompt`または`--system_prompt_file`を使用してください。これらの引数は、互いに排他的です。

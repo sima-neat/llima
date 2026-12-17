@@ -315,6 +315,7 @@ namespace simaai::llima
                                                                DflashScratch& scratch);
         const std::vector<uint32_t>&
         run_dflash_draft(LanguageModel& target_lm, uint32_t anchor_token, uint16_t token_idx, DflashScratch& scratch);
+        void select_dflash2_path(uint32_t anchor_token, uint16_t num_tokens, DflashScratch& scratch);
         std::optional<std::vector<uint32_t>>
         run_model_dflash_speculative_decoding(LanguageModel& draft_lm,
                                               std::span<const uint32_t> input_token_ids,
