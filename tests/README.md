@@ -412,6 +412,15 @@ tables, and the full-width tables are the signed expansion of the half-width
 ones for full, partial, proportional, LongRoPE and mRoPE rotation. It also runs
 on a development host with the host tests above.
 
+The action-model unit tests need no model and no MLA: `runtime.action_host`
+(action-model configuration, contract and package checks), `runtime.action_golden`
+(the compile side's golden package, installed next to the binaries),
+`runtime.episode_memory`, `runtime.elf_port_order`, `runtime.dmabuf_range` and
+`runtime.image_processor` (camera transforms against the Python reference's
+sizes and pixels). They are in the runtime extras package, so the DevKit job
+runs them on the A65. `runtime.platform_version` compares a configure-time
+value with `deps/manifest.json`, so it runs only in a build tree.
+
 ### C++ runtime tests
 
 CTest executes serially with a dispatcher resource lock:

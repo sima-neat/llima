@@ -810,6 +810,34 @@ def test_gr00t_refuses_state_encodings_per_embodiment(tmp_path):
         gr00t.load(checkpoint, _policy(checkpoint), options)
 
 
+def test_gr00t_refuses_actions_normalized_by_mean_std(tmp_path):
+    """Isaac-GR00T returns the action groups in mean_std_embedding_keys as x * std + mean (its oxe_google
+    and oxe_widowx embodiments list six); the contract's bounds would return them wrong."""
+    checkpoint, backbone = _checkpoint(tmp_path)
+    options = ActionCompileOptions(tokenizer=backbone, camera_size=(64, 64))
+    action = lambda kwargs: kwargs["modality_configs"]["new_embodiment"]["action"]
+    _set_kwargs(checkpoint, lambda kwargs: action(kwargs).update(mean_std_embedding_keys=None))
+    assert gr00t.load(checkpoint, _policy(checkpoint), options).tag == "new_embodiment"
+    _set_kwargs(checkpoint, lambda kwargs: action(kwargs).update(mean_std_embedding_keys=["arm"]))
+    with pytest.raises(ValueError, match=r"action groups \['arm'\] by mean/std"):
+        gr00t.load(checkpoint, _policy(checkpoint), options)
+
+
+def test_gr00t_processor_defaults_follow_isaac_gr00t(tmp_path):
+    """Without use_percentiles Isaac-GR00T normalizes by min/max; clip_outliers false (no clip of the
+    normalized state) is refused, since the contract always clips it."""
+    checkpoint, backbone = _checkpoint(tmp_path)
+    options = ActionCompileOptions(tokenizer=backbone, camera_size=(64, 64))
+    _set_kwargs(checkpoint, lambda kwargs: kwargs.pop("use_percentiles"))
+    assert gr00t.load(checkpoint, _policy(checkpoint), options).bounds_are_percentiles == {"state": False,
+                                                                                         "action": False}
+    _set_kwargs(checkpoint, lambda kwargs: kwargs.update(clip_outliers=True))
+    gr00t.load(checkpoint, _policy(checkpoint), options)
+    _set_kwargs(checkpoint, lambda kwargs: kwargs.update(clip_outliers=False))
+    with pytest.raises(ValueError, match="clip_outliers false"):
+        gr00t.load(checkpoint, _policy(checkpoint), options)
+
+
 def test_dit_graphs_read_shared_inputs_once(head, monkeypatch):
     """The modulation table and the masks every block reads go through ModelGraph.read_once; the
     graphs' inputs keep their names and order, so units.json and the engine's bindings do not change."""

@@ -397,6 +397,11 @@ class Gr00t(ActionFamily):
             )
         if not (self.kwargs.get("shortest_image_edge") or self.kwargs.get("image_target_size")):
             raise _error("processor_config.json has neither shortest_image_edge nor image_target_size")
+        # Isaac-GR00T's processors default to min/max bounds (use_percentiles) and to clipping the
+        # normalized state (clip_outliers); the contract always clips it to NORMALIZATION_CLIP.
+        if not self.kwargs.get("clip_outliers", True):
+            raise _error("processor_config.json has clip_outliers false; the normalized state is always "
+                         "clipped to [-1, 1]")
         self.modality = self.kwargs["modality_configs"][self.tag]
         state = self.modality["state"]
         # Isaac-GR00T's state processor encodes these groups as (sin, cos) instead of normalizing
@@ -408,6 +413,11 @@ class Gr00t(ActionFamily):
         if state.get("mean_std_embedding_keys"):
             raise _error(f"embodiment {self.tag} normalizes state groups {state['mean_std_embedding_keys']} by "
                          "mean/std; per-group normalization modes are not implemented yet")
+        # Its action processor likewise returns these groups as x * std + mean, unclipped.
+        action_mean_std = self.modality["action"].get("mean_std_embedding_keys")
+        if action_mean_std:
+            raise _error(f"embodiment {self.tag} normalizes action groups {action_mean_std} by mean/std; "
+                         "per-group normalization modes are not implemented yet")
         deltas = list(self.modality["video"]["delta_indices"])
         if deltas != [0]:
             raise _error(
@@ -628,7 +638,7 @@ class Gr00t(ActionFamily):
         statistics as stored, before the float32 cast.
         """
         statistics, horizon = self.statistics, self.decoded_horizon
-        absolute = ("q01", "q99") if self.kwargs.get("use_percentiles", True) else ("min", "max")
+        absolute = ("q01", "q99") if self.kwargs.get("use_percentiles", False) else ("min", "max")
         state_low = np.concatenate([np.asarray(statistics["state"][key][absolute[0]], np.float64)
                                     for key, _ in self.state_groups])
         state_high = np.concatenate([np.asarray(statistics["state"][key][absolute[1]], np.float64)
@@ -657,7 +667,7 @@ class Gr00t(ActionFamily):
     def bounds_are_percentiles(self) -> dict[str, bool]:
         """Whether each normalized feature's bounds are percentiles (q01/q99) rather than min/max:
         state and absolute actions follow use_percentiles; relative actions are always min/max."""
-        percentiles = bool(self.kwargs.get("use_percentiles", True))
+        percentiles = bool(self.kwargs.get("use_percentiles", False))
         return {"state": percentiles, "action": percentiles and not any(g.relative for g in self.groups)}
 
     def _normalization_entry(self, feature: str, key: str, low: np.ndarray, high: np.ndarray,
