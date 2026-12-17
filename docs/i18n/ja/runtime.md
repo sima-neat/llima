@@ -66,7 +66,7 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 画像のトークンを交互に 2 つの集合に分け、集合間で最も類似したペアを平均して 1 つのトークンにします。
 プロンプトが短くなり、残ったトークンは画像グリッド内の位置を保持します。
 
-- **モデル:** Qwen2.5-VL と Qwen3-VL。
+- マージをサポートするモデルは Qwen2.5-VL、Qwen3-VL、マルチモーダルの Qwen3.5 です。
   その他のモデルは拒否されます。
 - **割合:** 最大 0.5。
   既定値の 0 ではマージを行いません。
@@ -74,7 +74,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
   また、マージ自体に画像 1 枚あたり 10～20 ms かかります。
   Modalix で 0.25 を指定すると、画像 1 枚の質問は Qwen2.5-VL-3B で約 18 % 速くなり、画像が 196 トークンの Qwen3-VL-2B では約 7 % 遅くなりました。
   複数の画像を含むプロンプトと、ターンごとに画像を再度プリフィルするマルチターンのチャットで最も効果があります。
-- **投機的デコード:** ドラフトモデルを持つターゲットは拒否されます。
+- 投機的デコーディングとマージを併用できるのは Qwen3.5 DFlash のみです。
+  `llima run` にはバンドルのディレクトリを指定します。C++ ではターゲットにマージの割合を設定します。ドラフトは短縮されたシーケンスを使用します。
 - **精度:** マージによってモデルへの入力が変わるため、回答が変わることがあります。
   選んだ割合でタスクを確認してください。
   0.25 が一般的な出発点です。
@@ -83,6 +84,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-DFlash-a16w4 --image_token_merge 0.25
 ```
 
 ## インタラクティブなコマンド

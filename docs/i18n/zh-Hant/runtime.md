@@ -65,14 +65,15 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 這就是 ToMe（Bolya et al., 2023）：將影像的權杖交錯分成兩組，並將兩組之間最相似的配對平均為一個權杖。
 提示詞因此變短，保留的權杖仍維持其在影像網格中的位置。
 
-- **模型：** Qwen2.5-VL 與 Qwen3-VL。
+- Qwen2.5-VL、Qwen3-VL 和多模態 Qwen3.5 支援合併權杖。
   其他模型會被拒絕。
 - **比例：** 最多 0.5。
   預設值 0 會關閉合併。
 - **速度：** 預填（prefill）以固定的權杖群組執行（已發布的 Qwen 模型為 128），因此只有在合併移除整個群組時才會縮短時間，而合併本身每張影像需要 10–20 ms。
   在 Modalix 上以 0.25 執行時，單張影像的問題在 Qwen2.5-VL-3B 上約快 18%，在影像為 196 個權杖的 Qwen3-VL-2B 上約慢 7%。
   包含多張影像的提示詞，以及每一輪都會重新預填影像的多輪對話，獲益最多。
-- **推測解碼：** 帶有草稿模型的目標模型會被拒絕。
+- 只有 Qwen3.5 DFlash 支援在推測解碼時合併權杖。
+  請將套件目錄傳給 `llima run`。在 C++ 中，請在目標模型上設定合併比例。草稿模型會使用縮短的序列。
 - **準確度：** 合併會改變模型的輸入，因此答案可能改變。
   請以所選比例檢查您的任務；0.25 是常見的起點。
 - **重複使用的影像：** `encode_images()` 產生的 `EncodedImage` 會保留其編碼時的比例。
@@ -80,6 +81,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-DFlash-a16w4 --image_token_merge 0.25
 ```
 
 ## 互動式指令
