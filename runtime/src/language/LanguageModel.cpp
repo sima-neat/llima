@@ -93,8 +93,10 @@ namespace simaai::llima
             const auto& moe = *cfg_.lm_cfg.moe_cfg;
             if (!moe.num_experts_per_tok || moe.num_experts_per_tok > moe.num_experts || cfg_.lm_cfg.is_spec_decode()
                 || cfg_.lm_cfg.layer_types.empty() || cfg_.lm_cfg.layer_types.back() != LayerType::FullAttention)
+            {
                 throw std::invalid_argument(
                     "Streamed MoE requires valid top-k, ordinary decoding and a final attention layer");
+            }
         }
         initialize();
         workspace_->publish_buffer_bytes();
@@ -211,12 +213,14 @@ namespace simaai::llima
             if (const auto side = visual_grid_side(cfg_))
             {
                 if (!workspace_->image_layouts.empty())
+                {
                     throw std::invalid_argument("Unset COUPANG_VISUAL_GRID before using image token merging");
-                if (draft) throw std::invalid_argument("Spatial pooling requires ordinary generation");
-                if (max_tokens < ids.size()) throw std::invalid_argument("Visual prompt exceeds original context");
+                }
+                if (draft) { throw std::invalid_argument("Spatial pooling requires ordinary generation"); }
+                if (max_tokens < ids.size()) { throw std::invalid_argument("Visual prompt exceeds original context"); }
                 pooled.assign(ids.begin(), ids.end());
                 merge_visual_grid(pooled, *image_token_id_, &get_buffer("input_embeds"), side);
-                if (limit) max_tokens -= ids.size() - pooled.size();
+                if (limit) { max_tokens -= ids.size() - pooled.size(); }
                 workspace_->pooled_grid_side = side;
                 ids                          = pooled;
                 stable_prefix                = 0;
@@ -293,7 +297,7 @@ namespace simaai::llima
                 output_token_ids =
                     std::vector<uint32_t>(active_cache_->cached_token_ids.begin() + output_token_id_begin,
                                           active_cache_->cached_token_ids.end());
-                if (tail) output_token_ids->push_back(*tail);
+                if (tail) { output_token_ids->push_back(*tail); }
             }
         }
 
@@ -708,6 +712,9 @@ namespace simaai::llima
         if (!workspace_) { return; }
         logger_->info("Language model finalize starting ...");
         // Destroy bindings before their cache and workspace buffers and shared resources.
+        prediction_worker_.reset();
+        expert_widths_.clear();
+        final_head_model_map_.clear();
         workspace_.reset();
         cache_slots_.clear();
         active_cache_ = nullptr;

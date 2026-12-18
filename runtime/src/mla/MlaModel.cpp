@@ -765,8 +765,8 @@ namespace simaai::llima
             }
             if (complete_sections && reloc.size != static_cast<uint64_t>(size))
             {
-                throw std::invalid_argument(fmt::format("Relocation section {} must contain exactly {} bytes for {}",
-                                                        name, size, get_path_for(program_->index)));
+                throw std::invalid_argument(fmt::format("LoRA tensor {} must contain exactly {} bytes for {}", name,
+                                                        size, get_path_for(program_->index)));
             }
             // Sections sharing an allocation share its import.
             const auto& lease = import_buffer(reloc.buffer);
@@ -784,7 +784,19 @@ namespace simaai::llima
         std::lock_guard lock(get_runtime_state().execution_mutex);
         // Each queued run retains its own binding. Runner switches relocation only after
         // earlier jobs using this program have completed.
-        relocation_    = prepare_reloc(sections, true);
+        // An expert record can contain padding after each ELF relocation payload.
+        load();
+        const auto lengths = get_model_for(program_->index)->relocLengths();
+        if (lengths.size() != sections.size()) { throw std::invalid_argument("Expert relocation count mismatch"); }
+        size_t port = 0;
+        for (const auto& [name, section] : sections)
+        {
+            if (section.size < static_cast<uint64_t>(lengths[port++]))
+            {
+                throw std::invalid_argument(fmt::format("Expert section {} is shorter than its ELF port", name));
+            }
+        }
+        relocation_    = prepare_reloc(sections);
         reloc_buffers_ = std::move(sections);
     }
 

@@ -1502,7 +1502,7 @@ class VlmConfig(BaseConfig):
             else 1
         )
         streamed_moe = getattr(lm_cfg.moe_cfg, "streamed_experts", False)
-        if streamed_moe and (is_speculative_draft or not layer_types):
+        if streamed_moe and (lm_cfg.speculative_decoding_cfg is not None or not layer_types):
             raise NotImplementedError("Streamed MoE experts need layer_types and no speculative decoding")
         if layer_types:
             if len(layer_types) != lm_cfg.num_hidden_layers:

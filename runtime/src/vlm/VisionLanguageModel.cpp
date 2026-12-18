@@ -352,7 +352,7 @@ namespace simaai::llima
             if (!cap.empty())
             {
                 const auto n = std::stoul(cap);
-                if (n > UINT16_MAX) throw std::invalid_argument("SIMA_LLIMA_MAX_NEW_TOKENS exceeds 65535");
+                if (n > UINT16_MAX) { throw std::invalid_argument("SIMA_LLIMA_MAX_NEW_TOKENS exceeds 65535"); }
                 max_new_tokens = static_cast<uint16_t>(n);
             }
         }
