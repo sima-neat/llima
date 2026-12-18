@@ -44,6 +44,9 @@ namespace simaai::llima
         std::map<std::string, MlaBuffer> buffers_;
         std::vector<std::unique_ptr<MlaModelWithBuffer>> models_;
         std::vector<std::vector<std::byte>> encode(const std::vector<Eigen::bfloat16>& tensor);
+        bool supports_six_images() const;
+        void run_six(const std::vector<std::vector<Eigen::bfloat16>>& images,
+                     std::vector<std::map<uint8_t, MlaBufferSlice>>& outputs);
         void run_encoder(const std::vector<Eigen::bfloat16>& tensor, std::map<uint8_t, MlaBufferSlice>* outputs);
         void define_buffer(const std::string& name,
                            const std::vector<size_t>& shape,

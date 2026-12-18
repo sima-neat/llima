@@ -4,6 +4,7 @@
 #include <fmt/format.h>
 #include <nlohmann/json.hpp>
 
+#include "Utils.hpp"
 #include "package/ModelResources.hpp"
 #include "vlm/VisionModel.hpp"
 
@@ -32,15 +33,13 @@ namespace simaai::llima
     }
 
 
-    void VisionModel::run_model(const std::vector<Eigen::bfloat16>& ifm_tensor,
-                                std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr)
+    namespace
     {
-        run_encoder(ifm_tensor, ofm_map_ptr);
-        if (ofm_map_ptr)
+        void invalidate_output_edges(const std::map<uint8_t, MlaBufferSlice>& outputs)
         {
             // Image rows come from DMA. A later CPU write to an adjacent text or encoded-image
             // row must read the new edge cache line, especially for 16-byte embedding scales.
-            for (const auto& [port, slice] : *ofm_map_ptr)
+            for (const auto& [port, slice] : outputs)
             {
                 auto* buffer     = slice.get_buf_ptr();
                 const auto begin = slice.get_byte_offset();
@@ -52,6 +51,58 @@ namespace simaai::llima
                 }
             }
         }
+    } // namespace
+
+    void VisionModel::run_model(const std::vector<Eigen::bfloat16>& ifm_tensor,
+                                std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr)
+    {
+        run_encoder(ifm_tensor, ofm_map_ptr);
+        if (ofm_map_ptr) { invalidate_output_edges(*ofm_map_ptr); }
+    }
+
+    bool VisionModel::supports_six_images() const
+    {
+        return models_.size() == 27 && buffers_.contains("vision_ifm_5");
+    }
+
+    // One ordered queue shares the hidden buffers. Each image keeps its own input
+    // and writes its final projection to a distinct span of the prompt.
+    void VisionModel::run_six(const std::vector<std::vector<Eigen::bfloat16>>& images,
+                              std::vector<std::map<uint8_t, MlaBufferSlice>>& outputs)
+    {
+        if (!supports_six_images() || images.size() != 6 || outputs.size() != 6)
+        {
+            throw std::invalid_argument("Expected six Qwen3.5 128px inputs and BF16 outputs");
+        }
+        std::vector<std::map<uint8_t, MlaBufferSlice>> inputs(images.size());
+        for (size_t i = 0; i < images.size(); ++i)
+        {
+            auto& buffer = get_buffer(i ? fmt::format("vision_ifm_{}", i) : "vision_ifm");
+            if (images[i].size() != buffer.get_num_elems() || !outputs[i].contains(0))
+            {
+                throw std::invalid_argument("Invalid six-image buffer");
+            }
+            buffer.upload(images[i].data());
+            inputs[i].emplace(0, MlaBufferSlice { &buffer });
+        }
+        try
+        {
+            for (size_t i = 0; i < images.size(); ++i)
+            {
+                for (size_t j = 0; j < models_.size(); ++j)
+                {
+                    models_[j]->add_to_queue(j == 0 ? &inputs[i] : nullptr,
+                                             j + 1 == models_.size() ? &outputs[i] : nullptr);
+                }
+            }
+            MlaModelWithBuffer::run_queue();
+        }
+        catch (...)
+        {
+            MlaModelWithBuffer::discard_queue();
+            throw;
+        }
+        for (const auto& output : outputs) { invalidate_output_edges(output); }
     }
 
     std::vector<std::vector<std::byte>> VisionModel::encode(const std::vector<Eigen::bfloat16>& tensor)
@@ -155,6 +206,15 @@ namespace simaai::llima
                 (vm_cfg_.temporal_patch_size * vm_cfg_.spatial_patch_size * vm_cfg_.spatial_patch_size * num_channels);
             uint32_t seq_len = (vm_cfg_.num_spatial_patches[0] * vm_cfg_.num_spatial_patches[1] + vm_cfg_.cls_embed);
             define_buffer("vision_ifm", { seq_len, patch_feature_size }, "bfloat16", false);
+            if (cfg_.model_type == "vlm-qwen3_5" && seq_len == 64 && mm_cfg_.mm_tokens_per_image == 16
+                && cfg_.vision_model_name.size() == 27 && vm_cfg_.deepstack_visual_indexes.empty()
+                && !cfg_.pipeline_cfg.quantize_embeddings && get_env_flag("SIMA_LLIMA_QWEN_FAST"))
+            {
+                for (size_t i = 1; i < 6; ++i)
+                {
+                    define_buffer(fmt::format("vision_ifm_{}", i), { seq_len, patch_feature_size }, "bfloat16", false);
+                }
+            }
         }
         else { define_buffer("vision_ifm", { vm_cfg_.image_sizes[0], vm_cfg_.image_sizes[1], 3 }, "bfloat16", false); }
 

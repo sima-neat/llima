@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cassert>
+#include <cstdlib>
 #include <iostream>
 #include <numeric>
 #include <string_view>
@@ -263,6 +264,14 @@ namespace simaai::llima
             printable_text = text.substr(print_len_);
             cached_token_ids_.clear();
             print_len_ = 0;
+        }
+        else if (const char* fast = std::getenv("SIMA_LLIMA_QWEN_FAST");
+                 fast && std::string_view(fast) == "1" && settings.preserved_markers.empty() && text.size() > print_len_
+                 && std::all_of(text.begin() + print_len_, text.end(),
+                                [](unsigned char ch) { return ch >= 32 && ch < 127; }))
+        {
+            printable_text = text.substr(print_len_);
+            print_len_     = text.size();
         }
         else if (ends_with_chinese_char(text))
         {

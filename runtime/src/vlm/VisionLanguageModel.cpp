@@ -1,5 +1,7 @@
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+#include <future>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -462,6 +464,16 @@ namespace simaai::llima
         else { language_->resources->logger->info("Formatted prompt: {}", prompt.formatted_prompt); }
     }
 
+    namespace
+    {
+        bool six_direct_images(std::span<const ImageInput> images)
+        {
+            return images.size() == 6 && std::all_of(images.begin(), images.end(), [](const auto& image) {
+                       return std::holds_alternative<cv::Mat>(image);
+                   });
+        }
+    } // namespace
+
     void VisionLanguageModel::prepare_external_images(PreprocessedChat& prompt,
                                                       std::span<const ImageInput> images,
                                                       const RequestScope* request)
@@ -473,6 +485,21 @@ namespace simaai::llima
         }
         if (!vision_model_) { throw std::invalid_argument("Model does not support images"); }
         prompt.image_tensors.resize(images.size());
+        if (six_direct_images(images) && vision_model_->supports_six_images() && prompt.image_token_merge == 0.0
+            && !get_env_flag("SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES"))
+        {
+            std::vector<std::future<std::vector<Eigen::bfloat16>>> pending;
+            pending.reserve(images.size());
+            for (const auto& image : images)
+            {
+                if (request && request->is_cancelled()) { return; }
+                pending.push_back(std::async(std::launch::async, [this, pixels = std::get<cv::Mat>(image)] {
+                    return language_->helper.preprocess_image(pixels);
+                }));
+            }
+            for (size_t i = 0; i < images.size(); ++i) { prompt.image_tensors[i] = pending[i].get(); }
+            return;
+        }
         for (size_t i = 0; i < images.size(); ++i)
         {
             if (request && request->is_cancelled()) { return; }
@@ -560,30 +587,38 @@ namespace simaai::llima
         // input embeddings for the language models.
         ChronoTimer timer_image_encode(true);
         timer_image_encode.include_elapsed(merge_time);
-        for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
+        if (merged.empty() && six_direct_images(images) && vision_model_->supports_six_images())
         {
             if (request.is_cancelled()) { return; }
-            auto& destinations  = outputs.images.at(i);
-            const auto* encoded = encoded_image(i);
-            if (!encoded && merged.empty())
+            vision_model_->run_six(prompt.image_tensors, outputs.images);
+        }
+        else
+        {
+            for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
             {
-                vision_model_->run_model(prompt.image_tensors[i], &destinations);
-                continue;
-            }
-            const auto& outputs = encoded ? encoded->outputs : merged[i];
-            if (outputs.size() != destinations.size())
-            {
-                throw std::invalid_argument("Encoded image output count mismatch");
-            }
-            for (const auto& [port, slice] : destinations)
-            {
-                auto* buffer      = slice.get_buf_ptr();
-                const auto& bytes = outputs.at(port);
-                if (bytes.size() != buffer->get_buf_len(slice.get_buf_shapes()))
+                if (request.is_cancelled()) { return; }
+                auto& destinations  = outputs.images.at(i);
+                const auto* encoded = encoded_image(i);
+                if (!encoded && merged.empty())
                 {
-                    throw std::invalid_argument("Encoded image output shape mismatch");
+                    vision_model_->run_model(prompt.image_tensors[i], &destinations);
+                    continue;
                 }
-                buffer->upload_raw(bytes.data(), buffer->get_buf_addr_offset(slice.get_buf_begins()), bytes.size());
+                const auto& outputs = encoded ? encoded->outputs : merged[i];
+                if (outputs.size() != destinations.size())
+                {
+                    throw std::invalid_argument("Encoded image output count mismatch");
+                }
+                for (const auto& [port, slice] : destinations)
+                {
+                    auto* buffer      = slice.get_buf_ptr();
+                    const auto& bytes = outputs.at(port);
+                    if (bytes.size() != buffer->get_buf_len(slice.get_buf_shapes()))
+                    {
+                        throw std::invalid_argument("Encoded image output shape mismatch");
+                    }
+                    buffer->upload_raw(bytes.data(), buffer->get_buf_addr_offset(slice.get_buf_begins()), bytes.size());
+                }
             }
         }
         language_->resources->logger->info("Image encode time: {:.2f}s", timer_image_encode.stop());

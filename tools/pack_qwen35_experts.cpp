@@ -1,5 +1,5 @@
 // Convert the shared Qwen3.5 n1/n128 bank once using the runtime's exact rounding.
-#include "expert_requantize.hpp"
+#include "language/ExpertRequantize.hpp"
 
 #include <array>
 #include <future>

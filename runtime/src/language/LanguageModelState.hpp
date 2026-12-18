@@ -4,6 +4,7 @@
 #include "language/AttentionCache.hpp"
 #include "language/EmbeddingOffload.hpp"
 #include "language/LanguageModel.hpp"
+#include "language/VisualGridMerge.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
 #include <stdexcept>
@@ -187,7 +188,7 @@ namespace simaai::llima
         {};
         std::shared_ptr<SpeculativePairTag> speculative_pair;
         std::vector<uint32_t> offload_prompt_ids;
-        uint16_t pooled_grid_side  = 0;
+        std::optional<VisualGrid> pooled_grid;
         bool offload_chunk_staging = false;
         // Image layouts of the prompt staged by create_input_buffers; empty without image token merging.
         std::vector<ImageTokenLayout> image_layouts;

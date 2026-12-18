@@ -105,6 +105,7 @@ namespace simaai::llima
 
     void LanguageModel::initialize()
     {
+        const auto init_start = std::chrono::steady_clock::now();
         logger_->info("Language model initialize starting ...");
         assets_->prepare_embeddings();
         define_buffers();
@@ -147,7 +148,8 @@ namespace simaai::llima
                                                  future_token_mask.size() * 2);
             }
         }
-        logger_->info("Language model initialize completed");
+        logger_->info("Language model initialize completed in {:.3f}s",
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - init_start).count());
     }
 
     bool LanguageModel::has_linear_attention_layers() const
@@ -210,7 +212,7 @@ namespace simaai::llima
         if (image_token_id_ && std::getenv("COUPANG_VISUAL_GRID")
             && std::find(ids.begin(), ids.end(), *image_token_id_) != ids.end())
         {
-            if (const auto side = visual_grid_side(cfg_))
+            if (const auto grid = visual_grid(cfg_))
             {
                 if (!workspace_->image_layouts.empty())
                 {
@@ -219,11 +221,11 @@ namespace simaai::llima
                 if (draft) { throw std::invalid_argument("Spatial pooling requires ordinary generation"); }
                 if (max_tokens < ids.size()) { throw std::invalid_argument("Visual prompt exceeds original context"); }
                 pooled.assign(ids.begin(), ids.end());
-                merge_visual_grid(pooled, *image_token_id_, &get_buffer("input_embeds"), side);
+                merge_visual_grid(pooled, *image_token_id_, &get_buffer("input_embeds"), *grid);
                 if (limit) { max_tokens -= ids.size() - pooled.size(); }
-                workspace_->pooled_grid_side = side;
-                ids                          = pooled;
-                stable_prefix                = 0;
+                workspace_->pooled_grid = grid;
+                ids                     = pooled;
+                stable_prefix           = 0;
                 request.invalidate_prompt_reuse();
             }
         }

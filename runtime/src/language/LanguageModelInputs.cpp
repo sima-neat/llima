@@ -12,7 +12,7 @@ namespace simaai::llima
     LanguageModel::MediaOutputMaps LanguageModel::create_input_buffers(std::span<const uint32_t> input_token_ids,
                                                                        std::span<const ImageTokenLayout> image_layouts)
     {
-        workspace_->pooled_grid_side = 0;
+        workspace_->pooled_grid.reset();
         // Log.
         logger_->info("Input token ids: [{}]", fmt::join(input_token_ids, ", "));
         workspace_->image_layouts.assign(image_layouts.begin(), image_layouts.end());
@@ -145,7 +145,7 @@ namespace simaai::llima
 
     size_t LanguageModel::get_image_token_rows(size_t image_idx) const
     {
-        if (const auto side = workspace_->pooled_grid_side) { return side * side; }
+        if (const auto& grid = workspace_->pooled_grid) { return grid->tokens(); }
         const auto& layouts = workspace_->image_layouts;
         if (image_idx < layouts.size() && !layouts[image_idx].cells.empty()) { return layouts[image_idx].cells.size(); }
         return cfg_.mm_cfg.value().mm_tokens_per_image;
@@ -258,11 +258,12 @@ namespace simaai::llima
             // Previous or current input has image.
             logger_->info("Update rope table");
             std::optional<VlmConfig> compact;
-            if (const auto side = workspace_->pooled_grid_side; side && num_images)
+            if (const auto& grid = workspace_->pooled_grid; grid && num_images)
             {
                 compact.emplace(cfg_);
-                compact->mm_cfg->mm_tokens_per_image = side * side;
-                compact->vm_cfg->num_spatial_patches.assign(2, 2 * side);
+                compact->mm_cfg->mm_tokens_per_image = grid->tokens();
+                compact->vm_cfg->num_spatial_patches = { static_cast<uint16_t>(2 * grid->rows),
+                                                         static_cast<uint16_t>(2 * grid->columns) };
             }
             auto rope_table =
                 calc_mrope_with_image(compact ? *compact : cfg_, assets_->master_rope_table, image_token_id_.value(),
