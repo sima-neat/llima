@@ -42,6 +42,7 @@ modalix:~$ llima run <model> [options]
 |----|----|
 | `model` | 모델 ID 또는 경로(예: `Qwen3-VL-8B-Instruct-a16w4`). |
 | `--stt_model_path` | 음성-텍스트 변환 모델에 대한 ELF 파일 경로(선택 사항). |
+| `--image_token_merge` | 비전 인코더 이후 각 이미지 토큰 중 지정한 비율(최대 0.5)을 병합합니다. 아래의 토큰 병합 섹션을 참조하세요. |
 
 사용 가능한 모든 옵션에 대해 `llima run -h`를 실행합니다.
 
@@ -56,6 +57,32 @@ NVMe가 아닌 스토리지는 읽기 속도가 느려 성능이 저하될 수 �
 
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
+```
+
+## 토큰 병합으로 이미지 프롬프트 줄이기
+
+`--image_token_merge FRACTION`(C++에서는 `VisionLanguageModel::set_image_token_merge(fraction)`)은 비전 인코더 이후
+각 이미지 토큰 중 지정한 비율을 병합합니다. 이는 ToMe(Bolya et al., 2023)입니다. 이미지의 토큰을 번갈아 두 집합으로 나누고,
+두 집합 사이에서 가장 유사한 쌍을 평균하여 하나의 토큰으로 만듭니다. 프롬프트가 짧아지며, 남은 토큰은 이미지 그리드에서의
+위치를 유지합니다.
+
+- Qwen2.5-VL, Qwen3-VL 및 멀티모달 Qwen3.5는 병합을 지원합니다. 다른 모델은 거부됩니다.
+- **비율:** 최대 0.5. 기본값 0은 병합을 끕니다.
+- **속도:** 프리필은 고정된 토큰 그룹 단위(공개된 Qwen 모델은 128)로 실행되므로, 병합으로 그룹 하나가 통째로
+  줄어들 때만 시간이 단축되며, 병합 자체에 이미지당 10~20 ms가 걸립니다. Modalix에서 0.25로 설정했을 때 단일 이미지
+  질문은 Qwen2.5-VL-3B에서 약 18% 빨라졌고, 이미지가 196 토큰인 Qwen3-VL-2B에서는 약 7% 느려졌습니다. 여러 이미지가
+  포함된 프롬프트와, 매 턴마다 이미지를 다시 프리필하는 멀티턴 채팅에서 효과가 가장 큽니다.
+- 추측 디코딩과 병합을 함께 지원하는 모델은 Qwen3.5 DFlash뿐입니다.
+  `llima run`에 번들 디렉터리를 지정하세요. C++에서는 대상 모델에 병합 비율을 설정하세요. 초안 모델은 단축된 시퀀스를 사용합니다.
+- **정확도:** 병합은 모델 입력을 바꾸므로 답변이 달라질 수 있습니다. 선택한 비율로 작업을 확인하세요.
+  0.25가 일반적인 시작점입니다.
+- **재사용 이미지:** `encode_images()`의 `EncodedImage`는 인코딩할 때의 비율을 유지합니다.
+  다른 비율로 사용하면 `std::invalid_argument`가 발생합니다.
+
+``` console
+modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-DFlash-a16w4 --image_token_merge 0.25
 ```
 
 ## 대화형 명령어

@@ -97,12 +97,72 @@ namespace
         cfg.mm_cfg             = mm;
         return cfg;
     }
+
+    void check_qwen35_merged_positions(bool full_width)
+    {
+        // Qwen3.5-4B rotates 64 of 256 channels. Two different selections keep 147 of 196 cells each.
+        auto cfg                        = mrope_config(true, full_width);
+        cfg.pipeline_cfg.max_num_tokens = 512;
+        cfg.lm_cfg.attn_cfg.head_dim    = 256;
+        cfg.vm_cfg->num_spatial_patches = { 28, 28 };
+        cfg.mm_cfg->mm_tokens_per_image = 196;
+        auto& rope                      = cfg.lm_cfg.rope_cfg;
+        rope.rope_theta                 = 10000000;
+        rope.rope_dimension_count       = 64;
+        rope.rope_scaling.mrope_section = { 11, 11, 10 };
+        const auto master = calc_freq_real_imag(512, "mrope", rope.rope_theta, 64, 256, rope.rope_scaling, full_width);
+        std::vector<ImageTokenLayout> layouts(2);
+        std::vector<uint32_t> ids { 1, 2, 3 };
+        for (size_t image = 0; image < layouts.size(); ++image)
+        {
+            for (uint16_t cell = 0; cell < 196; ++cell)
+            {
+                if (cell % 4 != 2 * image) { layouts[image].cells.push_back(cell); }
+            }
+            ids.insert(ids.end(), 147, 9);
+            ids.push_back(4);
+        }
+        const auto table     = calc_mrope_with_image(cfg, master, 9, ids, layouts);
+        const size_t width   = full_width ? 256 : 32;
+        const auto check_row = [&](size_t row, size_t time, size_t height, size_t column) {
+            for (size_t c = 0; c < width; ++c)
+            {
+                const auto axis = (c % 32) % 3;
+                const auto pos  = axis == 1 ? height : axis == 2 ? column : time;
+                require(bits(table.re[row * width + c]) == bits(master.re[pos * width + c])
+                            && bits(table.im[row * width + c]) == bits(master.im[pos * width + c]),
+                        "Qwen3.5 merged M-RoPE position differs from the original grid");
+            }
+        };
+        size_t row = 3;
+        size_t pos = 3;
+        for (const auto& layout : layouts)
+        {
+            for (const auto cell : layout.cells) { check_row(row++, pos, pos + cell / 14, pos + cell % 14); }
+            pos += 14;
+            check_row(row++, pos, pos, pos);
+            ++pos;
+        }
+        // A DFlash verification block follows the last text token.
+        for (size_t i = 0; i < 16; ++i) { check_row(row + i, pos + i, pos + i, pos + i); }
+
+        // A 1x14 grid still spans 14 positions after merging down to seven tokens.
+        cfg.vm_cfg->num_spatial_patches = { 2, 28 };
+        cfg.mm_cfg->mm_tokens_per_image = 14;
+        const std::vector<uint32_t> narrow_ids(7, 9);
+        const std::vector<ImageTokenLayout> narrow_layout { { { 1, 3, 5, 7, 9, 11, 13 } } };
+        simaai::llima::test::require_throws<std::invalid_argument>(
+            [&] { calc_mrope_with_image(cfg, master, 9, narrow_ids, narrow_layout); },
+            "Merged single-row grid exceeded the master M-RoPE table");
+    }
 } // namespace
 
 int main()
 {
     try
     {
+        check_qwen35_merged_positions(false);
+        check_qwen35_merged_positions(true);
         // Models compiled before full-width tables have no rope_full_width field.
         const auto legacy = nlohmann::json::parse(R"({"rope_theta": 10000.0, "rope_local_base_freq": 10000.0})");
         require(!legacy.get<RopeConfig>().rope_full_width, "A config without rope_full_width selected full width");
@@ -156,6 +216,34 @@ int main()
             const auto full = calc_mrope_with_image(
                 full_cfg, calc_freq_real_imag(16, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, true), 9, ids);
             require_expansion(half, full, 16, 16, 16, 32, interleaved ? "interleaved mrope" : "mrope");
+
+            // Image token merging: an image that keeps cells 0, 2 and 3 of its 2x2 grid. Its tokens take
+            // the full prompt's rows of those cells, and the text after it the same positions.
+            const std::vector<uint32_t> merged_ids = { 1, 2, 3, 9, 9, 9, 4, 5 };
+            const std::vector<ImageTokenLayout> layouts { { { 0, 2, 3 } } };
+            for (const bool wide : { false, true })
+            {
+                const auto& cfg    = wide ? full_cfg : half_cfg;
+                const auto master  = calc_freq_real_imag(16, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, wide);
+                const auto whole   = calc_mrope_with_image(cfg, master, 9, ids);
+                const auto merged  = calc_mrope_with_image(cfg, master, 9, merged_ids, layouts);
+                const size_t width = wide ? 32 : 16;
+                const std::vector<size_t> full_rows = { 0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15 };
+                for (size_t row = 0; row < full_rows.size(); ++row)
+                {
+                    for (size_t c = 0; c < width; ++c)
+                    {
+                        require(bits(merged.re[row * width + c]) == bits(whole.re[full_rows[row] * width + c])
+                                    && bits(merged.im[row * width + c]) == bits(whole.im[full_rows[row] * width + c]),
+                                "merged image rows do not follow their grid cells");
+                    }
+                }
+                // A layout cell outside the grid is rejected.
+                const std::vector<ImageTokenLayout> bad { { { 0, 2, 4 } } };
+                require(simaai::llima::test::throws<std::runtime_error>(
+                            [&] { calc_mrope_with_image(cfg, master, 9, merged_ids, bad); }),
+                        "a cell outside the image grid was accepted");
+            }
         }
 
         std::cout << "PASS rope_tables\n";

@@ -189,6 +189,8 @@ namespace simaai::llima
         std::vector<uint32_t> offload_prompt_ids;
         uint16_t pooled_grid_side  = 0;
         bool offload_chunk_staging = false;
+        // Image layouts of the prompt staged by create_input_buffers; empty without image token merging.
+        std::vector<ImageTokenLayout> image_layouts;
         std::vector<uint32_t> prompt_per_layer_token_ids;
         LanguageModel::DflashScratch dflash;
 

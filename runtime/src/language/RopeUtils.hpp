@@ -8,6 +8,7 @@
 
 #include "EigenTypes.hpp"
 #include "VlmConfig.hpp"
+#include "language/ImageTokenLayout.hpp"
 
 
 namespace simaai::llima
@@ -34,10 +35,13 @@ namespace simaai::llima
     uint32_t rope_table_width(const VlmConfig& vlm_cfg, LayerType layer_type);
 
 
+    // image_layouts, when given, holds each image's kept tokens after image token merging; they keep their
+    // full-grid positions.
     RopeTable calc_mrope_with_image(const VlmConfig& vlm_cfg,
                                     const RopeTable& master_rope_table,
                                     uint32_t image_token_id,
-                                    std::span<const uint32_t> input_token_ids);
+                                    std::span<const uint32_t> input_token_ids,
+                                    std::span<const ImageTokenLayout> image_layouts = {});
 
 
 } // namespace simaai::llima

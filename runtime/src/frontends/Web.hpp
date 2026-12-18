@@ -41,7 +41,8 @@ namespace simaai::llima
             std::optional<std::filesystem::path> draft_model_path,
             std::optional<std::string> system_prompt,
             std::optional<std::string> chat_template,
-            bool enable_thinking = false);
+            bool enable_thinking                    = false,
+            std::optional<double> image_token_merge = std::nullopt);
         ~Web();
 
         void run();

@@ -225,7 +225,8 @@ namespace simaai::llima
     RopeTable calc_mrope_with_image(const VlmConfig& vlm_cfg,
                                     const RopeTable& master_rope_table,
                                     uint32_t image_token_id,
-                                    std::span<const uint32_t> input_token_ids)
+                                    std::span<const uint32_t> input_token_ids,
+                                    std::span<const ImageTokenLayout> image_layouts)
     {
         // Map the pre-calculated rope table in std::vector back to Eigen array. Each mrope
         // section appears in both halves of a full-width table and once in a half-width one.
@@ -257,6 +258,8 @@ namespace simaai::llima
         assert(rope_scaling.mrope_section.has_value());
         const auto& mrope_sections    = rope_scaling.mrope_section.value();
         const auto& mrope_interleaved = rope_scaling.mrope_interleaved;
+        assert(!mrope_interleaved
+               || (mrope_sections[0] >= mrope_sections[1] && mrope_sections[0] >= mrope_sections[2]));
 
         // Construct the updated rope table; channels outside the sections keep cos 1 and sin 0.
         RopeTable updated_rope_table;
@@ -264,6 +267,33 @@ namespace simaai::llima
         updated_rope_table.im.assign(static_cast<size_t>(max_num_tokens) * table_width, Eigen::bfloat16 { 0.0f });
         Eigen::Map<ArrayXXbf> updated_re(updated_rope_table.re.data(), max_num_tokens, table_width);
         Eigen::Map<ArrayXXbf> updated_im(updated_rope_table.im.data(), max_num_tokens, table_width);
+
+        // One image token at grid row i and column j: temporal, height and width frequencies.
+        const auto fill_image_token = [&](auto& updated, const auto& master, size_t row, size_t pos, size_t i,
+                                          size_t j) {
+            if (mrope_interleaved)
+            {
+                updated.row(row) = master.row(pos);
+                for (const size_t base : halves)
+                {
+                    updated(row, Eigen::seqN(base + 1, mrope_sections[1], Eigen::fix<3>)) =
+                        master(pos + i, Eigen::seqN(base + 1, mrope_sections[1], Eigen::fix<3>));
+                    updated(row, Eigen::seqN(base + 2, mrope_sections[2], Eigen::fix<3>)) =
+                        master(pos + j, Eigen::seqN(base + 2, mrope_sections[2], Eigen::fix<3>));
+                }
+                return;
+            }
+            const size_t height_offset = mrope_sections[0];
+            const size_t width_offset  = height_offset + mrope_sections[1];
+            for (const size_t base : halves)
+            {
+                updated.block(row, base, 1, mrope_sections[0]) = master.block(pos, base, 1, mrope_sections[0]);
+                updated.block(row, base + height_offset, 1, mrope_sections[1]) =
+                    master.block(pos + i, base + height_offset, 1, mrope_sections[1]);
+                updated.block(row, base + width_offset, 1, mrope_sections[2]) =
+                    master.block(pos + j, base + width_offset, 1, mrope_sections[2]);
+            }
+        };
 
         size_t pos_idx   = 0;
         size_t token_idx = 0;
@@ -292,107 +322,37 @@ namespace simaai::llima
                 token_idx += num_text_tokens;
             }
 
-            if (token_idx + mm_tokens_per_image > input_token_ids.size())
+            // A merged image keeps the tokens of its layout's cells, each at that cell's grid position.
+            const auto* cells = image_idx < image_layouts.size() && !image_layouts[image_idx].cells.empty() ?
+                                    &image_layouts[image_idx].cells :
+                                    nullptr;
+            const size_t num_image_tokens = cells ? cells->size() : mm_tokens_per_image;
+            // Text and decode rows use the rest of the master table. The image's position span
+            // must fit its token span, otherwise the final rows would read past that table.
+            if (num_image_tokens < max_num_grids_hw)
+            {
+                throw std::invalid_argument("Image token merging must retain at least the longest grid dimension");
+            }
+            if (token_idx + num_image_tokens > input_token_ids.size())
             {
                 throw std::runtime_error("Not enough of input tokens for image " + std::to_string(image_idx));
             }
 
             // Fill the table for image tokens.
-            if (mrope_interleaved)
+            for (size_t k = 0; k < num_image_tokens; ++k)
             {
-                assert(mrope_sections[0] >= mrope_sections[1] && mrope_sections[0] >= mrope_sections[2]);
-                size_t temporal_offset = 0;
-                size_t height_offset   = mrope_sections[0];
-                size_t width_offset    = height_offset + mrope_sections[1];
-                size_t curr_token_idx  = token_idx;
-
-                for (size_t i = 0; i < num_grids_h; ++i)
+                const size_t cell = cells ? (*cells)[k] : k;
+                if (cell >= mm_tokens_per_image)
                 {
-                    for (size_t j = 0; j < num_grids_w; ++j)
-                    {
-                        // Temporal.
-                        updated_re.row(curr_token_idx) = master_re.row(pos_idx);
-                        for (const size_t base : halves)
-                        {
-                            // Height.
-                            updated_re(curr_token_idx, Eigen::seqN(base + 1, mrope_sections[1], Eigen::fix<3>)) =
-                                master_re(pos_idx + i, Eigen::seqN(base + 1, mrope_sections[1], Eigen::fix<3>));
-                            // Width.
-                            updated_re(curr_token_idx, Eigen::seqN(base + 2, mrope_sections[2], Eigen::fix<3>)) =
-                                master_re(pos_idx + j, Eigen::seqN(base + 2, mrope_sections[2], Eigen::fix<3>));
-                        }
-                        ++curr_token_idx;
-                    }
+                    throw std::runtime_error("Image token cell outside the image grid");
                 }
-                curr_token_idx = token_idx;
-                for (size_t i = 0; i < num_grids_h; ++i)
-                {
-                    for (size_t j = 0; j < num_grids_w; ++j)
-                    {
-                        // Temporal.
-                        updated_im.row(curr_token_idx) = master_im.row(pos_idx);
-                        for (const size_t base : halves)
-                        {
-                            // Height.
-                            updated_im(curr_token_idx, Eigen::seqN(base + 1, mrope_sections[1], Eigen::fix<3>)) =
-                                master_im(pos_idx + i, Eigen::seqN(base + 1, mrope_sections[1], Eigen::fix<3>));
-                            // Width.
-                            updated_im(curr_token_idx, Eigen::seqN(base + 2, mrope_sections[2], Eigen::fix<3>)) =
-                                master_im(pos_idx + j, Eigen::seqN(base + 2, mrope_sections[2], Eigen::fix<3>));
-                        }
-                        ++curr_token_idx;
-                    }
-                }
-            }
-            else
-            {
-                size_t temporal_offset = 0;
-                size_t height_offset   = mrope_sections[0];
-                size_t width_offset    = height_offset + mrope_sections[1];
-                size_t curr_token_idx  = token_idx;
-                for (size_t i = 0; i < num_grids_h; ++i)
-                {
-                    for (size_t j = 0; j < num_grids_w; ++j)
-                    {
-                        for (const size_t base : halves)
-                        {
-                            // Temporal.
-                            updated_re.block(curr_token_idx, base + temporal_offset, 1, mrope_sections[0]) =
-                                (master_re.block(pos_idx, base + temporal_offset, 1, mrope_sections[0]));
-                            // Height.
-                            updated_re.block(curr_token_idx, base + height_offset, 1, mrope_sections[1]) =
-                                (master_re.block(pos_idx + i, base + height_offset, 1, mrope_sections[1]));
-                            // Width.
-                            updated_re.block(curr_token_idx, base + width_offset, 1, mrope_sections[2]) =
-                                (master_re.block(pos_idx + j, base + width_offset, 1, mrope_sections[2]));
-                        }
-                        ++curr_token_idx;
-                    }
-                }
-                curr_token_idx = token_idx;
-                for (size_t i = 0; i < num_grids_h; ++i)
-                {
-                    for (size_t j = 0; j < num_grids_w; ++j)
-                    {
-                        for (const size_t base : halves)
-                        {
-                            // Temporal.
-                            updated_im.block(curr_token_idx, base + temporal_offset, 1, mrope_sections[0]) =
-                                (master_im.block(pos_idx, base + temporal_offset, 1, mrope_sections[0]));
-                            // Height.
-                            updated_im.block(curr_token_idx, base + height_offset, 1, mrope_sections[1]) =
-                                (master_im.block(pos_idx + i, base + height_offset, 1, mrope_sections[1]));
-                            // Width.
-                            updated_im.block(curr_token_idx, base + width_offset, 1, mrope_sections[2]) =
-                                (master_im.block(pos_idx + j, base + width_offset, 1, mrope_sections[2]));
-                        }
-                        ++curr_token_idx;
-                    }
-                }
+                const size_t i = cell / num_grids_w, j = cell % num_grids_w;
+                fill_image_token(updated_re, master_re, token_idx + k, pos_idx, i, j);
+                fill_image_token(updated_im, master_im, token_idx + k, pos_idx, i, j);
             }
             ++image_idx;
             pos_idx += max_num_grids_hw;
-            token_idx += mm_tokens_per_image;
+            token_idx += num_image_tokens;
         }
         return updated_rope_table;
     }

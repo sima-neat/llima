@@ -134,6 +134,10 @@ namespace simaai::llima
                                                        const TimingOptions& options = {});
 
         std::vector<EncodedImage> encode_images(std::span<const cv::Mat> images);
+        // Merges this fraction of each image's tokens (ToMe) in subsequently prepared chats and encoded images.
+        // Range 0 to 0.5, disabled by default. Supports Qwen2.5-VL, Qwen3-VL and multimodal Qwen3.5.
+        // With a draft, only Qwen3.5 DFlash is supported. Set the fraction on the target.
+        void set_image_token_merge(double fraction);
         // These size and cache queries are available during generation.
         [[nodiscard]] size_t get_shared_resource_bytes() const;
         [[nodiscard]] size_t get_workspace_memory_bytes() const;

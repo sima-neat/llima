@@ -409,8 +409,37 @@ activation. It is also included in the runtime extras package.
 The `runtime.rope_tables` unit test checks the RoPE frequency tables without a
 model: a `vlm_config.json` without `rope_full_width` selects the half-width
 tables, and the full-width tables are the signed expansion of the half-width
-ones for full, partial, proportional, LongRoPE and mRoPE rotation. It also runs
-on a development host with the host tests above.
+ones for full, partial, proportional, LongRoPE and mRoPE rotation, and that
+merged image tokens keep their grid positions. It also runs on a development
+host with the host tests above.
+
+The `runtime.image_token_merge` unit test checks image token merging without a
+model: the bipartite matching against a reference case, that every plan keeps
+the number of tokens the prompt reserves, and the merged BF16 and int8
+embeddings and deepstack features. It also runs on a development host and is
+included in the runtime extras package.
+
+For Qwen3.5, `runtime.vision_generation` also exercises 25% and 50% image token
+merging. It compares fresh and cached image swaps, replays a prepared prompt
+after a fraction change and checks that text-only generation recovers its
+original positions. On Modalix, set `LLIMA_MODELS_PATH` to the directory
+containing the deployed models and run the installed extras tests.
+
+```bash
+cd /usr/lib/sima-lmm/tests
+SIMA_TEST_LLIMA_VLM_MODEL=Qwen3.5-4B-Autoround-a16w4 \
+  ctest -R '^runtime\.vision_generation$' --output-on-failure
+```
+
+For DFlash, the paired test also checks draft acceptance and cancels during
+verification. Repeating the request in the surviving cache slot must produce
+the same tokens and acceptance count as cold generation.
+
+```bash
+cd /usr/lib/sima-lmm/tests
+SIMA_TEST_LLIMA_DFLASH_MODEL=Qwen3.5-4B-Autoround-DFlash-a16w4 \
+  python3 run_speculative_generation_test.py ./sima_lmm_vision_generation_test dflash --skip-direct-pair
+```
 
 ### C++ runtime tests
 

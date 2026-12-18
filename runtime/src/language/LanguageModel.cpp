@@ -210,6 +210,8 @@ namespace simaai::llima
         {
             if (const auto side = visual_grid_side(cfg_))
             {
+                if (!workspace_->image_layouts.empty())
+                    throw std::invalid_argument("Unset COUPANG_VISUAL_GRID before using image token merging");
                 if (draft) throw std::invalid_argument("Spatial pooling requires ordinary generation");
                 if (max_tokens < ids.size()) throw std::invalid_argument("Visual prompt exceeds original context");
                 pooled.assign(ids.begin(), ids.end());
