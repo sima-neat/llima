@@ -525,6 +525,7 @@ namespace simaai::llima
                                 const std::function<void()>& while_reading = {},
                                 std::span<const MlaBufferSlice> selectors  = {});
         void init_expert_streaming();
+        void init_grouped_experts(bool preload, bool shared);
         void expert_selftest();
         bool expert_trace_ = false;
         bool expert_stats_ = false;

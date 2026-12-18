@@ -102,6 +102,8 @@ output_directory/
     └── ...
 ```
 
+For [Qwen3.5-35B-A3B](qwen35-moe-modalix-experiment.md), compile the optional grouped expert kernels after the base model.
+
 ## Command-Line Arguments
 
 The `llima-compile` tool accepts various arguments to customize the compilation process. The following tables describe the available options:

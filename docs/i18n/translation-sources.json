@@ -1,41 +1,41 @@
 {
   "ja": {
-    "docs/compilation_genai.md": "ca5a0ab30e4b734180eb9dff5d6d94ad9ee7c73de75d8b717b8668618b9e72c3",
+    "docs/compilation_genai.md": "d5bccf67f03401e518e74e5f59b9a8832b6f0d4c747467e20cfb6325af223cc4",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
-    "docs/qwen35-moe-modalix-experiment.md": "32236174a06586e53dbe171c9a54ebfa38a8ca43ff4285622d9db57e8687fe9a",
+    "docs/qwen35-moe-modalix-experiment.md": "f22a842eee1aba77c6d18e0955e6dcea56366a54cf1e52ab95c5a655b8365685",
     "docs/runtime.md": "03b5f39e37f674770112e1a0a6c9b026e87e688ca237daf9410e25e0fa550e32",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
   "ko": {
-    "docs/compilation_genai.md": "ca5a0ab30e4b734180eb9dff5d6d94ad9ee7c73de75d8b717b8668618b9e72c3",
+    "docs/compilation_genai.md": "d5bccf67f03401e518e74e5f59b9a8832b6f0d4c747467e20cfb6325af223cc4",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
-    "docs/qwen35-moe-modalix-experiment.md": "32236174a06586e53dbe171c9a54ebfa38a8ca43ff4285622d9db57e8687fe9a",
+    "docs/qwen35-moe-modalix-experiment.md": "f22a842eee1aba77c6d18e0955e6dcea56366a54cf1e52ab95c5a655b8365685",
     "docs/runtime.md": "03b5f39e37f674770112e1a0a6c9b026e87e688ca237daf9410e25e0fa550e32",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
   "uk": {
-    "docs/compilation_genai.md": "ca5a0ab30e4b734180eb9dff5d6d94ad9ee7c73de75d8b717b8668618b9e72c3",
+    "docs/compilation_genai.md": "d5bccf67f03401e518e74e5f59b9a8832b6f0d4c747467e20cfb6325af223cc4",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
-    "docs/qwen35-moe-modalix-experiment.md": "32236174a06586e53dbe171c9a54ebfa38a8ca43ff4285622d9db57e8687fe9a",
+    "docs/qwen35-moe-modalix-experiment.md": "f22a842eee1aba77c6d18e0955e6dcea56366a54cf1e52ab95c5a655b8365685",
     "docs/runtime.md": "03b5f39e37f674770112e1a0a6c9b026e87e688ca237daf9410e25e0fa550e32",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
   "zh-Hant": {
-    "docs/compilation_genai.md": "ca5a0ab30e4b734180eb9dff5d6d94ad9ee7c73de75d8b717b8668618b9e72c3",
+    "docs/compilation_genai.md": "d5bccf67f03401e518e74e5f59b9a8832b6f0d4c747467e20cfb6325af223cc4",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "829d1044658669c1d7fd04fa4f03aa0c055c54f69fb65e41ac2a801f88560083",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
     "docs/mole.md": "2bc370cf567932eb2534513108aa5921ed5d9f268b824046e0cdf0c8f9751997",
-    "docs/qwen35-moe-modalix-experiment.md": "32236174a06586e53dbe171c9a54ebfa38a8ca43ff4285622d9db57e8687fe9a",
+    "docs/qwen35-moe-modalix-experiment.md": "f22a842eee1aba77c6d18e0955e6dcea56366a54cf1e52ab95c5a655b8365685",
     "docs/runtime.md": "03b5f39e37f674770112e1a0a6c9b026e87e688ca237daf9410e25e0fa550e32",
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   }

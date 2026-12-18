@@ -105,6 +105,7 @@ namespace simaai::llima
 
     void LanguageModel::initialize()
     {
+        const auto init_start = std::chrono::steady_clock::now();
         logger_->info("Language model initialize starting ...");
         assets_->prepare_embeddings();
         define_buffers();
@@ -147,7 +148,8 @@ namespace simaai::llima
                                                  future_token_mask.size() * 2);
             }
         }
-        logger_->info("Language model initialize completed");
+        logger_->info("Language model initialize completed in {:.3f}s",
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - init_start).count());
     }
 
     bool LanguageModel::has_linear_attention_layers() const

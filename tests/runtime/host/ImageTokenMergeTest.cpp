@@ -54,6 +54,68 @@ namespace
         return x;
     }
 
+    void check_grouped_prefill()
+    {
+        // 148 text + 147 merged image tokens leave 39 live rows in the last n128 group.
+        // The first seven experts need three blocks each. The eighth route changes
+        // halfway through, leaving a partial eight-slot submission.
+        constexpr size_t width = 128, top_k = 8, valid = 39;
+        require(148 + count_kept_image_tokens(196, 0.25) == 2 * width + valid, "Unexpected merged length");
+        std::vector<int32_t> indices(width * top_k, -1);
+        std::vector<Eigen::bfloat16> values(width * top_k, Eigen::bfloat16(1.0f));
+        for (size_t t = 0; t < valid; ++t)
+        {
+            for (size_t k = 0; k < top_k; ++k)
+            {
+                indices[t * top_k + k] = static_cast<int32_t>(k == 7 && t >= 19 ? 8 : k);
+                values[t * top_k + k]  = Eigen::bfloat16(float(t + k + 1) / 512.0f);
+            }
+        }
+        const auto routes = route_prompt_experts(indices, values, width, valid, 256, top_k);
+        std::vector<Eigen::bfloat16> selectors(4 * width * width, Eigen::bfloat16(1.0f));
+        std::vector<Eigen::bfloat16> scales(4 * width, Eigen::bfloat16(1.0f));
+        const auto jobs = pack_grouped_experts(routes, valid, selectors, scales);
+        require(jobs.size() == 32, "Expected 25 expert blocks and seven masked slots");
+        std::vector<float> recovered(9 * width);
+        for (size_t row = 0; row < scales.size(); ++row)
+        {
+            size_t selected = 0;
+            for (size_t t = 0; t < width; ++t)
+            {
+                const float entry = float(selectors[row * width + t]);
+                if (!entry) { continue; }
+                require(entry == 1 && t < valid && row < 25 * 16, "Invalid grouped selector");
+                ++selected;
+                recovered.at(jobs[row / 16] * width + t) += float(scales[row]);
+            }
+            require(selected == (float(scales[row]) > 0.0f ? 1u : 0u), "Unmasked scale in packed padding");
+        }
+        for (size_t i = 0; i < recovered.size(); ++i)
+        {
+            require(recovered[i] == float(routes.weights[i]), "Grouping changed the contribution of an expert");
+        }
+        scales.resize(3 * width);
+        require(throws<std::logic_error>([&] { pack_grouped_experts(routes, valid, selectors, scales); }),
+                "Undersized grouped scale buffer accepted");
+    }
+
+    void check_qwen35_decode_routes()
+    {
+        for (uint8_t layer = 0; layer < 40; ++layer)
+        {
+            std::vector<Eigen::bfloat16> weights(8, Eigen::bfloat16(0.125f));
+            const auto original = weights;
+            require(select_qwen35_routes(weights, layer, false) == 8 && weights == original,
+                    "Full routing changed the weights");
+            const auto count = select_qwen35_routes(weights, layer, true);
+            require(count == (layer >= 4 && layer <= 31 ? 2 : 4), "Wrong layer-dependent expert count");
+            const auto expected = Eigen::bfloat16(0.125f / std::pow(count / 8.0f, 0.65f));
+            for (size_t i = 0; i < count; ++i) { require(weights[i] == expected, "Wrong partial renormalization"); }
+        }
+        std::vector<Eigen::bfloat16> zeros(8, Eigen::bfloat16(0.0f));
+        require(throws<std::runtime_error>([&] { select_qwen35_routes(zeros, 4, true); }), "Zero mass accepted");
+    }
+
     void check_merged_prompt_routing()
     {
         constexpr size_t width = 128, top_k = 8, experts = 256;
@@ -97,6 +159,8 @@ int main()
     try
     {
         check_merged_prompt_routing();
+        check_grouped_prefill();
+        check_qwen35_decode_routes();
         require(count_kept_image_tokens(180, 0.25) == 135 && count_kept_image_tokens(91, 0.25) == 69
                     && count_kept_image_tokens(1024, 0.25) == 768 && count_kept_image_tokens(64, 0.0) == 64,
                 "count_kept_image_tokens");

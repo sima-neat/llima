@@ -78,6 +78,8 @@ output_directory/
     └── ...
 ```
 
+使用 [Qwen3.5-35B-A3B](qwen35-moe-modalix-experiment.md) 時，可在編譯基礎模型後選擇編譯分組專家核心。
+
 ## 命令列參數
 
 `llima-compile` 工具接受各種參數，以便自訂編譯程序。以下表格描述了可用的選項：
