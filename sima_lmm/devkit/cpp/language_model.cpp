@@ -1686,6 +1686,7 @@ uint32_t LanguageModel::run_model_once(
 
 
 void LanguageModel::_initialize() {
+    const auto init_start = std::chrono::steady_clock::now();
     _logger->info("Language model initialize starting ...");
     const bool draft_model = _cfg.lm_cfg.is_spec_decode()
         && _cfg.lm_cfg.speculative_decoding_cfg.value().is_draft;
@@ -1951,7 +1952,8 @@ void LanguageModel::_initialize() {
         }
     }
 
-    _logger->info("Language model initialize completed");
+    _logger->info("Language model initialize completed in {:.3f}s",
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - init_start).count());
 }
 
 void LanguageModel::_init_state_checkpoint_capture(
@@ -3880,6 +3882,66 @@ namespace llima {
 
 void LanguageModel::_init_expert_streaming() {
     const auto shared_budget_text = get_env_var("SIMA_LLIMA_EXPERT_SHARED_CACHE_BYTES", std::string{});
+    const bool preload = get_env_var("SIMA_LLIMA_EXPERT_PRELOAD_ALL", false);
+    const bool progress = get_env_var("SIMA_LLIMA_EXPERT_LOAD_PROGRESS", false);
+    _batched_dispatch = get_env_var("SIMA_LLIMA_BATCHED_DISPATCH", false);
+    const auto kernels = get_env_var("SIMA_LLIMA_EXPERT_GROUPED_DIR", std::string{});
+    const auto policy = get_env_var("SIMA_LLIMA_EXPERT_DECODE_POLICY", std::string{"full"});
+    if (policy != "full" && policy != "4-2-4") {
+        throw std::invalid_argument("SIMA_LLIMA_EXPERT_DECODE_POLICY must be full or 4-2-4");
+    }
+    if (policy != "full" && kernels.empty()) {
+        throw std::invalid_argument("4-2-4 routing requires SIMA_LLIMA_EXPERT_GROUPED_DIR");
+    }
+    if (!kernels.empty()) {
+        const auto& moe = _cfg.lm_cfg.moe_cfg.value();
+        if (!preload || shared_budget_text.empty() || _batched_dispatch || _expert_packed_tokens != 16
+            || !_expert_widths.contains(128) || !_expert_widths.contains(1) || _expert_widths.size() != 2
+            || _cfg.lm_cfg.hidden_size != 2048 || _cfg.lm_cfg.num_hidden_layers != 40
+            || moe.num_experts != 256 || moe.num_experts_per_tok != 8 || !moe.host_topk) {
+            throw std::invalid_argument(
+                "Grouped Qwen3.5-35B-A3B requires n1/n128, host top-8, 16 packed rows, "
+                "shared cache with preload and batched dispatch disabled");
+        }
+        auto& decode = _expert_widths.at(1);
+        auto& prefill = _expert_widths.at(128);
+        if (!decode.fused || decode.fused->num_slots() != 8 || decode.slots->num_slots() < 8
+            || prefill.index->record_size != 1585152) {
+            throw std::invalid_argument("Expected the merged INT4 expert bank and fused top-8 decode template");
+        }
+        const auto kernel = [&](const char* name) {
+            const auto path = std::filesystem::path(kernels) / name;
+            if (!std::filesystem::is_regular_file(path) || !std::filesystem::file_size(path)) {
+                throw std::invalid_argument("Missing Qwen expert kernel " + path.string());
+            }
+            return path;
+        };
+        const std::vector<MLABufferSlice> inputs{
+            MLABufferSlice{&get_buffer("n128_norm_hidden")},
+            MLABufferSlice{&get_buffer("n128_moe_acc0")},
+            MLABufferSlice{&get_buffer("n128_moe_selectors"), {0, 0}, {128, 128}},
+            MLABufferSlice{&get_buffer("n128_moe_chain_weights"), {0, 0}, {128, 1}},
+        };
+        const std::vector<MLABufferSlice> outputs{MLABufferSlice{&get_buffer("n128_moe_acc1")}};
+        prefill.grouped_prefill = std::make_unique<FusedExpertTemplate>(
+            *prefill.index, kernel("prefill8x16.elf"), 8, ExpertWidthState::prefill_instances, inputs, outputs);
+        if (policy == "4-2-4") {
+            const auto make_decode = [&](uint32_t count, const char* name) {
+                std::vector<MLABufferSlice> ifms{
+                    MLABufferSlice{&get_buffer("n1_norm_hidden")}, MLABufferSlice{&get_buffer("n1_moe_acc0")}
+                };
+                for (uint32_t i = 0; i < count; ++i) {
+                    ifms.emplace_back(&get_buffer("n1_moe_wslots"),
+                        std::vector<uint32_t>{i, 0}, std::vector<uint32_t>{1, 1});
+                }
+                const std::vector<MLABufferSlice> ofms{MLABufferSlice{&get_buffer("n1_moe_acc1")}};
+                return std::make_unique<FusedExpertTemplate>(*decode.index, kernel(name), count, 2, ifms, ofms);
+            };
+            decode.decode_two = make_decode(2, "decode2.elf");
+            decode.decode_four = make_decode(4, "decode4.elf");
+            _logger->warn("Experimental Qwen 4-2-4 routing reduces decode experts and may change outputs");
+        }
+    }
     std::shared_ptr<ExpertCache> shared_cache;
     if (!shared_budget_text.empty()) {
         const uint64_t shared_budget = std::stoull(shared_budget_text);
@@ -3913,7 +3975,12 @@ void LanguageModel::_init_expert_streaming() {
                 throw std::invalid_argument("Shared expert cache requires identical record layouts and the same weight files for every width");
             }
         }
+        const auto start = std::chrono::steady_clock::now();
         shared_cache = std::make_shared<ExpertCache>(*reference, shared_budget, _expert_options.slab_bytes);
+        if (progress) {
+            fmt::print(stderr, "[moe-load] shared cache allocated in {:.3f}s\n",
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+        }
     }
     for (auto& [num_tokens, width] : _expert_widths) {
         const auto& index = *width.index;
@@ -3930,7 +3997,7 @@ void LanguageModel::_init_expert_streaming() {
             width.fused ? "on" : "off"
         );
     }
-    if (get_env_var("SIMA_LLIMA_EXPERT_PRELOAD_ALL", false)) {
+    if (preload) {
         if (!shared_cache) throw std::invalid_argument("Expert preload requires a shared cache");
         auto& width = _expert_widths.at(1);
         const auto& index = *width.index;
@@ -3950,6 +4017,10 @@ void LanguageModel::_init_expert_streaming() {
             }
             width.store->read(requests);
             _logger->info("Expert preload: {}/{} layers", layer + 1, index.num_layers);
+            if (progress) {
+                fmt::print(stderr, "[moe-load] preloaded {}/{} layers in {:.3f}s\n", layer + 1,
+                    index.num_layers, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
+            }
         }
         _logger->info("Expert preload complete: {} records in {:.3f}s (model initialization)",
             count, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
@@ -3957,7 +4028,6 @@ void LanguageModel::_init_expert_streaming() {
     _expert_trace = get_env_var("SIMA_LLIMA_EXPERT_TRACE", false);
     _prefetch_early = get_env_var("SIMA_LLIMA_EXPERT_PREFETCH_EARLY", true);
     _expert_stats = get_env_var("SIMA_LLIMA_EXPERT_STATS", false);
-    _batched_dispatch = get_env_var("SIMA_LLIMA_BATCHED_DISPATCH", false);
     {
         const std::string min_weight = get_env_var("SIMA_LLIMA_EXPERT_MIN_WEIGHT", std::string{});
         _expert_min_weight = min_weight.empty() ? 0.0f : std::stof(min_weight);
@@ -4128,8 +4198,54 @@ void LanguageModel::_queue_expert_chain(
         return batch;
     };
 
-    if (moe_nt == 1 && width.fused && !experts.empty()
-        && experts.size() % width.fused->num_slots() == 0 && pool.num_slots() >= experts.size()) {
+    if (width.grouped_prefill) {
+        auto& fused = *width.grouped_prefill;
+        const uint32_t group = fused.num_slots();
+        const uint32_t rows = group * _expert_packed_tokens;
+        if (experts.size() % group || while_reading) {
+            throw std::logic_error("Expected complete, resident prefill groups");
+        }
+        auto* selector = &get_buffer("n128_moe_selectors");
+        auto* scales = &get_buffer("n128_moe_chain_weights");
+        const auto start_ns = fused.rebind_ns();
+        const auto start_count = fused.rebinds();
+        cache.begin_batch();
+        std::vector<uint32_t> entries;
+        entries.reserve(experts.size());
+        for (auto expert : experts) {
+            bool miss = false;
+            entries.push_back(cache.acquire({layer_idx, expert}, miss));
+            if (miss) throw std::logic_error("Grouped prefill requires all expert records resident");
+            ++stats.hits;
+        }
+        for (uint32_t begin = 0; begin < experts.size(); begin += group) {
+            const uint32_t job = begin / group;
+            // Do not relocate an instance while its previous submission is in flight.
+            if (job && job % ExpertWidthState::prefill_instances == 0) _flush(stats);
+            auto& model = fused.bind(std::span<const uint32_t>(entries).subspan(begin, group), cache);
+            const uint32_t offset = begin * _expert_packed_tokens;
+            std::map<uint8_t, MLABufferSlice> ifm{
+                {0, MLABufferSlice{norm_hidden}}, {1, MLABufferSlice{acc[job % 2]}},
+                {2, MLABufferSlice{selector, {offset, 0}, {rows, moe_nt}}},
+                {3, MLABufferSlice{scales, {offset, 0}, {rows, 1}}}
+            };
+            const bool last = begin + group == experts.size();
+            std::map<uint8_t, MLABufferSlice> ofm{{0, last ? output : MLABufferSlice{acc[1 - job % 2]}}};
+            model.add_to_queue(&ifm, &ofm);
+            MLAModelWithBuffer::submit_queue();
+            if (!begin) stats.first_submit_ns += ns_since(_router_done);
+        }
+        stats.expert_jobs += experts.size() / group;
+        stats.rebinds += fused.rebinds() - start_count;
+        stats.rebind_ns += fused.rebind_ns() - start_ns;
+        return;
+    }
+
+    auto* decode = width.fused.get();
+    if (width.decode_two && experts.size() == 2) decode = width.decode_two.get();
+    if (width.decode_four && experts.size() == 4) decode = width.decode_four.get();
+    if (moe_nt == 1 && decode && experts.size() % decode->num_slots() == 0
+        && pool.num_slots() >= experts.size()) {
         // Fused decode keeps every selected expert in order, using one or more groups.
         // All records are pinned before any group is queued.
         Batch batch = prepare(0);
@@ -4151,7 +4267,7 @@ void LanguageModel::_queue_expert_chain(
             width.store->wait();
             stats.read_ns += ns_since(read_start);
         }
-        auto& fused = *width.fused;
+        auto& fused = *decode;
         const uint64_t fused_rebinds = fused.rebinds();
         const uint64_t fused_rebind_ns = fused.rebind_ns();
         const size_t group = fused.num_slots();
@@ -4346,11 +4462,23 @@ void LanguageModel::_run_streamed_moe_post(
     }
 
     std::vector<int32_t> indices(static_cast<size_t>(moe_nt) * top_k);
+    uint16_t route_count = top_k;
     std::vector<Eigen::bfloat16> slot_values;  // decode: the selected experts' weights
     if (moe_nt == 1 && moe.host_topk) {
         // Top-k on the host: it is ~86% of the router's MLA time, and the host waits here anyway.
         const auto route_start = std::chrono::steady_clock::now();
         slot_values = _host_topk(indices);
+        // The last prefill layer also uses n1. Never prune that row or token-wise prefill.
+        if (_moe_phase == 1 && _expert_widths.at(1).decode_two) {
+            route_count = (layer_idx < 4 || layer_idx >= 32) ? 4 : 2;
+            float mass = 0.0f;
+            for (uint16_t j = 0; j < route_count; ++j) mass += float(slot_values[j]);
+            if (!(mass > 0.0f)) throw std::runtime_error("Invalid retained router mass");
+            const float divisor = std::pow(mass, 0.65f);
+            for (uint16_t j = 0; j < route_count; ++j) {
+                slot_values[j] = Eigen::bfloat16(float(slot_values[j]) / divisor);
+            }
+        }
         get_buffer("n1_moe_wslots").upload(slot_values.data());
         stats.route_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - route_start).count();
@@ -4373,7 +4501,7 @@ void LanguageModel::_run_streamed_moe_post(
             slot_values.resize(top_k);
             get_buffer("n1_router_values").download(slot_values.data());
         }
-        for (uint16_t j = 0; j < top_k; ++j) {
+        for (uint16_t j = 0; j < route_count; ++j) {
             // Values are sorted descending; always keep the top expert.
             if (j > 0 && !slot_values.empty() && float(slot_values[j]) < _expert_min_weight) break;
             experts.push_back(static_cast<uint32_t>(indices[j]));
@@ -4411,7 +4539,10 @@ void LanguageModel::_run_streamed_moe_post(
                 token_weights[static_cast<size_t>(position[indices[sel]]) * moe_nt + t] = values[sel];
             }
         }
-        chain.upload(token_weights.data());
+        const auto& grouped = _expert_widths.at(moe_nt).grouped_prefill;
+        std::vector<Eigen::bfloat16> scales;
+        if (grouped) scales.resize(chain.get_num_elems(), Eigen::bfloat16(0.0f));
+        else chain.upload(token_weights.data());
         for (size_t k = 0; k < experts.size(); ++k) {
             weights.emplace_back(
                 &chain,
@@ -4436,7 +4567,9 @@ void LanguageModel::_run_streamed_moe_post(
                         throw std::logic_error("Packed expert selector capacity exceeded");
                     }
                     for (size_t r = begin; r < end; ++r) {
-                        selection[(job * _expert_packed_tokens + r - begin) * moe_nt + rows[r]] = Eigen::bfloat16(1.0f);
+                        const size_t row = job * _expert_packed_tokens + r - begin;
+                        selection[row * moe_nt + rows[r]] = Eigen::bfloat16(1.0f);
+                        if (grouped) scales.at(row) = token_weights[k * moe_nt + rows[r]];
                     }
                     packed_experts.push_back(experts[k]);
                     packed_weights.push_back(weights[k]);
@@ -4444,6 +4577,17 @@ void LanguageModel::_run_streamed_moe_post(
                         std::vector<uint32_t>{static_cast<uint32_t>(job * _expert_packed_tokens), 0},
                         std::vector<uint32_t>{_expert_packed_tokens, moe_nt});
                 }
+            }
+            if (grouped && !packed_experts.empty()) {
+                // Inactive slots share a resident record. Zero selectors and scales mask them.
+                while (packed_experts.size() % grouped->num_slots()) {
+                    packed_experts.push_back(packed_experts.back());
+                }
+                const size_t rows = packed_experts.size() * _expert_packed_tokens;
+                if (rows * moe_nt > selection.size() || rows > scales.size()) {
+                    throw std::logic_error("Grouped prefill exceeds selector or scale capacity");
+                }
+                chain.upload(scales.data());
             }
             selector_buffer.upload(selection.data());
             experts = std::move(packed_experts);

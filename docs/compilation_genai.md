@@ -102,6 +102,10 @@ output_directory/
     └── ...
 ```
 
+The experimental Qwen3.5-35B-A3B deployment can also use
+[additional grouped INT4 kernels](qwen35-moe-modalix-experiment.md#compile-optional-grouped-expert-kernels)
+compiled separately against its existing expert bank.
+
 ## Command-Line Arguments
 
 The `llima-compile` tool accepts various arguments to customize the compilation process. The following tables describe the available options:

@@ -185,6 +185,46 @@ profiling enabled for diagnosis and disable it for a separately identified
 production-style measurement. Fixture correctness is not broad model-quality
 validation, especially for the coarser quantization candidate.
 
+### Grouped Qwen3.5 experts
+
+The following settings apply to the Qwen3.5-35B-A3B merged INT4 bank with
+n1/n128 graphs, host top-8 routing and the original fused eight-expert ELF.
+Set `KERNEL_DIR` on Modalix to the directory of
+[additional kernels](qwen35-moe-modalix-experiment.md#compile-optional-grouped-expert-kernels).
+Keep the existing expert directory, assets and library paths. Start a new
+model process for each configuration.
+
+```bash
+unset SIMA_LLIMA_EXPERT_MIN_WEIGHT
+export SIMA_LLIMA_EXPERT_GROUPED_DIR="${KERNEL_DIR:?Set the board kernel directory}"
+export SIMA_LLIMA_EXPERT_PREFILL_PACK_TOKENS=16
+export SIMA_LLIMA_EXPERT_PREFILL_SLOTS=128
+export SIMA_LLIMA_EXPERT_SLOTS=8
+export SIMA_LLIMA_EXPERT_FUSED=1
+export SIMA_LLIMA_EXPERT_FUSED_GROUP=8
+export SIMA_LLIMA_BATCHED_DISPATCH=0
+export SIMA_LLIMA_EXPERT_SHARED_CACHE_BYTES=17179869184
+export SIMA_LLIMA_EXPERT_PRELOAD_ALL=1
+export SIMA_LLIMA_EXPERT_BUFFERED_IO=1
+export SIMA_LLIMA_EXPERT_LOAD_PROGRESS=1
+export SIMA_LLIMA_EXPERT_DECODE_POLICY=full
+```
+
+- **Prefill** groups eight jobs of 16 rows per submission. All selected
+  experts contribute. Grouping changes BF16 accumulation order, so check
+  output quality even when using full decode.
+- **Decode** uses the original eight experts by default (`full`). Setting
+  `SIMA_LLIMA_EXPERT_DECODE_POLICY=4-2-4` opts into approximate decoding.
+  Zero-based layers 0–3 and 32–39 retain the top four experts and layers
+  4–31 retain two. The runtime divides each retained weight by the retained
+  mass raised to 0.65. This can change generated text and image labels.
+- **Startup** with `SIMA_LLIMA_EXPERT_LOAD_PROGRESS=1` writes shared cache
+  allocation time and cumulative preload time per layer to stderr. Allocation
+  precedes loading and converting the 10,240 records. A wrapper that captures
+  stderr must forward those lines. Measure warm-up separately.
+- To restore the original dispatch path, unset both
+  `SIMA_LLIMA_EXPERT_GROUPED_DIR` and `SIMA_LLIMA_EXPERT_DECODE_POLICY`.
+
 ### Qwen3.5 spatial pooling experiment
 
 The private runtime accepts `COUPANG_VISUAL_GRID` for standard Qwen3.5 generation

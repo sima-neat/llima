@@ -396,6 +396,11 @@ struct ExpertWidthState {
     std::unique_ptr<ExpertSlotPool> slots;
     // Decode only: all top_k experts of a layer as one job (SIMA_LLIMA_EXPERT_FUSED=1).
     std::unique_ptr<FusedExpertTemplate> fused;
+    // Optional Qwen3.5 kernels belong to the model, including across streaming worker threads.
+    static constexpr uint32_t prefill_instances = 8;
+    std::unique_ptr<FusedExpertTemplate> grouped_prefill;
+    std::unique_ptr<FusedExpertTemplate> decode_two;
+    std::unique_ptr<FusedExpertTemplate> decode_four;
     // Decode read-ahead: one batch per layer in a ring indexed by layer % size, so the reads
     // for layer L+1 (and L+2) can be issued while layer L still consumes its own.
     struct PrefetchBatch {
