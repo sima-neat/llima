@@ -102,10 +102,6 @@ output_directory/
     └── ...
 ```
 
-The experimental Qwen3.5-35B-A3B deployment can also use
-[additional grouped INT4 kernels](qwen35-moe-modalix-experiment.md#compile-optional-grouped-expert-kernels)
-compiled separately against its existing expert bank.
-
 ## Command-Line Arguments
 
 The `llima-compile` tool accepts various arguments to customize the compilation process. The following tables describe the available options:
@@ -137,6 +133,7 @@ Most models support context lengths up to 8192 tokens. Use `--max_num_tokens 819
 | `--no-quantize_embeddings` | Disable embedding-table quantization, which is enabled by default for supported LLMs and VLMs. |
 | `--no-quantize_kv_cache` | Disable KV-cache quantization, which is enabled by default. |
 | `--return_logits` | Return logits at the last layer output (needed for model evaluator). |
+| `--max_audio_duration` | Omit or set to 0 to skip the audio encoder. Set to 1–30 seconds to compile it for that maximum clip length. Use a fresh output directory when changing this setting. |
 | `--draft_model_path` | Path to a compatible EAGLE3, Gemma4 MTP, or DFlash draft model; the method is detected automatically. |
 | `--speculative_block_size` | DFlash verification width: 4, 8, or 16. Default: 8. |
 | `--lora_name` | Name for the LoRA adapter being compiled alongside the base model. |

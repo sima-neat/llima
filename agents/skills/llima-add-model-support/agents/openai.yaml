@@ -1,0 +1,4 @@
+interface:
+  display_name: "Assess or Add LLiMa Model Support"
+  short_description: "Assess or add LLM/VLM checkpoint support"
+  default_prompt: "Use $llima-add-model-support to assess this model's LLiMa compatibility and implement missing support when requested."

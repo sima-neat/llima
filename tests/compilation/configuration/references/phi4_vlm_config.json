@@ -124,7 +124,8 @@
                 "rope_type": "longrope",
                 "mrope_section": null,
                 "mrope_interleaved": false
-            }
+            },
+            "rope_full_width": true
         },
         "attn_cfg": {
             "num_attention_heads": 24,

@@ -61,15 +61,17 @@ DEVKIT_PATHS = frozenset(
         ".gitmodules",
         "CMakeLists.txt",
         "build.sh",
+        "sima_lmm/devkit",
         "toolchain-sima.cmake",
         "tools/install_llima.sh",
+        "tools/resolve_dependencies.py",
     }
 )
 
 DEVKIT_PATH_PREFIXES = (
     "cmake/",
+    "runtime/",
     "sima_lmm/assets/",
-    "sima_lmm/devkit/",
     "tests/runtime/",
     "third_party/",
 )
@@ -91,14 +93,30 @@ TEST_NEUTRAL_PATHS = frozenset(
         "sima_lmm/host/deploy_lora.py",
         "tests/README.md",
         "tests/__init__.py",
+        "tests/ci/test_compute_package_version.py",
+        "tests/ci/test_core_refresh.py",
+        "tests/ci/test_resolve_dependencies.py",
+        "tests/ci/test_runtime_includes.py",
+        "tests/ci/test_runtime_symbols.py",
+        "tools/ci/check_runtime_includes.py",
+        ".clang-format",
+        ".clang-format-ignore",
+        ".clang-tidy",
+        "tests/ci/test_code_hygiene.py",
+        "tools/ci/clang_compile_db.py",
+        "tools/ci/run_code_hygiene.sh",
         "tests/test_cmake_package_compatibility.py",
         "tests/test_install_llima_safety.py",
+        "tests/test_platform_package_boundary.py",
         "tools/install_mole.sh",
     }
 )
 
 TEST_NEUTRAL_PATH_PREFIXES = (
+    ".agents/skills/",
+    ".claude/skills/",
     ".github/ISSUE_TEMPLATE/",
+    "agents/skills/",
     "docs/",
     "sima_lmm/mole/",
     "skills/",

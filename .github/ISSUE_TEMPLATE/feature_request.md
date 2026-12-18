@@ -1,29 +1,24 @@
 ---
-name: Feature Request
-about: Suggest an improvement to LLiMa
+name: Feature request
+about: Request a new LLiMa capability
 title: "[Feature] "
-labels: enhancement
-assignees: ''
+labels: feature
 ---
 
-## Feature Summary
+## Use case
 
-Describe the requested feature.
+Describe the workflow you want to enable and who needs it.
 
-## Problem Statement
+## Current limitation
 
-What problem does this solve, and who benefits from it?
+Explain where the workflow stops today and what workarounds you’ve tried.
 
-## Proposed Solution
+## Expected result
 
-Describe the desired behavior. Include example commands, API requests,
-configuration, or model workflows where useful.
+Describe what should work once the feature lands. For example, “Compile this
+VLM and run image-and-text inference on Modalix.”
 
-## Alternatives Considered
+## Model and target (if applicable)
 
-Describe any alternative approaches or workarounds.
-
-## Additional Context
-
-Include relevant models, branches, artifacts, compiler/runtime constraints, or
-related issues and pull requests.
+Link the public checkpoint and revision. Include the model format, target
+hardware, and any accuracy or performance constraint that affects the request.

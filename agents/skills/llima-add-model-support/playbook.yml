@@ -1,0 +1,13 @@
+id: llima-add-model-support
+name: Assess or Add LLiMa Model Support
+version: 0.2.1
+agents: [codex, claude]
+description: Assess LLM/VLM checkpoint compatibility with LLiMa or implement missing architecture, source-layout, tokenizer, or prompt support.
+compatibility:
+  env_types: [host, sdk]
+  env_subtypes: [linux, palette]
+  min_cli_version: 2.1.2
+runtime:
+  requires:
+    - git
+    - python3

@@ -43,8 +43,8 @@ Use `llima run` as a simple runtime for initial model validation on Modalix.
 
 In CLI mode, chat history is enabled by default. Each prompt and response is
 kept as context for the next turn until you clear it with `clear history`. Images
-submitted with a prompt are also retained as part of that history. `clear history`
-removes the submitted prompts, responses, and all images. The configured system
+and audio submitted with a prompt are retained as part of that history. `clear history`
+removes the submitted prompts, responses, and attachments. The configured system
 prompt remains active until you use `clear system` or replace it with `set system`.
 
 ``` console
@@ -55,6 +55,7 @@ modalix:~$ llima run <model> [options]
 |----|----|
 | `model` | Model ID or path (e.g., `Qwen3-VL-8B-Instruct-a16w4`). |
 | `--stt_model_path` | Path to the elf files for a Speech-to-Text model (optional). |
+| `--image_token_merge` | Merge this fraction (at most 0.5) of each image's tokens after the vision encoder. See the token merging section below. |
 
 For all available options, run `llima run -h`.
 
@@ -71,6 +72,33 @@ offloading and fail if the raw files are missing or invalid.
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+## Shorten image prompts with token merging
+
+`--image_token_merge FRACTION`, or `VisionLanguageModel::set_image_token_merge(fraction)` in C++, merges that
+fraction of each image's tokens after the vision encoder. This is ToMe (Bolya et al., 2023): an image's tokens
+split into two alternating sets, and the most similar pairs across them are averaged into one token. Prompts
+become shorter, and kept tokens keep their positions in the image grid.
+
+- Qwen2.5-VL, Qwen3-VL and multimodal Qwen3.5 support merging. Other models are rejected.
+- **Fraction:** at most 0.5. 0, the default, turns merging off.
+- **Speed:** prefill runs in fixed groups of tokens (128 for the published Qwen models), so time drops only when
+  merging removes a whole group, and the merge itself adds 10–20 ms per image. On Modalix at 0.25, single-image
+  questions were about 18 % faster on Qwen2.5-VL-3B and about 7 % slower on Qwen3-VL-2B, whose images are 196
+  tokens. Prompts with several images gain the most, and so do multi-turn chats, which prefill their images again
+  on every turn.
+- Only Qwen3.5 DFlash supports merging with speculative decoding. Pass the bundle directory to
+  `llima run`. In C++, set the merge fraction on the target. The draft uses the shorter sequence.
+- **Accuracy:** merging changes the model's input, so answers can change. Check your task at the fraction you
+  choose; 0.25 is a common starting point.
+- **Reused images:** an `EncodedImage` from `encode_images()` keeps the fraction it was encoded with. Using it
+  at another fraction raises `std::invalid_argument`.
+
+``` console
+modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25
+modalix:~$ llima run Qwen3.5-4B-Autoround-DFlash-a16w4 --image_token_merge 0.25
+```
+
 ## Interactive Commands
 
 Once `llima run` starts in CLI mode, use these commands at the prompt:
@@ -78,9 +106,10 @@ Once `llima run` starts in CLI mode, use these commands at the prompt:
 | Command | Description |
 |----|----|
 | `add image <file>` | Add an image to the current prompt context. |
+| `add audio <file>` | Attach audio to an audio-capable chat model. |
 | `set system <prompt>` | Set the system prompt. |
-| `clear system` | Clear the system prompt, chat history, and images. |
-| `clear history` | Clear submitted prompts, responses, and all images while preserving the system prompt. |
+| `clear system` | Clear the system prompt, chat history, and attachments. |
+| `clear history` | Clear submitted prompts, responses, and attachments while preserving the system prompt. |
 | `print history` | Print chat history. |
 | `set audio <file>` | Set the audio file to transcribe as the query. |
 | `set language <lang>` | Set the language string used for transcription. |
@@ -91,8 +120,78 @@ Once `llima run` starts in CLI mode, use these commands at the prompt:
 | `quit` | Quit. |
 | `help` | Print available commands. |
 
+Audio-capable chat models accept `add audio <file>` followed by a question or
+transcription request. `clear history` removes attachments. Clips must fit the
+compiled audio duration (`--max_audio_duration`) and context limits. `set audio`
+uses the separately configured speech-to-text model instead.
+
 
 ## Build an Application with Neat
+
+After validating your model with `llima run`, see
+[GenAI Model](/develop-apps/development-workflow/genai-model/) to serve it
+through common API endpoints or use it directly from a C++ or Python
+application.
+
+## C++ API names since LLiMa 0.7
+
+LLiMa 0.7 follows the [C++ naming conventions](contributing.md). Headers,
+types, and enum values use `PascalCase`. Functions and fields use `snake_case`,
+for example `model.generate(chat, options)` and `ModelOptions::max_cache_slots`.
+Include `<sima_lmm/VisionLanguageModel.hpp>` and use `FinishReason` for the
+result's finish reason. The CLI, Python API, and compiled model formats are unchanged.
+
+## Reuse independent prompt contexts
+
+Standalone LLiMa CLI, web mode, and ZMQ use the unnamed context.
+
+C++ applications can load a bounded pool with `ModelOptions.max_cache_slots`
+(default one) and select a context with `GenerationOptions.cache_id`:
+
+```cpp
+#include <sima_lmm/VisionLanguageModel.hpp>
+
+simaai::llima::VisionLanguageModel model(model_dir, {.max_cache_slots = 4});
+auto chat = model.create_chat();
+chat.add_query("Hello");
+simaai::llima::GenerationOptions options;
+options.cache_id = "assistant";
+auto result = model.generate(chat, options);
+model.remove_cache("assistant");
+```
+
+Send the complete prompt/history every time. IDs select reusable prefix state;
+they do not store application messages. The unnamed context also consumes
+a slot. Device cache storage is allocated on first use; weights and execution
+workspace are shared. `get_cache_bytes_per_slot()` reports device bytes per slot
+and `get_cache_count()` counts assigned IDs, including the unnamed context.
+`remove_cache()` releases a named association, and `clear_caches()` releases
+all associations while retaining physical allocations. New IDs at capacity raise
+`CacheCapacityError`; there is no automatic eviction. `get_cache_count()` is available
+during generation. Removing or clearing caches requires an idle model. Cancellation invalidates
+the selected context; changing LoRA invalidates all contexts. Only the speculative
+target needs a slot limit. A draft allocates its corresponding slots on demand
+and retains them for reuse, including when it is shared by targets with different
+limits. The draft's allocated slots add to the target's cache memory. Rebuild consumers against matching
+LLiMa headers and library; the added options and metrics change value-type layouts.
+
+Chat and raw-token generation accept a cache ID. Scoring and timing use the
+unnamed context, discard its reusable state, and need a slot available to it.
+Chat and Whisper report cancellation as `FinishReason::Cancelled`. Raw-token
+generation, scoring, and timing throw `RequestCancelledError`. Chat output and
+performance summaries are opt-in. Pass fresh and encoded images in placeholder
+order through `GenerationOptions.images`.
+
+To validate and preprocess chat media before opening a response stream, call
+`auto prepared = model.prepare_chat(chat, images)`. Omit `images` for media
+embedded in the chat. Call `model.generate(*prepared, options)` once on the same
+model, with callbacks in `options`.
+
+A stop requested from the final callback still cancels the request. Cancelled
+chat results have empty text and token IDs. Text already sent to callbacks
+stays delivered. Whisper can return the transcript produced so far.
+
+## Streamed MoE experiments on Modalix
 
 For streamed MoE experiments, `SIMA_LLIMA_EXPERT_PREFILL_RETAIN_PREFIX=1`
 retains a fixed prefix of expert records in the prefill cache, reserving
@@ -103,11 +202,6 @@ pinned batches. Decode keeps ordinary LRU eviction. The option defaults off.
 `SIMA_LLIMA_EXPERT_BUFFERED_IO=1` allows filesystem caching of expert reads;
 the default remains direct I/O. Both options preserve expert selection and
 record contents. Benchmark their memory use and latency on the intended bank.
-
-After validating your model with `llima run`, see
-[GenAI Model](/develop-apps/development-workflow/genai-model/) to serve it
-through common API endpoints or use it directly from a C++ or Python
-application.
 
 ### Experimental packed prefill expert candidate
 
@@ -185,82 +279,13 @@ profiling enabled for diagnosis and disable it for a separately identified
 production-style measurement. Fixture correctness is not broad model-quality
 validation, especially for the coarser quantization candidate.
 
-### Grouped Qwen3.5 experts
-
-The following settings apply to the Qwen3.5-35B-A3B merged INT4 bank with
-n1/n128 graphs, host top-8 routing and the original fused eight-expert ELF.
-Set `KERNEL_DIR` on Modalix to the directory of
-[additional kernels](qwen35-moe-modalix-experiment.md#compile-optional-grouped-expert-kernels).
-Keep the existing expert directory, assets and library paths. Start a new
-model process for each configuration.
-
-```bash
-unset SIMA_LLIMA_EXPERT_MIN_WEIGHT
-export SIMA_LLIMA_EXPERT_GROUPED_DIR="${KERNEL_DIR:?Set the board kernel directory}"
-export SIMA_LLIMA_EXPERT_PREFILL_PACK_TOKENS=16
-export SIMA_LLIMA_EXPERT_PREFILL_SLOTS=128
-export SIMA_LLIMA_EXPERT_SLOTS=8
-export SIMA_LLIMA_EXPERT_FUSED=1
-export SIMA_LLIMA_EXPERT_FUSED_GROUP=8
-export SIMA_LLIMA_BATCHED_DISPATCH=0
-export SIMA_LLIMA_EXPERT_SHARED_CACHE_BYTES=17179869184
-export SIMA_LLIMA_EXPERT_PRELOAD_ALL=1
-export SIMA_LLIMA_EXPERT_BUFFERED_IO=1
-export SIMA_LLIMA_EXPERT_LOAD_PROGRESS=1
-export SIMA_LLIMA_EXPERT_DECODE_POLICY=full
-```
-
-- **Prefill** groups eight jobs of 16 rows per submission. All selected
-  experts contribute. Grouping changes BF16 accumulation order, so check
-  output quality even when using full decode.
-- **Decode** uses the original eight experts by default (`full`). Setting
-  `SIMA_LLIMA_EXPERT_DECODE_POLICY=4-2-4` opts into approximate decoding.
-  Zero-based layers 0–3 and 32–39 retain the top four experts and layers
-  4–31 retain two. The runtime divides each retained weight by the retained
-  mass raised to 0.65. This can change generated text and image labels.
-- **Startup** with `SIMA_LLIMA_EXPERT_LOAD_PROGRESS=1` writes shared cache
-  allocation time and cumulative preload time per layer to stderr. Allocation
-  precedes loading and converting the 10,240 records. A wrapper that captures
-  stderr must forward those lines. Measure warm-up separately.
-- To restore the original dispatch path, unset both
-  `SIMA_LLIMA_EXPERT_GROUPED_DIR` and `SIMA_LLIMA_EXPERT_DECODE_POLICY`.
-
-### Prepack the shared Qwen3.5 expert bank
-
-For repeated starts, run [the offline packer](../tools/pack_qwen35_experts.cpp)
-once on the machine holding the exported model. Build it from this checkout
-with C++20, pthreads and the nlohmann/json headers. The source must be the
-shared Qwen3.5-35B-A3B v2 INT8 bank for the merged INT4 kernels above.
-
-```bash
-g++ -std=c++20 -O3 -pthread -Isima_lmm/devkit/cpp \
-    tools/pack_qwen35_experts.cpp -o /tmp/pack_qwen35_experts
-# Set MODEL to the 448px deployment. Use a fresh destination.
-bank="$MODEL/expert_files-int4"
-/tmp/pack_qwen35_experts "$MODEL/expert_files" "$bank" &&
-    export SIMA_LLIMA_EXPERT_DIR="$bank"
-export SIMA_LLIMA_EXPERT_SLAB_BYTES=50724864
-```
-
-The tool validates n1 and n128, then runs the same `ExpertRequantizer` as
-preload for all 40 × 256 records. Allow 15.12 GiB plus 6 GiB of free space.
-The two v1 indexes address the same packed files directly, with a stride
-of 1,585,152 bytes and no conversion maps. Keep the original 16 GiB shared
-cache and grouped kernels. The slab setting requests 32 records per allocation
-to reduce contiguous allocation pressure. Restore `SIMA_LLIMA_EXPERT_DIR` to
-`$MODEL/expert_files` to use the original bank. For a portable deployment,
-place only the new bank at `expert_files/` in a fresh model directory and
-regenerate the checksums. The change saves startup work and disk space.
-Routing and the arithmetic used for generation stay the same.
-
 ### Qwen3.5 spatial pooling experiment
 
 The private runtime accepts `COUPANG_VISUAL_GRID` for standard Qwen3.5 generation
-with 448-pixel (14 × 14) or 128-pixel (4 × 4) image encoders, BF16 embeddings
-of width 2048 and no deepstack. Leave it unset for the original projection.
-Use an integer for a square grid or columns × rows, for example `4x3` for
-12 tokens per image. Neither dimension can exceed the projected side. The
-runtime averages non-overlapping regions that cover the full projected grid.
+with 448-pixel images, a 14 by 14 projected grid, BF16 embeddings of width 2048,
+and no deepstack. The default and 14 retain the original graph. A value from
+1 through 13 averages non-overlapping rectangular regions of the projected
+grid into that many rows and columns per image. All source cells contribute.
 The host reads and writes the shared embedding buffer, accumulates in FP32,
 and stores BF16 results. The vision model still processes each image at full
 compiled size. Pooling is lossy and can hide small objects.
@@ -272,22 +297,3 @@ context before merging. Use a fixed setting in a serving process. The isolated
 sequential benchmark changes it between calls with no concurrent requests.
 This option is for the regular NEAT generation path only. Leave it unset for
 speculative decoding, evaluation and unrelated models.
-
-### Six-image Qwen3.5 experiment
-
-The companion NEAT patch in the Coupang workload calls
-`VlmHelper::preprocess(chat, true)` only when NEAT supplies the image tensors.
-It prepares six direct images in parallel and calls `VisionModel::run_six`
-for the 27-layer 128px encoder. All 162 jobs share one ordered queue with
-distinct input and output buffers. This reduces host synchronization. The
-accelerator still runs each image separately. Other image counts and cached
-images use the ordinary path. Set `SIMA_LLIMA_QWEN_FAST=1` only in this
-isolated worker. It also streams printable ASCII fragments before word
-boundaries with tool calls disabled. Leave it unset for normal text serving.
-
-Grouped prefill writes active selector rows directly into the mapped buffer.
-Keep `SIMA_LLIMA_EXPERT_PREFILL_PACK_TOKENS=16` for the deployed
-`prefill8x16.elf`. For an 8-row comparison, pass `--packed-rows 8` to
-`python -m sima_lmm.host.compile_qwen35_experts` with the same template
-inputs, install `prefill8x8.elf` alongside the original and set the variable
-to 8. This changes packing only. The prompt group remains 128 tokens.

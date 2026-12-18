@@ -19,32 +19,32 @@ Output (``<out>/n<N>/`` per token width):
                     weight names per section, and the source checkpoint.
 
 Reloc order is the sorted section-name order, which is the order MLA-RT expects reloc ports in
-(see ``MLAModelWithBuffer::update_reloc``).
+(see ``MlaModelWithBuffer::bind_expert_sections``).
 """
+
+from __future__ import annotations
 
 import argparse
 import json
 import multiprocessing
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from mlc.compiler.arch_constants import ARCH_CONSTS
 
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
-from sima_lmm.host.compile_lora_adapter import (
-    dense_matrix_to_conv_weight,
-    populate_numpy,
-    quantize_lora_weight,
-)
-from sima_lmm.model import FileGenPrecision
-from sima_lmm.model.language_moe_streamed_model import (
+from sima_lmm.hf.fused_expert_params import (
     EXPERT_PROJECTIONS,
     TEMPLATE_EXPERT_IDX,
     TEMPLATE_LAYER_IDX,
     expert_param_base,
 )
+
+if TYPE_CHECKING:
+    from sima_lmm.model import FileGenPrecision
 
 # Record sections start on 4 KiB boundaries: O_DIRECT reads and DMA-BUF offsets both need it.
 SECTION_ALIGNMENT = 4096
@@ -111,6 +111,13 @@ def build_record(
     precision: FileGenPrecision,
 ) -> np.ndarray:
     """One expert's record: every reloc section populated in the template's MLA layout."""
+    from sima_lmm.host.compile_lora_adapter import (
+        dense_matrix_to_conv_weight,
+        populate_numpy,
+        quantize_lora_weight,
+    )
+    from sima_lmm.model import FileGenPrecision
+
     record = np.zeros(record_size(specs), dtype=np.int8)
     by_projection = {}
     for spec in specs:
@@ -161,7 +168,7 @@ def generate(
 ) -> dict:
     """Write one token width's layer files and index.json into out_dir; return the index."""
     hf = LocalHuggingFaceModel.create_from_directory(model_dir)
-    cfg = hf.config
+    cfg = hf.config.get("text_config", hf.config)
     num_layers, num_experts = cfg["num_hidden_layers"], cfg["num_experts"]
     base_name = hf.language_model_param_base_name
     template_base = expert_param_base(base_name, TEMPLATE_LAYER_IDX, TEMPLATE_EXPERT_IDX)
@@ -202,6 +209,8 @@ def generate(
 
 
 def main():
+    from sima_lmm.model import FileGenPrecision
+
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("model_path", type=Path, help="HF checkpoint directory")
     parser.add_argument("compile_out", type=Path, help="llima-compile output with the templates")

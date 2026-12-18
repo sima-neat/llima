@@ -2,21 +2,25 @@
 
 ## Pre-Quantized Inputs
 
-Do not apply a generic precision configuration to a published pre-quantized
-checkpoint or to the output of its matching repository-specific
-`quantize.py`. The compressed checkpoint's encoded precision and
-`quantization_config` are authoritative.
+For a pre-quantized Hugging Face checkpoint, verify that
+`config.json` declares `quantization_config.quant_method: compressed-tensors`
+before compiling. If a pre-quantized input lacks that format marker, report
+the format and use `llima-add-model-support` from a matching LLiMa checkout
+to assess compatibility.
 
-A configuration may select compiler units from a pre-quantized input for
-debugging through its `compile` decisions. This selection does not override
-the checkpoint's INT4/INT8 weights. Do not claim that a `precision` return
-value requantizes those weights, replaces model-specific targets, or
-reconstructs the repository's llm-compressor recipe.
+LLiMa uses the direct `SOURCE_TO_QUANT` path for supported compressed-tensors
+and GGUF inputs. A full compile should report `Generated mode=SOURCE_TO_QUANT`.
+Read base-weight precision from the checkpoint metadata. The compiler's
+precision table shows values from the configuration file and its defaults.
 
-The precision examples below are for an explicitly approved FP/BF16 fallback.
-For a pre-quantized input, follow the installed LLiMa release when selecting
-units and verify that the emitted unit list preserves the checkpoint's encoded
-weight quantization. A partial compiler-debug output is normally undeployable.
+For base-only debug builds, use [Select Units](#select-units) and omit the
+`precision` key. The direct path preserves the encoded base weights and scales.
+
+For supported LoRA builds with a compressed-tensors base, set
+`"lora": "LORA_BRANCH"` on adapter-bearing units. Returning `{}` disables
+LoRA for that unit. `LORA_MERGED` requires floating-point base weights. Set adapter
+`precision` in the same file using the installed LLiMa LoRA guidance. The
+base weights keep their encoded quantization.
 
 ## FP/BF16 Fallback
 
@@ -82,7 +86,8 @@ images.
 
 ## Select Units
 
-Compile only single-token `PRE`/`POST` units at indices 4–7:
+This base-only example compiles single-token `PRE`/`POST` units at indices
+4–7 and works for pre-quantized inputs.
 
 ```python
 SELECTED_PARTS = {"PRE", "POST"}
@@ -97,8 +102,11 @@ def get_layer_configuration(model_properties, layer):
     )
     if not selected:
         return {"compile": False}
-    return {"precision": "A_BF16_W_INT8"}
+    return {}
 ```
+
+For an original FP/BF16 checkpoint, change the selected-unit return to
+`{"precision": "A_BF16_W_INT8"}` if you want to quantize those units to INT8.
 
 Adjust parts, `is_group`, and indices independently. Use
 `model_properties["num_hidden_layers"]` for depth-relative selection, but do
@@ -107,5 +115,3 @@ not assume every part exposes every index.
 Selective compilation is for debugging and focused tests. Omitting a required
 unit normally makes output undeployable. Inspect the printed unit list before
 expensive stages and retain the exact `config.py` in the compilation report.
-For a pre-quantized input, use selection only; do not describe the
-configuration as overriding its encoded weight quantization.

@@ -1,8 +1,9 @@
 # Qwen3.5-35B-A3B on Modalix
 
-This experiment extends the Qwen3.5 MoE compiler and runtime at `ac3a3f9`.
-The companion workload supplies the base build recipe and NEAT example.
-Keep weights and compiled assets outside Git.
+The experimental branch `feature/qwen35-moe` starts at `moe-nvme-streaming` commit
+`ab255bd4348d2d71498d061120d4c4b83b6f2dbf`. It includes the LLiMa Python
+compiler changes and matching C++ runtime. The companion Qwen workload supplies
+the build recipe and NEAT example. Keep weights and compiled assets outside Git.
 
 ## Check the compiler checkout
 
@@ -45,32 +46,6 @@ The test checks that mapping without loading weights.
    and assets. Report initialization, warm first-token latency and aggregate
    decode throughput separately. Six 448 × 448 inputs have less detail than
    the original high-resolution images.
-
-## Compile optional grouped expert kernels
-
-Start with the model and merged INT4 expert bank described above. The extra
-compiler step reuses the bank and the original fused eight-expert decode kernel.
-Run it in the same SDK environment after compiling the base templates.
-
-- Set `EXPERT_DIR` to the directory containing one expert's little-endian BF16
-  matrices `gate_up_proj.bin` (1024 × 2048) and `down_proj.bin` (2048 × 512).
-- Set `REFERENCE_RELOC` to the original single-expert merged INT4
-  `*_mla_reloc.json` used for the bank. Gate/up uses blocks of 1024 input
-  channels and down uses blocks of 512.
-- Set `KERNEL_DIR` to an output directory outside the checkout.
-
-```bash
-python -m sima_lmm.host.compile_qwen35_experts \
-  --expert-dir "$EXPERT_DIR" --reference-reloc "$REFERENCE_RELOC" \
-  --output "$KERNEL_DIR"
-python -P -m pytest -q tests/compilation/unit/test_qwen35_grouped_experts.py
-```
-
-The compiler checks every slot's relocation map against the reference before
-publishing `prefill8x16.elf`, `decode2.elf` and `decode4.elf`. Copy the directory
-to the board alongside the model. The supplemental step is separate from
-`llima-compile`. See [runtime settings](runtime.md#grouped-qwen35-experts)
-for the opt-in configuration and accuracy tradeoff.
 
 ## Build the private runtime for NEAT
 

@@ -1,60 +1,24 @@
-## Summary
+## Summary and risk
 
-Describe what changed and why. Link related issues with `Fixes #<issue>` .
-## Change Type
+<!-- Explain what changed and why. Link the issue with Fixes #<issue> or Refs #<issue>. Identify the main risk. -->
 
-- [ ] Bug fix
-- [ ] Refactor
-- [ ] Feature
-- [ ] Docs
-- [ ] Test-only
-- [ ] Build/CI
-- [ ] Breaking change
+## Validation
 
-## Risk
+<!-- Give the commands and results. For a fix, show the original failure and the passing regression.
+     For model or runtime work, identify the model revision or artifact, package, and target.
+     List any checks that still need to run. -->
 
-- [ ] Low
-- [ ] Medium
-- [ ] High
+## Compatibility, migration, and docs
 
-Risk notes (required for Medium/High):
-
-## Test Evidence
-
-Commands run and outcomes:
-
-```text
-paste command output summary here
-```
-
-Hardware/model validation, if applicable:
-
-- Hardware platform:
-- Model/artifact:
-- Scenario and result:
-
-## Docs Impact
-
-- [ ] No docs update needed
-- [ ] Docs updated in this PR
-- [ ] Docs follow-up required (linked issue)
-
-Docs notes:
-
-## Compatibility and Migration
-
-- [ ] No compatibility or migration impact
-- [ ] Migration required and documented
-- [ ] Python API or binding changed
-- [ ] C++ runtime API changed
-- [ ] Generated model/config/artifact format changed
-
-Migration notes (required if impact exists):
+<!-- Describe effects on CLI, installed C++, model artifacts, or packages where applicable.
+     Link required migration guidance and docs. Write No docs update needed when existing guidance still applies. -->
 
 ## Checklist
 
-- [ ] Existing models and workflows remain compatible, or exceptions are documented
-- [ ] Tests cover changed behavior where practical
-- [ ] Compiler changes were validated in the appropriate SDK environment
-- [ ] Runtime changes were validated on hardware, or the limitation is documented
-- [ ] No credentials, private URLs, or proprietary artifacts are included
+- [ ] I kept the change focused and tied each new guard or fallback to a reachable failure.
+- [ ] I kept comments and docs focused on what callers and maintainers need.
+- [ ] I used `llima-review-pr` in a fresh session or subagent and addressed applicable findings.
+
+**Review outcome**
+
+<!-- Name one concrete change from the review, or write No findings. -->

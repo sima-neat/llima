@@ -14,23 +14,12 @@ instead of compiling one model per expert. The final head applies the output nor
 
 from dataclasses import dataclass
 
+from sima_lmm.hf.fused_expert_params import (
+    EXPERT_PROJECTIONS, TEMPLATE_EXPERT_IDX, TEMPLATE_LAYER_IDX, expert_param_base,
+)
 from sima_lmm.model.base import LayerConfiguration, FileGenPrecision
 from sima_lmm.model.language_part_base import LanguagePostBaseModel
 from sima_lmm.model.model_graph import ModelGraph
-
-# The template is compiled from this layer/expert's weights. The runtime replaces them through
-# the reloc sections, so any expert works; every expert has the same shapes.
-TEMPLATE_LAYER_IDX = 0
-TEMPLATE_EXPERT_IDX = 0
-
-# Projection names in gate/up/down order, as in the HF expert MLP.
-EXPERT_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
-
-
-def expert_param_base(base_name: str, layer_idx: int, expert_idx: int) -> str:
-    """HF parameter prefix of one routed expert."""
-    return f"{base_name}.layers.{layer_idx}.mlp.experts.{expert_idx}"
-
 
 @dataclass
 class LanguageMoeExpertTemplateModel(LanguagePostBaseModel):
