@@ -82,6 +82,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 - **再利用する画像:** `encode_images()` が返す `EncodedImage` は、エンコード時の割合を保持します。
   別の割合で使用すると `std::invalid_argument` が発生します。
 
+[Qwen3.5-35B-A3B](qwen35-moe-modalix-experiment.md) では、エキスパートをストリーミングするコンパイル済みモデルと通常のデコードを使用します。ToMe を使用する前に `COUPANG_VISUAL_GRID` の設定を解除してください。
+
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
 modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25

@@ -79,6 +79,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 - **재사용 이미지:** `encode_images()`의 `EncodedImage`는 인코딩할 때의 비율을 유지합니다.
   다른 비율로 사용하면 `std::invalid_argument`가 발생합니다.
 
+[Qwen3.5-35B-A3B](qwen35-moe-modalix-experiment.md)에는 전문가 가중치를 스트리밍하는 컴파일된 모델과 일반 디코딩을 사용하세요. ToMe를 사용하기 전에 `COUPANG_VISUAL_GRID` 설정을 해제하세요.
+
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
 modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25
