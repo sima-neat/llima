@@ -79,6 +79,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 - **重複使用的影像：** `encode_images()` 產生的 `EncodedImage` 會保留其編碼時的比例。
   以其他比例使用時會引發 `std::invalid_argument`。
 
+使用 [Qwen3.5-35B-A3B](qwen35-moe-modalix-experiment.md) 時，請選用以串流方式載入專家的已編譯模型，並使用一般解碼。使用 ToMe 前，請取消設定 `COUPANG_VISUAL_GRID`。
+
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
 modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25

@@ -431,6 +431,12 @@ SIMA_TEST_LLIMA_VLM_MODEL=Qwen3.5-4B-Autoround-a16w4 \
   ctest -R '^runtime\.vision_generation$' --output-on-failure
 ```
 
+To run the same image checks on Qwen3.5-35B-A3B, point
+`SIMA_TEST_LLIMA_VLM_MODEL` at the deployed MoE bundle and unset
+`COUPANG_VISUAL_GRID`. Use the matching expert bank and template ELFs.
+The [original MoE experiment](runtime/qwen35-moe-modalix-experiment.md)
+documents the model preparation and expert cache settings.
+
 For DFlash, the paired test also checks draft acceptance and cancels during
 verification. Repeating the request in the surviving cache slot must produce
 the same tokens and acceptance count as cold generation.

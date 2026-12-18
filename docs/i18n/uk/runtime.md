@@ -80,6 +80,8 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 - **Повторно використані зображення:** `EncodedImage` з `encode_images()` зберігає частку, з якою його закодовано.
   Використання з іншою часткою спричиняє `std::invalid_argument`.
 
+Для [Qwen3.5-35B-A3B](qwen35-moe-modalix-experiment.md) використовуйте скомпільовану модель із потоковим завантаженням експертів і звичайне декодування. Перед використанням ToMe скасуйте налаштування `COUPANG_VISUAL_GRID`.
+
 ``` console
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4 --image_token_merge 0.25
 modalix:~$ llima run Qwen3.5-4B-Autoround-a16w4 --image_token_merge 0.25
