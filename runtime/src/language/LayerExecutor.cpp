@@ -196,9 +196,8 @@ namespace simaai::llima
             {
                 programs.pre.add_to_queue(bindings.input);
                 programs.cache.add_to_queue(bindings.cache);
-                if (cfg.is_streamed_moe()) model.run_streamed_moe_post(bindings.post_input, width, layer);
-                else
-                    model.run_moe_post(bindings.post_input, width, layer);
+                if (cfg.is_streamed_moe()) { model.run_streamed_moe_post(bindings.post_input, width, layer); }
+                else { model.run_moe_post(bindings.post_input, width, layer); }
             }
             else { queue_attention(programs, bindings); }
             return;

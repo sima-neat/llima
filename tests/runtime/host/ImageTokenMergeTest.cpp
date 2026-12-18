@@ -1,5 +1,6 @@
 #include "vlm/ImageTokenMerge.hpp"
 #include "TestSupport.hpp"
+#include "language/ExpertRouting.hpp"
 #include "language/ImageTokenLayout.hpp"
 
 #include <algorithm>
@@ -53,12 +54,49 @@ namespace
         return x;
     }
 
+    void check_merged_prompt_routing()
+    {
+        constexpr size_t width = 128, top_k = 8, experts = 256;
+        constexpr size_t text = 148;
+        for (const double fraction : { 0.4, 0.5 })
+        {
+            const size_t tokens = text + count_kept_image_tokens(196, fraction);
+            const size_t valid  = tokens % width;
+            require(tokens == (fraction == 0.4 ? 266 : 246), "Unexpected Qwen3.5 compact prompt length");
+
+            // Distinct padding sentinels must never reach expert selection or dispatch.
+            std::vector<int32_t> indices(width * top_k, -1);
+            std::vector<Eigen::bfloat16> weights(width * top_k, Eigen::bfloat16(1.0f));
+            for (size_t i = 0; i < valid * top_k; ++i)
+            {
+                indices[i] = static_cast<int32_t>(i % (2 * top_k));
+                weights[i] = Eigen::bfloat16(0.125f);
+            }
+            const auto routes = route_prompt_experts(indices, weights, width, valid, experts, top_k);
+            require(routes.experts.size() == 2 * top_k, "Padding activated an expert");
+            for (size_t expert = 0; expert < routes.experts.size(); ++expert)
+            {
+                for (size_t row = 0; row < width; ++row)
+                {
+                    const bool active = row < valid && row % 2 == routes.experts[expert] / top_k;
+                    require(float(routes.weights[expert * width + row]) == (active ? 0.125f : 0.0f),
+                            "Merged prefill routed a weight to the wrong row");
+                }
+            }
+            indices[valid * top_k - 1] = experts;
+            require(throws<std::out_of_range>(
+                        [&] { route_prompt_experts(indices, weights, width, valid, experts, top_k); }),
+                    "Invalid expert in a live row was accepted");
+        }
+    }
+
 } // namespace
 
 int main()
 {
     try
     {
+        check_merged_prompt_routing();
         require(count_kept_image_tokens(180, 0.25) == 135 && count_kept_image_tokens(91, 0.25) == 69
                     && count_kept_image_tokens(1024, 0.25) == 768 && count_kept_image_tokens(64, 0.0) == 64,
                 "count_kept_image_tokens");

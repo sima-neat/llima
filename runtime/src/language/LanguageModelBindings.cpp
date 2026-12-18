@@ -252,7 +252,9 @@ namespace simaai::llima
         {
             post_ofms.emplace_back(&get_buffer(fmt::format("n{}_buffer1", num_tokens)));
             if (!cfg_.lm_cfg.is_moe())
+            {
                 post_elf_path = reserve_elf(fmt::format("n{}_post_layer{}", num_tokens, layer_idx));
+            }
         }
         else
         {
@@ -261,7 +263,9 @@ namespace simaai::llima
             const uint16_t post_num_tokens =
                 use_single_post_for_target_group ? single_num_tokens : (cfg_.lm_cfg.is_spec_decode() ? num_tokens : 1);
             if (!cfg_.lm_cfg.is_moe())
+            {
                 post_elf_path = reserve_elf(fmt::format("n{}_post_layer{}", post_num_tokens, layer_idx));
+            }
 
             if (cfg_.lm_cfg.lm_head_num_splits == 1)
             {
@@ -567,7 +571,9 @@ namespace simaai::llima
             const auto dir = expert_options_.dir / fmt::format("n{}", moe_nt);
             width.index    = std::make_unique<ExpertIndex>(ExpertIndex::load(dir));
             if (width.index->num_tokens != moe_nt)
+            {
                 throw std::invalid_argument("Expert index has the wrong token width");
+            }
             if (width.index->num_layers != cfg_.lm_cfg.num_hidden_layers || width.index->num_experts != moe.num_experts)
             {
                 throw std::runtime_error(fmt::format(
@@ -622,7 +628,7 @@ namespace simaai::llima
                     std::make_unique<FusedExpertTemplate>(*width.index, *fused_elf, fused_group,
                                                           std::max<uint32_t>(2, top_k / fused_group), fused_ifms, ofms);
                 // The per-expert pool is then only a fallback; keep it minimal (fast startup).
-                if (num_slots == 0) num_slots = top_k;
+                if (num_slots == 0) { num_slots = top_k; }
             }
             if (moe_nt == 1 && num_slots == 0)
             {

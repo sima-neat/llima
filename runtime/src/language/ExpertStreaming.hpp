@@ -1,5 +1,4 @@
-#ifndef _SIMA_LLIMA_EXPERT_STREAMING_
-#define _SIMA_LLIMA_EXPERT_STREAMING_
+#pragma once
 
 // Streamed Mixture-of-Experts runtime support (MixtureOfExpertsConfig::streamed_experts).
 //
@@ -80,7 +79,7 @@ namespace simaai::llima
     {
     public:
 
-        // capacity_bytes is rounded down to whole records; slabs are allocated lazily.
+        // Allocate slabs for the requested capacity, rounded down to whole records.
         ExpertCache(const ExpertIndex& index, uint64_t capacity_bytes, uint64_t slab_bytes);
 
         struct Entry
@@ -101,36 +100,39 @@ namespace simaai::llima
         uint32_t acquire(ExpertKey key, bool& miss, bool low_priority = false);
         void begin_batch()
         {
-            std::lock_guard lock(_mutex);
-            ++_epoch;
+            std::lock_guard lock(mutex_);
+            ++epoch_;
         }
-        Entry& entry(uint32_t id) { return _entries.at(id); }
-        uint32_t num_entries() const { return static_cast<uint32_t>(_entries.size()); }
+        Entry& entry(uint32_t id) { return entries_.at(id); }
+        uint32_t num_entries() const { return static_cast<uint32_t>(entries_.size()); }
         bool contains(ExpertKey key) const
         {
-            std::lock_guard lock(_mutex);
-            return _entry_of_key.at(static_cast<size_t>(_key(key))) >= 0;
+            std::lock_guard lock(mutex_);
+            return entry_of_key_.at(static_cast<size_t>(record_index(key))) >= 0;
         }
         // Entries stay unevictable for this many batches after their last acquire (default 2:
         // the current and the previous batch). Two-layer-ahead prefetch needs 3.
-        void set_pin_batches(uint32_t n) { _pin_batches = std::max<uint32_t>(n, 1); }
-        uint64_t hits() const { return _hits; }
-        uint64_t misses() const { return _misses; }
+        void set_pin_batches(uint32_t n) { pin_batches_ = std::max<uint32_t>(n, 1); }
+        uint64_t hits() const { return hits_; }
+        uint64_t misses() const { return misses_; }
 
     private:
 
-        int64_t _key(ExpertKey key) const { return static_cast<int64_t>(key.layer) * _index.num_experts + key.expert; }
-        const ExpertIndex& _index;
-        std::vector<std::unique_ptr<MlaBuffer>> _slabs;
-        std::vector<Entry> _entries;
-        std::vector<int32_t> _entry_of_key; // key -> entry id or -1
-        uint64_t _clock             = 0;
-        uint64_t _epoch             = 1;
-        uint64_t _hits              = 0;
-        uint64_t _misses            = 0;
-        uint32_t _pin_batches       = 2;
-        uint32_t _protected_records = 0;
-        mutable std::mutex _mutex;
+        int64_t record_index(ExpertKey key) const
+        {
+            return static_cast<int64_t>(key.layer) * index_.num_experts + key.expert;
+        }
+        const ExpertIndex& index_;
+        std::vector<std::unique_ptr<MlaBuffer>> slabs_;
+        std::vector<Entry> entries_;
+        std::vector<int32_t> entry_of_key_; // key -> entry id or -1
+        uint64_t clock_             = 0;
+        uint64_t epoch_             = 1;
+        uint64_t hits_              = 0;
+        uint64_t misses_            = 0;
+        uint32_t pin_batches_       = 2;
+        uint32_t protected_records_ = 0;
+        mutable std::mutex mutex_;
     };
 
     class ExpertStore
@@ -164,7 +166,7 @@ namespace simaai::llima
     private:
 
         struct Impl;
-        std::unique_ptr<Impl> _impl;
+        std::unique_ptr<Impl> impl_;
     };
 
     class ExpertSlotPool
@@ -179,13 +181,13 @@ namespace simaai::llima
                        const std::vector<MlaBufferSlice>& ifms,
                        const std::vector<MlaBufferSlice>& ofms);
 
-        uint32_t num_slots() const { return static_cast<uint32_t>(_slots.size()); }
+        uint32_t num_slots() const { return static_cast<uint32_t>(slots_.size()); }
         // Slot bound to entry_id, rebinding the least-recently-used slot not used in the current
         // batch if needed. Throws if every slot is already used in this batch.
         MlaModelWithBuffer& slot_for(uint32_t entry_id, ExpertCache& cache);
-        void begin_batch() { ++_epoch; }
-        uint64_t rebinds() const { return _rebinds; }
-        uint64_t rebind_ns() const { return _rebind_ns; }
+        void begin_batch() { ++epoch_; }
+        uint64_t rebinds() const { return rebinds_; }
+        uint64_t rebind_ns() const { return rebind_ns_; }
 
     private:
 
@@ -194,23 +196,22 @@ namespace simaai::llima
             std::unique_ptr<MlaModelWithBuffer> model;
             int64_t entry_id    = -1;
             uint64_t used_epoch = 0;
-            std::list<uint32_t>::iterator lru; // position in _lru (front = most recent)
+            std::list<uint32_t>::iterator lru; // position in lru_ (front = most recent)
         };
-        const ExpertIndex& _index;
-        std::vector<Slot> _slots;
-        std::list<uint32_t> _lru;                              // slot ids, most recent first
-        std::unordered_map<uint32_t, uint32_t> _slot_of_entry; // cache entry -> bound slot
-        uint64_t _clock     = 0;
-        uint64_t _epoch     = 1;
-        uint64_t _rebinds   = 0;
-        uint64_t _rebind_ns = 0;
+        const ExpertIndex& index_;
+        std::vector<Slot> slots_;
+        std::list<uint32_t> lru_;                              // slot ids, most recent first
+        std::unordered_map<uint32_t, uint32_t> slot_of_entry_; // cache entry -> bound slot
+        uint64_t clock_     = 0;
+        uint64_t epoch_     = 1;
+        uint64_t rebinds_   = 0;
+        uint64_t rebind_ns_ = 0;
     };
 
     // Fused decode template: all top_k routed experts of a layer in one job. Slot j's reloc sections
     // are the single template's sections with "experts.0." renamed "experts.<j>.", so every slot uses
-    // the same record layout and any cache entry can be bound to any slot. Each job rebinds all slots
-    // of one instance (one mla_update_model_reloc call); instances alternate so a rebind never
-    // touches the instance of a job still in flight.
+    // the same record layout and any cache entry can be bound to any slot. The queued job retains
+    // its bindings until Runner has finished using the shared program.
     class FusedExpertTemplate
     {
     public:
@@ -222,11 +223,11 @@ namespace simaai::llima
                             const std::vector<MlaBufferSlice>& ifms,
                             const std::vector<MlaBufferSlice>& ofms);
 
-        uint32_t num_slots() const { return _num_slots; }
+        uint32_t num_slots() const { return num_slots_; }
         // Instance bound to entry_ids[j] in slot j (entry_ids.size() == num_slots()).
         MlaModelWithBuffer& bind(std::span<const uint32_t> entry_ids, ExpertCache& cache);
-        uint64_t rebinds() const { return _rebinds; }
-        uint64_t rebind_ns() const { return _rebind_ns; }
+        uint64_t rebinds() const { return rebinds_; }
+        uint64_t rebind_ns() const { return rebind_ns_; }
 
     private:
 
@@ -236,12 +237,12 @@ namespace simaai::llima
             uint64_t offset = 0; // inside a record
             uint64_t size   = 0;
         };
-        uint32_t _num_slots = 0;
-        std::map<std::string, Port> _ports; // in reloc port order (sorted fused section names)
-        std::vector<std::unique_ptr<MlaModelWithBuffer>> _instances;
-        uint32_t _next      = 0;
-        uint64_t _rebinds   = 0;
-        uint64_t _rebind_ns = 0;
+        uint32_t num_slots_ = 0;
+        std::map<std::string, Port> ports_; // in reloc port order (sorted fused section names)
+        std::vector<std::unique_ptr<MlaModelWithBuffer>> instances_;
+        uint32_t next_      = 0;
+        uint64_t rebinds_   = 0;
+        uint64_t rebind_ns_ = 0;
     };
 
     // The compiler tiles the template per token width, so each width has its own record set in
@@ -257,9 +258,7 @@ namespace simaai::llima
     //   SIMA_LLIMA_EXPERT_SLAB_BYTES   slab size (default 256 MiB)
     //   SIMA_LLIMA_EXPERT_IO_THREADS   storage read threads (default 8: measured on dvt57, 8 beat 4
     //                                  for prefill throughput; 12 gave no further gain)
-    //   SIMA_LLIMA_EXPERT_SLOTS        decode template instances (default: one per decode cache
-    //                                  entry, so an entry is bound once and only misses copy data;
-    //                                  each rebind costs ~50-80 us of mla_update_model_reloc)
+    //   SIMA_LLIMA_EXPERT_SLOTS        cached decode bindings (default: one per decode cache entry)
     //   SIMA_LLIMA_EXPERT_PREFETCH_TOPK
     //                                  next-layer experts predicted and prefetched per decode layer
     //                                  (default 10; 0 disables; needs router_gates.bin)
@@ -270,8 +269,7 @@ namespace simaai::llima
     //                                  1 (default): prefetched records enter the cache as least
     //                                  recently used, so mispredictions do not displace used records
     //   SIMA_LLIMA_EXPERT_PREFILL_SLOTS
-    //                                  prefill template instances (default: one per prefill cache
-    //                                  entry, so each entry stays bound and is never rebound)
+    //                                  cached prefill bindings (at least one per job in a batch)
     //   SIMA_LLIMA_EXPERT_FUSED        1: decode runs each layer's top_k experts as one job on the fused
     //                                  template, if its ELF is deployed (default 0). Measured slower
     //                                  on dvt57 (80B: 7.0 vs 8.6 tok/s): MLA time only drops 88.6 ->
@@ -314,13 +312,13 @@ namespace simaai::llima
 
     private:
 
-        uint32_t _num_layers  = 0;
-        uint32_t _num_experts = 0;
-        uint32_t _hidden      = 0;
+        uint32_t num_layers_  = 0;
+        uint32_t num_experts_ = 0;
+        uint32_t hidden_      = 0;
         // INT8 gates with one scale per expert row: ranking needs only approximate scores, and
         // the CPU's memory bandwidth (not compute) bounds the per-layer product.
-        std::vector<int8_t> _gates;     // [layer][expert][hidden]
-        std::vector<float> _row_scales; // [layer][expert]
+        std::vector<int8_t> gates_;     // [layer][expert][hidden]
+        std::vector<float> row_scales_; // [layer][expert]
     };
 
     // Counters for one phase (prefill or decode) of streamed MoE, printed with SIMA_LLIMA_EXPERT_STATS.
@@ -351,33 +349,33 @@ namespace simaai::llima
     {
     public:
 
-        BackgroundWorker() : _thread([this] { loop(); }) {}
+        BackgroundWorker() : thread_([this] { loop(); }) {}
         ~BackgroundWorker()
         {
             {
-                std::lock_guard lock(_mutex);
-                _stop = true;
+                std::lock_guard lock(mutex_);
+                stop_ = true;
             }
-            _cv.notify_all();
-            _thread.join();
+            cv_.notify_all();
+            thread_.join();
         }
         // Runs task on the worker; the previous task must have been joined.
         void submit(std::function<void()> task)
         {
             {
-                std::lock_guard lock(_mutex);
-                if (_busy) throw std::logic_error("BackgroundWorker: previous task not joined");
-                _task = std::move(task);
-                _busy = true;
+                std::lock_guard lock(mutex_);
+                if (busy_) { throw std::logic_error("BackgroundWorker: previous task not joined"); }
+                task_ = std::move(task);
+                busy_ = true;
             }
-            _cv.notify_all();
+            cv_.notify_all();
         }
         // Waits for the submitted task, if any, and rethrows its exception.
         void join()
         {
-            std::unique_lock lock(_mutex);
-            _cv.wait(lock, [&] { return !_busy; });
-            if (_error) std::rethrow_exception(std::exchange(_error, nullptr));
+            std::unique_lock lock(mutex_);
+            cv_.wait(lock, [&] { return !busy_; });
+            if (error_) { std::rethrow_exception(std::exchange(error_, nullptr)); }
         }
 
 
@@ -385,13 +383,13 @@ namespace simaai::llima
 
         void loop()
         {
-            std::unique_lock lock(_mutex);
+            std::unique_lock lock(mutex_);
             for (;;)
             {
-                _cv.wait(lock, [&] { return _stop || (_busy && _task); });
-                if (_stop) return;
-                auto task = std::move(_task);
-                _task     = nullptr;
+                cv_.wait(lock, [&] { return stop_ || (busy_ && task_); });
+                if (stop_) { return; }
+                auto task = std::move(task_);
+                task_     = nullptr;
                 lock.unlock();
                 std::exception_ptr error;
                 try
@@ -403,18 +401,18 @@ namespace simaai::llima
                     error = std::current_exception();
                 }
                 lock.lock();
-                _error = error;
-                _busy  = false;
-                _cv.notify_all();
+                error_ = error;
+                busy_  = false;
+                cv_.notify_all();
             }
         }
-        mutable std::mutex _mutex;
-        std::condition_variable _cv;
-        std::function<void()> _task;
-        std::exception_ptr _error;
-        bool _busy = false;
-        bool _stop = false;
-        std::thread _thread;
+        mutable std::mutex mutex_;
+        std::condition_variable cv_;
+        std::function<void()> task_;
+        std::exception_ptr error_;
+        bool busy_ = false;
+        bool stop_ = false;
+        std::thread thread_;
     };
 
     // Everything streamed MoE keeps for one token width.
@@ -439,5 +437,3 @@ namespace simaai::llima
     };
 
 } // namespace simaai::llima
-
-#endif

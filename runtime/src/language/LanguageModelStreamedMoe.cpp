@@ -1,3 +1,4 @@
+#include "language/ExpertRouting.hpp"
 #include "language/LanguageModelState.hpp"
 #include <algorithm>
 #include <cmath>
@@ -23,7 +24,7 @@ namespace simaai::llima
             const ExpertIndex* reference = nullptr;
             for (const auto& [nt, width] : expert_widths_)
             {
-                if (!reference || nt > reference->num_tokens) reference = width.index.get();
+                if (!reference || nt > reference->num_tokens) { reference = width.index.get(); }
             }
             for (const auto& [nt, width] : expert_widths_)
             {
@@ -68,7 +69,7 @@ namespace simaai::llima
         }
         if (get_env_flag("SIMA_LLIMA_EXPERT_PRELOAD_ALL", false))
         {
-            if (!shared_cache) throw std::invalid_argument("Expert preload requires a shared cache");
+            if (!shared_cache) { throw std::invalid_argument("Expert preload requires a shared cache"); }
             auto& width          = expert_widths_.at(1);
             const auto& index    = *width.index;
             const uint64_t count = uint64_t(index.num_layers) * index.num_experts;
@@ -86,7 +87,7 @@ namespace simaai::llima
                 {
                     bool miss        = false;
                     const auto entry = width.cache->acquire({ layer, expert }, miss);
-                    if (miss) requests.push_back({ { layer, expert }, &width.cache->entry(entry) });
+                    if (miss) { requests.push_back({ { layer, expert }, &width.cache->entry(entry) }); }
                 }
                 width.store->read(requests);
                 logger_->info("Expert preload: {}/{} layers", layer + 1, index.num_layers);
@@ -151,7 +152,7 @@ namespace simaai::llima
         MlaBuffer& acc1        = get_buffer("n1_moe_acc1");
         const uint32_t hidden  = cfg_.lm_cfg.hidden_size;
         std::vector<Eigen::bfloat16> x(hidden), zeros(hidden, Eigen::bfloat16(0.0f)), out_a(hidden), out_b(hidden);
-        for (uint32_t i = 0; i < hidden; ++i) x[i] = Eigen::bfloat16(std::sin(0.37f * i));
+        for (uint32_t i = 0; i < hidden; ++i) { x[i] = Eigen::bfloat16(std::sin(0.37f * i)); }
         const Eigen::bfloat16 one(1.0f);
         norm_hidden.upload(x.data());
         weight.upload(&one);
@@ -182,7 +183,7 @@ namespace simaai::llima
         acc1.download(out_b.data());
 
         size_t differ = 0;
-        for (uint32_t i = 0; i < hidden; ++i) differ += float(out_a[i]) != float(out_b[i]);
+        for (uint32_t i = 0; i < hidden; ++i) { differ += float(out_a[i]) != float(out_b[i]); }
         logger_->info(
             "Expert self-test: unbound vs record (0,0): {} of {} outputs differ; out[0..3] = {} {} {} / {} {} {}",
             differ, hidden, float(out_a[0]), float(out_a[1]), float(out_a[2]), float(out_b[0]), float(out_b[1]),
@@ -217,11 +218,11 @@ namespace simaai::llima
         // prefetch reads finish, everything else goes first.
         // This layer's read-ahead batch (decode only). The prediction thread writes other slots only.
         auto* prefetch = width.prefetch.empty() ? nullptr : &width.prefetch[layer_idx % width.prefetch.size()];
-        if (prefetch && prefetch->layer != layer_idx) prefetch = nullptr;
+        if (prefetch && prefetch->layer != layer_idx) { prefetch = nullptr; }
         std::vector<uint32_t> in_prefetch;
         if (prefetch)
         {
-            for (const auto& key : prefetch->keys) in_prefetch.push_back(key.expert);
+            for (const auto& key : prefetch->keys) { in_prefetch.push_back(key.expert); }
         }
         const auto is_prefetched = [&](uint32_t e) {
             return std::find(in_prefetch.begin(), in_prefetch.end(), e) != in_prefetch.end();
@@ -230,7 +231,7 @@ namespace simaai::llima
         const auto prefetch_request = [&](uint32_t e) {
             for (size_t i = 0; i < prefetch->keys.size(); ++i)
             {
-                if (prefetch->keys[i].expert == e) return i;
+                if (prefetch->keys[i].expert == e) { return i; }
             }
             throw std::logic_error("Expert is not in the prefetch batch");
         };
@@ -262,10 +263,10 @@ namespace simaai::llima
                 const uint32_t id = cache.acquire({ layer_idx, experts[j] }, miss);
                 batch.entries.push_back(id);
                 batch.miss.push_back(miss);
-                if (miss) batch.reads.push_back({ { layer_idx, experts[j] }, &cache.entry(id) });
+                if (miss) { batch.reads.push_back({ { layer_idx, experts[j] }, &cache.entry(id) }); }
                 ++(miss ? stats.misses : stats.hits);
             }
-            if (!batch.reads.empty()) width.store->start(batch.reads);
+            if (!batch.reads.empty()) { width.store->start(batch.reads); }
             return batch;
         };
 
@@ -275,7 +276,7 @@ namespace simaai::llima
             // Fused decode keeps every selected expert in order, using one or more groups.
             // All records are pinned before any group is queued.
             Batch batch = prepare(0);
-            if (while_reading) while_reading();
+            if (while_reading) { while_reading(); }
             bool any_prefetched = false;
             for (size_t j = 0; j < experts.size(); ++j)
             {
@@ -307,7 +308,7 @@ namespace simaai::llima
                 auto& model = fused.bind(std::span<const uint32_t>(batch.entries).subspan(begin, group), cache);
                 std::map<uint8_t, MlaBufferSlice> ifm { { 0, MlaBufferSlice { norm_hidden } },
                                                         { 1, MlaBufferSlice { acc[current] } } };
-                for (size_t j = 0; j < group; ++j) ifm.emplace(static_cast<uint8_t>(j + 2), weights[begin + j]);
+                for (size_t j = 0; j < group; ++j) { ifm.emplace(static_cast<uint8_t>(j + 2), weights[begin + j]); }
                 const bool last = begin + group == experts.size();
                 std::map<uint8_t, MlaBufferSlice> ofm { { 0, last ? MlaBufferSlice { output } :
                                                                     MlaBufferSlice { acc[1 - current] } } };
@@ -332,7 +333,7 @@ namespace simaai::llima
             };
             if (!selectors.empty())
             {
-                if (selectors.size() != experts.size()) throw std::logic_error("Packed selector/job mismatch");
+                if (selectors.size() != experts.size()) { throw std::logic_error("Packed selector/job mismatch"); }
                 ifm.emplace(3, selectors[j]);
             }
             std::map<uint8_t, MlaBufferSlice> ofm {
@@ -345,7 +346,7 @@ namespace simaai::llima
                              static_cast<bool>(batch.miss[j - batch.begin]));
             }
             pool.slot_for(batch.entries[j - batch.begin], cache).add_to_queue(&ifm, &ofm);
-            if (queued == 1) stats.first_queue_ns += ns_since(router_done_);
+            if (queued == 1) { stats.first_queue_ns += ns_since(router_done_); }
             current = 1 - current;
         };
 
@@ -355,7 +356,7 @@ namespace simaai::llima
             pool.begin_batch();
             for (size_t j = batch.begin; j < batch.end; ++j)
             {
-                if (!batch.miss[j - batch.begin] && !is_prefetched(experts[j])) queue_job(batch, j);
+                if (!batch.miss[j - batch.begin] && !is_prefetched(experts[j])) { queue_job(batch, j); }
             }
             bool any_prefetched = false;
             for (size_t j = batch.begin; j < batch.end; ++j)
@@ -370,7 +371,7 @@ namespace simaai::llima
                 // the prediction thread had already replaced it.
                 for (size_t j = batch.begin; j < batch.end; ++j)
                 {
-                    if (batch.miss[j - batch.begin] || !is_prefetched(experts[j])) continue;
+                    if (batch.miss[j - batch.begin] || !is_prefetched(experts[j])) { continue; }
                     if (!prefetch_done)
                     {
                         const auto wait_start = std::chrono::steady_clock::now();
@@ -384,7 +385,7 @@ namespace simaai::llima
             }
             // Next-layer prediction starts only now: its first step waits for and then replaces the
             // prefetch batch, so this layer's prefetched records must be consumed first.
-            if (while_reading && batch.begin == 0) while_reading();
+            if (while_reading && batch.begin == 0) { while_reading(); }
             if (!batch.reads.empty())
             {
                 const auto read_start = std::chrono::steady_clock::now();
@@ -393,9 +394,9 @@ namespace simaai::llima
             }
             for (size_t j = batch.begin; j < batch.end; ++j)
             {
-                if (batch.miss[j - batch.begin]) queue_job(batch, j);
+                if (batch.miss[j - batch.begin]) { queue_job(batch, j); }
             }
-            if (batch.end == experts.size()) break;
+            if (batch.end == experts.size()) { break; }
             // Start reading the next batch, then let this one finish before its slots are rebound.
             Batch next = prepare(batch.end);
             flush(stats);
@@ -427,11 +428,11 @@ namespace simaai::llima
         double denom    = 0.0;
         if (moe.norm_topk_prob)
         {
-            for (uint16_t j = 0; j < top_k; ++j) denom += std::exp(double(logits[order[j]]) - top);
+            for (uint16_t j = 0; j < top_k; ++j) { denom += std::exp(double(logits[order[j]]) - top); }
         }
         else
         {
-            for (const float l : logits) denom += std::exp(double(l) - top);
+            for (const float l : logits) { denom += std::exp(double(l) - top); }
         }
         std::vector<Eigen::bfloat16> weights(top_k);
         for (uint16_t j = 0; j < top_k; ++j)
@@ -478,10 +479,10 @@ namespace simaai::llima
         // Opt-in diagnostics for comparing grouped and token-wise prefill. Disabled
         // during benchmarks; downloads synchronize the accelerator queue.
         const char* trace_directory = std::getenv("COUPANG_MOE_TRACE_DIR");
-        static std::map<std::pair<int, int>, uint64_t> trace_steps;
-        const uint64_t trace_step = trace_directory ? trace_steps[{ moe_phase_, layer_idx }]++ : 0;
+        static thread_local std::map<std::pair<int, int>, uint64_t> s_trace_steps;
+        const uint64_t trace_step = trace_directory ? s_trace_steps[{ moe_phase_, layer_idx }]++ : 0;
         const auto trace_buffer   = [&](const char* label, MlaBuffer& buffer) {
-            if (!trace_directory) return;
+            if (!trace_directory) { return; }
             std::filesystem::create_directories(trace_directory);
             std::vector<uint8_t> bytes(buffer.get_num_elems() * buffer.get_elem_size());
             buffer.download(bytes.data());
@@ -490,7 +491,7 @@ namespace simaai::llima
                                               layer_idx, label);
             std::ofstream file(path, std::ios::binary);
             file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-            if (!file) throw std::runtime_error("Failed to write MoE diagnostic trace");
+            if (!file) { throw std::runtime_error("Failed to write MoE diagnostic trace"); }
         };
         if (trace_directory)
         {
@@ -517,20 +518,20 @@ namespace simaai::llima
                     .count();
         }
         else { get_buffer(fmt::format("n{}_router_indices", moe_nt)).download(indices.data()); }
-        for (const int32_t e : indices)
-        {
-            if (e < 0 || e >= num_experts)
-            {
-                throw std::runtime_error(
-                    fmt::format("MoE router emitted out-of-range expert index {} (layer {})", e, layer_idx));
-            }
-        }
-
         std::vector<uint32_t> experts;
         std::vector<MlaBufferSlice> weights;
         std::vector<MlaBufferSlice> selectors;
         if (moe_nt == 1)
         {
+            for (const int32_t e : indices)
+            {
+                if (e < 0 || e >= num_experts)
+                {
+                    throw std::runtime_error(
+                        fmt::format("MoE router emitted out-of-range expert index {} (layer {})", e, layer_idx));
+                }
+            }
+
             if (expert_min_weight_ > 0.0f && slot_values.empty())
             {
                 slot_values.resize(top_k);
@@ -539,7 +540,7 @@ namespace simaai::llima
             for (uint16_t j = 0; j < top_k; ++j)
             {
                 // Values are sorted descending; always keep the top expert.
-                if (j > 0 && !slot_values.empty() && float(slot_values[j]) < expert_min_weight_) break;
+                if (j > 0 && !slot_values.empty() && float(slot_values[j]) < expert_min_weight_) { break; }
                 experts.push_back(static_cast<uint32_t>(indices[j]));
                 if (moe.host_topk)
                 {
@@ -557,27 +558,10 @@ namespace simaai::llima
             std::vector<Eigen::bfloat16> values(static_cast<size_t>(moe_nt) * top_k);
             get_buffer(fmt::format("n{}_router_values", moe_nt)).download(values.data());
             const uint16_t valid_rows = std::min<uint16_t>(moe_valid_rows_, moe_nt);
-            std::vector<int32_t> position(num_experts, -1);
-            for (size_t sel = 0; sel < static_cast<size_t>(valid_rows) * top_k; ++sel)
-            {
-                const int32_t e = indices[sel];
-                if (position[e] < 0)
-                {
-                    position[e] = static_cast<int32_t>(experts.size());
-                    experts.push_back(static_cast<uint32_t>(e));
-                }
-            }
-            MlaBuffer& chain = get_buffer(fmt::format("n{}_moe_chain_weights", moe_nt));
-            std::vector<Eigen::bfloat16> token_weights(static_cast<size_t>(num_experts) * moe_nt,
-                                                       Eigen::bfloat16(0.0f));
-            for (uint16_t t = 0; t < valid_rows; ++t)
-            {
-                for (uint16_t j = 0; j < top_k; ++j)
-                {
-                    const size_t sel = static_cast<size_t>(t) * top_k + j;
-                    token_weights[static_cast<size_t>(position[indices[sel]]) * moe_nt + t] = values[sel];
-                }
-            }
+            auto routes               = route_prompt_experts(indices, values, moe_nt, valid_rows, num_experts, top_k);
+            experts                   = std::move(routes.experts);
+            const auto& token_weights = routes.weights;
+            auto& chain               = get_buffer(fmt::format("n{}_moe_chain_weights", moe_nt));
             chain.upload(token_weights.data());
             for (size_t k = 0; k < experts.size(); ++k)
             {
@@ -595,7 +579,7 @@ namespace simaai::llima
                     std::vector<uint16_t> rows;
                     for (uint16_t t = 0; t < valid_rows; ++t)
                     {
-                        if (float(token_weights[k * moe_nt + t]) != 0.0f) rows.push_back(t);
+                        if (float(token_weights[k * moe_nt + t]) != 0.0f) { rows.push_back(t); }
                     }
                     for (size_t begin = 0; begin < rows.size(); begin += expert_packed_tokens_)
                     {
@@ -646,7 +630,7 @@ namespace simaai::llima
                 }
             });
         };
-        if (prefetch && prefetch_early_) start_prediction();
+        if (prefetch && prefetch_early_) { start_prediction(); }
         queue_expert_chain(moe_nt, layer_idx, experts, weights, streamed_moe_output_.at(model_key),
                            prefetch && !prefetch_early_ ? std::function<void()>(start_prediction) :
                                                           std::function<void()> {},
@@ -690,7 +674,7 @@ namespace simaai::llima
         for (const uint32_t e : predicted)
         {
             const ExpertKey key { layer_idx, e };
-            if (width.cache->contains(key)) continue;
+            if (width.cache->contains(key)) { continue; }
             bool miss         = false;
             const uint32_t id = width.cache->acquire(key, miss, expert_options_.prefetch_low_priority);
             if (miss)
