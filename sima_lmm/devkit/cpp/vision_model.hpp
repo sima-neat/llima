@@ -30,6 +30,11 @@ class VisionModel : public BaseModel<VlmConfig> {
             std::map<uint8_t, MLABufferSlice>* ofm_map_ptr
         );
 
+        void run_six(
+            const std::vector<std::vector<Eigen::bfloat16>>& images,
+            std::vector<std::map<uint8_t, MLABufferSlice>>& outputs
+        );
+
     private:
         virtual void _initialize() override;
         virtual void _finalize() override;

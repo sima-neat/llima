@@ -131,6 +131,11 @@ void VlmHelper::set_system_prompt(const std::optional<std::string>& system_promp
 
 
 PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
+    return preprocess(chat, false);
+}
+
+
+PreprocessedChat VlmHelper::preprocess(const Chat& chat, bool external_images) {
     // Apply chat template.
     minja::chat_template_inputs inputs;
     inputs.messages = chat.get_messages();
@@ -199,7 +204,10 @@ PreprocessedChat VlmHelper::preprocess(const Chat& chat) {
         }
 
         // Preprocess images.
-        if (chat.get_images().empty()) {
+        if (external_images) {
+            // NEAT supplies the actual tensors after rendering the chat.
+            image_tensors.resize(num_images);
+        } else if (chat.get_images().empty()) {
             // Images are embedded in the messages.
             for (const auto& message: chat.get_messages()) {
                 const auto& content = message.at("content");

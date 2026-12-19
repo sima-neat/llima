@@ -418,11 +418,11 @@ std::optional<std::vector<uint32_t>> LanguageModel::run_model(
     std::vector<uint32_t> compact_ids;
     if (_image_token_id && std::getenv("COUPANG_VISUAL_GRID") &&
         std::find(input_token_ids.begin(),input_token_ids.end(),*_image_token_id)!=input_token_ids.end()) {
-        if (const auto side = visual_grid_side(_cfg)) {
+        if (const auto grid = visual_grid(_cfg)) {
             if (override_max_num_tokens && *override_max_num_tokens < input_token_ids.size())
                 throw std::invalid_argument("Visual prompt exceeds original context");
             compact_ids.assign(input_token_ids.begin(),input_token_ids.end());
-            merge_visual_grid(compact_ids,*_image_token_id,&get_buffer("input_embeds"),side);
+            merge_visual_grid(compact_ids,*_image_token_id,&get_buffer("input_embeds"), *grid);
             if (override_max_num_tokens)
                 *override_max_num_tokens -= input_token_ids.size()-compact_ids.size();
             input_token_ids = compact_ids;
@@ -3521,8 +3521,8 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
     while (token_idx < num_input_tokens) {
         const auto& token_id = input_token_ids[token_idx];
         if (_image_token_id.has_value() && token_id == _image_token_id.value()) {
-            const auto side = visual_grid_side(_cfg);
-            auto next_token_idx = token_idx + (side ? side*side : _cfg.mm_cfg.value().mm_tokens_per_image);
+            const auto grid = visual_grid(_cfg);
+            auto next_token_idx = token_idx + (grid ? grid->tokens() : _cfg.mm_cfg.value().mm_tokens_per_image);
             ++num_images;
             token_idx = next_token_idx;
         } else {
@@ -3558,10 +3558,12 @@ uint16_t LanguageModel::_set_input_text_embeds(std::span<const uint32_t> input_t
         // Previous or current input has image.
         _logger->info("Update rope table");
         std::optional<VlmConfig> compact;
-        if (const auto side = visual_grid_side(_cfg); side && num_images) {
+        if (const auto grid = visual_grid(_cfg); grid && num_images) {
             compact.emplace(_cfg);
-            compact->mm_cfg->mm_tokens_per_image = side*side;
-            compact->vm_cfg->num_spatial_patches.assign(2, 2*side);
+            compact->mm_cfg->mm_tokens_per_image = grid->tokens();
+            compact->vm_cfg->num_spatial_patches = {
+                static_cast<uint16_t>(2 * grid->rows), static_cast<uint16_t>(2 * grid->columns)
+            };
         }
         auto rope_table = calc_mrope_with_image(
             compact ? *compact : _cfg, _master_rope_table, _image_token_id.value(), input_token_ids
@@ -3895,12 +3897,12 @@ void LanguageModel::_init_expert_streaming() {
     }
     if (!kernels.empty()) {
         const auto& moe = _cfg.lm_cfg.moe_cfg.value();
-        if (!preload || shared_budget_text.empty() || _batched_dispatch || _expert_packed_tokens != 16
+        if (!preload || shared_budget_text.empty() || _batched_dispatch || (_expert_packed_tokens != 16 && _expert_packed_tokens != 8)
             || !_expert_widths.contains(128) || !_expert_widths.contains(1) || _expert_widths.size() != 2
             || _cfg.lm_cfg.hidden_size != 2048 || _cfg.lm_cfg.num_hidden_layers != 40
             || moe.num_experts != 256 || moe.num_experts_per_tok != 8 || !moe.host_topk) {
             throw std::invalid_argument(
-                "Grouped Qwen3.5-35B-A3B requires n1/n128, host top-8, 16 packed rows, "
+                "Grouped Qwen3.5-35B-A3B requires n1/n128, host top-8, 8 or 16 packed rows, "
                 "shared cache with preload and batched dispatch disabled");
         }
         auto& decode = _expert_widths.at(1);
@@ -3919,12 +3921,13 @@ void LanguageModel::_init_expert_streaming() {
         const std::vector<MLABufferSlice> inputs{
             MLABufferSlice{&get_buffer("n128_norm_hidden")},
             MLABufferSlice{&get_buffer("n128_moe_acc0")},
-            MLABufferSlice{&get_buffer("n128_moe_selectors"), {0, 0}, {128, 128}},
-            MLABufferSlice{&get_buffer("n128_moe_chain_weights"), {0, 0}, {128, 1}},
+            MLABufferSlice{&get_buffer("n128_moe_selectors"), {0, 0}, {8u * _expert_packed_tokens, 128}},
+            MLABufferSlice{&get_buffer("n128_moe_chain_weights"), {0, 0}, {8u * _expert_packed_tokens, 1}},
         };
         const std::vector<MLABufferSlice> outputs{MLABufferSlice{&get_buffer("n128_moe_acc1")}};
         prefill.grouped_prefill = std::make_unique<FusedExpertTemplate>(
-            *prefill.index, kernel("prefill8x16.elf"), 8, ExpertWidthState::prefill_instances, inputs, outputs);
+            *prefill.index, kernel(_expert_packed_tokens == 8 ? "prefill8x8.elf" : "prefill8x16.elf"),
+            8, ExpertWidthState::prefill_instances, inputs, outputs);
         if (policy == "4-2-4") {
             const auto make_decode = [&](uint32_t count, const char* name) {
                 std::vector<MLABufferSlice> ifms{
@@ -4524,74 +4527,105 @@ void LanguageModel::_run_streamed_moe_post(
         std::vector<int32_t> position(num_experts, -1);
         for (size_t sel = 0; sel < static_cast<size_t>(valid_rows) * top_k; ++sel) {
             const int32_t e = indices[sel];
+            if (e < 0 || e >= num_experts)
+                throw std::runtime_error("Router returned an invalid expert index");
             if (position[e] < 0) {
                 position[e] = static_cast<int32_t>(experts.size());
                 experts.push_back(static_cast<uint32_t>(e));
             }
         }
         MLABuffer& chain = get_buffer(fmt::format("n{}_moe_chain_weights", moe_nt));
-        std::vector<Eigen::bfloat16> token_weights(
-            static_cast<size_t>(num_experts) * moe_nt, Eigen::bfloat16(0.0f)
-        );
-        for (uint16_t t = 0; t < valid_rows; ++t) {
-            for (uint16_t j = 0; j < top_k; ++j) {
-                const size_t sel = static_cast<size_t>(t) * top_k + j;
-                token_weights[static_cast<size_t>(position[indices[sel]]) * moe_nt + t] = values[sel];
-            }
-        }
         const auto& grouped = _expert_widths.at(moe_nt).grouped_prefill;
-        std::vector<Eigen::bfloat16> scales;
-        if (grouped) scales.resize(chain.get_num_elems(), Eigen::bfloat16(0.0f));
-        else chain.upload(token_weights.data());
-        for (size_t k = 0; k < experts.size(); ++k) {
-            weights.emplace_back(
-                &chain,
-                std::vector<uint32_t>{static_cast<uint32_t>(k * moe_nt), 0},
-                std::vector<uint32_t>{moe_nt, 1}
+        if (grouped) {
+            // The router barrier released the preceding layer's selector buffer.
+            // Group by first appearance and preserve token order within each expert.
+            using BF = Eigen::bfloat16;
+            auto& selector = get_buffer("n128_moe_selectors");
+            if (selector.get_buf_len() != selector.get_num_elems() * sizeof(BF) ||
+                !selector.get_virtual_addr())
+                throw std::logic_error("Expected contiguous BF16 selectors");
+            std::vector<std::vector<size_t>> by_expert(experts.size());
+            for (size_t i = 0; i < static_cast<size_t>(valid_rows) * top_k; ++i) {
+                if (float(values[i]) != 0.0f)
+                    by_expert[position[indices[i]]].push_back(i);
+            }
+            const size_t width = _expert_packed_tokens;
+            const size_t group = grouped->num_slots();
+            size_t slots = 0;
+            for (const auto& rows : by_expert) slots += (rows.size() + width - 1) / width;
+            slots = (slots + group - 1) / group * group;
+            const size_t count = slots * width * moe_nt;
+            if (!slots || count > selector.get_num_elems() || slots * width > chain.get_num_elems())
+                throw std::logic_error("Grouped prefill exceeds selector or scale capacity");
+
+            std::vector<uint32_t> packed;
+            packed.reserve(slots);
+            std::vector<BF> scales(chain.get_num_elems(), BF(0.0f));
+            auto* dst = static_cast<BF*>(selector.get_virtual_addr());
+            std::fill_n(dst, count, BF(0.0f));
+            for (size_t k = 0; k < by_expert.size(); ++k) {
+                const auto& rows = by_expert[k];
+                const size_t start = packed.size() * width;
+                for (size_t r = 0; r < rows.size(); ++r) {
+                    if (r % width == 0) packed.push_back(experts[k]);
+                    dst[(start + r) * moe_nt + rows[r] / top_k] = BF(1.0f);
+                    scales[start + r] = values[rows[r]];
+                }
+            }
+            // Inactive slots share a resident record and have zero selectors and scales.
+            packed.resize(slots, packed.back());
+            selector.flush_cache(0, count * sizeof(BF));
+            chain.upload(scales.data());
+            experts = std::move(packed);
+        } else {
+            std::vector<Eigen::bfloat16> token_weights(
+                static_cast<size_t>(num_experts) * moe_nt, Eigen::bfloat16(0.0f)
             );
-        }
-        if (_expert_packed_tokens) {
-            auto& selector_buffer = get_buffer(fmt::format("n{}_moe_selectors", moe_nt));
-            std::vector<Eigen::bfloat16> selection(selector_buffer.get_num_elems(), Eigen::bfloat16(0.0f));
-            std::vector<uint32_t> packed_experts;
-            std::vector<MLABufferSlice> packed_weights;
+            for (uint16_t t = 0; t < valid_rows; ++t) {
+                for (uint16_t j = 0; j < top_k; ++j) {
+                    const size_t sel = static_cast<size_t>(t) * top_k + j;
+                    token_weights[static_cast<size_t>(position[indices[sel]]) * moe_nt + t] = values[sel];
+                }
+            }
+            chain.upload(token_weights.data());
             for (size_t k = 0; k < experts.size(); ++k) {
-                std::vector<uint16_t> rows;
-                for (uint16_t t = 0; t < valid_rows; ++t) {
-                    if (float(token_weights[k * moe_nt + t]) != 0.0f) rows.push_back(t);
-                }
-                for (size_t begin = 0; begin < rows.size(); begin += _expert_packed_tokens) {
-                    const size_t job = packed_experts.size();
-                    const size_t end = std::min(rows.size(), begin + _expert_packed_tokens);
-                    if ((job + 1) * _expert_packed_tokens * moe_nt > selection.size()) {
-                        throw std::logic_error("Packed expert selector capacity exceeded");
-                    }
-                    for (size_t r = begin; r < end; ++r) {
-                        const size_t row = job * _expert_packed_tokens + r - begin;
-                        selection[row * moe_nt + rows[r]] = Eigen::bfloat16(1.0f);
-                        if (grouped) scales.at(row) = token_weights[k * moe_nt + rows[r]];
-                    }
-                    packed_experts.push_back(experts[k]);
-                    packed_weights.push_back(weights[k]);
-                    selectors.emplace_back(&selector_buffer,
-                        std::vector<uint32_t>{static_cast<uint32_t>(job * _expert_packed_tokens), 0},
-                        std::vector<uint32_t>{_expert_packed_tokens, moe_nt});
-                }
+                weights.emplace_back(
+                    &chain,
+                    std::vector<uint32_t>{static_cast<uint32_t>(k * moe_nt), 0},
+                    std::vector<uint32_t>{moe_nt, 1}
+                );
             }
-            if (grouped && !packed_experts.empty()) {
-                // Inactive slots share a resident record. Zero selectors and scales mask them.
-                while (packed_experts.size() % grouped->num_slots()) {
-                    packed_experts.push_back(packed_experts.back());
+            if (_expert_packed_tokens) {
+                auto& selector_buffer = get_buffer(fmt::format("n{}_moe_selectors", moe_nt));
+                std::vector<Eigen::bfloat16> selection(selector_buffer.get_num_elems(), Eigen::bfloat16(0.0f));
+                std::vector<uint32_t> packed_experts;
+                std::vector<MLABufferSlice> packed_weights;
+                for (size_t k = 0; k < experts.size(); ++k) {
+                    std::vector<uint16_t> rows;
+                    for (uint16_t t = 0; t < valid_rows; ++t) {
+                        if (float(token_weights[k * moe_nt + t]) != 0.0f) rows.push_back(t);
+                    }
+                    for (size_t begin = 0; begin < rows.size(); begin += _expert_packed_tokens) {
+                        const size_t job = packed_experts.size();
+                        const size_t end = std::min(rows.size(), begin + _expert_packed_tokens);
+                        if ((job + 1) * _expert_packed_tokens * moe_nt > selection.size()) {
+                            throw std::logic_error("Packed expert selector capacity exceeded");
+                        }
+                        for (size_t r = begin; r < end; ++r) {
+                            const size_t row = job * _expert_packed_tokens + r - begin;
+                            selection[row * moe_nt + rows[r]] = Eigen::bfloat16(1.0f);
+                        }
+                        packed_experts.push_back(experts[k]);
+                        packed_weights.push_back(weights[k]);
+                        selectors.emplace_back(&selector_buffer,
+                            std::vector<uint32_t>{static_cast<uint32_t>(job * _expert_packed_tokens), 0},
+                            std::vector<uint32_t>{_expert_packed_tokens, moe_nt});
+                    }
                 }
-                const size_t rows = packed_experts.size() * _expert_packed_tokens;
-                if (rows * moe_nt > selection.size() || rows > scales.size()) {
-                    throw std::logic_error("Grouped prefill exceeds selector or scale capacity");
-                }
-                chain.upload(scales.data());
+                selector_buffer.upload(selection.data());
+                experts = std::move(packed_experts);
+                weights = std::move(packed_weights);
             }
-            selector_buffer.upload(selection.data());
-            experts = std::move(packed_experts);
-            weights = std::move(packed_weights);
         }
     }
 

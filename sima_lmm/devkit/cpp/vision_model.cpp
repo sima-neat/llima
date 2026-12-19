@@ -21,6 +21,38 @@ VisionModel::VisionModel(
 }
 
 
+// Queue in image order. Layers share the two existing hidden buffers, while
+// each image has its own input and a distinct output in the language buffer.
+void VisionModel::run_six(
+    const std::vector<std::vector<Eigen::bfloat16>>& images,
+    std::vector<std::map<uint8_t, MLABufferSlice>>& outputs
+) {
+    if (_cfg.model_type != "vlm-qwen3_5" || _model_ptrs.size() != 27 ||
+        _mm_cfg.mm_tokens_per_image != 16 || !_vm_cfg.deepstack_visual_indexes.empty() ||
+        _cfg.pipeline_cfg.quantize_embeddings || images.size() != 6 || outputs.size() != 6) {
+        throw std::invalid_argument("Expected six Qwen3.5 128px inputs and BF16 outputs");
+    }
+    std::vector<std::map<uint8_t, MLABufferSlice>> inputs(images.size());
+    for (size_t i = 0; i < images.size(); ++i) {
+        auto& buf = get_buffer(i ? fmt::format("vision_ifm_{}", i) : "vision_ifm");
+        if (images[i].size() != buf.get_num_elems() || !outputs[i].contains(0)) {
+            throw std::invalid_argument("Invalid six-image buffer");
+        }
+        buf.upload(images[i].data());
+        inputs[i].emplace(0, MLABufferSlice{&buf});
+    }
+    for (size_t i = 0; i < images.size(); ++i) {
+        for (size_t j = 0; j < _model_ptrs.size(); ++j) {
+            _model_ptrs[j]->add_to_queue(
+                j == 0 ? &inputs[i] : nullptr,
+                j + 1 == _model_ptrs.size() ? &outputs[i] : nullptr
+            );
+        }
+    }
+    MLAModelWithBuffer::run_queue();
+}
+
+
 void VisionModel::run_model(
     const std::vector<Eigen::bfloat16>& ifm_tensor, std::map<uint8_t, MLABufferSlice>* ofm_map_ptr
 ) {
@@ -114,6 +146,12 @@ void VisionModel::_define_buffers() {
             "bfloat16",
             false
         );
+        if (_cfg.model_type == "vlm-qwen3_5" && seq_len == 64) {
+            for (size_t i = 1; i < 6; ++i) {
+                define_buffer(fmt::format("vision_ifm_{}", i),
+                              {seq_len, patch_feature_size}, "bfloat16", false);
+            }
+        }
     } else {
         define_buffer(
             "vision_ifm",

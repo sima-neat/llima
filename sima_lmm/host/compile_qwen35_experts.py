@@ -46,7 +46,8 @@ class _ExpertTemplate(BaseModel):
         tokens = 128 if prefill else 1
         spec = {"norm_hidden": (1, 1, tokens, 2048), "acc": (1, 1, tokens, 2048)}
         if prefill:
-            spec.update(selector=(1, 1, 128, 128), scale=(1, 1, 128, 1))
+            rows = self.slots * self.packed_rows
+            spec.update(selector=(1, 1, rows, tokens), scale=(1, 1, rows, 1))
         else:
             spec.update({f"weight_{i}": (1, 1, 1, 1) for i in range(self.slots)})
         g = ModelGraph(self, spec, False)
@@ -58,7 +59,8 @@ class _ExpertTemplate(BaseModel):
             hidden = g.concat([hidden, g.constant(np.zeros((1, 1, 1, 2048), np.float32))], axis=2)
         results = []
         for slot in range(self.slots):
-            x = g.slice(hidden, start=slot * 16, stop=(slot + 1) * 16, axis=2) if prefill else hidden
+            start = slot * self.packed_rows
+            x = g.slice(hidden, start=start, stop=start + self.packed_rows, axis=2) if prefill else hidden
             prefix = f"experts.{slot}."
             gate_up = g.add(*[
                 g.linear(
@@ -101,17 +103,20 @@ def _validate_layout(layout, reference, slots):
                 raise ValueError(f"Incompatible expert record layout for {key}")
 
 
-def compile_templates(source: Path, reference_reloc: Path, output: Path):
+def compile_templates(source: Path, reference_reloc: Path, output: Path, *, packed_rows: int = 16):
+    if packed_rows not in (8, 16):
+        raise ValueError("Grouped prefill supports 8 or 16 rows per slot")
     weights = _weights(source)
     reference = json.loads(reference_reloc.read_text())
     output.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output) as temp:
         files = []
-        for slots, name in ((2, "decode2.elf"), (4, "decode4.elf"), (8, "prefill8x16.elf")):
+        for slots, name in ((2, "decode2.elf"), (4, "decode4.elf"), (8, f"prefill8x{packed_rows}.elf")):
             root = Path(temp) / str(slots)
             root.mkdir()
             model = _ExpertTemplate(cfg=None, model_name="qwen35_int4_expert", sima_path=root)
             model.slots = slots
+            model.packed_rows = packed_rows
             model.weights = {f"experts.{i}.{k}": v for i in range(slots) for k, v in weights.items()}
             model.sima_model_sdk_path.mkdir(exist_ok=True)
             model.sima_mpk_path.mkdir(exist_ok=True)
@@ -136,5 +141,6 @@ if __name__ == "__main__":
     parser.add_argument("--expert-dir", required=True, type=Path, help="BF16 gate_up_proj.bin and down_proj.bin")
     parser.add_argument("--reference-reloc", required=True, type=Path, help="Single-expert INT4 relocation JSON")
     parser.add_argument("--output", required=True, type=Path, help="Supplemental kernel directory")
+    parser.add_argument("--packed-rows", type=int, choices=(8, 16), default=16)
     args = parser.parse_args()
-    compile_templates(args.expert_dir, args.reference_reloc, args.output)
+    compile_templates(args.expert_dir, args.reference_reloc, args.output, packed_rows=args.packed_rows)

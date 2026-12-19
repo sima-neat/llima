@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <string_view>
 #include <algorithm>
 #include <cassert>
 #include <iostream>
@@ -166,6 +168,14 @@ void TextStreamer::put(uint32_t token_id, bool from_draft) {
         printable_text = text.substr(_print_len);
         _cached_token_ids.clear();
         _print_len = 0;
+    } else if (const char* fast = std::getenv("SIMA_LLIMA_QWEN_FAST");
+               fast && std::string_view(fast) == "1" && !_tool_call_enabled &&
+               text.size() > _print_len &&
+               std::all_of(text.begin() + _print_len, text.end(),
+                           [](unsigned char ch) { return ch >= 32 && ch < 127; })) {
+        // Direct Qwen label responses. Retain the full decode context.
+        printable_text = text.substr(_print_len);
+        _print_len = text.size();
     } else if (_ends_with_chinese_char(text)) {
         // CJK charactor or other emoji charactors. Print now.
         printable_text = text.substr(_print_len);

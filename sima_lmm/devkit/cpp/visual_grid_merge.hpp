@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <Eigen/Core>
@@ -10,28 +11,51 @@
 
 namespace simaai::llima {
 
-// Experimental static spatial pooling after the trained 14x14 visual projector.
-// The physical vision output stays at full size. The LM sees a compact grid.
-inline unsigned visual_grid_side(const VlmConfig& cfg) {
+// A square encoder can feed a rectangular grid to the language model.
+// Keep the original stride for reading projected rows and the compact
+// dimensions for placeholder counts and multimodal rotary positions.
+struct VisualGrid {
+    unsigned source;
+    unsigned columns;
+    unsigned rows;
+    unsigned tokens() const { return columns * rows; }
+};
+
+inline std::optional<VisualGrid> visual_grid(const VlmConfig& cfg) {
     const char* setting = std::getenv("COUPANG_VISUAL_GRID");
-    if (!setting) return 0;
-    std::string_view value(setting);
-    unsigned side = 0;
-    auto [end, error] = std::from_chars(value.begin(), value.end(), side);
-    if (error != std::errc{} || end != value.end() || side < 1 || side > 14)
-        throw std::invalid_argument("COUPANG_VISUAL_GRID must be 1..14");
+    if (!setting) return std::nullopt;
     if (cfg.model_type != "vlm-qwen3_5" || !cfg.vm_cfg || !cfg.mm_cfg ||
-        cfg.mm_cfg->mm_tokens_per_image != 196 || cfg.lm_cfg.hidden_size != 2048 ||
-        cfg.vm_cfg->num_spatial_patches != std::vector<uint16_t>{28,28} ||
-        cfg.vm_cfg->spatial_merge_size != 2 || cfg.pipeline_cfg.quantize_embeddings ||
-        !cfg.vm_cfg->deepstack_visual_indexes.empty())
-        throw std::invalid_argument("Spatial pooling requires Qwen3.5 448 BF16 image features");
-    return side == 14 ? 0 : side;
+        cfg.lm_cfg.hidden_size != 2048 || cfg.vm_cfg->spatial_merge_size != 2 ||
+        cfg.pipeline_cfg.quantize_embeddings || !cfg.vm_cfg->deepstack_visual_indexes.empty())
+        throw std::invalid_argument("Spatial pooling requires Qwen3.5 BF16 image features");
+
+    const auto& patches = cfg.vm_cfg->num_spatial_patches;
+    if (patches.size() != 2 || patches[0] != patches[1] ||
+        (patches[0] != 8 && patches[0] != 28))
+        throw std::invalid_argument("Expected the 128 or 448 pixel Qwen3.5 encoder");
+    const unsigned source = patches[0] / 2;
+    if (cfg.mm_cfg->mm_tokens_per_image != source * source)
+        throw std::invalid_argument("Image token count does not match the projector");
+
+    const auto dimension = [source](std::string_view value) {
+        unsigned n = 0;
+        auto [end, error] = std::from_chars(value.begin(), value.end(), n);
+        if (error != std::errc{} || end != value.end() || n == 0 || n > source)
+            throw std::invalid_argument("COUPANG_VISUAL_GRID expects N or WxH within the projector");
+        return n;
+    };
+    std::string_view value(setting);
+    const auto sep = value.find('x');
+    const unsigned columns = dimension(value.substr(0, sep));
+    const unsigned rows = sep == value.npos ? columns : dimension(value.substr(sep + 1));
+    if (columns == source && rows == source) return std::nullopt;
+    return VisualGrid{source, columns, rows};
 }
 
 inline void merge_visual_grid(std::vector<uint32_t>& ids, uint32_t image_id,
-                             MLABuffer* buf, unsigned side) {
-    constexpr size_t width = 2048, full = 196;
+                             MLABuffer* buf, VisualGrid grid) {
+    constexpr size_t width = 2048;
+    const size_t full = grid.source * grid.source;
     if (buf->get_dtype() != "bfloat16" || buf->get_num_elems() < ids.size()*width ||
         buf->get_buf_len() != buf->get_num_elems()*sizeof(Eigen::bfloat16))
         throw std::invalid_argument("Expected contiguous BF16 image embeddings");
@@ -41,7 +65,7 @@ inline void merge_visual_grid(std::vector<uint32_t>& ids, uint32_t image_id,
     auto* rows = static_cast<Eigen::bfloat16*>(buf->get_virtual_addr());
     std::vector<uint32_t> compact;
     compact.reserve(ids.size());
-    std::vector<Eigen::bfloat16> pooled(side*side*width);
+    std::vector<Eigen::bfloat16> pooled(grid.tokens()*width);
     size_t cursor = 0;
     while (cursor<ids.size()) {
         const auto first = std::find(ids.begin()+cursor,ids.end(),image_id);
@@ -52,17 +76,20 @@ inline void merge_visual_grid(std::vector<uint32_t>& ids, uint32_t image_id,
                          [image_id](auto id){return id==image_id;}))
             throw std::invalid_argument("Unexpected visual feature span");
         compact.insert(compact.end(),ids.begin()+cursor,ids.begin()+start);
-        for (unsigned y=0;y<side;++y) for (unsigned x=0;x<side;++x) {
-            unsigned y0=y*14/side, y1=(y+1)*14/side, x0=x*14/side, x1=(x+1)*14/side;
+        for (unsigned y=0;y<grid.rows;++y) for (unsigned x=0;x<grid.columns;++x) {
+            const unsigned y0 = y * grid.source / grid.rows;
+            const unsigned y1 = (y + 1) * grid.source / grid.rows;
+            const unsigned x0 = x * grid.source / grid.columns;
+            const unsigned x1 = (x + 1) * grid.source / grid.columns;
             Eigen::Array<float,2048,1> sum = Eigen::Array<float,2048,1>::Zero();
             for (unsigned i=y0;i<y1;++i) for (unsigned j=x0;j<x1;++j)
                 sum += Eigen::Map<const Eigen::Array<Eigen::bfloat16,2048,1>>(
-                    rows+(start+i*14+j)*width).cast<float>();
-            Eigen::Map<Eigen::Array<Eigen::bfloat16,2048,1>> dst(pooled.data()+(y*side+x)*width);
+                    rows+(start+i*grid.source+j)*width).cast<float>();
+            Eigen::Map<Eigen::Array<Eigen::bfloat16,2048,1>> dst(pooled.data()+(y*grid.columns+x)*width);
             dst = (sum / float((y1-y0)*(x1-x0))).cast<Eigen::bfloat16>();
         }
         std::copy(pooled.begin(),pooled.end(),rows+compact.size()*width);
-        compact.insert(compact.end(),side*side,image_id);
+        compact.insert(compact.end(),grid.tokens(),image_id);
         cursor=start+full;
     }
     compact.insert(compact.end(),ids.begin()+cursor,ids.end());

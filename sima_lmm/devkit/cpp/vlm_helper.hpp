@@ -61,6 +61,7 @@ class VlmHelper {
         }
         const std::string& get_reasoning_effort() const { return _reasoning_effort; }
         PreprocessedChat preprocess(const Chat& chat);
+        PreprocessedChat preprocess(const Chat& chat, bool external_images);
 
         bool is_multimodal() const { return _vlm_cfg.is_multimodal(); }
         bool support_image() const { return _vlm_cfg.support_image(); }

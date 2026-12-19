@@ -228,10 +228,11 @@ export SIMA_LLIMA_EXPERT_DECODE_POLICY=full
 ### Qwen3.5 spatial pooling experiment
 
 The private runtime accepts `COUPANG_VISUAL_GRID` for standard Qwen3.5 generation
-with 448-pixel images, a 14 by 14 projected grid, BF16 embeddings of width 2048,
-and no deepstack. The default and 14 retain the original graph. A value from
-1 through 13 averages non-overlapping rectangular regions of the projected
-grid into that many rows and columns per image. All source cells contribute.
+with 448-pixel (14 × 14) or 128-pixel (4 × 4) image encoders, BF16 embeddings
+of width 2048 and no deepstack. Leave it unset for the original projection.
+Use an integer for a square grid or columns × rows, for example `4x3` for
+12 tokens per image. Neither dimension can exceed the projected side. The
+runtime averages non-overlapping regions that cover the full projected grid.
 The host reads and writes the shared embedding buffer, accumulates in FP32,
 and stores BF16 results. The vision model still processes each image at full
 compiled size. Pooling is lossy and can hide small objects.
@@ -243,3 +244,22 @@ context before merging. Use a fixed setting in a serving process. The isolated
 sequential benchmark changes it between calls with no concurrent requests.
 This option is for the regular NEAT generation path only. Leave it unset for
 speculative decoding, evaluation and unrelated models.
+
+### Six-image Qwen3.5 experiment
+
+The companion NEAT patch in the Coupang workload calls
+`VlmHelper::preprocess(chat, true)` only when NEAT supplies the image tensors.
+It prepares six direct images in parallel and calls `VisionModel::run_six`
+for the 27-layer 128px encoder. All 162 jobs share one ordered queue with
+distinct input and output buffers. This reduces host synchronization. The
+accelerator still runs each image separately. Other image counts and cached
+images use the ordinary path. Set `SIMA_LLIMA_QWEN_FAST=1` only in this
+isolated worker. It also streams printable ASCII fragments before word
+boundaries with tool calls disabled. Leave it unset for normal text serving.
+
+Grouped prefill writes active selector rows directly into the mapped buffer.
+Keep `SIMA_LLIMA_EXPERT_PREFILL_PACK_TOKENS=16` for the deployed
+`prefill8x16.elf`. For an 8-row comparison, pass `--packed-rows 8` to
+`python -m sima_lmm.host.compile_qwen35_experts` with the same template
+inputs, install `prefill8x8.elf` alongside the original and set the variable
+to 8. This changes packing only. The prompt group remains 128 tokens.

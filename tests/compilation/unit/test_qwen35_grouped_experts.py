@@ -9,8 +9,8 @@ from sima_lmm.host.compile_qwen35_experts import _ExpertTemplate, _validate_layo
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
 
-@pytest.mark.parametrize("slots", [2, 4, 8])
-def test_weighted_expert_chain(tmp_path, slots):
+@pytest.mark.parametrize("slots,packed_rows", [(2, 16), (4, 16), (8, 16), (8, 8)])
+def test_weighted_expert_chain(tmp_path, slots, packed_rows):
     # Drive gate and up from different input blocks. Only output channel 0 changes.
     gate_up = np.zeros((1024, 2048), dtype=bfloat16)
     gate_up[0, 0] = gate_up[512, 1024] = 1
@@ -21,6 +21,7 @@ def test_weighted_expert_chain(tmp_path, slots):
     weights = _weights(tmp_path)
     model = _ExpertTemplate(cfg=None, model_name="expert_test", sima_path=tmp_path)
     model.slots = slots
+    model.packed_rows = packed_rows
     model.weights = {f"experts.{i}.{k}": v for i in range(slots) for k, v in weights.items()}
 
     tokens = 128 if slots == 8 else 1
@@ -32,9 +33,9 @@ def test_weighted_expert_chain(tmp_path, slots):
     inputs = {}
     if slots == 8:
         # Two experts contribute to token 5. Token 17 has one route. Other slots are padded.
-        selector = np.zeros((1, 1, 128, 128), dtype=bfloat16)
-        scale = np.zeros((1, 1, 128, 1), dtype=bfloat16)
-        for row, token, weight in ((0, 5, 0.25), (16, 5, 0.75), (32, 17, 0.5)):
+        selector = np.zeros((1, 1, slots * packed_rows, 128), dtype=bfloat16)
+        scale = np.zeros((1, 1, slots * packed_rows, 1), dtype=bfloat16)
+        for row, token, weight in ((0, 5, 0.25), (packed_rows, 5, 0.75), (2 * packed_rows, 17, 0.5)):
             selector[0, 0, row, token] = 1
             scale[0, 0, row, 0] = weight
         inputs.update(selector=selector, scale=scale)
