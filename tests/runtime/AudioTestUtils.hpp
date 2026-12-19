@@ -24,8 +24,9 @@ namespace audio_test
         {
             throw std::runtime_error("TTS waveform exceeds WAV capacity");
         }
-        const std::shared_ptr<FILE> file(std::tmpfile(), &std::fclose);
-        if (!file) { throw std::runtime_error("Cannot create TTS verification input"); }
+        auto* handle = std::tmpfile();
+        if (!handle) { throw std::runtime_error("Cannot create TTS verification input"); }
+        const std::shared_ptr<FILE> file(handle, &std::fclose);
         auto write = [&](const void* data, size_t bytes) {
             if (std::fwrite(data, 1, bytes, file.get()) != bytes)
             {
