@@ -198,7 +198,8 @@ int main(int argc, char** argv)
                                                                "TTS speech verifier", "devkit/whisper_config.json");
             set_sample_audio_file_name(test::resolve_asset("why_is_the_sky_blue.wav"));
             WhisperModel verifier(verifier_path);
-            const auto verification = verifier.run_model_from_pcm(tts_audio, 24000, "en");
+            const auto wav          = audio_test::open_tts_wav(tts_audio);
+            const auto verification = verifier.run_model("/proc/self/fd/" + std::to_string(fileno(wav.get())), "en");
             audio_test::check_tts_sentences(verification.text);
             std::cout << "Independent Whisper TTS check: " << verification.text << '\n';
         }
