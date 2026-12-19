@@ -19,6 +19,9 @@ def audit(report: Path, index: Path):
         if case.get("status") != "run" or any(case.find(tag) is not None for tag in ("failure", "error", "skipped")):
             raise ValueError(f"Required test did not run and pass: {name}")
         print(f"Required CTest passed: {name} ({case.get('time', '?')} s)")
+        for line in case.findtext("system-out", "").splitlines():
+            if line.startswith(("S2S ", "Independent Whisper TTS check: ")):
+                print(line)
 
 
 def main():

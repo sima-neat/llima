@@ -924,6 +924,7 @@ jobs:
             "_work/runtime-tests"
             "_work/runtime-test-venv"
             "_work/lfm-fixture-venv"
+            "_work/lfm-runtime-results.xml"
           )
           for cleanup_path in "${cleanup_paths[@]}"; do
             if [[ -e "${cleanup_path}" || -L "${cleanup_path}" ]]; then
