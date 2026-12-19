@@ -10,7 +10,7 @@ import tarfile
 import numpy as np
 import torch
 from sima_lmm.hf.lfm2_audio import Lfm2AudioCheckpoint
-from sima_lmm.host.compile_lfm2_audio import _checked_interfaces, _graph_signature, _model_parameters, _sha256, _write_manifest
+from sima_lmm.host.compile_lfm2_audio import TOKENIZER_FILES, _checked_interfaces, _graph_signature, _model_parameters, _sha256, _write_manifest
 from sima_lmm.model.lfm2_audio_compiler import plan_audio_components
 
 
@@ -75,6 +75,8 @@ def prepare_runtime(checkpoint_path: Path, build_path: Path) -> Path:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if not manifest["complete_compute_build"]:
         raise ValueError("Runtime packaging requires every planned compiler unit")
+    if any(name not in manifest["identity"]["files"] for name in TOKENIZER_FILES):
+        raise ValueError("Compile manifest lacks tokenizer fingerprints; rebuild from the pinned checkpoint")
     checkpoint = Lfm2AudioCheckpoint.from_directory(checkpoint_path)
     for name, expected in manifest["identity"]["files"].items():
         if _sha256(checkpoint.directory / name) != expected:

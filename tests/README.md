@@ -572,6 +572,11 @@ Prepare models:
 bash _work/runtime-tests/share/sima-lmm/tests/runtime/prepare_genai_models.sh
 ```
 
+Before CTest, also prepare the [required full LFM audio fixtures](#full-lfm-audio-runtime-regression).
+Use the authorized read session and separate preparation environment described there; the
+`prepare_genai_models.sh` script does not prepare these fixtures.
+
+
 Run C++ tests serially:
 
 ```bash
@@ -665,8 +670,9 @@ input and transcript are pinned, with CC BY 4.0 attribution in the fixture.
 Checks cover natural EOS, exact normalized ASR text, finite audible PCM, no
 internal quiet interval or silent tail of two seconds, repeatable speech after cancellation or
 callback failures, concurrent-call rejection and invalid input. This functional
-gate does not measure human naturalness or replace paired WER. CI publishes the
-CTest JUnit report so execution can be audited.
+gate does not measure human naturalness or replace paired WER. CI checks the local
+CTest JUnit report for every required audio case and prints the verdict before cleanup.
+The report and generated outputs are not uploaded.
 
 On Modalix, use an authorized AWS read session for the private production model
 cache and install `boto3` in the preparation environment (separate from CTest):

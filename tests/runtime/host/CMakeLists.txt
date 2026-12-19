@@ -48,3 +48,23 @@ target_link_libraries(sima_lmm_rope_tables_test PRIVATE Eigen3::Eigen nlohmann_j
 target_compile_definitions(sima_lmm_rope_tables_test PRIVATE FMT_HEADER_ONLY SPDLOG_FMT_EXTERNAL)
 add_test(NAME runtime.rope_tables COMMAND sima_lmm_rope_tables_test)
 set_tests_properties(runtime.rope_tables PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
+find_package(Threads REQUIRED)
+find_path(FFTW3_INCLUDE_DIR fftw3.h REQUIRED)
+find_library(FFTW3_LIBRARY NAMES fftw3 REQUIRED)
+add_executable(sima_lmm_audio_settings_test AudioModelSettingsTest.cpp
+    "${runtime_dir}/src/language/AudioGeneration.cpp")
+add_executable(sima_lmm_mla_environment_test MlaEnvironmentTest.cpp)
+foreach(test IN ITEMS sima_lmm_audio_settings_test sima_lmm_mla_environment_test)
+    target_compile_features(${test} PRIVATE cxx_std_20)
+    target_compile_options(${test} PRIVATE -UNDEBUG)
+    target_compile_definitions(${test} PRIVATE FMT_HEADER_ONLY SPDLOG_FMT_EXTERNAL)
+    target_include_directories(${test} PRIVATE "${test_support_dir}" "${runtime_dir}/src" "${runtime_dir}/include"
+        "${runtime_dir}/include/sima_lmm" "${FMT_INCLUDE_DIR}" "${SPDLOG_INCLUDE_DIR}" "${FFTW3_INCLUDE_DIR}")
+    target_link_libraries(${test} PRIVATE Eigen3::Eigen nlohmann_json::nlohmann_json Threads::Threads)
+endforeach()
+target_link_libraries(sima_lmm_audio_settings_test PRIVATE "${FFTW3_LIBRARY}")
+add_test(NAME runtime.audio_settings COMMAND sima_lmm_audio_settings_test)
+add_test(NAME runtime.mla_environment COMMAND sima_lmm_mla_environment_test)
+set_tests_properties(runtime.audio_settings runtime.mla_environment
+    PROPERTIES LABELS "runtime;unit" TIMEOUT 30)

@@ -4,8 +4,6 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
-#include <fstream>
-#include <nlohmann/json.hpp>
 #include <stdexcept>
 
 namespace simaai::llima
@@ -85,6 +83,17 @@ namespace simaai::llima
             }
         };
 
+        NativeAudioTask native_task(AudioTask task)
+        {
+            switch (task)
+            {
+                case AudioTask::Interleaved: return NativeAudioTask::Interleaved;
+                case AudioTask::Asr: return NativeAudioTask::Asr;
+                case AudioTask::Tts: return NativeAudioTask::Tts;
+            }
+            throw std::invalid_argument("Unknown audio task");
+        }
+
         AudioStopReason public_stop_reason(AudioGenerationEngine::StopReason reason)
         {
             using PrivateReason = AudioGenerationEngine::StopReason;
@@ -103,16 +112,12 @@ namespace simaai::llima
     {
         Lfm2AudioModel model;
         AudioModelInfo info;
-        size_t context_length;
         std::atomic_flag active = ATOMIC_FLAG_INIT;
 
         explicit Impl(const std::filesystem::path& root) : model(root)
         {
-            nlohmann::json config;
-            std::ifstream(root / "audio_runtime.json") >> config;
-            info.name              = "LFM2.5-Audio-1.5B";
-            info.max_input_samples = config.at("options").at("audio_frames").get<size_t>() * 160 - 1;
-            context_length         = config.at("options").at("context_length");
+            const auto& native = model.settings().info;
+            info = { native.name, native.max_input_samples, native.input_sample_rate, native.output_sample_rate };
         }
     };
 
@@ -140,36 +145,23 @@ namespace simaai::llima
     AudioResult AudioModel::generate(const AudioRequest& request, const AudioCallbacks& callbacks)
     {
         GenerationGuard guard(impl_->active);
-        const char* task;
-        const char* system;
-        switch (request.task)
+        const auto& settings = impl_->model.settings();
+        const auto& task     = settings.task(native_task(request.task));
+        if (request.task == AudioTask::Asr && request.pcm.empty())
         {
-            case AudioTask::Interleaved:
-                task   = "interleaved";
-                system = "Respond with interleaved text and audio.";
-                break;
-            case AudioTask::Asr:
-                task   = "asr";
-                system = "Perform ASR.";
-                if (request.pcm.empty()) { throw std::invalid_argument("ASR requires input PCM"); }
-                break;
-            case AudioTask::Tts:
-                task   = "tts";
-                system = "Perform TTS. Use the UK male voice.";
-                if (!request.pcm.empty() || request.text.empty())
-                {
-                    throw std::invalid_argument("TTS requires text without input PCM");
-                }
-                break;
-            default: throw std::invalid_argument("Unknown audio task");
+            throw std::invalid_argument("ASR requires input PCM");
+        }
+        if (request.task == AudioTask::Tts && (!request.pcm.empty() || request.text.empty()))
+        {
+            throw std::invalid_argument("TTS requires text without input PCM");
         }
         if (request.text.empty() && request.pcm.empty()) { throw std::invalid_argument("Supply text or input PCM"); }
         if (!request.max_new_tokens) { throw std::invalid_argument("max_new_tokens must be positive"); }
-        if (request.max_new_tokens >= impl_->context_length)
+        if (request.max_new_tokens >= settings.context_length)
         {
             throw std::invalid_argument("Generation limit leaves no room for the prompt in the compiled context");
         }
-        if (request.pcm.size() > impl_->info.max_input_samples)
+        if (request.pcm.size() > settings.info.max_input_samples)
         {
             throw std::invalid_argument("Input PCM exceeds the compiled duration");
         }
@@ -183,8 +175,8 @@ namespace simaai::llima
         AudioResult result;
         auto& model = impl_->model;
         ProfiledBackend backend(model, started);
-        AudioGenerationEngine engine(backend);
-        std::stop_callback cancellation(request.stop, [&] { engine.stop(); });
+        auto engine = model.make_generation_engine(backend);
+        std::stop_callback cancellation(request.stop, [&] { engine->stop(); });
         auto ready = [&] {
             return !request.stop.stop_requested() && (!callbacks.should_continue || callbacks.should_continue());
         };
@@ -195,10 +187,10 @@ namespace simaai::llima
             result.request_ms = elapsed_ms(started);
             return result;
         }
-        std::vector<AudioPromptMessage> messages { { "system", system, {} }, { "user", request.text, {} } };
+        std::vector<AudioPromptMessage> messages { { "system", task.system, {} }, { "user", request.text, {} } };
         if (!request.pcm.empty()) { messages.back().audio_embeddings = model.encode_pcm(request.pcm); }
         result.audio_encode_ms   = elapsed_ms(started);
-        auto prompt              = model.make_prompt(messages, impl_->context_length - request.max_new_tokens);
+        auto prompt              = model.make_prompt(messages, settings.context_length - request.max_new_tokens);
         result.prompt_prepare_ms = elapsed_ms(started) - result.audio_encode_ms;
         std::vector<uint32_t> text;
         auto emit_pcm = [&](const std::vector<float>& pcm) {
@@ -210,16 +202,13 @@ namespace simaai::llima
         result.stop_reason = AudioStopReason::Cancelled;
         if (ready())
         {
-            result.stop_reason = public_stop_reason(engine.generate(
-                request.task == AudioTask::Interleaved ? AudioGenerationEngine::Mode::Interleaved :
-                                                         AudioGenerationEngine::Mode::Sequential,
-                prompt, request.max_new_tokens, {}, audio_sampling_options_for_task(task),
-                [&](const AudioGeneratedToken& token) {
+            result.stop_reason = public_stop_reason(engine->generate(
+                task.mode, prompt, request.max_new_tokens, {}, task.sampling, [&](const AudioGeneratedToken& token) {
                     if (!ready()) { return false; }
                     bool accepted = true;
                     if (token.is_audio)
                     {
-                        if (std::all_of(token.codes.begin(), token.codes.end(), [](auto code) { return code < 2048; }))
+                        if (settings.is_audio_frame(token.codes))
                         {
                             ++result.audio_frames;
                             if (!result.first_audio_codes_ms) { result.first_audio_codes_ms = elapsed_ms(started); }

@@ -34,12 +34,12 @@ int main(int argc, char** argv)
         if (!repeats || repeats > 100) { throw std::invalid_argument("Repeat count must be between 1 and 100"); }
         const bool has_audio = argc >= 6 && std::string(argv[5]) != "-";
         if (task == "asr" && !has_audio) { throw std::invalid_argument("ASR requires input mono PCM at 16 kHz"); }
-        const auto system               = task == "asr" ? "Perform ASR." :
-                                          task == "tts" ? "Perform TTS. Use the UK male voice." :
-                                                          "Respond with interleaved text and audio.";
         const auto construction_started = Clock::now();
         Lfm2AudioModel model(argv[1]);
         const auto construction_finished = Clock::now();
+        const auto& task_settings        = model.settings().task(task == "asr" ? NativeAudioTask::Asr :
+                                                                 task == "tts" ? NativeAudioTask::Tts :
+                                                                                 NativeAudioTask::Interleaved);
         std::vector<float> pcm;
         if (has_audio)
         {
@@ -54,44 +54,43 @@ int main(int argc, char** argv)
             if (!input) { throw std::runtime_error("Cannot read input PCM"); }
         }
         const auto maximum = argc >= 5 ? std::stoull(argv[4]) : 32;
-        const auto mode =
-            task == "interleaved" ? AudioGenerationEngine::Mode::Interleaved : AudioGenerationEngine::Mode::Sequential;
-        const auto audio_options = audio_sampling_options_for_task(task);
         for (size_t trial = 0; trial < repeats; ++trial)
         {
             const auto request_started = Clock::now();
-            std::vector<AudioPromptMessage> messages { { "system", system, {} }, { "user", argv[2], {} } };
+            std::vector<AudioPromptMessage> messages { { "system", task_settings.system, {} },
+                                                       { "user", argv[2], {} } };
             if (has_audio) { messages.back().audio_embeddings = model.encode_pcm(pcm); }
             const auto encoding_finished  = Clock::now();
             const auto prompt             = model.make_prompt(messages);
             const auto generation_started = Clock::now();
             // Keep weights resident, but reset all session state and the sampling
             // seed for each independent request through a fresh generation engine.
-            AudioGenerationEngine engine(model);
+            auto engine = model.make_generation_engine(model);
             std::vector<uint32_t> text;
             std::vector<std::array<uint32_t, 8>> codes;
             std::optional<double> first_event, first_text, first_audio, first_pcm;
-            const auto stop_reason = engine.generate(mode, prompt, maximum, {}, audio_options, [&](const auto& token) {
-                const auto elapsed = milliseconds(request_started, Clock::now());
-                if (!first_event) { first_event = elapsed; }
-                if (token.is_audio)
-                {
-                    if (std::none_of(token.codes.begin(), token.codes.end(), [](auto code) { return code == 2048; }))
+            const auto stop_reason = engine->generate(
+                task_settings.mode, prompt, maximum, {}, task_settings.sampling, [&](const auto& token) {
+                    const auto elapsed = milliseconds(request_started, Clock::now());
+                    if (!first_event) { first_event = elapsed; }
+                    if (token.is_audio)
                     {
-                        if (!first_audio) { first_audio = elapsed; }
-                        codes.push_back(token.codes);
+                        if (model.settings().is_audio_frame(token.codes))
+                        {
+                            if (!first_audio) { first_audio = elapsed; }
+                            codes.push_back(token.codes);
+                        }
                     }
-                }
-                else
-                {
-                    text.push_back(token.text);
-                    if (!first_text && model.decode_text(text).find_first_not_of(" \t\r\n") != std::string::npos)
+                    else
                     {
-                        first_text = elapsed;
+                        text.push_back(token.text);
+                        if (!first_text && model.decode_text(text).find_first_not_of(" \t\r\n") != std::string::npos)
+                        {
+                            first_text = elapsed;
+                        }
                     }
-                }
-                return true;
-            });
+                    return true;
+                });
             const auto generation_finished = Clock::now();
             // This runner buffers all codes; first_pcm_ms includes full generation.
             // Use the HTTP server to measure streamed first-PCM latency.

@@ -79,6 +79,11 @@ namespace simaai::llima
                 const auto dtype = description.at("dtype").get<std::string>();
                 bf16_            = dtype == "bfloat16";
                 if (!bf16_ && dtype != "float32") { throw std::invalid_argument("Unsupported audio lookup dtype"); }
+                if (!rows_ || !width_ || rows_ > std::numeric_limits<size_t>::max() / width_
+                    || rows_ * width_ > std::numeric_limits<size_t>::max() / (bf16_ ? 2 : 4))
+                {
+                    throw std::invalid_argument("Audio lookup size overflows");
+                }
                 bytes_    = rows_ * width_ * (bf16_ ? 2 : 4);
                 auto path = directory / description.at("path").get<std::string>();
                 if (std::filesystem::file_size(path) != bytes_)
@@ -218,6 +223,7 @@ namespace simaai::llima
         std::map<std::string, std::unique_ptr<Table>> tables;
         std::map<std::string, std::unique_ptr<Unit>> units;
         Family backbone, depth, decoder;
+        AudioModelSettings settings;
         View last_hidden;
         std::unique_ptr<AudioWaveformSynthesizer> waveform;
         std::unique_ptr<AudioFeatureExtractor> features;
@@ -233,10 +239,8 @@ namespace simaai::llima
             std::ifstream file(directory / "audio_runtime.json");
             if (!file) { throw std::runtime_error("Missing audio_runtime.json"); }
             file >> config;
-            if (config.at("model_type") != "lfm2_audio" || config.at("precision") != "A_BF16_W_INT8")
-            {
-                throw std::invalid_argument("Unsupported native audio model bundle");
-            }
+            settings = audio_model_settings(config);
+            validate_audio_lookup_shapes(config);
             tokenizer = Tokenizer::from_hf_json(directory / "tokenizer.json");
             Json tokenizer_config;
             std::ifstream(directory / "tokenizer_config.json") >> tokenizer_config;
@@ -249,11 +253,8 @@ namespace simaai::llima
             std::string template_text((std::istreambuf_iterator<char>(template_file)), {});
             chat_template = std::make_unique<minja::chat_template>(template_text, special_token("bos_token"),
                                                                    special_token("eos_token"));
-            if (tokenizer->token_to_id(special_token("eos_token")) != 7
-                || tokenizer->token_to_id("<|audio_start|>") != 128 || tokenizer->token_to_id("<|text_end|>") != 130)
-            {
-                throw std::invalid_argument("Audio tokenizer special IDs differ from the generation contract");
-            }
+            settings.validate_tokenizer([&](const auto& token) { return tokenizer->token_to_id(token); },
+                                        special_token("bos_token"), special_token("eos_token"));
             for (auto it = config.at("tables").begin(); it != config.at("tables").end(); ++it)
             {
                 tables.emplace(it.key(), std::make_unique<Table>(directory / "tables", it.value()));
@@ -477,6 +478,14 @@ namespace simaai::llima
     size_t Lfm2AudioModel::hidden_size() const
     {
         return impl_->backbone.width;
+    }
+    const AudioModelSettings& Lfm2AudioModel::settings() const
+    {
+        return impl_->settings;
+    }
+    std::unique_ptr<AudioGenerationEngine> Lfm2AudioModel::make_generation_engine(AudioGenerationBackend& backend) const
+    {
+        return std::make_unique<AudioGenerationEngine>(backend, settings().text_run, settings().audio_run);
     }
     void Lfm2AudioModel::reset()
     {

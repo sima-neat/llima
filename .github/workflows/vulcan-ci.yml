@@ -886,6 +886,8 @@ jobs:
             -j 1 \
             -L devkit \
             --output-junit "${GITHUB_WORKSPACE}/_work/lfm-runtime-results.xml"
+          python3 tools/ci/audit_ctest_report.py _work/lfm-runtime-results.xml \
+            --index "${test_dir}/lfm_audio_models.json"
 
       - name: Run packaged Python runtime tests
         run: |
@@ -912,15 +914,6 @@ jobs:
                   -q \
                   share/sima-lmm/tests/runtime
           )
-
-      - name: Upload runtime test results
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: runtime-ctest-results
-          path: _work/lfm-runtime-results.xml
-          if-no-files-found: warn
-          retention-days: 14
 
       - name: Clean runtime test workspace
         if: ${{ always() }}
