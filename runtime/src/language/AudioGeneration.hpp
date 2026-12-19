@@ -9,6 +9,7 @@
 #include <optional>
 #include <random>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <vector>
 
@@ -27,7 +28,15 @@ namespace simaai::llima
         std::optional<uint32_t> top_k;
     };
 
-    AudioSamplingOptions audio_sampling_options_for_task(std::string_view task);
+    inline AudioSamplingOptions audio_sampling_options_for_task(std::string_view task)
+    {
+        // Match the pinned reference recipes. Greedy audio can repeat silent codes
+        // while the separately generated text has already finished.
+        if (task == "interleaved") { return { .temperature = 1.f, .top_k = 4 }; }
+        if (task == "tts") { return { .temperature = .8f, .top_k = 64 }; }
+        if (task == "asr") { return {}; }
+        throw std::invalid_argument("Unknown audio generation task");
+    }
 
     uint32_t sample_audio_model_token(std::span<const float> logits,
                                       const AudioSamplingOptions& options,

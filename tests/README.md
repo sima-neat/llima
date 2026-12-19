@@ -671,7 +671,8 @@ Checks cover natural EOS, exact normalized ASR text, finite audible PCM, no
 internal quiet interval or silent tail of two seconds, repeatable speech after cancellation or
 callback failures, concurrent-call rejection and invalid input. This functional
 gate does not measure human naturalness or replace paired WER. CI checks the local
-CTest JUnit report for every required audio case and prints the verdict before cleanup.
+CTest JUnit report for every required audio case and prints the verdict, speech-input
+duration, first-text/first-PCM timings and independent TTS transcript before cleanup.
 The report and generated outputs are not uploaded.
 
 On Modalix, use an authorized AWS read session for the private production model
@@ -686,7 +687,12 @@ ctest --test-dir /path/to/extras/lib/sima-lmm/tests \
 
 `SIMA_TEST_LLIMA_LFM_AUDIO_ROOT` changes the default fixture root
 (`/media/nvme/llima/lfm-audio`) for preparation and execution. Build-tree CTest
-uses the same fixtures. The binary also accepts an optional ASR transcript:
+uses the same fixtures. The binary also accepts an optional ASR transcript. When supplied, it checks TTS
+with the independently prepared Whisper model and standard warm-up audio asset from
+`prepare_genai_models.sh`. Set `SIMA_TEST_LLIMA_ASR_MODEL` and
+`SIMA_LMM_TEST_ASSETS_PATH` when those use non-default locations. The native audio
+model is released before the verifier is loaded. The server itself does not require
+this verification model:
 
 ```bash
 sima_lmm_audio_model_test BUNDLE INPUT_16K_F32 "EXPECTED TRANSCRIPT"

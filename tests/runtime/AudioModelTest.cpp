@@ -1,5 +1,6 @@
 #include "AudioTestUtils.hpp"
 #include "RuntimeTestUtils.hpp"
+#include "Utils.hpp"
 #include "WhisperModel.hpp"
 
 #include <cctype>
@@ -195,6 +196,7 @@ int main(int argc, char** argv)
             owner.reset();
             const auto verifier_path = test::resolve_model_dir("SIMA_TEST_LLIMA_ASR_MODEL", test::DefaultAsrModelName,
                                                                "TTS speech verifier", "devkit/whisper_config.json");
+            set_sample_audio_file_name(test::resolve_asset("why_is_the_sky_blue.wav"));
             WhisperModel verifier(verifier_path);
             const auto verification = verifier.run_model_from_pcm(tts_audio, 24000, "en");
             audio_test::check_tts_sentences(verification.text);
