@@ -61,8 +61,8 @@ namespace simaai::llima
             return std::all_of(codes.begin(), codes.end(), [&](auto code) { return code < generation.audio_eos; });
         }
 
-        template <class Lookup>
-        void validate_tokenizer(Lookup lookup, const std::string& bos, const std::string& eos) const
+        template <class T_Lookup>
+        void validate_tokenizer(T_Lookup lookup, const std::string& bos, const std::string& eos) const
         {
             if (bos != "<|startoftext|>" || eos != "<|im_end|>")
             {
