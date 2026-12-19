@@ -69,8 +69,8 @@ namespace simaai::llima
 
         static void read_env_vars()
         {
-            static std::once_flag initialized;
-            std::call_once(initialized, [] {
+            static std::once_flag s_initialized;
+            std::call_once(s_initialized, [] {
                 s_profile      = get_env_flag("SIMA_LLIMA_RUN_PROFILE", s_profile);
                 s_print_inouts = get_env_flag("SIMA_LLIMA_RUN_PRINT_INOUTS", s_print_inouts);
                 s_save_inouts  = get_env_flag("SIMA_LLIMA_RUN_SAVE_INOUTS", s_save_inouts);
