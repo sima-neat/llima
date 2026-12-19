@@ -1,8 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cctype>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -10,6 +16,46 @@
 
 namespace audio_test
 {
+    // Use Whisper's file frontend for its existing 24-to-16-kHz resampling.
+    inline std::shared_ptr<FILE> open_tts_wav(const std::vector<float>& samples)
+    {
+        static_assert(std::endian::native == std::endian::little && sizeof(float) == 4);
+        if (samples.size() > (std::numeric_limits<uint32_t>::max() - 36) / sizeof(float))
+        {
+            throw std::runtime_error("TTS waveform exceeds WAV capacity");
+        }
+        const std::shared_ptr<FILE> file(std::tmpfile(), &std::fclose);
+        if (!file) { throw std::runtime_error("Cannot create TTS verification input"); }
+        auto write = [&](const void* data, size_t bytes) {
+            if (std::fwrite(data, 1, bytes, file.get()) != bytes)
+            {
+                throw std::runtime_error("Cannot write TTS verification input");
+            }
+        };
+        auto integer = [&](uint32_t value, size_t bytes) {
+            std::array<uint8_t, 4> encoded {};
+            for (size_t index = 0; index < bytes; ++index) { encoded[index] = (value >> (8 * index)) & 0xff; }
+            write(encoded.data(), bytes);
+        };
+        const auto bytes = static_cast<uint32_t>(samples.size() * sizeof(float));
+        write("RIFF", 4);
+        integer(36 + bytes, 4);
+        write("WAVEfmt ", 8);
+        integer(16, 4);
+        integer(3, 2);
+        integer(1, 2);
+        integer(24000, 4);
+        integer(24000 * sizeof(float), 4);
+        integer(sizeof(float), 2);
+        integer(8 * sizeof(float), 2);
+        write("data", 4);
+        integer(bytes, 4);
+        write(samples.data(), bytes);
+        if (std::fflush(file.get()) != 0) { throw std::runtime_error("Cannot flush TTS verification input"); }
+        std::rewind(file.get());
+        return file;
+    }
+
     inline void check_tts_sentences(std::string transcript)
     {
         for (auto& character : transcript)
