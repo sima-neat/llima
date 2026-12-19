@@ -1,12 +1,38 @@
 #pragma once
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace audio_test
 {
+    inline void check_tts_sentences(std::string transcript)
+    {
+        for (auto& character : transcript)
+        {
+            const auto value = static_cast<unsigned char>(character);
+            character        = std::isalnum(value) ? static_cast<char>(std::tolower(value)) : ' ';
+        }
+        std::istringstream input(transcript);
+        std::string normalized, word;
+        while (input >> word)
+        {
+            if (word == "2") { word = "two"; }
+            else if (word == "4") { word = "four"; }
+            else if (word == "6") { word = "six"; }
+            normalized += word + ' ';
+        }
+        if (normalized.find("two plus four equals six ") == std::string::npos
+            || normalized.find("have a nice day ") == std::string::npos)
+        {
+            throw std::runtime_error("TTS did not speak both expected sentences: " + transcript);
+        }
+    }
+
     inline void check_audio(const std::vector<float>& samples)
     {
         if (samples.empty()) { throw std::runtime_error("Empty output audio"); }

@@ -21,6 +21,8 @@ MLA compute uses BF16 activations and INT8 quantizable weights
 dtypes, and CPU signal processing retains its documented floating precision.
 This does not mean every stored tensor is INT8 or that activations are IEEE FP16.
 
+Tokenizer files are included in the compile manifest fingerprints. Packaging rejects a changed tokenizer or a manifest without those fingerprints; rebuild from the pinned checkpoint. Set runtime environment flags before the first model is loaded: they are initialized once per process. The backend validates lookup shapes and supplies prompts, task settings and the saved interleaving schedule.
+
 ## Compile a 15-second streaming profile
 
 Use the compiler and runtime dependencies selected for the current LLiMa branch.

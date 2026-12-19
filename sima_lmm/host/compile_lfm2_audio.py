@@ -25,6 +25,8 @@ from sima_lmm.model.lfm2_audio_compiler import plan_audio_components
 from sima_lmm.model.model_graph import ModelGraph
 
 
+TOKENIZER_FILES = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json")
+
 def _sha256(path: Path) -> str:
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -138,11 +140,31 @@ def _require_stage_inputs(model, entry: dict, stage: str, matching: bool):
         )
 
 
+def _invalidate_stage_outputs(model, entry: dict, stage: FileGenMode, manifest: dict):
+    outputs = [(FileGenMode.SOURCE_TO_FP, model.sdk_fp_file_name),
+               (FileGenMode.FP_TO_QUANT, model.sdk_file_name),
+               (FileGenMode.MODEL_SDK_COMPILE, model.mpk_file_name)]
+    first = next(index for index, (mode, _) in enumerate(outputs) if mode == stage)
+    invalid = {mode.name for mode, _ in outputs[first:]}
+    entry["stages"] = [name for name in entry["stages"] if name not in invalid]
+    entry["compiled"] = False
+    for name in ("archive", "artifact"):
+        entry.pop(name, None)
+    if first <= 1:
+        entry.pop("interfaces", None)
+    manifest["complete_compute_build"] = manifest["runtime_ready"] = False
+    manifest.pop("runtime_bundle", None)
+    for _, path in outputs[first:]:
+        path.unlink(missing_ok=True)
+        path.with_suffix(path.suffix + ".json").unlink(missing_ok=True)
+
+
 def main(*, checkpoint_loader=None, planner=None, source_files=None, default_options=None):
     checkpoint_loader = checkpoint_loader or Lfm2AudioCheckpoint.from_directory
     planner = planner or plan_audio_components
     source_files = source_files or (
-        "config.json", "model.safetensors", "audio_detokenizer/config.json", "audio_detokenizer/model.safetensors"
+        "config.json", "model.safetensors", "audio_detokenizer/config.json", "audio_detokenizer/model.safetensors",
+        *TOKENIZER_FILES, "chat_template.jinja"
     )
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model_path", type=Path)
@@ -235,7 +257,11 @@ def main(*, checkpoint_loader=None, planner=None, source_files=None, default_opt
                 started = time.monotonic()
                 # A previous interrupted compiler can leave an archive that
                 # exists but has never passed archive validation.
-                stage_resume = unit_resume and (stage != FileGenMode.MODEL_SDK_COMPILE or entry["compiled"])
+                stage_resume = (unit_resume and stage.name in entry["stages"]
+                                and model.get_gen_file_name(stage).is_file())
+                if not stage_resume:
+                    _invalidate_stage_outputs(model, entry, stage, manifest)
+                    _write_manifest(manifest_path, manifest)
                 model.gen_files(stage, layer_cfg=policy, log_level=logging.INFO, resume=stage_resume)
                 if stage == FileGenMode.FP_TO_QUANT:
                     entry["interfaces"] = _interfaces(model)

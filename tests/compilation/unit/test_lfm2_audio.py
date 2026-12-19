@@ -18,6 +18,76 @@ from sima_lmm.model.language_part_base import LanguagePostBaseModel
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
 
+def test_hf_loader_keeps_root_config_and_sharded_weights_together(tmp_path):
+    Lfm2Config(hidden_size=32, intermediate_size=96, num_hidden_layers=1,
+               num_attention_heads=4, num_key_value_heads=2, vocab_size=64).save_pretrained(tmp_path)
+    save_file({"root.weight": torch.ones(2)}, tmp_path / "model-00001-of-00001.safetensors")
+    (tmp_path / "model.safetensors.index.json").write_text(json.dumps({
+        "weight_map": {"root.weight": "model-00001-of-00001.safetensors"}}))
+    nested = tmp_path / "another-model"
+    nested.mkdir()
+    Lfm2Config().save_pretrained(nested)
+    save_file({"nested.weight": torch.zeros(2)}, nested / "model.safetensors")
+
+    model = LocalHuggingFaceModel.create_from_directory(tmp_path)
+    assert model.weight_map == {"root.weight": "model-00001-of-00001.safetensors"}
+    assert set(model.weights.values()) == {tmp_path / "model-00001-of-00001.safetensors"}
+
+
+def test_audio_resume_rebuilds_downstream_stages_after_export(tmp_path, monkeypatch):
+    import sys
+    from sima_lmm.host import compile_lfm2_audio as compiler
+    from sima_lmm.model.base import FileGenMode
+
+    source = tmp_path / "checkpoint"
+    source.mkdir()
+    for name in ("config.json", "model.safetensors", "audio_detokenizer/config.json",
+                 "audio_detokenizer/model.safetensors", *compiler.TOKENIZER_FILES, "chat_template.jinja"):
+        path = source / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"pinned checkpoint")
+    output = tmp_path / "build"
+    revision = ["old graph"]
+    model = SimpleNamespace(model_name="unit", cfg=VlmConfig(),
+                            sdk_fp_file_name=output / "floating.sima",
+                            sdk_file_name=output / "quantized.sima", mpk_file_name=output / "model.tar.gz")
+    paths = {FileGenMode.SOURCE_TO_FP: model.sdk_fp_file_name,
+             FileGenMode.FP_TO_QUANT: model.sdk_file_name,
+             FileGenMode.MODEL_SDK_COMPILE: model.mpk_file_name}
+    model.get_gen_file_name = paths.__getitem__
+
+    def generate(stage, *, resume, **_kwargs):
+        path = paths[stage]
+        if not (resume and path.exists()):
+            path.write_text(revision[0])
+
+    model.gen_files = generate
+    checkpoint = SimpleNamespace(config={}, detokenizer_source=lambda: SimpleNamespace(config={}))
+    monkeypatch.setattr(compiler, "version", lambda _name: "fixture")
+    monkeypatch.setattr(compiler, "_graph_signature", lambda _model: revision[0])
+    monkeypatch.setattr(compiler, "_model_parameters", lambda _model: {})
+    monkeypatch.setattr(compiler, "_interfaces", lambda _model: {})
+    monkeypatch.setattr(compiler, "_archive_metadata", lambda path: {"sha256": compiler._sha256(path)})
+    monkeypatch.setattr(compiler.Lfm2AudioCheckpoint, "from_directory", lambda _path: checkpoint)
+    monkeypatch.setattr(compiler, "plan_audio_components", lambda *_args, **_kwargs: [
+        SimpleNamespace(model=model, component="backbone", role="test")])
+
+    def run(stage, resume=False):
+        arguments = ["compile", str(source), "-o", str(output), "--stage", stage, "--keep-fp32"]
+        if resume:
+            arguments.append("--resume")
+        monkeypatch.setattr(sys, "argv", arguments)
+        compiler.main()
+
+    run("all")
+    revision[0] = "new graph"
+    run("export", resume=True)
+    run("quantize", resume=True)
+    assert model.sdk_file_name.read_text() == "new graph"
+    run("compile", resume=True)
+    assert model.mpk_file_name.read_text() == "new graph"
+
+
 def test_audio_resume_signature_tracks_tensor_view_settings():
     from sima_lmm.host.compile_lfm2_audio import _graph_signature
     source = SimpleNamespace(tensor_aliases={"weight": "first.weight"}, rotary_head_dim=32)
@@ -28,6 +98,32 @@ def test_audio_resume_signature_tracks_tensor_view_settings():
     source.tensor_aliases["weight"] = "first.weight"
     source.rotary_head_dim = 64
     assert _graph_signature(model) != original
+
+
+@pytest.mark.parametrize("pinned", [False, True])
+def test_audio_packaging_rejects_swapped_tokenizer(tmp_path, monkeypatch, pinned):
+    from sima_lmm.host import compile_lfm2_audio as compiler
+    from sima_lmm.host import prepare_lfm2_audio_runtime as packaging
+
+    source = tmp_path / "checkpoint"
+    source.mkdir()
+    names = ("tokenizer.json", "tokenizer_config.json", "special_tokens_map.json")
+    for name in (*names, "chat_template.jinja"):
+        (source / name).write_text("original vocabulary")
+    fingerprints = {name: compiler._sha256(source / name) for name in names} if pinned else {}
+    manifest = {"complete_compute_build": True,
+                "identity": {"files": fingerprints, "options": {}, "precision": "A_BF16_W_INT8"}, "units": {}}
+    build = tmp_path / "build"
+    build.mkdir()
+    (build / "audio_compile_manifest.json").write_text(json.dumps(manifest))
+    (source / "tokenizer.json").write_text("two ordinary token IDs were exchanged")
+    checkpoint = SimpleNamespace(directory=source, config={}, detokenizer_source=lambda: SimpleNamespace(config={}))
+    monkeypatch.setattr(packaging.Lfm2AudioCheckpoint, "from_directory", lambda _path: checkpoint)
+    monkeypatch.setattr(packaging, "plan_audio_components", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(packaging, "export_host_tables", lambda *_args: {})
+    with pytest.raises(ValueError, match="tokenizer|Checkpoint changed"):
+        packaging.prepare_runtime(source, build)
+    assert not (build / "runtime/audio_runtime.json").exists()
 
 
 def test_audio_resume_signature_tracks_module_helpers(monkeypatch):
@@ -77,7 +173,11 @@ def test_audio_packaging_rejects_changed_compiled_interfaces(tmp_path, monkeypat
     entry = {"compiled": True, "graph_signature": "source", "model_parameters": {}}
     if change != "missing":
         entry["interfaces"] = recorded
-    manifest = {"complete_compute_build": True, "identity": {"files": {}, "options": {}},
+    fingerprints = {}
+    for name in compiler.TOKENIZER_FILES:
+        (tmp_path / name).write_text("pinned vocabulary")
+        fingerprints[name] = compiler._sha256(tmp_path / name)
+    manifest = {"complete_compute_build": True, "identity": {"files": fingerprints, "options": {}},
                 "units": {"unit": entry}}
     path = tmp_path / "audio_compile_manifest.json"
     path.write_text(json.dumps(manifest))

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "language/AudioGeneration.hpp"
+#include "language/AudioModelSettings.hpp"
 #include <filesystem>
 #include <memory>
 
@@ -32,6 +33,8 @@ namespace simaai::llima
         LfmAudioModel(const LfmAudioModel&)            = delete;
         LfmAudioModel& operator=(const LfmAudioModel&) = delete;
         size_t hidden_size() const override;
+        const AudioModelSettings& settings() const;
+        std::unique_ptr<AudioGenerationEngine> make_generation_engine(AudioGenerationBackend& backend) const;
         AudioGenerationConfig generation_config() const;
         AudioSamplingOptions sampling_options(std::string_view task) const;
         void reset() override;

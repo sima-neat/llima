@@ -37,16 +37,6 @@ namespace simaai::llima
         imaginary.swap(full_imaginary);
     }
 
-    AudioSamplingOptions audio_sampling_options_for_task(std::string_view task)
-    {
-        // Match the pinned reference recipes. Greedy audio can repeat silent codes
-        // while the separately generated text has already finished.
-        if (task == "interleaved") { return { .temperature = 1.f, .top_k = 4 }; }
-        if (task == "tts") { return { .temperature = .8f, .top_k = 64 }; }
-        if (task == "asr") { return {}; }
-        throw std::invalid_argument("Unknown audio generation task");
-    }
-
     const char* audio_generation_stop_reason_name(AudioGenerationEngine::StopReason reason)
     {
         switch (reason)

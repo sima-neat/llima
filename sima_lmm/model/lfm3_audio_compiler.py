@@ -26,6 +26,8 @@ def plan_lfm3_audio_components(checkpoint: Lfm3AudioCheckpoint, output: Path, *,
             raise ValueError(f"{name} must be a positive integer")
     if group_size > context_length:
         raise ValueError("group_size cannot exceed context_length")
+    if audio_frames < 9:
+        raise ValueError("audio_frames must be at least 9 for the native encoder attention mask")
     units = []
 
     def add(component, role, model):

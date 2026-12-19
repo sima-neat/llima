@@ -26,6 +26,8 @@ Compute weights use INT8 and activations/KV use BF16 (`A_BF16_W_INT8`). Host
 embedding tables retain checkpoint dtypes. CPU signal processing handles
 log-mel extraction and inverse FFT/overlap-add. BF16 is not IEEE FP16.
 
+Native encoder profiles require `--audio-frames >= 9`. Packaging checks tokenizer fingerprints, and the runtime checks lookup shapes, including `fsq_codes` with shape `[2016, 4]`. The backend supplies model metadata, prompts, task settings and generation rules. The full-model test prints first visible text and first PCM times with the input duration; its timer starts in `AudioModel::generate` before encoding. New on-device timings and speech verification must be collected after runtime changes.
+
 ## Compile and prepare a 15-second model
 
 Use the compiler and runtime dependencies selected for the current LLiMa branch.

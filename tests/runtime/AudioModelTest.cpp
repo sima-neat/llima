@@ -1,4 +1,7 @@
 #include "AudioTestUtils.hpp"
+#include "RuntimeTestUtils.hpp"
+#include "Utils.hpp"
+#include "WhisperModel.hpp"
 
 #include <cctype>
 #include <fstream>
@@ -45,7 +48,9 @@ int main(int argc, char** argv)
         std::vector<float> pcm(bytes / sizeof(float));
         std::ifstream input(argv[2], std::ios::binary);
         require(bool(input.read(reinterpret_cast<char*>(pcm.data()), bytes)), "Cannot read PCM fixture");
-        AudioModel model(argv[1]);
+        auto owner  = std::make_unique<AudioModel>(argv[1]);
+        auto& model = *owner;
+        std::vector<float> tts_audio;
         const auto& info = model.get_info();
         require(info.max_input_samples >= pcm.size() && info.input_sample_rate == 16000
                     && info.output_sample_rate == 24000,
@@ -65,7 +70,13 @@ int main(int argc, char** argv)
                 "Speech generation did not complete");
 
         audio_test::check_audio(reference);
-        std::cout << "S2S: " << first.text << "; first PCM " << *first.first_pcm_ms << " ms\n";
+        require(first.ttft_visible_ms.has_value(), "Speech reply produced no visible text callback");
+        auto print_timing = [&](const char* state, const AudioResult& result) {
+            std::cout << "S2S " << state << ": input_seconds=" << pcm.size() / 16000.
+                      << "; timer=generate_before_encoding; first_visible_text_ms=" << *result.ttft_visible_ms
+                      << "; first_pcm_ms=" << *result.first_pcm_ms << '\n';
+        };
+        print_timing("first_request", first);
 
         std::stop_source cancellation;
         request.stop             = cancellation.get_token();
@@ -129,6 +140,8 @@ int main(int argc, char** argv)
         const auto second = model.generate(request, callbacks);
         require(second.stop_reason == first.stop_reason && second.text == first.text && repeated == reference,
                 "Request state or sampling seed leaked after cancellation/failure");
+        require(second.ttft_visible_ms.has_value() && second.first_pcm_ms.has_value(), "Missing warm request timings");
+        print_timing("warm_after_recovery", second);
 
         if (argc == 4)
         {
@@ -150,6 +163,7 @@ int main(int argc, char** argv)
                         && spoken.first_pcm_ms.has_value(),
                     "TTS did not finish naturally");
             audio_test::check_audio(repeated);
+            tts_audio = repeated;
             std::cout << "TTS: " << spoken.samples << " samples; first PCM " << *spoken.first_pcm_ms << " ms\n";
         }
 
@@ -177,6 +191,17 @@ int main(int argc, char** argv)
             rejected = true;
         }
         require(rejected, "Prompt exceeded the compiled context");
+        if (!tts_audio.empty())
+        {
+            owner.reset();
+            const auto verifier_path = test::resolve_model_dir("SIMA_TEST_LLIMA_ASR_MODEL", test::DefaultAsrModelName,
+                                                               "TTS speech verifier", "devkit/whisper_config.json");
+            set_sample_audio_file_name(test::resolve_asset("why_is_the_sky_blue.wav"));
+            WhisperModel verifier(verifier_path);
+            const auto verification = verifier.run_model_from_pcm(tts_audio, 24000, "en");
+            audio_test::check_tts_sentences(verification.text);
+            std::cout << "Independent Whisper TTS check: " << verification.text << '\n';
+        }
         std::cout << "Public audio API passed: natural EOS, repeatable PCM, cancellation, callback stop/exception, "
                      "concurrent-call rejection and input validation.\n";
         return 0;

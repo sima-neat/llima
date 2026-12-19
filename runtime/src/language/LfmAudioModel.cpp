@@ -80,6 +80,11 @@ namespace simaai::llima
                 const auto dtype = description.at("dtype").get<std::string>();
                 bf16_            = dtype == "bfloat16";
                 if (!bf16_ && dtype != "float32") { throw std::invalid_argument("Unsupported audio lookup dtype"); }
+                if (!rows_ || !width_ || rows_ > std::numeric_limits<size_t>::max() / width_
+                    || rows_ * width_ > std::numeric_limits<size_t>::max() / (bf16_ ? 2 : 4))
+                {
+                    throw std::invalid_argument("Audio lookup size overflows");
+                }
                 bytes_    = rows_ * width_ * (bf16_ ? 2 : 4);
                 auto path = directory / description.at("path").get<std::string>();
                 if (std::filesystem::file_size(path) != bytes_)
@@ -223,7 +228,7 @@ namespace simaai::llima
         std::map<std::string, std::unique_ptr<Table>> tables;
         std::map<std::string, std::unique_ptr<Unit>> units;
         Family backbone, encoder, depth, decoder;
-        AudioGenerationConfig generation;
+        AudioModelSettings settings;
         bool lfm3 = false;
         std::deque<AudioCodeFrame> audio_history;
         View last_hidden;
@@ -241,27 +246,10 @@ namespace simaai::llima
             std::ifstream file(directory / "audio_runtime.json");
             if (!file) { throw std::runtime_error("Missing audio_runtime.json"); }
             file >> config;
-            const auto type = config.at("model_type").get<std::string>();
-            if ((type != "lfm2_audio" && type != "lfm3_audio") || config.at("precision") != "A_BF16_W_INT8")
-            {
-                throw std::invalid_argument("Unsupported native audio model bundle");
-            }
-            lfm3 = type == "lfm3_audio";
-            if (lfm3)
-            {
-                generation = { .version      = 3,
-                               .codebooks    = 12,
-                               .text_eos     = 124900,
-                               .text_end     = 125014,
-                               .audio_start  = 125012,
-                               .mixed_start  = 125015,
-                               .audio_input  = 125031,
-                               .audio_output = 125032,
-                               .audio_eos    = 2016 };
-            }
-            generation.text_run  = config.at("source_config").at("interleaved_n_text");
-            generation.audio_run = config.at("source_config").at("interleaved_n_audio");
-            tokenizer            = Tokenizer::from_hf_json(directory / "tokenizer.json");
+            settings = audio_model_settings(config);
+            validate_audio_lookup_shapes(config);
+            lfm3      = settings.generation.version == 3;
+            tokenizer = Tokenizer::from_hf_json(directory / "tokenizer.json");
             Json tokenizer_config;
             std::ifstream(directory / "tokenizer_config.json") >> tokenizer_config;
             auto special_token = [&](const char* name) {
@@ -273,12 +261,8 @@ namespace simaai::llima
             std::string template_text((std::istreambuf_iterator<char>(template_file)), {});
             chat_template = std::make_unique<minja::chat_template>(template_text, special_token("bos_token"),
                                                                    special_token("eos_token"));
-            if (tokenizer->token_to_id(special_token("eos_token")) != generation.text_eos
-                || tokenizer->token_to_id("<|audio_start|>") != generation.audio_start
-                || tokenizer->token_to_id("<|text_end|>") != generation.text_end)
-            {
-                throw std::invalid_argument("Audio tokenizer special IDs differ from the generation contract");
-            }
+            settings.validate_tokenizer([&](const auto& token) { return tokenizer->token_to_id(token); },
+                                        special_token("bos_token"), special_token("eos_token"));
             for (auto it = config.at("tables").begin(); it != config.at("tables").end(); ++it)
             {
                 tables.emplace(it.key(), std::make_unique<Table>(directory / "tables", it.value()));
@@ -534,14 +518,24 @@ namespace simaai::llima
     }
     AudioGenerationConfig LfmAudioModel::generation_config() const
     {
-        return impl_->generation;
+        return impl_->settings.generation;
+    }
+    const AudioModelSettings& LfmAudioModel::settings() const
+    {
+        return impl_->settings;
+    }
+    std::unique_ptr<AudioGenerationEngine> LfmAudioModel::make_generation_engine(AudioGenerationBackend& backend) const
+    {
+        const auto& generation = settings().generation;
+        return std::make_unique<AudioGenerationEngine>(backend, generation.text_run, generation.audio_run, 0,
+                                                       generation);
     }
     AudioSamplingOptions LfmAudioModel::sampling_options(std::string_view task) const
     {
-        if (!impl_->lfm3) { return audio_sampling_options_for_task(task); }
-        const auto& config = impl_->config.at("generation_config");
-        return { .temperature = config.at("audio_temperature").get<float>(),
-                 .top_k       = config.at("audio_top_k").get<uint32_t>() };
+        if (task == "asr") { return settings().task(NativeAudioTask::Asr).sampling; }
+        if (task == "tts") { return settings().task(NativeAudioTask::Tts).sampling; }
+        if (task == "interleaved") { return settings().task(NativeAudioTask::Interleaved).sampling; }
+        throw std::invalid_argument("Unknown audio task");
     }
     void LfmAudioModel::reset()
     {
@@ -630,7 +624,7 @@ namespace simaai::llima
         projection.run({ { "hidden", self.last_hidden } });
         if (self.lfm3)
         {
-            const size_t books   = self.generation.codebooks,
+            const size_t books   = self.settings.generation.codebooks,
                          width   = self.config.at("source_config").at("depthformer").at("hidden_size");
             auto input           = read_rows(projection.output(), 0, 1, width * books);
             auto mask            = self.tables.at("mask_embedding")->row(0);
@@ -661,10 +655,9 @@ namespace simaai::llima
             std::vector<size_t> order(books);
             std::iota(order.begin(), order.end(), 0);
             std::shuffle(order.begin(), order.end(), random);
-            const auto& sampling        = self.config.at("generation_config");
-            const float penalty         = sampling.at("audio_repetition_penalty");
-            const size_t history_window = sampling.at("audio_repetition_window");
-            const size_t vocabulary     = self.generation.audio_eos + 1;
+            const float penalty         = self.settings.repetition_penalty;
+            const size_t history_window = self.settings.repetition_window;
+            const size_t vocabulary     = self.settings.generation.audio_eos + 1;
             for (size_t pass = 0; pass < 3; ++pass)
             {
                 std::vector<float> embedding(input);
@@ -703,7 +696,7 @@ namespace simaai::llima
                 }
             }
             if (history_window && std::none_of(result.begin(), result.end(), [&](auto code) {
-                    return code == self.generation.audio_eos;
+                    return code == self.settings.generation.audio_eos;
                 }))
             {
                 self.audio_history.push_back(result);
@@ -738,7 +731,7 @@ namespace simaai::llima
     }
     std::vector<float> LfmAudioModel::audio_embedding(const AudioCodeFrame& codes)
     {
-        const auto& contract = impl_->generation;
+        const auto& contract = impl_->settings.generation;
         if (codes.size() != contract.codebooks) { throw std::invalid_argument("Invalid audio codebook count"); }
         std::vector<float> result(hidden_size(), 0.f);
         for (size_t index = 0; index < codes.size(); ++index)
@@ -890,13 +883,13 @@ namespace simaai::llima
         if (self.waveform_closed) { throw std::logic_error("Audio output is finished; reset before another response"); }
         for (const auto& frame : codes)
         {
-            if (frame.size() != self.generation.codebooks)
+            if (frame.size() != self.settings.generation.codebooks)
             {
                 throw std::invalid_argument("Invalid audio codebook count");
             }
             for (auto value : frame)
             {
-                if (value >= self.generation.audio_eos)
+                if (value >= self.settings.generation.audio_eos)
                 {
                     throw std::out_of_range("End-of-audio codes cannot be decoded");
                 }
@@ -916,7 +909,7 @@ namespace simaai::llima
                 std::vector<float> latents(chunk * 48, 0.f);
                 for (size_t frame = 0; frame < count; ++frame)
                 {
-                    for (size_t book = 0; book < self.generation.codebooks; ++book)
+                    for (size_t book = 0; book < self.settings.generation.codebooks; ++book)
                     {
                         auto values = self.tables.at("fsq_codes")->row(self.pending_codes[frame][book]);
                         std::copy(values.begin(), values.end(), latents.begin() + frame * 48 + book * 4);

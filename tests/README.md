@@ -572,6 +572,11 @@ Prepare models:
 bash _work/runtime-tests/share/sima-lmm/tests/runtime/prepare_genai_models.sh
 ```
 
+Before CTest, also prepare the [required full LFM audio fixtures](#full-lfm-audio-runtime-regression).
+Use the authorized read session and separate preparation environment described there; the
+`prepare_genai_models.sh` script does not prepare these fixtures.
+
+
 Run C++ tests serially:
 
 ```bash
@@ -666,8 +671,9 @@ input and transcript are pinned, with CC BY 4.0 attribution in the fixture.
 Checks cover natural EOS, exact normalized ASR text, finite audible PCM, no
 internal quiet interval or silent tail of two seconds, repeatable speech after cancellation or
 callback failures, concurrent-call rejection and invalid input. This functional
-gate does not measure human naturalness or replace paired WER. CI publishes the
-CTest JUnit report so execution can be audited.
+gate does not measure human naturalness or replace paired WER. CI checks the local
+CTest JUnit report for every required audio case and prints the verdict before cleanup.
+The report and generated outputs are not uploaded.
 
 On Modalix, use an authorized AWS read session for the private production model
 cache and install `boto3` in the preparation environment (separate from CTest):
@@ -681,7 +687,12 @@ ctest --test-dir /path/to/extras/lib/sima-lmm/tests \
 
 `SIMA_TEST_LLIMA_LFM_AUDIO_ROOT` changes the default fixture root
 (`/media/nvme/llima/lfm-audio`) for preparation and execution. Build-tree CTest
-uses the same fixtures. The binary also accepts an optional ASR transcript:
+uses the same fixtures. The binary also accepts an optional ASR transcript. When supplied, it checks TTS
+with the independently prepared Whisper model and standard warm-up audio asset from
+`prepare_genai_models.sh`. Set `SIMA_TEST_LLIMA_ASR_MODEL` and
+`SIMA_TEST_LLIMA_ASSET_DIR` when those use non-default locations. The native audio
+model is released before the verifier is loaded. The server itself does not require
+this verification model:
 
 ```bash
 sima_lmm_audio_model_test BUNDLE INPUT_16K_F32 "EXPECTED TRANSCRIPT"

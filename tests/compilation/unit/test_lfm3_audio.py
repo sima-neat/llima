@@ -14,6 +14,37 @@ from sima_lmm.host.lfm3_audio_contract import PREPROCESSING, CODEC, validate_con
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
 
+@pytest.mark.parametrize("frames", [8, 9, 17])
+def test_lfm3_encoder_plan_requires_a_runtime_attention_mask(tmp_path, frames):
+    from types import SimpleNamespace
+    from sima_lmm.model.lfm3_audio_compiler import plan_lfm3_audio_components
+
+    backbone = configuration()
+    encoder = configuration()
+    encoder.update(model_type="lfm2", layer_types=["full_attention"], num_hidden_layers=1,
+                   use_sandwich_norm=False, conv_L_cache=3,
+                   rope_parameters={"rope_type": "default", "rope_theta": 1e6})
+    from transformers import Lfm2Config
+    encoder = Lfm2Config(**encoder).to_dict()
+    encoder["architectures"] = ["Lfm2ForCausalLM"]
+
+    def source(cfg):
+        return SimpleNamespace(config=cfg, hf_cache=tmp_path)
+    checkpoint = SimpleNamespace(directory=tmp_path, backbone_config=backbone,
+        config={"encoder": {"sliding_window": 32, "dim_in": 128, "dim_conv": 8}, "codebooks": 12},
+        language_backbone=lambda: source(backbone), audio_source=lambda: source({}),
+        encoder_backbone=lambda: source(encoder), depth_backbone=lambda: source(backbone),
+        detokenizer_backbone=lambda: source(backbone), detokenizer_source=lambda: source({}))
+    if frames <= 8:
+        with pytest.raises(ValueError, match="audio_frames.*9"):
+            plan_lfm3_audio_components(checkpoint, tmp_path, audio_frames=frames)
+    else:
+        plan = plan_lfm3_audio_components(checkpoint, tmp_path, audio_frames=frames)
+        cache = next(unit.model for unit in plan if unit.component == "encoder" and unit.role == "cache")
+        assert cache.num_tokens == (frames + 7) // 8
+        assert cache._uses_group_future_token_mask
+
+
 def configuration():
     return dict(model_type="lfm3", dtype="bfloat16", hidden_size=32, intermediate_size=64,
                 num_hidden_layers=3, num_attention_heads=2, num_key_value_heads=1,
