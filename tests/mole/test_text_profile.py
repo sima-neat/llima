@@ -1,7 +1,7 @@
 """Text profiling across ordinary and speculative ZMQ server versions."""
 
 import struct
-from types import MethodType, SimpleNamespace
+from types import SimpleNamespace
 
 import msgpack
 import pytest
@@ -38,10 +38,14 @@ def test_profile_measures_exact_budget(tmp_path, monkeypatch, tagged, accepted, 
             metadata["result_type"] = "token_durations"
         return [msgpack.packb(metadata), struct.pack("=d", 0.01) * count]
 
-    lm = SimpleNamespace(pretrained=str(tmp_path), config=SimpleNamespace(eos_token_id=2),
-                         tokenizer=object(), profile_data=[],
-                         zmq_socket=SimpleNamespace(send_multipart=send, recv_multipart=reply))
-    lm._zmq_infer = MethodType(ModalixLM._zmq_infer, lm)
+    lm = ModalixLM.__new__(ModalixLM)
+    lm.pretrained = str(tmp_path)
+    lm.revision = "main"
+    lm.subfolder = ""
+    lm._config = SimpleNamespace(eos_token_id=2)
+    lm.tokenizer = object()
+    lm.profile_data = []
+    lm.zmq_socket = SimpleNamespace(send_multipart=send, recv_multipart=reply)
     config = SimpleNamespace(performance=perf_runner.PerformanceOptions(dataset=dataset),
                              board=SimpleNamespace(tcp_uri="test", model="test"), do_start_server=False,
                              output_path=tmp_path, limit=1, random_seed=42, input_lengths=None,

@@ -10,8 +10,6 @@ from collections import defaultdict
 from pathlib import Path
 
 import torch
-from huggingface_hub import hf_hub_download
-from huggingface_hub.errors import RemoteEntryNotFoundError
 from loguru import logger
 
 from sima_lmm.mole import performance_bench
@@ -102,18 +100,7 @@ def run_performance(lm, config):
             samples, report["dataset"] = load_image_workload(config)
         else:
             report["tokenizer"] = lm.pretrained
-            stops = getattr(lm.config, "eos_token_id", None) or lm.tokenizer.eos_token_id
-            generation_config = Path(lm.pretrained) / "generation_config.json"
-            if not Path(lm.pretrained).is_dir():
-                try:
-                    generation_config = Path(hf_hub_download(
-                        lm.pretrained, "generation_config.json", revision=lm.revision
-                    ))
-                except RemoteEntryNotFoundError:
-                    generation_config = None
-            if generation_config is not None and generation_config.is_file():
-                stops = json.loads(generation_config.read_text()).get("eos_token_id", stops)
-            stops = [stops] if isinstance(stops, int) else list(stops or [])
+            stops = lm.native_stop_token_ids
             report["settings"]["stop_token_ids"] = stops
         if options.dataset and not multimodal:
             samples, report["dataset"] = load_workload(options.dataset, config.limit)
