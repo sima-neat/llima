@@ -381,7 +381,7 @@ resolve_runner_packages() {
   if [[ -z "${branch}" ]]; then
     branch="$(git -C "${ROOT_DIR}" branch --show-current 2>/dev/null || true)"
   fi
-  args+=(--branch "${branch:-develop}")
+  args+=(--branch "${branch:-develop}" --fallback-branch "${GITHUB_BASE_REF:-develop}")
   if [[ -n "${RUNNER_ARTIFACT_DIR}" ]]; then
     args+=(--runner-dir "${RUNNER_ARTIFACT_DIR}")
   elif ! command -v sima-cli >/dev/null 2>&1; then

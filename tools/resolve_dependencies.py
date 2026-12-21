@@ -2,7 +2,9 @@
 """Resolve the Runner packages that LLiMa builds against and bundles.
 
 deps/manifest.json selects Runner with the snap policy: the latest published
-Runner artifact on LLiMa's branch, else develop:latest. A local folder of
+Runner artifact on LLiMa's branch, else on the fallback branch (a pull
+request's base, else develop), so a PR into a prep line never builds against
+another platform line's Runner. A local folder of
 Runner Debian packages replaces the published artifact. The output folder
 receives the bundled packages under debs/ and resolved-dependencies.lock.json.
 A published selection already in the output folder is reused while its files
@@ -82,8 +84,8 @@ def fetch(url, environment):
     return data
 
 
-def select(cli, branch, environment):
-    branches = [branch] if branch == "develop" else [branch, "develop"]
+def select(cli, branch, environment, fallback_branch="develop"):
+    branches = [branch] if branch == fallback_branch else [branch, fallback_branch]
     for candidate in branches:
         try:
             return candidate, resolve_spec(cli, candidate, environment)
@@ -91,13 +93,13 @@ def select(cli, branch, environment):
             if candidate == branches[-1] or not UNPUBLISHED.search(error.stderr or ""):
                 sys.stderr.write(error.stderr or "")
                 raise
-            print(f"[runner] No Runner artifact is published for {candidate}; using develop.",
+            print(f"[runner] No Runner artifact is published for {candidate}; using {branches[-1]}.",
                   file=sys.stderr)
 
 
-def download(cli, branch, environment, directory):
+def download(cli, branch, environment, directory, fallback_branch="develop"):
     """Download the selected publication's package archives and verify their checksums."""
-    selected, spec = select(cli, branch, environment)
+    selected, spec = select(cli, branch, environment, fallback_branch)
     short = str(spec.get("resolved_spec", ""))
     if (spec.get("repository") != "runner" or spec.get("ref") != selected
             or not re.fullmatch(r"[0-9a-f]{12,40}", short)):
@@ -197,6 +199,8 @@ def resolve(args):
     check_policy(json.loads((ROOT / "deps/manifest.json").read_text(encoding="utf-8")))
     if not valid_branch(args.branch):
         raise ValueError(f"Invalid branch name: {args.branch!r}")
+    if not valid_branch(args.fallback_branch):
+        raise ValueError(f"Invalid fallback branch name: {args.fallback_branch!r}")
     args.env = ENVIRONMENT_ALIASES.get(args.env, args.env)
     if args.env not in ENVIRONMENT_HOSTS:
         raise ValueError(f"Unknown artifact environment {args.env!r}; use one of {sorted(ENVIRONMENT_HOSTS)}")
@@ -215,7 +219,7 @@ def resolve(args):
     else:
         with tempfile.TemporaryDirectory(prefix="llima-runner-") as temporary:
             directory = Path(temporary)
-            identity = download(args.cli, args.branch, args.env, directory)
+            identity = download(args.cli, args.branch, args.env, directory, args.fallback_branch)
             for name in RESOURCES:
                 unpack(directory / name, directory)
             packages = bundle(sorted(directory.glob("*.deb")), output)
@@ -227,6 +231,8 @@ def resolve(args):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--branch", default="develop", help="LLiMa branch whose Runner artifact is preferred")
+    parser.add_argument("--fallback-branch", default="develop",
+                        help="Branch whose Runner artifact is used when --branch has none (a PR base)")
     parser.add_argument("--output", type=Path, required=True, help="Folder for the packages and lock")
     parser.add_argument("--runner-dir", type=Path, help="Folder of Runner Debian packages to use instead")
     parser.add_argument("--cli", default="sima-cli")
