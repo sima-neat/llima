@@ -92,9 +92,10 @@ class ResolveDependenciesTest(unittest.TestCase):
         self.root = Path(temporary.name)
         (self.root / "fixtures").mkdir()
 
-    def resolve(self, publication=None, specs=None, runner_dir=None, branch="feature/x"):
+    def resolve(self, publication=None, specs=None, runner_dir=None, branch="feature/x",
+                fallback_branch="develop"):
         args = mock.Mock(branch=branch, output=self.root / "out", runner_dir=runner_dir,
-                         cli="sima-cli", env="production")
+                         cli="sima-cli", env="production", fallback_branch=fallback_branch)
         calls = []
 
         def resolve_spec(cli, requested, environment):
@@ -141,6 +142,16 @@ class ResolveDependenciesTest(unittest.TestCase):
         self.assertEqual(calls, ["feature/x", "develop"])
         self.assertEqual(lock["runner"]["requested"], "runner@feature/x:latest")
         self.assertEqual(lock["runner"]["selector"], "runner@develop:0123456789ab")
+
+    def test_snap_falls_back_to_the_pr_base_when_the_branch_is_unpublished(self):
+        publication = Publication(self.root / "fixtures", "3.1.0-prep")
+        lock, calls = self.resolve(publication, {"elxr-bump/x": unpublished("elxr-bump/x"),
+                                                 "3.1.0-prep": publication.spec},
+                                   branch="elxr-bump/x", fallback_branch="3.1.0-prep")
+
+        self.assertEqual(calls, ["elxr-bump/x", "3.1.0-prep"])
+        self.assertEqual(lock["runner"]["requested"], "runner@elxr-bump/x:latest")
+        self.assertEqual(lock["runner"]["selector"], "runner@3.1.0-prep:0123456789ab")
 
     def test_other_resolution_failures_do_not_fall_back(self):
         failure = subprocess.CalledProcessError(1, "sima-cli", stderr="Error: connection refused\n")
