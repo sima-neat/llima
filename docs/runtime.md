@@ -225,6 +225,34 @@ export SIMA_LLIMA_EXPERT_DECODE_POLICY=full
 - To restore the original dispatch path, unset both
   `SIMA_LLIMA_EXPERT_GROUPED_DIR` and `SIMA_LLIMA_EXPERT_DECODE_POLICY`.
 
+### Prepack the shared Qwen3.5 expert bank
+
+For repeated starts, run [the offline packer](../tools/pack_qwen35_experts.cpp)
+once on the machine holding the exported model. Build it from this checkout
+with C++20, pthreads and the nlohmann/json headers. The source must be the
+shared Qwen3.5-35B-A3B v2 INT8 bank for the merged INT4 kernels above.
+
+```bash
+g++ -std=c++20 -O3 -pthread -Isima_lmm/devkit/cpp \
+    tools/pack_qwen35_experts.cpp -o /tmp/pack_qwen35_experts
+# Set MODEL to the 448px deployment. Use a fresh destination.
+bank="$MODEL/expert_files-int4"
+/tmp/pack_qwen35_experts "$MODEL/expert_files" "$bank" &&
+    export SIMA_LLIMA_EXPERT_DIR="$bank"
+export SIMA_LLIMA_EXPERT_SLAB_BYTES=50724864
+```
+
+The tool validates n1 and n128, then runs the same `ExpertRequantizer` as
+preload for all 40 × 256 records. Allow 15.12 GiB plus 6 GiB of free space.
+The two v1 indexes address the same packed files directly, with a stride
+of 1,585,152 bytes and no conversion maps. Keep the original 16 GiB shared
+cache and grouped kernels. The slab setting requests 32 records per allocation
+to reduce contiguous allocation pressure. Restore `SIMA_LLIMA_EXPERT_DIR` to
+`$MODEL/expert_files` to use the original bank. For a portable deployment,
+place only the new bank at `expert_files/` in a fresh model directory and
+regenerate the checksums. The change saves startup work and disk space.
+Routing and the arithmetic used for generation stay the same.
+
 ### Qwen3.5 spatial pooling experiment
 
 The private runtime accepts `COUPANG_VISUAL_GRID` for standard Qwen3.5 generation
