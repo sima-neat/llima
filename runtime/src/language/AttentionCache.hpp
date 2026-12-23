@@ -109,7 +109,7 @@ namespace simaai::llima
                         T_Bind bind) const
         {
             const auto& attention   = config.lm_cfg.attn_cfg;
-            const uint32_t heads    = attention.num_key_value_heads;
+            const uint32_t heads    = attention.get_num_key_value_heads(type);
             const uint32_t capacity = config.pipeline_cfg.max_num_tokens;
             auto bind_pair          = [&](Dimensions offset, Dimensions shape) {
                 bind(Key, buffers.key, offset, shape);

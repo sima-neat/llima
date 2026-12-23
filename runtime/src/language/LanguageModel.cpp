@@ -1,5 +1,6 @@
 #include "language/EmbeddingOffload.hpp"
 #include <algorithm>
+#include <chrono>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -94,6 +95,10 @@ namespace simaai::llima
     {
         logger_->info("Language model initialize starting ...");
         assets_->prepare_embeddings();
+        if (cfg_.lm_cfg.is_moe() && StreamedMoe::is_streamed_package(*files_))
+        {
+            workspace_->streamed_moe = std::make_unique<StreamedMoe>(*this, *files_);
+        }
         define_buffers();
         init_cache_layout();
         cache_slots_.front() = std::make_unique<SequenceCache>(*cache_layout_);
@@ -109,7 +114,8 @@ namespace simaai::llima
         MlaModelWithBuffer::load_all_models(elf_dir_ / cfg_.language_model_name, files_.get());
 
         // Resolve the MoE host round-trip handles once (buffers allocated above).
-        if (cfg_.lm_cfg.is_moe()) { init_moe_host_cache(); }
+        if (workspace_->streamed_moe) { workspace_->streamed_moe->initialize(); }
+        else if (cfg_.lm_cfg.is_moe()) { init_moe_host_cache(); }
 
         assets_->load();
 
@@ -334,7 +340,10 @@ namespace simaai::llima
         }
         if (!timer_ttft.has_value()) { timer_ttft = ChronoTimer { true }; }
         const uint16_t num_input_tokens = input_token_ids.size();
-        const uint16_t group_size       = cfg_.pipeline_cfg.input_token_group_size;
+        auto* streamed                  = workspace_->streamed_moe.get();
+        const auto prefill_start        = std::chrono::steady_clock::now();
+        if (streamed) { streamed->begin_phase(false); }
+        const uint16_t group_size = cfg_.pipeline_cfg.input_token_group_size;
         uint16_t token_idx {};
         uint32_t next_token_id {};
         uint16_t last_group_valid_tokens = 0;
@@ -423,6 +432,11 @@ namespace simaai::llima
             }
         }
         active_cache_->cached_token_ids.assign(input_token_ids.begin(), input_token_ids.end());
+        if (streamed)
+        {
+            streamed->end_phase(std::chrono::duration<double>(std::chrono::steady_clock::now() - prefill_start).count(),
+                                num_input_tokens - num_cached_tokens);
+        }
         auto duration = timer_ttft.value().stop();
         if (num_input_tokens < request_control_->get_limits().max_num_tokens)
         {
@@ -438,7 +452,29 @@ namespace simaai::llima
     {
         request_control_->require_active_request();
         ChronoTimer timer_tps(true);
-        uint16_t token_idx;
+        uint16_t token_idx = num_input_tokens;
+        // Streamed MoE: decode counters and the expert usage file, however the loop ends.
+        struct StreamedPhase
+        {
+            StreamedMoe* streamed;
+            uint16_t first;
+            const uint16_t* last;
+            std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+            ~StreamedPhase()
+            {
+                if (!streamed) { return; }
+                try
+                {
+                    streamed->end_phase(std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count(),
+                                        *last - first);
+                }
+                catch (const std::exception& error)
+                {
+                    spdlog::warn("Streamed MoE: {}", error.what());
+                }
+            }
+        } streamed_phase { workspace_->streamed_moe.get(), num_input_tokens, &token_idx };
+        if (streamed_phase.streamed) { streamed_phase.streamed->begin_phase(true); }
         for (token_idx = num_input_tokens; token_idx < request_control_->get_limits().max_num_tokens; ++token_idx)
         {
             if (request_control_->is_cancelled())
@@ -563,6 +599,7 @@ namespace simaai::llima
                                           const StepInput& input)
     {
         const bool use_input_tokens = token_idx < num_input_tokens;
+        if (workspace_->streamed_moe) { workspace_->streamed_moe->set_valid_rows(next_token_idx - token_idx); }
         if (uses_per_layer_inputs())
         {
             auto inputs = LayerExecutor::make_per_layer_inputs(*this, input.values, input.scales, input.row, input.rows,

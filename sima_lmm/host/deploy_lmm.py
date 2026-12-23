@@ -119,6 +119,10 @@ def _deploy_sima_files(src_sima_dir: Path, dst_dir: Path | str, rsh: str | None 
     src_npy_dir = src_devkit_dir.parent / "npy_files"
     if src_npy_dir.is_dir():
         src_dirs.append(src_npy_dir)
+    # Streamed-MoE record indexes, router gates and hot list (the records stay on the PCIe host).
+    src_expert_dir = src_devkit_dir.parent / "expert_files"
+    if src_expert_dir.is_dir():
+        src_dirs.append(src_expert_dir)
 
     # Use rsync to copy the data to the destination.
     rsh_args = ["-e", rsh] if rsh else []

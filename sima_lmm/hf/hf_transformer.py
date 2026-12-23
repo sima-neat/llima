@@ -14,6 +14,7 @@ from PIL import Image
 from ml_dtypes import bfloat16, int4
 from transformers import AutoConfig, MistralConfig
 from transformers.image_utils import load_images
+from sima_lmm.hf.fused_expert_params import fused_expert_source, load_fused_expert_param
 from sima_lmm.logging import sima_log_info
 
 
@@ -372,6 +373,8 @@ class LocalHuggingFaceModel:
             return True
         if self.weight_map.get(param_name) is not None:
             return True
+        if self._fused_expert_source(param_name) is not None:
+            return True
         # For llm-compressor models, check for packed version
         if self.is_compressed_tensors_model() and param_name.endswith('.weight'):
             packed_name = param_name + "_packed"
@@ -391,6 +394,11 @@ class LocalHuggingFaceModel:
         """
         if self.params and param_name in self.params:
             return self.params[param_name]
+
+        if self._fused_expert_source(param_name) is not None:
+            return load_fused_expert_param(
+                param_name, self._load_expert_slice, self._has_tensor, self.load_np_param
+            )
 
         # For llm-compressor models, check for packed version
         packed_name = param_name + "_packed"
@@ -437,6 +445,25 @@ class LocalHuggingFaceModel:
 
         safetensors_file = self.weights[model_shard]
         return self._load_safetensors_tensor(safetensors_file, param_name)
+
+    def _has_tensor(self, tensor_name: str) -> bool:
+        """Whether a tensor is stored under this exact name (weights or in-memory params)."""
+        return tensor_name in self.weight_map or bool(self.params and tensor_name in self.params)
+
+    def _fused_expert_source(self, param_name: str) -> str | None:
+        """Name of the fused expert tensor (Qwen3.5-MoE, Gemma 4) a per-expert name derives from."""
+        if self._has_tensor(param_name):
+            return None
+        source = fused_expert_source(param_name, self._has_tensor)
+        return None if source is None else source[0]
+
+    def _load_expert_slice(self, tensor_name: str, expert: int) -> np.ndarray:
+        """Load fused[expert] of a 3-D fused expert tensor without reading the other experts."""
+        if self.params and tensor_name in self.params:
+            return self.params[tensor_name][expert]
+        safetensors_file = self.weights[self.weight_map[tensor_name]]
+        with safe_open(safetensors_file, framework="numpy") as f:
+            return f.get_slice(tensor_name)[expert]
 
     def _load_raw_tensor(self, tensor_name: str) -> np.ndarray:
         """Load a raw tensor from safetensors files by exact name."""

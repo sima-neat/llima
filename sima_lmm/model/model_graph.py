@@ -58,6 +58,7 @@ class WeightOptions(TypedDict, total=False):
     q_size: int
     kv_size: int
     relocatable: bool
+    reloc_block_quantize: bool
     activation: ReluAttrs | ClipAttrs | None
     expert_idx: int
     de_interleave: bool
@@ -641,8 +642,14 @@ class ModelGraph(SimaBuilder):
             for key in ("weight_process_func", "scale_process_func", "bias_process_func")
         }, {"weight_process_func": lambda weight: pad_heads(weight, axis=1)}
 
-    def split_heads(self, data: NodeOrHandle, num_heads: int, *, repeat: int = 1) -> NodeOrHandle:
-        """Reorder [N,1,T,C] into [N,H,T,C/H], optionally repeating each head."""
+    def split_heads(
+        self, data: NodeOrHandle, num_heads: int, *, repeat: int = 1, scalar_transpose: bool = False
+    ) -> NodeOrHandle:
+        """Reorder [N,1,T,C] into [N,H,T,C/H], optionally repeating each head.
+
+        With scalar_transpose, one-channel heads ([N,1,T,H] -> [N,H,T,1]) are split by one
+        transpose instead of one slice per head (lowered to one-hot convolutions).
+        """
         shape = tensor_type(data).shape
         if len(shape) != 4 or shape[1] != 1 or num_heads <= 0 or shape[-1] % num_heads:
             raise ValueError(
@@ -653,6 +660,8 @@ class ModelGraph(SimaBuilder):
         if num_heads == 1 and repeat == 1:
             return data
         head_dim = shape[-1] // num_heads
+        if scalar_transpose and head_dim == 1 and repeat == 1:
+            return self.transpose(data, [0, 3, 2, 1])
         if head_dim % mla_row_size and tensor_type(data).scalar in (
             ScalarType.float32,
             ScalarType.bfloat16,
@@ -951,6 +960,7 @@ class ModelGraph(SimaBuilder):
         bias_process_func = kwargs.pop("bias_process_func", lambda x: x)
         q_size = kwargs.pop("q_size", None)
         kv_size = kwargs.pop("kv_size", None)
+        reloc_block_quantize = kwargs.pop("reloc_block_quantize", False)
         activation = kwargs.pop("activation", None)
         expert_idx = kwargs.pop("expert_idx", -1)
         de_interleave = kwargs.pop("de_interleave", False)
@@ -1073,6 +1083,8 @@ class ModelGraph(SimaBuilder):
             input_spatial_shape=ifm_type.shape[1:-1],
             batch_size=1,
             input_type=ifm_type.scalar,
+            # Only set when requested, so the attribute (an AFE addition) is not needed otherwise.
+            **({"reloc_block_quantize": True} if relocatable and reloc_block_quantize else {}),
         )
         conv = self.create_conv_node(
             ifm,

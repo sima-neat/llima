@@ -8,15 +8,19 @@ except ImportError:
     )
     sys.exit(-1)
 import argparse
+import json
 import logging
 from pathlib import Path
 import psutil
 from time import monotonic
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.config.streamed_moe import (
+    LANGUAGE_GROUP_SIZE, check_streamed_moe_checkpoint, default_language_group_size
+)
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.host.configuration_helper import (
-    _abort, default_configuration, read_configuration_file
+    _abort, apply_model_configuration, default_configuration, read_configuration_file
 )
 from sima_lmm.host.compile_lora_adapter import compile_lora_adapter
 from sima_lmm.model import FileGenMode, FileGenPrecision, VisionLanguageModel
@@ -43,6 +47,32 @@ def _print_precisions(precision: dict[LayerID, FileGenPrecision], for_quantize: 
     action_text = "quantized" if for_quantize else "compiled"
     message = f"Layers that will be {action_text}:\n" + "".join(messages)
     print(message, flush=True)
+
+
+def resolve_language_group_size(model_path: Path, group_size: int | None) -> int:
+    """The given --language_group_size, or the model's default when it is not given.
+
+    Streamed-MoE models default to a larger group than other models (vlm_config
+    default_language_group_size); GGUF models, which have no config.json, use the default of
+    every other model.
+    """
+    if group_size is not None:
+        return group_size
+    config_path = Path(model_path) / "config.json"
+    if not config_path.is_file():
+        return LANGUAGE_GROUP_SIZE
+    return default_language_group_size(json.loads(config_path.read_text()))
+
+
+def check_streamed_moe_support(model_path: Path) -> None:
+    """Aborts for a streamed-MoE checkpoint that is not supported (GGUF models have no config.json)."""
+    config_path = Path(model_path) / "config.json"
+    if not config_path.is_file():
+        return
+    try:
+        check_streamed_moe_checkpoint(json.loads(config_path.read_text()))
+    except ValueError as e:
+        _abort(f"{model_path}: {e}")
 
 
 def gen_files(
@@ -99,6 +129,9 @@ def gen_files(
         )
         models.append(draft_model)
 
+    if configuration_path is not None:
+        for model in models:
+            apply_model_configuration(model, configuration_path)
     configurations = [
         default_configuration(model) if configuration_path is None
         else read_configuration_file(model, configuration_path)
@@ -221,10 +254,10 @@ def main():
              "must be a multiple of 1024 (default: 4096)"
     )
     group.add_argument(
-        "--language_group_size", type=int, metavar="N", default=128,
+        "--language_group_size", type=int, metavar="N", default=None,
         help="Compile models for a multiple of this many tokens.  "
              "Reduces compiled code size at the cost of runtime overhead for padding tokens.  "
-             "(default: 128)"
+             "(default: 256 for streamed-MoE models, 128 otherwise)"
     )
     group.add_argument(
         "--future_token_mask_size", type=int, metavar="N", default=128,
@@ -428,10 +461,12 @@ def main():
 
     started = monotonic()
     try:
+        check_streamed_moe_support(args.model_path)
         gen_files(
             num_processes, args.resume, args.model_path, lora_path_for_base_model, output_path,
             mode_flag, args.configuration_file, system_prompt, chat_template, args.max_num_tokens,
-            args.language_group_size, args.future_token_mask_size,
+            resolve_language_group_size(args.model_path, args.language_group_size),
+            args.future_token_mask_size,
             args.quantize_embeddings,
             args.quantize_kv_cache, return_logits, log_level, image_resolution,
             args.draft_model_path, draft_output_path,

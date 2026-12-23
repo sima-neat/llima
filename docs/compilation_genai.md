@@ -128,7 +128,7 @@ Most models support context lengths up to 8192 tokens. Use `--max_num_tokens 819
 
 | Advanced Argument | Description |
 |----|----|
-| `--language_group_size` | Batch size for parallel token processing during prefill. Larger values (e.g., 256) can improve TTFT for large input prompts, but can decrease TTFT for smaller input prompts. Default: 128. |
+| `--language_group_size` | Batch size for parallel token processing during prefill. Larger values (e.g., 256) can improve TTFT for large input prompts, but can decrease TTFT for smaller input prompts. Default: 256 for streamed-MoE models, 128 otherwise. |
 | `--future_token_mask_size` | Mask size for reusing compiled models across token positions. Larger values reduce number of compiled binary files, but may reduce TPS. Default: 128. |
 | `--no-quantize_embeddings` | Disable embedding-table quantization, which is enabled by default for supported LLMs and VLMs. |
 | `--no-quantize_kv_cache` | Disable KV-cache quantization, which is enabled by default. |
@@ -221,6 +221,13 @@ The function returns a dictionary with:
 :::note
 **Best Practice:** Use INT8 (`A_BF16_W_INT8`) for group layers to maintain quality during prefill, INT4 (`A_BF16_W_INT4`) for single-token layers for fast generation, and BF16 for vision encoders to preserve image understanding quality. For most models, this configuration provides the optimal balance between model accuracy, throughput, and memory usage.
 :::
+
+## Streamed Mixture-of-Experts
+
+MoE models whose experts do not fit the card's MLA memory can compile with streamed experts: their
+routed experts are read on demand from the PCIe host or from record files on the card's NVMe
+instead of being resident on the card. See [Streamed Mixture-of-Experts](streamed_moe.md) for the
+compile, record and deployment steps.
 
 ## Examples
 

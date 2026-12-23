@@ -4,6 +4,7 @@
 #include "language/AttentionCache.hpp"
 #include "language/EmbeddingOffload.hpp"
 #include "language/LanguageModel.hpp"
+#include "language/streamed_moe/StreamedMoe.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
 #include <stdexcept>
@@ -272,6 +273,10 @@ namespace simaai::llima
 
         // Addresses of buffer pointers in bindings stay stable for the workspace lifetime.
         std::map<std::string, std::vector<MlaBuffer**>> cache_bindings;
+
+        // Streamed-MoE execution, for packages with streamed experts. Declared after the buffers
+        // and stages it binds, so it is destroyed first.
+        std::unique_ptr<StreamedMoe> streamed_moe;
     };
 
     // Stop-token IDs and total token limit, including the prompt.

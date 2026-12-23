@@ -28,6 +28,8 @@ namespace
     {
         expect(get_tool_call_format_for_model("vlm-qwen3_5") == ToolCallFormat::Qwen35,
                "Qwen3.5 models must select the XML tool-call parser");
+        expect(get_tool_call_format_for_model("llm-qwen3_5_moe") == ToolCallFormat::Qwen35,
+               "Text-only Qwen3.5-MoE models must select the XML tool-call parser");
 
         const auto calls = try_parse_tool_calls(ToolCallFormat::Qwen35,
                                                 R"(I'll make those changes and check for you.

@@ -33,6 +33,10 @@ llima-compile-lora = "sima_lmm.host.compile_lora_adapter:main"
 llima-deploy = "sima_lmm.host.deploy_lmm:main"
 llima-deploy-lora = "sima_lmm.host.deploy_lora:main"
 llima-benchmark = "sima_lmm.host.benchmark:main"
+llima-expert-records = "sima_lmm.host.expert_streaming.records:main"
+llima-expert-gates = "sima_lmm.host.expert_streaming.gates:main"
+llima-expert-hotlist = "sima_lmm.host.expert_streaming.hotlist:main"
+llima-text-only-checkpoint = "sima_lmm.host.expert_streaming.text_only:main"
 
 [tool.scikit-build]
 logging.level = "DEBUG"

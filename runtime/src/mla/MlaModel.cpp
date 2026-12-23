@@ -1,9 +1,14 @@
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <deque>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <new>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -19,6 +24,7 @@
 
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
+#include "mla/MlaModelStreaming.hpp"
 #include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
@@ -70,6 +76,10 @@ namespace simaai::llima
 
         thread_local std::vector<QueuedRun> s_queued_runs;
         thread_local std::size_t s_queued_run_count = 0;
+
+        // Streamed MoE: reaps the jobs MlaModelStreamingAccess left in flight (defined below).
+        bool has_inflight();
+        void drain_inflight(RuntimeContext& state) noexcept;
 
         std::string describe(const RunnerError& error)
         {
@@ -139,6 +149,7 @@ namespace simaai::llima
 
         void release_ring(RuntimeContext& state) noexcept
         {
+            drain_inflight(state);
             for (auto& slot : state.ring) { release_slot(state, slot); }
         }
 
@@ -371,6 +382,310 @@ namespace simaai::llima
             return MlaBufferSlice(buffer);
         }
 
+        // ---- Streamed MoE (MlaModelStreamingAccess): jobs left in flight across calls and extra
+        // instances of one ELF. Other models never leave jobs in flight, so none of this runs for them.
+
+        MlaHostCounters s_counters;
+        // Host times are measured only when streamed-MoE stats ask for them.
+        bool s_host_timing = false;
+
+        std::chrono::steady_clock::time_point timing_start()
+        {
+            return s_host_timing ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
+        }
+
+        uint64_t get_ns_since(std::chrono::steady_clock::time_point start)
+        {
+            if (!s_host_timing) { return 0; }
+            return static_cast<uint64_t>(
+                std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
+        }
+
+        // Jobs submitted and not yet reaped, oldest first, with the lane each uses.
+        struct InflightRun
+        {
+            QueuedRun run;
+            std::size_t lane = 0;
+        };
+        std::deque<InflightRun> s_inflight;
+        // Idle lanes, the most recently freed last: a few jobs stay in flight, and taking the warm
+        // lane instead of the next of 256 in ring order keeps its job and binding state in the caches.
+        std::vector<std::size_t> s_free_lanes;
+
+        bool has_inflight()
+        {
+            return !s_inflight.empty();
+        }
+
+        std::size_t take_lane(const RuntimeContext& state)
+        {
+            if (s_free_lanes.size() + s_inflight.size() != state.ring.size())
+            {
+                // The ring was (re)built: every lane without a job in flight is idle.
+                std::vector<bool> busy(state.ring.size(), false);
+                for (const auto& inflight : s_inflight) { busy[inflight.lane] = true; }
+                s_free_lanes.clear();
+                for (std::size_t lane = state.ring.size(); lane-- > 0;)
+                {
+                    if (!busy[lane]) { s_free_lanes.push_back(lane); }
+                }
+            }
+            return s_free_lanes.back();
+        }
+
+        // Prepares and submits one job, timing it for the stats.
+        bool submit_timed(runner::DirectMlaModel& model,
+                          RuntimeSlot& slot,
+                          const std::vector<runner::DirectMlaExtent>& ifms,
+                          const std::vector<runner::DirectMlaExtent>& ofms,
+                          RunnerError& error)
+        {
+            const bool idle     = s_inflight.empty();
+            auto start          = timing_start();
+            const bool prepared = model.prepareExtents(ifms, ofms, &slot.binding, &error);
+            s_counters.extents_ns += get_ns_since(start);
+            if (!prepared) { return false; }
+            start                = timing_start();
+            const bool submitted = model.submit(slot.binding, &slot.job, RuntimeContext::RunnerJobTimeoutMs, &error);
+            const uint64_t ns    = get_ns_since(start);
+            s_counters.runner_ns += ns;
+            if (idle)
+            {
+                ++s_counters.idle_jobs;
+                s_counters.idle_runner_ns += ns;
+            }
+            if (submitted) { ++s_counters.jobs; }
+            return submitted;
+        }
+
+        // Reaps the oldest in-flight job and releases its run. Returns its device time.
+        uint64_t reap_oldest(RuntimeContext& state, std::string& first_error)
+        {
+            const auto reap_start = timing_start();
+            auto inflight         = std::move(s_inflight.front());
+            s_inflight.pop_front();
+            auto& slot = state.ring[inflight.lane];
+            RunnerError error;
+            uint64_t tile_us      = 0;
+            const auto wait_start = timing_start();
+            const auto result     = reap(state, slot, error);
+            s_counters.wait_ns += get_ns_since(wait_start);
+            if (result) { tile_us = result->deviceLatencyUs; }
+            else if (first_error.empty())
+            {
+                first_error =
+                    fmt::format("MLA-RT queued wait failed for {}: {}", state.paths[slot.model_index], describe(error));
+            }
+            if (s_free_lanes.size() + s_inflight.size() + 1 == state.ring.size())
+            {
+                s_free_lanes.push_back(inflight.lane);
+            }
+            inflight.run.release_locked();
+            s_counters.tile_us += tile_us;
+            s_counters.reap_ns += get_ns_since(reap_start);
+            return tile_us;
+        }
+
+        void drain_inflight(RuntimeContext& state) noexcept
+        {
+            std::string ignored;
+            while (!s_inflight.empty())
+            {
+                try
+                {
+                    reap_oldest(state, ignored);
+                }
+                catch (...)
+                {
+                    // Reaping releases runs; their destructors do not throw.
+                }
+            }
+            if (!ignored.empty()) { spdlog::warn("{}", ignored); }
+        }
+
+        // Submits the calling thread's queued runs, keeping at most `outstanding` jobs in flight
+        // (reaping the oldest to make room). Returns the device time of the jobs reaped meanwhile.
+        uint64_t submit_queued(RuntimeContext& state, std::size_t outstanding, std::string& first_error)
+        {
+            const auto submit_start     = timing_start();
+            const uint64_t reap_before  = s_counters.reap_ns;
+            const std::size_t run_count = s_queued_run_count;
+            s_queued_run_count          = 0;
+            const std::size_t depth     = state.ring.size();
+            outstanding                 = std::clamp<std::size_t>(outstanding, 1, depth);
+            uint64_t tile_us            = 0;
+            if (const char* message = connection_error(state)) { first_error = message; }
+            std::size_t next = 0;
+            RunnerError error;
+            while (first_error.empty() && next < run_count)
+            {
+                auto& queued = s_queued_runs[next];
+                if (s_inflight.size() >= outstanding)
+                {
+                    tile_us += reap_oldest(state, first_error);
+                    continue;
+                }
+                if (queued.connection_generation != state.connection_generation)
+                {
+                    first_error = "Queued MLA run belongs to a closed connection";
+                    break;
+                }
+                auto* model = state.models[queued.program->index].get();
+                if (!model)
+                {
+                    first_error = fmt::format("MLA model was released before queued execution: {}",
+                                              state.paths[queued.program->index]);
+                    break;
+                }
+                if (queued.program->relocation_unknown || queued.program->active_reloc != queued.relocation)
+                {
+                    // The driver rejects relocation changes on a model with pending jobs. Finish
+                    // its jobs before starting the next adapter.
+                    const bool busy = std::ranges::any_of(s_inflight, [&](const InflightRun& inflight) {
+                        return inflight.run.program->index == queued.program->index;
+                    });
+                    if (busy)
+                    {
+                        tile_us += reap_oldest(state, first_error);
+                        continue;
+                    }
+                    try
+                    {
+                        queued.program->activate_relocation(queued.relocation);
+                    }
+                    catch (const std::exception& failure)
+                    {
+                        first_error = failure.what();
+                        break;
+                    }
+                }
+                const std::size_t lane = take_lane(state);
+                auto& slot             = state.ring[lane];
+                try
+                {
+                    ready_slot(state, slot, *queued.program, queued.ifms, queued.ofms);
+                }
+                catch (const std::exception& failure)
+                {
+                    first_error = failure.what();
+                    break;
+                }
+                if (!submit_timed(*model, slot, queued.ifms, queued.ofms, error))
+                {
+                    // Another workload holds the shared job capacity: reap one of ours and retry.
+                    if (error.code == runner::kDirectMlaCapacityRejected && !s_inflight.empty())
+                    {
+                        tile_us += reap_oldest(state, first_error);
+                        continue;
+                    }
+                    first_error = fmt::format("MLA-RT queued submit failed for {}: {}",
+                                              state.paths[queued.program->index], describe(error));
+                    break;
+                }
+                slot.model_index = queued.program->index;
+                s_free_lanes.pop_back();
+                s_inflight.push_back({ std::move(queued), lane });
+                ++next;
+            }
+            // Runs that were not submitted release their ownership now.
+            for (std::size_t i = next; i < run_count; ++i)
+            {
+                if (s_queued_runs[i].program) { s_queued_runs[i].release_locked(); }
+            }
+            s_counters.submit_ns += get_ns_since(submit_start) - (s_counters.reap_ns - reap_before);
+            return tile_us;
+        }
+
+        // Directory for the instance links of one ELF: beside it when writable, else a per-user cache.
+        std::filesystem::path get_instance_link_dir(const std::filesystem::path& elf)
+        {
+            const auto beside = elf.parent_path() / ".llima_instances";
+            std::error_code error;
+            std::filesystem::create_directories(beside, error);
+            if (!error && ::access(beside.c_str(), W_OK) == 0) { return beside; }
+            const char* cache = std::getenv("XDG_CACHE_HOME");
+            const char* home  = std::getenv("HOME");
+            const std::filesystem::path root =
+                cache && *cache ? std::filesystem::path(cache) :
+                                  (home && *home ? std::filesystem::path(home) / ".cache" : std::filesystem::path());
+            if (root.empty()) { throw std::runtime_error("No writable directory for MLA model instance links"); }
+            const auto dir = root / "llima" / "instances"
+                             / fmt::format("{:016x}", std::hash<std::string> {}(elf.parent_path().string()));
+            std::filesystem::create_directories(dir);
+            return dir;
+        }
+
+        // Symlink i of elf in dir, created or repaired as needed (reused across runs).
+        std::string ensure_instance_link(const std::filesystem::path& dir, const std::filesystem::path& elf, size_t i)
+        {
+            const auto link = dir / fmt::format("{}.{}{}", elf.stem().string(), i, elf.extension().string());
+            std::error_code error;
+            if (std::filesystem::is_symlink(link, error) && std::filesystem::read_symlink(link, error) == elf)
+            {
+                return link.string();
+            }
+            std::filesystem::remove(link, error);
+            std::filesystem::create_symlink(elf, link);
+            return link.string();
+        }
+
+        // Extra instances of one ELF (streamed-MoE template slots, thousands per package). Runner
+        // rejects a repeated path in a batch, and single loads are slow, so the instances load in
+        // parallel batches of distinct symlinks to the ELF. A batch MLA-RT rejects falls back to
+        // single loads of its instances.
+        void load_instances(RuntimeContext& state, const std::vector<std::size_t>& indices)
+        {
+            constexpr std::size_t BatchSize = 256;
+            RunnerError error;
+            bool batched = true;
+            std::map<std::filesystem::path, std::filesystem::path> link_dirs;
+            std::map<std::filesystem::path, size_t> next_link;
+            std::vector<std::string> link_paths;
+            link_paths.reserve(indices.size());
+            for (const std::size_t index : indices)
+            {
+                const auto& elf      = state.paths[index];
+                auto [dir, inserted] = link_dirs.try_emplace(elf);
+                if (inserted) { dir->second = get_instance_link_dir(elf); }
+                link_paths.push_back(ensure_instance_link(dir->second, elf, next_link[elf]++));
+            }
+            for (std::size_t at = 0; at < indices.size(); at += BatchSize)
+            {
+                const size_t count = std::min(BatchSize, indices.size() - at);
+                const auto chunk   = std::span(indices).subspan(at, count);
+                std::vector<std::unique_ptr<runner::DirectMlaModel>> models;
+                if (batched)
+                {
+                    models = runner::DirectMlaModel::loadBatch(std::span(link_paths).subspan(at, count), &error);
+                    if (models.size() != count)
+                    {
+                        spdlog::warn("MLA-RT batch load of {} model instances failed ({}); loading them one at a time",
+                                     count, describe(error));
+                        batched = false;
+                        models.clear();
+                    }
+                }
+                if (!batched)
+                {
+                    for (const std::size_t index : chunk)
+                    {
+                        auto model = runner::DirectMlaModel::load(state.paths[index].string(), &error);
+                        if (!model)
+                        {
+                            throw std::runtime_error(fmt::format("MLA-RT failed to load model: {}: {}",
+                                                                 state.paths[index], describe(error)));
+                        }
+                        models.push_back(std::move(model));
+                    }
+                }
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    provision_ring(state, *models[i]);
+                    state.models[chunk[i]] = std::move(models[i]);
+                }
+            }
+        }
+
         void teardown_mla_rt(bool release_thread_queue)
         {
             auto& state = get_runtime_state();
@@ -425,11 +740,13 @@ namespace simaai::llima
         return s_context;
     }
 
-    std::shared_ptr<RuntimeProgram> RuntimeContext::reserve(std::filesystem::path path)
+    std::shared_ptr<RuntimeProgram> RuntimeContext::reserve(std::filesystem::path path, uint32_t instance)
     {
         path = std::filesystem::absolute(path).lexically_normal();
         std::lock_guard execution_lock(execution_mutex);
-        auto [it, inserted] = path_to_index.emplace(path, paths.size());
+        // Extra instances of one ELF are keyed "<path>#<instance>"; paths[] keeps the file.
+        auto key = instance == 0 ? path : std::filesystem::path(fmt::format("{}#{}", path.string(), instance));
+        auto [it, inserted] = path_to_index.emplace(std::move(key), paths.size());
         const auto index    = it->second;
         if (inserted)
         {
@@ -475,6 +792,7 @@ namespace simaai::llima
         std::lock_guard execution_lock(state.execution_mutex);
         const auto found = state.imported_buffers.find(buffer->get_allocation_generation());
         if (found == state.imported_buffers.end()) { return; }
+        drain_inflight(state);
 
         // Queued submissions retain their imports until their final wait completes.
         for (auto& slot : state.ring)
@@ -570,6 +888,7 @@ namespace simaai::llima
     {
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
+        drain_inflight(state);
         load();
         refresh_reloc();
         program_->activate_relocation(relocation_);
@@ -642,9 +961,19 @@ namespace simaai::llima
 
     void MlaModelWithBuffer::run_queue()
     {
-        if (!s_enable_queue || s_queued_run_count == 0) { return; }
+        if (!s_enable_queue) { return; }
         auto& state = get_runtime_state();
         std::lock_guard execution_lock(state.execution_mutex);
+        if (has_inflight())
+        {
+            // Streamed MoE left jobs in flight: submit behind them, then reap everything.
+            std::string first_error;
+            submit_queued(state, RuntimeContext::MaxOutstandingJobs, first_error);
+            while (has_inflight()) { reap_oldest(state, first_error); }
+            if (!first_error.empty()) { throw std::runtime_error(first_error); }
+            return;
+        }
+        if (s_queued_run_count == 0) { return; }
         const std::size_t run_count = s_queued_run_count;
         s_queued_run_count          = 0;
         const auto queue_start      = std::chrono::steady_clock::now();
@@ -732,6 +1061,8 @@ namespace simaai::llima
         }
         // Every submitted job has been reaped; retain vector capacity, release ownership.
         for (size_t i = 0; i < run_count; ++i) { s_queued_runs[i].release_locked(); }
+        s_counters.jobs += run_count;
+        s_counters.tile_us += total_tile_us;
         if (!first_error.empty()) { throw std::runtime_error(first_error); }
         if (s_profile)
         {
@@ -740,6 +1071,93 @@ namespace simaai::llima
                     .count();
             spdlog::info("MLA-RT queue: {} jobs, total tile={} us, wall={} us", run_count, total_tile_us, wall_us);
         }
+    }
+
+    MlaModelWithBuffer MlaModelStreamingAccess::create_instance(const std::filesystem::path& model_path,
+                                                                std::vector<MlaBufferSlice> ifms,
+                                                                std::vector<MlaBufferSlice> ofms,
+                                                                uint32_t instance)
+    {
+        MlaModelWithBuffer model(model_path, std::move(ifms), std::move(ofms));
+        if (instance != 0) { model.program_ = RuntimeContext::get_instance().reserve(model_path, instance); }
+        return model;
+    }
+
+    void MlaModelStreamingAccess::bind_relocation(MlaModelWithBuffer& model, std::span<const MlaRelocBinding> ports)
+    {
+        auto& state = get_runtime_state();
+        std::lock_guard execution_lock(state.execution_mutex);
+        if (model.program_->queued_runs != 0)
+        {
+            throw std::logic_error(
+                fmt::format("Relocation of {} changed while it has queued jobs", state.paths[model.program_->index]));
+        }
+        if (ports.empty())
+        {
+            model.reset_reloc();
+            return;
+        }
+        // Named in port order, which prepare_reloc binds them in (sorted names); the names also
+        // rebuild the relocation after a reconnect.
+        auto& named = model.reloc_buffers_;
+        if (named.size() != ports.size())
+        {
+            named.clear();
+            for (std::size_t i = 0; i < ports.size(); ++i) { named.emplace(fmt::format("{:05}", i), ports[i]); }
+        }
+        else { std::ranges::copy(ports, std::views::values(named).begin()); }
+        model.relocation_ = model.prepare_reloc(named, true);
+        model.program_->activate_relocation(model.relocation_);
+    }
+
+    void MlaModelStreamingAccess::submit_queue(std::size_t outstanding)
+    {
+        if (!MlaModelWithBuffer::s_enable_queue || s_queued_run_count == 0) { return; }
+        auto& state = get_runtime_state();
+        std::lock_guard execution_lock(state.execution_mutex);
+        std::string first_error;
+        submit_queued(state, outstanding, first_error);
+        if (!first_error.empty())
+        {
+            drain_inflight(state);
+            throw std::runtime_error(first_error);
+        }
+    }
+
+    void MlaModelStreamingAccess::run_queue_keep_last(std::size_t keep, std::size_t outstanding)
+    {
+        if (!MlaModelWithBuffer::s_enable_queue) { return; }
+        auto& state = get_runtime_state();
+        std::lock_guard execution_lock(state.execution_mutex);
+        std::string first_error;
+        submit_queued(state, std::max(outstanding, keep + 1), first_error);
+        while (first_error.empty() && s_inflight.size() > keep) { reap_oldest(state, first_error); }
+        if (!first_error.empty())
+        {
+            drain_inflight(state);
+            throw std::runtime_error(first_error);
+        }
+    }
+
+    void MlaModelStreamingAccess::set_host_timing(bool enabled)
+    {
+        std::lock_guard execution_lock(get_runtime_state().execution_mutex);
+        s_host_timing = enabled;
+    }
+
+    MlaHostCounters MlaModelStreamingAccess::get_host_counters()
+    {
+        std::lock_guard execution_lock(get_runtime_state().execution_mutex);
+        return s_counters;
+    }
+
+    void MlaModelStreamingAccess::wait_queue()
+    {
+        auto& state = get_runtime_state();
+        std::lock_guard execution_lock(state.execution_mutex);
+        std::string first_error;
+        while (!s_inflight.empty()) { reap_oldest(state, first_error); }
+        if (!first_error.empty()) { throw std::runtime_error(first_error); }
     }
 
     std::shared_ptr<const RuntimeRelocation>
@@ -824,6 +1242,18 @@ namespace simaai::llima
         require_connection();
         RunnerError error;
 
+        // Extra instances of one ELF (streamed MoE) load after the other models.
+        std::vector<std::size_t> instance_indices;
+        const auto defer_instance = [&](const std::filesystem::path& key, std::size_t index) {
+            const auto& path = state.paths[index];
+            if (key == path) { return false; }
+            if (!state.models[index] && !state.programs[index].expired() && path_matches_family(path, relative_dir))
+            {
+                instance_indices.push_back(index);
+            }
+            return true;
+        };
+
         // Deferred assets require serial fetch -> load -> evict, not batch loading.
         const bool must_pull = files != nullptr && files->pulls_files();
         if (!s_disable_parallel_load && !must_pull)
@@ -832,6 +1262,7 @@ namespace simaai::llima
             std::vector<std::size_t> batch_indices;
             for (const auto& [path, index] : state.path_to_index)
             {
+                if (defer_instance(path, index)) { continue; }
                 if (!state.models[index] && !state.programs[index].expired() && path_matches_family(path, relative_dir))
                 {
                     batch_paths.push_back(path.string());
@@ -853,11 +1284,13 @@ namespace simaai::llima
                     spdlog::info("Loaded model: {}", batch_paths[i]);
                 }
             }
+            load_instances(state, instance_indices);
             return;
         }
 
         for (const auto& [path, index] : state.path_to_index)
         {
+            if (defer_instance(path, index)) { continue; }
             if (state.models[index] || state.programs[index].expired() || !path_matches_family(path, relative_dir))
             {
                 continue;
@@ -874,12 +1307,14 @@ namespace simaai::llima
             }
             provision_ring(state, *model);
             state.models[index] = std::move(model);
-            if (files)
+            // Instances of an ELF load from its file after this loop, so it stays on disk.
+            if (files && !state.path_to_index.contains(path.string() + "#1"))
             {
                 files->evict(path); // delete disk copy (no-op on disk)
             }
             spdlog::info("Loaded model: {}", path);
         }
+        load_instances(state, instance_indices);
     }
 
     void MlaModelWithBuffer::free_all_models(const std::optional<std::filesystem::path>& relative_dir)

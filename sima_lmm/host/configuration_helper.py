@@ -1,4 +1,5 @@
 import sys
+from dataclasses import asdict
 from pathlib import Path
 import importlib
 import types
@@ -6,6 +7,7 @@ from typing import Any
 
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.config.streamed_moe import ExpertStreamingConfig
 from sima_lmm.model import (
     FileGenPrecision, VisionLanguageModel, LoraGenMode, GenConfiguration, LayerConfiguration
 )
@@ -40,6 +42,12 @@ _ENCODE_LAYER_PART: dict[str, tuple[bool, str]] = {
     "single_expert": (False, "EXPERT"),
     "group_weightedsum": (True, "WEIGHTEDSUM"),
     "single_weightedsum": (False, "WEIGHTEDSUM"),
+    "group_expert_template": (True, "EXPERT"),
+    "single_expert_template": (False, "EXPERT"),
+    "single_final_head": (False, "WEIGHTEDSUM"),
+    "group_moe_combine": (True, "POST"),
+    "single_moe_combine": (False, "POST"),
+    "single_moe_dense": (False, "POST"),
 }
 
 
@@ -170,6 +178,74 @@ def _fetch_configuration(
             lora_configuration[layer_id] = layer_configuration["lora"]
 
     return {"precision": precision_configuration, "lora": lora_configuration}
+
+
+# Config fields a configuration file may set (how units are compiled); the other fields describe
+# the checkpoint.
+COMPILE_SETTINGS = {
+    "moe_cfg": frozenset({
+        "pad_mlp_projections", "fused_expert_gate_up", "dense_split", "linear_out_proj_in_router",
+    }),
+    "linear_attn_cfg": frozenset({"decode_state_late", "decode_head_transpose", "masked_chunk_inverse"}),
+}
+
+
+def apply_model_configuration(model: VisionLanguageModel, configuration_path: Path) -> None:
+    """
+    Apply the model-level settings of a configuration file, before its layer configuration.
+
+    A configuration file may define get_model_configuration(model_properties) returning a dict
+    with optional entries "moe_cfg" and "linear_attn_cfg" (the COMPILE_SETTINGS fields of
+    MixtureOfExpertsConfig and LinearAttentionConfig) and "expert_streaming"
+    (ExpertStreamingConfig settings, merged into the defaults).
+    """
+    config_module = _import_file("private__configuration_file", configuration_path)
+    configure_model = getattr(config_module, "get_model_configuration", None)
+    if configure_model is None:
+        return
+    if not callable(configure_model):
+        _abort(f"get_model_configuration in {configuration_path} must be a function")
+    model_properties = {"num_hidden_layers": model.cfg.lm_cfg.num_hidden_layers}
+    try:
+        settings = configure_model(model_properties) or {}
+    except Exception as e:
+        _abort(
+            "The following error occurred while getting model configuration\n"
+            f"from {configuration_path}:\n{e}"
+        )
+    unknown = set(settings) - {*COMPILE_SETTINGS, "expert_streaming"}
+    if unknown:
+        _abort(f"Unknown model configuration entries in {configuration_path}: {sorted(unknown)}")
+    lm_cfg = model.cfg.lm_cfg
+    for section, allowed in COMPILE_SETTINGS.items():
+        target = getattr(lm_cfg, section)
+        for key, value in settings.get(section, {}).items():
+            if target is None:
+                _abort(f"{configuration_path}: {section} does not apply to this model")
+            if key not in allowed:
+                _abort(f"{configuration_path}: {section}.{key} is not a compile setting ({', '.join(sorted(allowed))})")
+            setattr(target, key, value)
+    if "linear_out_proj_in_router" in settings.get("moe_cfg", {}):
+        for layer in lm_cfg.moe_cfg.linear_out_proj_in_router:
+            if not (isinstance(layer, int) and 0 <= layer < len(lm_cfg.layer_types)
+                    and lm_cfg.layer_types[layer] == "linear_attention"):
+                _abort(
+                    f"{configuration_path}: moe_cfg.linear_out_proj_in_router: layer {layer} is not "
+                    "a linear-attention layer"
+                )
+    if "expert_streaming" in settings:
+        if model.cfg.expert_streaming is None:
+            _abort(f"{configuration_path}: expert_streaming needs a streamed MoE model")
+        merged = asdict(model.cfg.expert_streaming)
+        for key, value in settings["expert_streaming"].items():
+            if isinstance(value, dict) and isinstance(merged.get(key), dict):
+                merged[key].update(value)
+            else:
+                merged[key] = value
+        try:
+            model.cfg.expert_streaming = ExpertStreamingConfig.load(merged)
+        except ValueError as e:
+            _abort(f"{configuration_path}: {e}")
 
 
 def read_configuration_file(

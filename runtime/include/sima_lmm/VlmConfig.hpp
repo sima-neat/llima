@@ -229,6 +229,8 @@ namespace simaai::llima
         bool attn_output_gate = false;            // Qwen3.5: per-head sigmoid gate on attention output.
                                                   // NOLINT(readability-identifier-naming): JSON key
 
+        // Sliding-attention KV heads when they differ from the full-attention ones (Gemma 4).
+        std::optional<uint32_t> sliding_num_key_value_heads; // NOLINT(readability-identifier-naming): JSON key
 
         [[nodiscard]] uint32_t get_head_dim(LayerType layer_type) const
         {
@@ -238,18 +240,27 @@ namespace simaai::llima
             }
             return head_dim;
         }
+        [[nodiscard]] uint32_t get_num_key_value_heads(LayerType layer_type) const
+        {
+            if (layer_type == LayerType::SlidingAttention && sliding_num_key_value_heads.has_value())
+            {
+                return sliding_num_key_value_heads.value();
+            }
+            return num_key_value_heads;
+        }
         [[nodiscard]] uint32_t get_q_size(LayerType layer_type) const
         {
             return num_attention_heads * get_head_dim(layer_type);
         }
         [[nodiscard]] uint32_t get_kv_size(LayerType layer_type) const
         {
-            return num_key_value_heads * get_head_dim(layer_type);
+            return get_num_key_value_heads(layer_type) * get_head_dim(layer_type);
         }
     };
     NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(AttentionBlockConfig,
                                                     num_attention_heads,
                                                     num_key_value_heads,
+                                                    sliding_num_key_value_heads,
                                                     head_dim,
                                                     sliding_head_dim,
                                                     swa_enable,

@@ -7,6 +7,7 @@ import numpy as np
 from pathlib import Path
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.config.streamed_moe import ExpertStreamingConfig, is_gemma4_moe, is_streamed_moe_text_config
 from sima_lmm.utils import ceil_div, round_up_to
 from sima_lmm.logging import sima_log_warning
 
@@ -109,6 +110,7 @@ class VlmArchType(str, ExtensibleEnum):
     LLM_PHI3 = "llm-phi3"
     LLM_QWEN2 = "llm-qwen2"
     LLM_QWEN3 = "llm-qwen3"
+    LLM_QWEN3_5_MOE = "llm-qwen3_5_moe"
     VLM_CUSTOM = "vlm-custom"
     VLM_GEMMA3 = "vlm-gemma3"
     VLM_GEMMA4 = "vlm-gemma4"
@@ -547,9 +549,11 @@ class AttentionBlockConfig(BaseConfig):
 
     Attributes:
         num_attention_heads: The number of attention heads.
-        num_key_value_heads: The number of key/value heads.
+        num_key_value_heads: The number of key/value heads (full-attention layers when
+            sliding_num_key_value_heads is set).
         head_dim: The full/default dimension of query, key, and value heads.
         sliding_head_dim: Optional sliding-attention head dimension override.
+        sliding_num_key_value_heads: Optional sliding-attention KV head count override.
         swa_enable: The flag to turn on sliding window attention.
         sliding_window: The size of sliding window for SWA.
         attention_bias: Reserved for future.
@@ -560,6 +564,7 @@ class AttentionBlockConfig(BaseConfig):
     num_key_value_heads: int = 0
     head_dim: int = 0
     sliding_head_dim: int | None = None
+    sliding_num_key_value_heads: int | None = None
     swa_enable: bool = False
     sliding_window: int = 0
     attention_bias: bool = False
@@ -577,6 +582,17 @@ class AttentionBlockConfig(BaseConfig):
         if "global_head_dim" in text_cfg and text_cfg["global_head_dim"] is not None:
             self.sliding_head_dim = self.head_dim
             self.head_dim = text_cfg["global_head_dim"]
+        # Full-attention layers with their own KV head count (Gemma 4 num_global_key_value_heads).
+        if (
+            text_cfg.get("num_global_key_value_heads") is not None
+            and text_cfg["num_global_key_value_heads"] != self.num_key_value_heads
+        ):
+            self.sliding_num_key_value_heads = self.num_key_value_heads
+            self.num_key_value_heads = text_cfg["num_global_key_value_heads"]
+        for layer_type in set(layer_types) & {"full_attention", "sliding_attention"}:
+            heads = self.get_num_key_value_heads(layer_type)
+            if heads <= 0 or self.num_attention_heads <= 0 or self.num_attention_heads % heads:
+                raise ValueError(f"Q heads must be divisible by KV heads for {layer_type}")
         self.swa_enable = any("sliding_attention" in lt for lt in layer_types)
         if self.sliding_window is None:
             self.sliding_window = 0
@@ -590,7 +606,12 @@ class AttentionBlockConfig(BaseConfig):
         return self.num_attention_heads * self.get_head_dim(layer_type)
 
     def get_kv_size(self, layer_type: str) -> int:
-        return self.num_key_value_heads * self.get_head_dim(layer_type)
+        return self.get_num_key_value_heads(layer_type) * self.get_head_dim(layer_type)
+
+    def get_num_key_value_heads(self, layer_type: str) -> int:
+        if layer_type == "sliding_attention" and self.sliding_num_key_value_heads is not None:
+            return self.sliding_num_key_value_heads
+        return self.num_key_value_heads
 
 
 @dataclass
@@ -621,12 +642,24 @@ class MlpBlockConfig(BaseConfig):
 
 @dataclass
 class LinearAttentionConfig(BaseConfig):
-    """Configuration of Gated DeltaNet linear-attention layers (Qwen3.5)."""
+    """Configuration of Gated DeltaNet linear-attention layers (Qwen3.5).
+
+    Attributes:
+        decode_state_late: Single-token units take the recurrent state as the second operand of
+            the decay multiply and the state add, so its load overlaps the other layers. Exact.
+        decode_head_transpose: Single-token units split their one-channel heads (beta, decay)
+            with one transpose instead of one slice per head. Exact.
+        masked_chunk_inverse: Prefill units build the chunk inverse with masks instead of
+            unaligned channel slices, which lower to quantized selector convolutions.
+    """
     conv_kernel_dim: int = 0
     key_head_dim: int = 0
     value_head_dim: int = 0
     num_key_heads: int = 0
     num_value_heads: int = 0
+    decode_state_late: bool = False
+    decode_head_transpose: bool = False
+    masked_chunk_inverse: bool = False
 
     @property
     def key_dim(self) -> int:
@@ -658,21 +691,71 @@ class MixtureOfExpertsConfig(BaseConfig):
         num_experts_per_tok: Number of experts the router activates per token (top-k).
         norm_topk_prob: Whether the selected routing weights are divided by their sum.
             Only meaningful when the softmax runs over all experts before the top-k
-            (OLMoE); HF defaults it to False.
+            (OLMoE, Qwen3.5-MoE); HF defaults it to False.
+        moe_intermediate_size: Intermediate size of one routed expert; 0 when the experts
+            use the dense MlpBlockConfig.intermediate_size.
+        shared_expert_intermediate_size: Intermediate size of the always-active shared
+            expert gated by sigmoid(shared_expert_gate); 0 when there is none.
+        streamed_experts: Compile one relocatable expert template per token width instead of
+            one model per expert; the runtime streams each expert's weights into it.
+        expert_output_norm: The routed experts' sum is RMS-normalized and added to a dense MLP
+            branch by a per-layer combine unit (Gemma 4 MoE).
+        pad_mlp_projections: Compute gate and up as one projection and zero-pad MLP projection
+            outputs to a multiple of 512 channels, so they split over 32 tiles (Gemma 4 MoE).
+        fused_expert_gate_up: The expert template computes gate and up as one projection
+            (Qwen3.5-MoE).
+        dense_split: The single-token dense branch (shared expert or dense MLP) is its own unit,
+            which the MLA runs while the host routes.
+        linear_out_proj_in_router: Linear-attention layers whose single-token router, kept
+            BF16, applies out_proj (layers with activation outliers in its input).
     """
     num_experts: int = 0
     num_experts_per_tok: int = 0
     norm_topk_prob: bool = False
+    moe_intermediate_size: int = 0
+    shared_expert_intermediate_size: int = 0
+    streamed_experts: bool = False
+    expert_output_norm: bool = False
+    pad_mlp_projections: bool = False
+    fused_expert_gate_up: bool = False
+    dense_split: bool = False
+    linear_out_proj_in_router: list[int] = field(default_factory=list)
 
     def set_config(self, text_cfg: dict):
         # gpt_oss/Mixtral use "num_local_experts"; OLMoE uses "num_experts".
         self.num_experts = text_cfg.get(
             "num_local_experts", text_cfg.get("num_experts", 0)
         )
+        # Gemma 4 names the top-k "top_k_experts".
         self.num_experts_per_tok = text_cfg.get(
-            "num_experts_per_tok", text_cfg.get("experts_per_token", 0)
+            "num_experts_per_tok",
+            text_cfg.get("experts_per_token", text_cfg.get("top_k_experts", 0)),
         )
-        self.norm_topk_prob = text_cfg.get("norm_topk_prob", False)
+        gemma4_moe = is_gemma4_moe(text_cfg)
+        # Qwen3.5-MoE and Gemma 4 always renormalize the top-k weights; their configs omit the key.
+        self.norm_topk_prob = text_cfg.get(
+            "norm_topk_prob", text_cfg.get("model_type") == "qwen3_5_moe_text" or gemma4_moe
+        )
+        self.moe_intermediate_size = text_cfg.get("moe_intermediate_size") or 0
+        self.shared_expert_intermediate_size = text_cfg.get("shared_expert_intermediate_size") or 0
+        self.streamed_experts = is_streamed_moe_text_config(text_cfg)
+        self.expert_output_norm = gemma4_moe
+        self.pad_mlp_projections = gemma4_moe
+        qwen35_moe = self.streamed_experts and text_cfg.get("model_type") == "qwen3_5_moe_text"
+        self.fused_expert_gate_up = qwen35_moe
+        self.dense_split = self.streamed_experts
+        self.linear_out_proj_in_router = [2, 33, 36, 37] if qwen35_moe else []
+
+    def uses_dense_unit(self, num_tokens: int) -> bool:
+        """Whether the single-token dense branch of a streamed MoE layer is its own unit."""
+        return (
+            self.streamed_experts and self.dense_split and num_tokens == 1
+            and (self.expert_output_norm or bool(self.shared_expert_intermediate_size))
+        )
+
+    def linear_out_proj_runs_in_router(self, num_tokens: int, layer_idx: int) -> bool:
+        """Whether a single-token linear unit leaves out_proj to its router."""
+        return self.streamed_experts and num_tokens == 1 and layer_idx in self.linear_out_proj_in_router
 
 
 @dataclass
@@ -755,6 +838,8 @@ class LanguageModelConfig(BaseConfig):
         hidden_size_per_layer_input: Gemma4 per-layer residual embedding input size.
         num_kv_shared_layers: Gemma4 count of final layers that reuse earlier K/V caches.
         use_double_wide_mlp: Gemma4 doubles shared-layer MLP width when enabled.
+        attention_k_eq_v: Gemma4 full-attention layers have no v_proj; their values are the
+            normalized key projection.
         attn_logit_softcapping: Gemma 2 attention logit soft capping.
         final_logit_softcapping: Gemma 2 final logit soft capping.
         lm_head_num_splits: The number of head splits by the compiler.
@@ -783,6 +868,7 @@ class LanguageModelConfig(BaseConfig):
     hidden_size_per_layer_input: int = 0
     num_kv_shared_layers: int = 0
     use_double_wide_mlp: bool = False
+    attention_k_eq_v: bool = False
     attn_logit_softcapping: float | None = None
     final_logit_softcapping: float | None = None
     lm_head_num_splits: int = 1
@@ -896,7 +982,7 @@ class LanguageModelConfig(BaseConfig):
             model_format == ModelFormat.FORMAT_HF
             and (
                 (lm_arch == LlmArchType.GEMMA and not self.model_type.startswith("gemma4"))
-                or text_cfg.get("model_type") == "qwen3_5_text"
+                or text_cfg.get("model_type") in ("qwen3_5_text", "qwen3_5_moe_text")
             )
         )
         self.layer_types = layer_types
@@ -910,6 +996,7 @@ class LanguageModelConfig(BaseConfig):
             "hidden_size_per_layer_input",
             "num_kv_shared_layers",
             "use_double_wide_mlp",
+            "attention_k_eq_v",
         ):
             if key in text_cfg:
                 setattr(self, key, text_cfg[key])
@@ -933,14 +1020,23 @@ class LanguageModelConfig(BaseConfig):
             rope_scaling_cfg.rope_type = "mrope"
 
         if any(t == "linear_attention" for t in layer_types):
+            qwen35_moe = text_cfg.get("model_type") == "qwen3_5_moe_text"
             self.linear_attn_cfg = LinearAttentionConfig(
                 conv_kernel_dim=text_cfg.get("linear_conv_kernel_dim", 0),
                 key_head_dim=text_cfg.get("linear_key_head_dim", 0),
                 value_head_dim=text_cfg.get("linear_value_head_dim", 0),
                 num_key_heads=text_cfg.get("linear_num_key_heads", 0),
                 num_value_heads=text_cfg.get("linear_num_value_heads", 0),
+                decode_state_late=qwen35_moe,
+                decode_head_transpose=qwen35_moe,
+                masked_chunk_inverse=qwen35_moe,
             )
         self._calc_lm_head_splits()
+
+    @property
+    def streamed_moe(self) -> bool:
+        """Whether the routed experts are streamed (MixtureOfExpertsConfig.streamed_experts)."""
+        return self.moe_cfg is not None and self.moe_cfg.streamed_experts
 
     def is_kv_shared_layer(self, layer_idx: int) -> bool:
         first_shared_layer = self.num_hidden_layers - self.num_kv_shared_layers
@@ -1180,6 +1276,8 @@ class VlmConfig(BaseConfig):
         mm_cfg (MMConnectionConfig | None): The settings of multi-modal connection.
         lm_cfg (LanguageModelConfig): The settings of language model.
         pipeline_cfg (PipelineConfig): The settings of application pipeline.
+        expert_streaming (ExpertStreamingConfig | None): Runtime settings of streamed MoE
+            experts; None unless MixtureOfExpertsConfig.streamed_experts.
     """
     model_name: str = ""
     model_type: VlmArchType | None = None
@@ -1188,9 +1286,12 @@ class VlmConfig(BaseConfig):
     lm_cfg: LanguageModelConfig = field(default_factory=LanguageModelConfig)
     pipeline_cfg: PipelineConfig = field(default_factory=PipelineConfig)
     audio_cfg: AudioModelConfig | None = None
+    expert_streaming: ExpertStreamingConfig | None = None
 
     @staticmethod
     def load(vlm_cfg: dict) -> "VlmConfig":
+        if vlm_cfg.get("expert_streaming") is not None:
+            vlm_cfg["expert_streaming"] = ExpertStreamingConfig.load(vlm_cfg["expert_streaming"])
         if vlm_cfg.get("audio_cfg") is not None:
             audio = AudioModelConfig()
             audio.set_config(vlm_cfg["audio_cfg"])
@@ -1282,6 +1383,8 @@ class VlmConfig(BaseConfig):
         if is_gemma4_assistant:
             vlm_cfg.lm_cfg.set_gemma4_assistant_config(model_cfg)
         vlm_cfg.model_name = source_model_name
+        if vlm_cfg.lm_cfg.streamed_moe:
+            vlm_cfg.expert_streaming = ExpertStreamingConfig.for_model(text_model_type)
 
         if is_vlm:
             vlm_cfg.model_type = VlmArchType(f"vlm-{model_type}")
@@ -1459,6 +1562,10 @@ class VlmConfig(BaseConfig):
             )
             else 1
         )
+        streamed_moe = lm_cfg.streamed_moe
+        moe_dense_unit = streamed_moe and lm_cfg.moe_cfg.uses_dense_unit(1)
+        if streamed_moe and (is_speculative_draft or not layer_types):
+            raise NotImplementedError("Streamed MoE experts need layer_types and no speculative decoding")
         if layer_types:
             if len(layer_types) != lm_cfg.num_hidden_layers:
                 raise ValueError(
@@ -1482,7 +1589,20 @@ class VlmConfig(BaseConfig):
                         layers.append(LayerID("single_pre", i))
                         layers.append(LayerID("single_post", i))
                         continue
-                    if lm_cfg.moe_cfg is not None:
+                    if streamed_moe:
+                        # A router per layer; the routed experts run on the shared templates below.
+                        layers.append(LayerID("group_pre", i))
+                        if i < lm_cfg.num_hidden_layers - 1:
+                            layers.append(LayerID("group_router", i))
+                            if lm_cfg.moe_cfg.expert_output_norm:
+                                layers.append(LayerID("group_moe_combine", i))
+                        layers.append(LayerID("single_pre", i))
+                        layers.append(LayerID("single_router", i))
+                        if moe_dense_unit:
+                            layers.append(LayerID("single_moe_dense", i))
+                        if lm_cfg.moe_cfg.expert_output_norm:
+                            layers.append(LayerID("single_moe_combine", i))
+                    elif lm_cfg.moe_cfg is not None:
                         # MoE layers replace the single post (MLP) part with a router
                         # plus one model per expert, for both group and single paths.
                         num_experts = lm_cfg.moe_cfg.num_experts
@@ -1513,6 +1633,12 @@ class VlmConfig(BaseConfig):
                 elif t == "linear_attention":
                     layers.append(LayerID("group_linear", i))
                     layers.append(LayerID("single_linear", i))
+                    if streamed_moe:
+                        # The router owns the MoE block, as for attention layers.
+                        layers.append(LayerID("group_router", i))
+                        layers.append(LayerID("single_router", i))
+                        if moe_dense_unit:
+                            layers.append(LayerID("single_moe_dense", i))
                 else:
                     raise ValueError(f"Unsupported layer type: {t}")
             # Cache models are shared across layers; include only for kinds that exist
@@ -1579,6 +1705,11 @@ class VlmConfig(BaseConfig):
                     ))
             if has_conv and layer_types[-1] == "conv":
                 layers.append(LayerID("conv_post_final", lm_cfg.num_hidden_layers - 1))
+            if streamed_moe:
+                # One expert template per token width, and the output norm and lm_head.
+                layers.append(LayerID("group_expert_template", 0))
+                layers.append(LayerID("single_expert_template", 0))
+                layers.append(LayerID("single_final_head", lm_cfg.num_hidden_layers - 1))
         else:
             # Fallback: attention-only if no layer_types
             if not (is_gemma4_mtp_draft or is_dflash_draft):
@@ -1672,9 +1803,12 @@ def get_model_arch_gen(
     """
     lm_arch = None
     t_reg = re.fullmatch(
-        r"(?P<arch>[a-zA-Z]+(?:_[a-zA-Z]+)*?)(?P<gen>\d+(?:_\d+)*)?(?:_vl|_vision)?(?:_text)?",
+        r"(?P<arch>[a-zA-Z]+(?:_[a-zA-Z]+)*?)(?P<gen>\d+(?:_\d+)*)?(?P<variant>_moe)?"
+        r"(?:_vl|_vision)?(?:_text)?",
         text_type,
     )
+    if t_reg is None:
+        raise NotImplementedError(f"Unsupported LLM architecture: {text_type}")
     for arch in LlmArchType.values():
         if arch == t_reg.group("arch"):
             lm_arch = LlmArchType(arch)
@@ -1690,6 +1824,8 @@ def get_model_arch_gen(
         vm_arch = None
 
     gen = t_reg.group("gen")
+    if t_reg.group("variant"):
+        gen = f"{gen or ''}{t_reg.group('variant')}"
     return vm_arch, lm_arch, gen
 
 

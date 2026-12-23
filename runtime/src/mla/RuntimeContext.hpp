@@ -1,6 +1,7 @@
 #pragma once
 
 // Backend ownership stays private; model wrappers own bindings and lease programs.
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -47,12 +48,14 @@ namespace simaai::llima
         bool relocation_unknown = false;                       // A failed update left either binding in effect.
     };
 
-    // One fixed submission lane; every lane is idle whenever execution_mutex is free.
+    // One fixed submission lane. Every lane is idle whenever execution_mutex is free, except the
+    // lanes of jobs streamed MoE left in flight (MlaModelStreamingAccess::submit_queue), which
+    // every other use of the lanes reaps first.
     struct RuntimeSlot
     {
         runner::DirectMlaJob job { runner::DirectMlaCollection::Caller };
         runner::DirectMlaPreparedBinding binding;
-        // Imports this lane's binding or job may still hold since it was last rebuilt.
+        // Imports this lane's binding or job may still hold since it was last rebuilt (sorted).
         std::vector<const runner::DirectMlaImport*> imports;
         size_t model_index = 0;
         // A released lane holds no job and is rebuilt before its next submission.
@@ -66,7 +69,8 @@ namespace simaai::llima
     public:
 
         // Lanes in the submission ring, MLA-RT's per-connection job limit. A queue's job i takes
-        // lane i every step, so a lane keeps the binding and imports of one job.
+        // lane i every step, so a lane keeps the binding and imports of one job. Streamed MoE,
+        // which leaves jobs in flight, takes the most recently freed lane instead.
         static constexpr size_t RunnerQueueDepth = 256;
         // Jobs LLiMa keeps outstanding at once. MLA-RT runs a context's jobs in submit order, so
         // another workload's job waits behind at most this many.
@@ -75,7 +79,9 @@ namespace simaai::llima
         // The largest timeout Runner accepts, so a job waits without a deadline.
         static constexpr uint32_t RunnerJobTimeoutMs = std::numeric_limits<uint32_t>::max();
         static RuntimeContext& get_instance();
-        std::shared_ptr<RuntimeProgram> reserve(std::filesystem::path path);
+        // instance > 0 reserves a separate copy of the ELF with its own relocation (streamed-MoE
+        // expert template slots).
+        std::shared_ptr<RuntimeProgram> reserve(std::filesystem::path path, uint32_t instance = 0);
         // Serializes MLA calls and the program/import ownership registry.
         std::recursive_mutex execution_mutex;
         std::unique_ptr<runner::DirectMlaContext> lease;

@@ -1,0 +1,210 @@
+# Streamed Mixture-of-Experts
+
+LLiMa runs MoE models whose experts do not fit the card's MLA memory with streamed experts.
+Supported models: Qwen3.5-35B-A3B and Gemma 4 26B-A4B. The compiler rejects other checkpoints of
+these model types.
+
+- The routed experts' weights stay in an expert source outside MLA memory: the PCIe host, or
+  record files on the card's NVMe (`expert_streaming.source`).
+- The card keeps a cache of recently used experts in MLA memory, filled before the first prompt
+  from a hot list shipped for each model.
+- Records are read from the expert source when a layer routes to them.
+- The next layers' experts are predicted and read ahead while the current layer runs.
+
+Everything else is ordinary LLiMa: attention, Gated DeltaNet, the routers, the shared or dense
+MLP, the KV cache and the lm_head.
+
+## How a layer runs
+
+| Unit | Runs | Does |
+| --- | --- | --- |
+| `router` | every layer | attention projection and residual, the norm, the expert logits (decode selects the top-k on the host), and the expert accumulator seed |
+| `moe_dense` | decode, after the router | Qwen3.5: the gated shared expert. Gemma 4: the dense MLP. Queued right after the router, so the MLA runs it while the host routes. |
+| `moe_expert_template` | once per selected expert | `acc + w * expert(x)`, with relocatable weights bound to the expert's record in the cache |
+| `moe_combine` | Gemma 4 | the dense MLP output plus the normalized expert sum, plus the residual |
+| `final_head` | last layer | the output norm and the lm_head |
+
+One expert template per token width serves every layer and expert. A cache entry stays bound to
+its own template instance, so a hit costs no rebind.
+
+## Compile
+
+1. Qwen3.5-35B-A3B only: it is published as a VLM checkpoint. Make a text-only view of it:
+
+   ```bash
+   llima-text-only-checkpoint Qwen3.5-35B-A3B Qwen3.5-35B-A3B-text
+   ```
+
+   Gemma 4 26B-A4B needs no view: compile its checkpoint directly.
+
+2. Compile with the model's configuration file (see
+   [compilation_genai.md](compilation_genai.md)):
+
+   ```bash
+   llima-compile Qwen3.5-35B-A3B-text -o out -c qwen3_5_35b_a3b_config.py
+   llima-compile gemma-4-26B-A4B-it -o out -c gemma4_26b_a4b_config.py --input_height 240 --input_width 240
+   ```
+
+   Streamed experts are text only. For Gemma 4, the configuration file skips the vision and audio
+   parts, and the package runs with vision off (`SIMA_LLIMA_RUN_DISABLE_VISION=1`). Gemma 4
+   checkpoints still need `--input_height` and `--input_width`; their value does not change the
+   text-only package, but must be a multiple of 48, such as 240.
+
+   Streamed-MoE models compile with a `--language_group_size` of 256 by default: prefill reads and
+   binds every routed expert once per group, so a larger group streams fewer experts per prompt.
+   Prompts are padded to a multiple of the group, so a smaller group (`--language_group_size 128`)
+   suits short prompts.
+
+   The streamed-MoE units are configured with `part` `EXPERT` (the expert template), `ROUTER`,
+   `POST` (the dense branch and Gemma 4's combine unit) and `WEIGHTEDSUM` (the final head).
+   Block-quantized INT4 experts, with the units whose inputs have activation outliers kept BF16:
+
+   ```python
+   # qwen3_5_35b_a3b_config.py
+   _BF16_UNITS = {
+       ("LINEAR", 0), ("LINEAR", 2), ("LINEAR", 33), ("LINEAR", 36), ("LINEAR", 37),
+       ("PRE", 3), ("PRE", 7), ("ROUTER", 7), ("ROUTER", 11), ("ROUTER", 35),
+   }
+   # Layers whose router applies the Gated DeltaNet out_proj (moe_cfg.linear_out_proj_in_router).
+   _OUT_PROJ_IN_ROUTER = {2, 33, 36, 37}
+
+   def get_layer_configuration(model_properties, layer):
+       part, index = layer["part"], layer["index"]
+       if part == "VISION":
+           return {"compile": False}
+       if not layer["is_group"] and index in _OUT_PROJ_IN_ROUTER and part in ("LINEAR", "ROUTER"):
+           return {"precision": "BF16" if part == "ROUTER" else "A_BF16_W_INT4"}
+       if part == "CACHE" or (part, index) in _BF16_UNITS:
+           return {"precision": "BF16"}
+       if part in ("ROUTER", "POST"):
+           return {"precision": "A_BF16_W_INT8"}
+       return {"precision": "A_BF16_W_INT4"}
+   ```
+
+   ```python
+   # gemma4_26b_a4b_config.py
+   def get_layer_configuration(model_properties, layer):
+       part = layer["part"]
+       if part in ("VISION", "AUDIO"):
+           return {"compile": False}
+       if part == "CACHE":
+           return {"precision": "BF16"}
+       if part == "ROUTER" and layer["is_group"]:
+           return {"precision": "A_BF16_W_INT8"}
+       return {"precision": "A_BF16_W_INT4"}
+   ```
+
+   How the streamed-MoE units are built is set by fields of `lm_cfg.moe_cfg`
+   (`MixtureOfExpertsConfig`) and `lm_cfg.linear_attn_cfg` (`LinearAttentionConfig`), in
+   `sima_lmm/config/vlm_config.py`, with these defaults:
+
+   - Qwen3.5: `moe_cfg` `fused_expert_gate_up`, `dense_split` and
+     `linear_out_proj_in_router = [2, 33, 36, 37]`; `linear_attn_cfg` `decode_state_late`,
+     `decode_head_transpose` and `masked_chunk_inverse`.
+   - Gemma 4: `moe_cfg` `pad_mlp_projections` and `dense_split`.
+
+   To override them or the runtime settings, define `get_model_configuration()` in the
+   configuration file and return
+   `{"moe_cfg": {...}, "linear_attn_cfg": {...}, "expert_streaming": {...}}`.
+
+3. Write the records, the record indexes, the hot list and the router gates:
+
+   ```bash
+   llima-expert-records Qwen3.5-35B-A3B-text out --host-out /var/lib/llima/experts/Qwen3.5-35B-A3B -j 8
+   llima-expert-gates extract Qwen3.5-35B-A3B-text out/sima_files/expert_files/router_gates.bin
+   ```
+
+   `llima-expert-records` writes:
+
+   - The package's `expert_files/n<N>/index.json` record indexes and the `record_crc32.bin`
+     record checksums.
+   - The package's `expert_files/expert_hotlist.txt`: the experts the cache is filled with
+     before the first prompt. Each supported model ships a fixed hot list, counted from a fixed
+     corpus of general prompts; it does not depend on the user's prompts and needs no
+     calibration.
+   - With `--host-out <dir>`, the host record tree `<dir>/<layer>/<expert>.bin` for the PCIe
+     expert server.
+   - With `--card-records <dir>`, the card record files for the NVMe source:
+     `<dir>/layer_<L>.bin`, the records of layer L back to back in expert order (the same bytes
+     as the host tree).
+
+   Give one or both, for the expert sources the package is deployed with.
+
+   `llima-deploy` copies `expert_files/` with the package. The records are not part of the
+   package: they stay on the host, or are copied to the card's NVMe (see below).
+
+4. Optional: fit the predictor gates to the model's routing. Run a few prompts with
+   `SIMA_LLIMA_EXPERT_DEBUG=route_dump=/data/route_<n>.txt`, then, with the model's layers and
+   experts (Qwen3.5-35B-A3B: 40 and 256, Gemma 4 26B-A4B: 30 and 128):
+
+   ```bash
+   G=out/sima_files/expert_files
+   llima-expert-gates extract Qwen3.5-35B-A3B-text gates.bin
+   llima-expert-gates fit gates.bin $G/router_gates.bin route_*.txt --num-layers 40 --num-experts 256
+   llima-expert-gates fit gates.bin $G/router_gates_far.bin route_*.txt --num-layers 40 --num-experts 256 --step 2
+   ```
+
+   The fit changes only which records are read ahead, never the output. Gemma 4 reads two layers
+   ahead only with `expert_streaming.prefetch_far_topk` set (for example 8).
+
+## Expert sources
+
+### PCIe
+
+`source` `pcie` (the default). On the PCIe host, build and start the expert server once and keep
+it running. See [tools/pcie_expert_server/README.md](../tools/pcie_expert_server/README.md):
+
+```bash
+sudo systemctl enable --now llima-pcie-expert-server@4
+```
+
+Records land by the card's eDMA straight into the cache. The card-to-host protocol is documented
+in `runtime/src/language/streamed_moe/PcieProtocol.hpp`; the card runtime and the server both
+include it.
+
+### NVMe
+
+`source` `nvme`: the card reads the records from its local storage; no host is needed.
+
+1. Write the card record files with `llima-expert-records ... --card-records <dir>` (step 3 of
+   the compile).
+2. Copy `<dir>/layer_*.bin` to the card's NVMe, for example to `/media/nvme/expert_records`.
+3. In the package's `devkit/vlm_config.json` (or the configuration file's `expert_streaming`),
+   set `expert_streaming.source` to `"nvme"` and `expert_streaming.nvme.records_dir` to that
+   directory (absolute, or relative to the package).
+
+Each layer file must hold `num_experts` records of the index's record size. Keep the files on a
+file system with `O_DIRECT` (not tmpfs or NFS), or reads go through the page cache.
+
+## Runtime settings
+
+The package's `devkit/vlm_config.json` has an `expert_streaming` section. The compiler writes the
+defaults of the model (Qwen3.5 / Gemma 4 where they differ):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `source` | `pcie` | expert source: `pcie` (host expert server) or `nvme` (card record files) |
+| `pcie.queue` | 4 | data queue of the host expert server |
+| `nvme.records_dir` | (none) | directory of the card record files `layer_<L>.bin`; required with `source` `nvme` |
+| `cache_bytes` | 8000000000 | expert cache budget in MLA memory |
+| `preload.keep_free` | 1500 | cache entries the hot-list preload leaves free for the first prompt |
+| `fixed_order` | false | accumulate experts in routing order: outputs then do not depend on cache contents or read timing (reproducible, slower) |
+| `prefetch_topk` | 10 / 5 | next-layer experts read ahead per decode layer |
+| `prefetch_far_topk` | 8 / 0 | experts of the layer after next read ahead |
+| `prefill_slots` | 72 / 64 | prefill expert template instances |
+
+The last three are tuned per model; the other tuning is fixed in the runtime.
+
+Diagnostics are off by default. Set them in `expert_streaming.debug`, or without editing the
+package through `SIMA_LLIMA_EXPERT_DEBUG`, a comma list of these options:
+
+- `stats`: per-phase counters after each prefill and decode
+- `route_dump=<file>`: routed and predicted experts of every decode layer (input of
+  `llima-expert-gates fit`)
+- `usage_file=<file>`: expert use counts after each answer
+- `verify_crc`: check landed records against `record_crc32.bin`
+
+## Limits
+
+- Speculative decoding and LoRA are not supported with streamed experts.
+- The expert source serves one record set, so every token width must share records.

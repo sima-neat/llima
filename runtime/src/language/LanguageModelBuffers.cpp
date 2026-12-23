@@ -181,7 +181,8 @@ namespace simaai::llima
             {
                 if (cfg_.pipeline_cfg.use_strided_kv_cache)
                 {
-                    cache_shape = { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens,
+                    cache_shape = { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(cfg_.lm_cfg.layer_types[i]),
+                                    cfg_.pipeline_cfg.max_num_tokens,
                                     cfg_.lm_cfg.attn_cfg.get_head_dim(cfg_.lm_cfg.layer_types[i]) };
                 }
                 else
@@ -198,7 +199,8 @@ namespace simaai::llima
                     {
                         // Keep the logical C=1 scale shape. MLABuffer aligns each BF16 row to
                         // the 16-byte MLA row required by the physical HWC16 layout.
-                        std::vector<size_t> scale_shape = { cfg_.lm_cfg.attn_cfg.num_key_value_heads,
+                        std::vector<size_t> scale_shape = { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(
+                                                                cfg_.lm_cfg.layer_types[i]),
                                                             cfg_.pipeline_cfg.max_num_tokens, 1 };
                         define_cache_buffer(fmt::format("cache_key_scale_l{}", i), scale_shape);
                         define_cache_buffer(fmt::format("cache_val_scale_l{}", i), scale_shape);
@@ -315,7 +317,8 @@ namespace simaai::llima
             }
 
             // Mixture-of-Experts working buffers (router outputs + per-expert outputs).
-            if (cfg_.lm_cfg.is_moe())
+            if (workspace_->streamed_moe) { workspace_->streamed_moe->define_buffers(num_tokens); }
+            else if (cfg_.lm_cfg.is_moe())
             {
                 const uint16_t num_experts = cfg_.lm_cfg.moe_cfg.value().num_experts;
                 const uint16_t top_k       = cfg_.lm_cfg.moe_cfg.value().num_experts_per_tok;

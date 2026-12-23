@@ -65,6 +65,11 @@ namespace simaai::llima
 
     void LanguageModel::run_moe_post(std::map<uint8_t, MlaBufferSlice>* ifm_map, uint16_t num_tokens, uint8_t layer_idx)
     {
+        if (workspace_->streamed_moe)
+        {
+            workspace_->streamed_moe->run_layer(ifm_map, num_tokens, layer_idx);
+            return;
+        }
         const auto& moe            = cfg_.lm_cfg.moe_cfg.value();
         const uint16_t num_experts = moe.num_experts;
         const uint16_t top_k       = moe.num_experts_per_tok;

@@ -68,8 +68,8 @@ namespace simaai::llima
         if (cfg_.pipeline_cfg.use_strided_kv_cache)
         {
             pre_kv_cache_offset = { 0, token_idx, 0 };
-            pre_kv_cache_shape  = { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens,
-                                    cfg_.lm_cfg.attn_cfg.get_head_dim(layer_type) };
+            pre_kv_cache_shape  = { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type),
+                                    cfg_.pipeline_cfg.max_num_tokens, cfg_.lm_cfg.attn_cfg.get_head_dim(layer_type) };
         }
         else
         {
@@ -116,9 +116,9 @@ namespace simaai::llima
             );
             if (cfg_.pipeline_cfg.quantize_kv_cache)
             {
-                pre_ofms.emplace_back(
-                    MlaBufferSlice(&get_buffer(fmt::format("cache_key_scale_l{}", layer_idx)), { 0, token_idx, 0 },
-                                   { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens, 1 }));
+                pre_ofms.emplace_back(MlaBufferSlice(
+                    &get_buffer(fmt::format("cache_key_scale_l{}", layer_idx)), { 0, token_idx, 0 },
+                    { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type), cfg_.pipeline_cfg.max_num_tokens, 1 }));
             }
             pre_ofms.emplace_back(
 
@@ -127,9 +127,9 @@ namespace simaai::llima
             );
             if (cfg_.pipeline_cfg.quantize_kv_cache)
             {
-                pre_ofms.emplace_back(
-                    MlaBufferSlice(&get_buffer(fmt::format("cache_val_scale_l{}", layer_idx)), { 0, token_idx, 0 },
-                                   { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens, 1 }));
+                pre_ofms.emplace_back(MlaBufferSlice(
+                    &get_buffer(fmt::format("cache_val_scale_l{}", layer_idx)), { 0, token_idx, 0 },
+                    { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type), cfg_.pipeline_cfg.max_num_tokens, 1 }));
             }
         }
         if (cfg_.lm_cfg.attn_cfg.attn_output_gate)
@@ -330,6 +330,11 @@ namespace simaai::llima
                                                const std::vector<MlaBufferSlice>& post_ifms,
                                                const std::vector<MlaBufferSlice>& post_ofms)
     {
+        if (workspace_->streamed_moe)
+        {
+            workspace_->streamed_moe->define_layer(num_tokens, layer_idx, post_ifms, post_ofms);
+            return;
+        }
         const auto& moe            = cfg_.lm_cfg.moe_cfg.value();
         const uint16_t num_experts = moe.num_experts;
         const uint16_t top_k       = moe.num_experts_per_tok;
@@ -490,8 +495,22 @@ namespace simaai::llima
             linear_ofms.emplace_back(&get_buffer(fmt::format("linear_delta_resolver_value_l{}", layer_idx)));
             linear_ofms.emplace_back(&get_buffer(fmt::format("linear_delta_resolver_decay_mask_l{}", layer_idx)));
         }
+        auto* streamed = workspace_->streamed_moe.get();
+        // Streamed MoE: a unit whose out_proj runs in the router also outputs the core attention.
+        const auto linear_core = streamed ? streamed->get_linear_core_output(num_tokens, layer_idx) : std::nullopt;
+        if (linear_core) { linear_ofms.push_back(*linear_core); }
         define_model(workspace_->stages.linear, model_key,
                      reserve_elf(fmt::format("n{}_layer{}_linear", num_tokens, layer_idx)), linear_ifms, linear_ofms);
+
+        // Streamed MoE: the linear unit stops at the residual sum in n{N}_buffer1; the router reads
+        // it and the expert chain writes the layer output back there.
+        if (streamed && !workspace_->stages.router.contains(model_key))
+        {
+            const MlaBufferSlice hidden { &get_buffer(fmt::format("n{}_buffer1", num_tokens)) };
+            std::vector<MlaBufferSlice> router_ifms { hidden };
+            if (linear_core) { router_ifms.push_back(*linear_core); }
+            streamed->define_layer(num_tokens, layer_idx, router_ifms, { hidden });
+        }
     }
 
 

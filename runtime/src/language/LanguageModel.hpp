@@ -120,6 +120,7 @@ namespace simaai::llima
         friend class RequestScope;
         friend class LayerExecutor;
         friend struct LanguageModelTestAccess;
+        friend class StreamedMoe;
 
         struct MediaOutputMaps
         {
@@ -370,7 +371,7 @@ namespace simaai::llima
                                     const std::vector<MlaBufferSlice>& post_ifms,
                                     const std::vector<MlaBufferSlice>& post_ofms);
         // Runtime for one MoE post block: router -> host weight scatter -> experts ->
-        // weighted-sum. Gated on cfg_.lm_cfg.is_moe().
+        // weighted-sum, or the streamed-MoE layer (StreamedMoe). Gated on cfg_.lm_cfg.is_moe().
         void run_moe_post(std::map<uint8_t, MlaBufferSlice>* ifm_map, uint16_t num_tokens, uint8_t layer_idx);
         [[nodiscard]] CacheProgramKey
         get_cache_model_key(uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx) const;

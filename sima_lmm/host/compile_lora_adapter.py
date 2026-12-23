@@ -155,6 +155,12 @@ def populate_numpy(
 ):
     """
     Populate appropriate area in the numpy array using the provided DRAM entries.
+
+    Each entry's bytes follow the compiler's reloc entry layout (n2a RelocInfo): a weight entry
+    is its [in_0, in_1) x [out_0, out_1) slice as one MLA filter tensor; a scale entry is its
+    scale rows in_0 to in_1, one after another, each the [out_0, out_1) scales as one BF16 MLA
+    filter row vector.
+
     Args:
         numpy_value: Numpy value to populate.
         entries: List of entries from layer's weight mapping.
@@ -187,6 +193,15 @@ def populate_numpy(
             case FileGenPrecision.A_BF16_W_INT8:
                 tensor_shape = TensorShape(TensorType.FILTER, DataType.INT8, weight_slice.shape)
                 weight_slice_mla = convert_tensor_to_mla(tensor_shape, weight_slice)[0]
+            case FileGenPrecision.BF16 if is_scale:
+                # A scale entry holds its scale rows one after another, each row a BF16 vector of
+                # the entry's outputs, the order the compiler loads them in.
+                rows = []
+                for idx in range(in_1 - in_0):
+                    row = weight_slice[..., idx:idx + 1, :]
+                    tensor_shape = TensorShape(TensorType.FILTER, DataType.BF16_1, row.shape)
+                    rows.append(convert_tensor_to_mla(tensor_shape, row)[0])
+                weight_slice_mla = np.concatenate(rows)
             case FileGenPrecision.BF16:
                 tensor_shape = TensorShape(TensorType.FILTER, DataType.BF16_1, weight_slice.shape)
                 weight_slice_mla = convert_tensor_to_mla(tensor_shape, weight_slice)[0]
