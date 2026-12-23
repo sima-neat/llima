@@ -510,8 +510,9 @@ namespace simaai::llima
                      store->slabs.size(),
                      100.0 * store->cache->get_num_entries() / (double(di.num_layers) * di.num_experts),
                      uint64_t(di.num_layers) * di.num_experts);
-        for (auto& [width, state] : widths_)
+        for (auto& entry : widths_)
         {
+            auto& state = entry.second;
             state.store = store;
             state.pool  = std::make_unique<ExpertSlotPool>(
                 state.num_slots, [this, &state](uint32_t slot, uint32_t entry) { bind_slot(state, slot, entry); });

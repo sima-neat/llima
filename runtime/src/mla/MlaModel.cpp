@@ -635,7 +635,7 @@ namespace simaai::llima
         // single loads of its instances.
         void load_instances(RuntimeContext& state, const std::vector<std::size_t>& indices)
         {
-            constexpr std::size_t BatchSize = 256;
+            constexpr std::size_t batch_size = 256;
             RunnerError error;
             bool batched = true;
             std::map<std::filesystem::path, std::filesystem::path> link_dirs;
@@ -649,9 +649,9 @@ namespace simaai::llima
                 if (inserted) { dir->second = get_instance_link_dir(elf); }
                 link_paths.push_back(ensure_instance_link(dir->second, elf, next_link[elf]++));
             }
-            for (std::size_t at = 0; at < indices.size(); at += BatchSize)
+            for (std::size_t at = 0; at < indices.size(); at += batch_size)
             {
-                const size_t count = std::min(BatchSize, indices.size() - at);
+                const size_t count = std::min(batch_size, indices.size() - at);
                 const auto chunk   = std::span(indices).subspan(at, count);
                 std::vector<std::unique_ptr<runner::DirectMlaModel>> models;
                 if (batched)
