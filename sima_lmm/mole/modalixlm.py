@@ -4,6 +4,7 @@ Defines wrappers around `lm_eval.models.huggingface.HFLM` to support the Modalix
 
 import json
 import time
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Literal
 
@@ -148,6 +149,7 @@ class ModalixLM(HFLM):
         self.add_bos_token = add_bos_token
         self._max_length = max_length
         self.pretrained = pretrained
+        self.subfolder = subfolder
         self.delta = None
         self.peft = None
         self.revision = revision
@@ -198,6 +200,20 @@ class ModalixLM(HFLM):
             "model_revision": self.revision,
             "model_sha": get_model_sha(self.pretrained, self.revision),
         }
+
+    @cached_property
+    def native_stop_token_ids(self) -> list[int]:
+        """Resolve the checkpoint's generation stops once for both accuracy and performance."""
+        path = transformers.utils.cached_file(
+            self.pretrained, "generation_config.json", revision=self.revision,
+            subfolder=self.subfolder, _raise_exceptions_for_missing_entries=False,
+        )
+        stops = json.loads(Path(path).read_text()).get("eos_token_id") if path else None
+        if stops is None:
+            stops = getattr(self.config, "eos_token_id", None)
+        if stops is None:
+            stops = self.tokenizer.eos_token_id
+        return [stops] if isinstance(stops, int) else list(stops or [])
 
     @property
     def max_length(self) -> int:
@@ -513,11 +529,14 @@ class ModalixLM(HFLM):
         stopping_criteria = stop_sequences_criteria(  # type: ignore
             self.tokenizer, stop, context.shape[1], context.shape[0]
         )
-        stop_tokens = [tok for tok_list in stopping_criteria for tok in tok_list.sequence_ids]
+        # The server replaces its default stops when the request supplies any.
+        stop_tokens = set(self.native_stop_token_ids)
+        for criterion in stopping_criteria:
+            stop_tokens.update(criterion.sequence_ids)
 
         generation = self._zmq_infer(
             tensor=context, request_type="generate", max_num_tokens=max_length,
-            stop_token_ids=stop_tokens
+            stop_token_ids=sorted(stop_tokens)
         )
         generation = generation.to(device=context.device, dtype=context.dtype)
         return torch.cat((context, generation), dim=1)
