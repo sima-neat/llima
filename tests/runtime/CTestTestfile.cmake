@@ -4,6 +4,8 @@ add_test(runtime.eagle3_tree "./sima_lmm_eagle3_tree_test")
 set_tests_properties(runtime.eagle3_tree PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
 add_test(runtime.embedding_offload "./sima_lmm_embedding_offload_test")
 set_tests_properties(runtime.embedding_offload PROPERTIES LABELS "runtime;unit" TIMEOUT 30)
+add_test(runtime.audio_generation "./sima_lmm_audio_generation_test")
+set_tests_properties(runtime.audio_generation PROPERTIES LABELS "devkit;runtime;unit;audio" TIMEOUT 30)
 add_test(runtime.embedding_offload_generation "./sima_lmm_embedding_offload_generation_test")
 set_tests_properties(runtime.embedding_offload_generation PROPERTIES LABELS "devkit;runtime;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
 
@@ -127,3 +129,18 @@ set_tests_properties(runtime.cache_contexts PROPERTIES LABELS "devkit;runtime;ge
 add_test(runtime.outstanding_mla_jobs "./sima_lmm_outstanding_mla_jobs_test")
 set_tests_properties(runtime.outstanding_mla_jobs PROPERTIES
     LABELS "devkit;runtime;mla;genai;long" RESOURCE_LOCK mla TIMEOUT 900)
+
+add_test(runtime.lfm_audio.lfm25 "/usr/bin/python3" "./run_lfm_audio_test.py"
+         "./sima_lmm_audio_model_test" lfm25)
+set_tests_properties(runtime.lfm_audio.lfm25 PROPERTIES
+    LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
+
+add_test(runtime.lfm_audio.lfm3 "/usr/bin/python3" "./run_lfm_audio_test.py"
+         "./sima_lmm_audio_model_test" lfm3)
+set_tests_properties(runtime.lfm_audio.lfm3 PROPERTIES
+    LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
+
+add_test(runtime.audio_settings "${CMAKE_CURRENT_LIST_DIR}/sima_lmm_audio_settings_test")
+set_tests_properties(runtime.audio_settings PROPERTIES LABELS "devkit;runtime;unit;audio" TIMEOUT 30)
+add_test(runtime.mla_environment "${CMAKE_CURRENT_LIST_DIR}/sima_lmm_mla_environment_test")
+set_tests_properties(runtime.mla_environment PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)

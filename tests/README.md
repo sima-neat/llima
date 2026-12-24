@@ -112,7 +112,7 @@ representative; cover configuration variants with small hermetic tests.
 
 - Location: `tests/compilation/unit/`
 - Marker: `compiler_unit`
-- Expected cases: 468
+- Expected cases: 573
 
 Fast, hermetic tests that run before model inputs are downloaded:
 
@@ -221,7 +221,7 @@ are not stored in the repository or artifact cache.
 
 - Location: `tests/compilation/graph_integration/`
 - Marker: `compiler_graph_integration`
-- Expected cases: 34 standard and 6 high-memory
+- Expected cases: 58 standard and 6 high-memory
 
 This group validates:
 
@@ -572,6 +572,11 @@ Prepare models:
 bash _work/runtime-tests/share/sima-lmm/tests/runtime/prepare_genai_models.sh
 ```
 
+Before CTest, also prepare the [required full LFM audio fixtures](#full-lfm-audio-runtime-regression).
+Use the authorized read session and separate preparation environment described there; the
+`prepare_genai_models.sh` script does not prepare these fixtures.
+
+
 Run C++ tests serially:
 
 ```bash
@@ -643,3 +648,53 @@ When adding runtime coverage:
 - High-memory compiler cases execute separately from the standard matrix.
 - Generated compiler payloads and extracted runtime-test workspaces are
   temporary.
+
+### Full LFM audio runtime regression
+
+DevKit CI prepares pinned INT8-weight/BF16-activation, 15-second LFM fixtures
+before CTest. `tests/runtime/lfm_audio_models.json` records checkpoint revisions,
+compiled profiles, complete ELF counts and SHA-256 manifest pins. Preparation
+reads the approved private production Vulcan model cache and checks every archive part and
+extracted file. Models remain on NVMe, outside Git. Missing or corrupt fixtures
+fail the job; these cases never skip.
+
+The bootstrap job uses the existing OIDC publisher role. It copies verified
+assets from an unpublished GitHub draft release only when the immutable cache
+manifest is absent. Draft access is confined to that job; the DevKit job uses a scoped OIDC session limited to S3 reads and KMS decryption.
+Only the isolated preparation environment needs `boto3`; CTest needs no SDK Python. A replacement fixture needs
+a new manifest digest and a reviewed index update.
+
+`runtime.lfm_audio.lfm25` loads all 104 LFM2.5 ELF units;
+`runtime.lfm_audio.lfm3` loads all 120 LFM3 ELF units. Both exercise ASR, TTS and
+speech-to-speech through the installed public `AudioModel` API. The LibriSpeech
+input and transcript are pinned, with CC BY 4.0 attribution in the fixture.
+Checks cover natural EOS, exact normalized ASR text, finite audible PCM, no
+internal quiet interval or silent tail of two seconds, repeatable speech after cancellation or
+callback failures, concurrent-call rejection and invalid input. This functional
+gate does not measure human naturalness or replace paired WER. CI checks the local
+CTest JUnit report for every required audio case and prints the verdict, speech-input
+duration, first-text/first-PCM timings and independent TTS transcript before cleanup.
+The report and generated outputs are not uploaded.
+
+On Modalix, use an authorized AWS read session for the private production model
+cache and install `boto3` in the preparation environment (separate from CTest):
+
+```bash
+python3 /path/to/extras/lib/sima-lmm/tests/prepare_lfm_audio_models.py \
+  --s3-bucket "$ARTIFACT_BUCKET"
+ctest --test-dir /path/to/extras/lib/sima-lmm/tests \
+  -R '^runtime.lfm_audio\.' --output-on-failure --no-tests=error -j 1
+```
+
+`SIMA_TEST_LLIMA_LFM_AUDIO_ROOT` changes the default fixture root
+(`/media/nvme/llima/lfm-audio`) for preparation and execution. Build-tree CTest
+uses the same fixtures. The binary also accepts an optional ASR transcript. When supplied, it checks TTS
+with the independently prepared Whisper model and standard warm-up audio asset from
+`prepare_genai_models.sh`. Set `SIMA_TEST_LLIMA_ASR_MODEL` and
+`SIMA_LMM_TEST_ASSETS_PATH` when those use non-default locations. The native audio
+model is released before the verifier is loaded. The server itself does not require
+this verification model:
+
+```bash
+sima_lmm_audio_model_test BUNDLE INPUT_16K_F32 "EXPECTED TRANSCRIPT"
+```
