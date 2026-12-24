@@ -110,12 +110,13 @@ namespace simaai::llima
                                                            uint16_t position,
                                                            uint32_t first,
                                                            uint16_t rows,
-                                                           MlaBuffer* hidden)
+                                                           MlaBuffer* hidden,
+                                                           uint32_t hidden_offset)
     {
         const auto& cfg   = model.cfg_;
         const auto q_size = cfg.lm_cfg.attn_cfg.get_q_size(cfg.lm_cfg.layer_types[layer]);
         Overrides inputs {
-            { 0, MlaBufferSlice { hidden, { first, 0 }, { rows, cfg.lm_cfg.hidden_size } } },
+            { 0, MlaBufferSlice { hidden, { hidden_offset + first, 0 }, { rows, cfg.lm_cfg.hidden_size } } },
             { 1, MlaBufferSlice { nullptr, { first, 0 }, { rows, q_size } } },
         };
         uint8_t port = 2;

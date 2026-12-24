@@ -17,11 +17,10 @@ class LanguageDFlashContextModel(LanguagePreModel):
             "input": input_shape, "freq_real": freq_shape, "freq_imag": freq_shape,
         }, quantizable)
         attention_name = f"layers.{self.layer_idx}.self_attn"
-        key = self._build_attn_key(
+        key, value = self._build_attn_key_value(
             graph, attention_name, graph.inputs["input"],
             graph.inputs["freq_real"], graph.inputs["freq_imag"], merged_lora,
         )
-        value = self._build_attn_value(graph, attention_name, graph.inputs["input"], merged_lora)
         if self.cfg.pipeline_cfg.quantize_kv_cache:
             key, key_scale = graph.quant(key)
             value, value_scale = graph.quant(value)

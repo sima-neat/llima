@@ -83,16 +83,36 @@ namespace simaai::llima
         }
     }
 
-    uint32_t LanguageModel::argmax_lm_head_row(std::span<const LmHeadLogitView> views, uint16_t row)
+    std::pair<float, uint32_t>
+    LanguageModel::argmax_token_range(const Eigen::bfloat16* logits, uint32_t begin, uint32_t count) const
     {
-        uint32_t best_index = 0;
+        const auto [maximum, offset] = argmax_bf16(logits, count);
+        const auto& suppressed       = assets_->suppressed_tokens;
+        if (suppressed.empty() || !suppressed[begin + offset]) { return { maximum, begin + offset }; }
+
+        float best     = -std::numeric_limits<float>::infinity();
+        uint32_t index = std::numeric_limits<uint32_t>::max();
+        for (uint32_t i = 0; i < count; ++i)
+        {
+            const float value = static_cast<float>(logits[i]);
+            if (!suppressed[begin + i] && (value > best || (value == best && begin + i < index)))
+            {
+                best  = value;
+                index = begin + i;
+            }
+        }
+        return { best, index };
+    }
+
+    uint32_t LanguageModel::argmax_lm_head_row(std::span<const LmHeadLogitView> views, uint16_t row) const
+    {
+        uint32_t best_index = std::numeric_limits<uint32_t>::max();
         float best_value    = -std::numeric_limits<float>::infinity();
         for (const auto& view : views)
         {
             const auto* row_ptr =
                 reinterpret_cast<const Eigen::bfloat16*>(view.data + static_cast<size_t>(row) * view.row_bytes);
-            const auto [value, offset] = argmax_bf16(row_ptr, view.width);
-            const uint32_t index       = view.vocab_begin + offset;
+            const auto [value, index] = argmax_token_range(row_ptr, view.vocab_begin, view.width);
             if (value > best_value || (value == best_value && index < best_index))
             {
                 best_value = value;
@@ -102,7 +122,7 @@ namespace simaai::llima
         return best_index;
     }
 
-    uint32_t LanguageModel::read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row)
+    uint32_t LanguageModel::read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row) const
     {
         for (const auto& view : views)
         {

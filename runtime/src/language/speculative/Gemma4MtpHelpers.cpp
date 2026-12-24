@@ -42,8 +42,6 @@ namespace simaai::llima::gemma4_mtp_helpers
             throw std::runtime_error("Gemma4 MTP target/draft max_num_tokens must match");
         }
 
-        const uint32_t source_kv_heads   = target.lm_cfg.attn_cfg.num_key_value_heads;
-        const uint32_t consumer_kv_heads = assistant.lm_cfg.attn_cfg.num_key_value_heads;
         if (assistant.lm_cfg.layer_types.size() != assistant.lm_cfg.num_hidden_layers)
         {
             throw std::runtime_error("Gemma4 MTP assistant layer_types must match num_hidden_layers");
@@ -57,6 +55,8 @@ namespace simaai::llima::gemma4_mtp_helpers
                 throw std::runtime_error("Gemma4 MTP draft supports attention-only assistant layers");
             }
             const uint8_t source_layer       = get_target_kv_layer(target.lm_cfg, layer_type);
+            const auto source_kv_heads       = target.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type);
+            const auto consumer_kv_heads     = assistant.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type);
             const uint32_t source_head_dim   = target.lm_cfg.attn_cfg.get_head_dim(layer_type);
             const uint32_t consumer_head_dim = assistant.lm_cfg.attn_cfg.get_head_dim(layer_type);
             if (source_head_dim != consumer_head_dim || source_kv_heads != consumer_kv_heads)

@@ -81,6 +81,19 @@ namespace simaai::llima
                                    // serialized pipeline config retains target group offsets, but the compiler
                                    // intentionally does not emit grouped assistant pre/cache/post models.
                                    && !cfg_.lm_cfg.is_gemma4_mtp_draft());
+        if (cfg_.is_gemma4_unified_target())
+        {
+            if (!use_group_token_models_ || !cfg_.vm_cfg || !cfg_.vm_cfg->max_soft_tokens)
+            {
+                throw std::invalid_argument("Gemma 4 Unified requires grouped prefill and an image token budget");
+            }
+            if (cfg_.lm_cfg.is_spec_decode()
+                && (!cfg_.lm_cfg.is_gemma4_mtp_target()
+                    || cfg_.pipeline_cfg.input_token_group_size <= cfg_.lm_cfg.get_single_num_tokens()))
+            {
+                throw std::invalid_argument("Gemma 4 Unified requires an MTP verifier narrower than its prefill group");
+            }
+        }
         // The compiler emits logits for all drafts and MTP targets, regardless of return_logits.
         lm_head_returns_logits_ = cfg_.lm_cfg.lm_head_num_splits != 1 || cfg_.pipeline_cfg.return_logits
                                   || cfg_.lm_cfg.is_speculative_draft() || cfg_.lm_cfg.is_gemma4_mtp_target();
@@ -328,6 +341,10 @@ namespace simaai::llima
                                     uint32_t* cached_prompt_tokens)
     {
         request_control_->require_active_request();
+        if (cfg_.is_gemma4_unified_target() && input_token_ids.empty())
+        {
+            throw std::invalid_argument("Gemma 4 Unified prefill requires at least one input token");
+        }
         if (uses_per_layer_inputs())
         {
             workspace_->prompt_per_layer_token_ids = get_per_layer_token_ids(input_token_ids);
@@ -379,6 +396,23 @@ namespace simaai::llima
                     if (uses_per_layer_inputs())
                     {
                         compute_and_upload_per_layer_inputs_prefill(num_tokens, token_idx, num_input_tokens);
+                    }
+                    if (cfg_.is_unified_prefill(num_tokens))
+                    {
+                        const auto& windows = workspace_->image_windows;
+                        const auto window   = std::ranges::find(windows, token_idx, &ImageWindow::begin);
+                        if (window != windows.end() && window->end > token_idx + num_tokens)
+                        {
+                            next_token_id = run_image_window(token_idx, window->end, num_input_tokens);
+                            if (request_control_->is_cancelled())
+                            {
+                                if (!cfg_.lm_cfg.is_gemma4_mtp_target()) { notify_interrupt(); }
+                                return next_token_id;
+                            }
+                            token_idx = window->end;
+                            it        = std::lower_bound(it, offsets.end(), token_idx);
+                            continue;
+                        }
                     }
                     next_token_id = run_model_once(num_tokens, token_idx, num_input_tokens, 0);
                     ++it;
@@ -527,9 +561,10 @@ namespace simaai::llima
         // GenerationTrace tests parse this message prefix.
         logger_->info("Processing token no. {}-{}", token_idx, next_token_idx);
 
-        upload_group_future_token_masks(num_tokens, token_idx);
+        if (cfg_.is_unified_prefill(num_tokens)) { upload_image_attention_masks(token_idx, next_token_idx); }
+        else { upload_group_future_token_masks(num_tokens, token_idx); }
 
-        const auto input = select_step_input(num_tokens, token_idx, use_input_tokens, token_id);
+        const auto input = use_input_tokens ? prompt_input(num_tokens, token_idx) : decode_embedding(token_id);
         queue_step_layers(num_tokens, token_idx, next_token_idx, num_input_tokens, token_id, input);
         finish_step(num_tokens, token_idx, next_token_idx, use_input_tokens);
 
@@ -543,11 +578,8 @@ namespace simaai::llima
         return read_step_token(num_tokens, next_token_idx - token_idx - 1);
     }
 
-    LanguageModel::StepInput
-    LanguageModel::select_step_input(uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id)
+    LanguageModel::StepInput LanguageModel::prompt_input(uint16_t num_tokens, uint16_t token_idx)
     {
-        if (!use_input_tokens) { return decode_embedding(token_id); }
-
         auto& values = get_buffer("input_embeds");
         auto* scales = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
         if (assets_->offloaded_embeddings) { prepare_offloaded_prompt(num_tokens, token_idx); }
@@ -660,6 +692,10 @@ namespace simaai::llima
     LanguageModel::get_cache_token_idx_begin(uint16_t num_tokens, uint16_t token_idx, LayerType layer_type) const
     {
         if (layer_type != LayerType::SlidingAttention) { return 0; }
+        if (cfg_.is_unified_prefill(num_tokens))
+        {
+            return workspace_->sliding_cache_views.at(token_idx / num_tokens).begin;
+        }
         // Retain the first query's full window for prefill and verification.
         return std::max(0, token_idx + 1 - static_cast<int>(cfg_.lm_cfg.attn_cfg.sliding_window.value()));
     }
@@ -667,7 +703,12 @@ namespace simaai::llima
 
     CacheProgramKey LanguageModel::get_cache_model_key(uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx) const
     {
-        const auto& layer_type               = cfg_.lm_cfg.layer_types[layer_idx];
+        const auto& layer_type = cfg_.lm_cfg.layer_types[layer_idx];
+        if (layer_type == LayerType::SlidingAttention && cfg_.is_unified_prefill(num_tokens))
+        {
+            const auto capacity = workspace_->sliding_cache_views.at(token_idx / num_tokens).capacity;
+            return { num_tokens, true, static_cast<uint16_t>(capacity - num_tokens) };
+        }
         const uint16_t cache_token_idx_begin = get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
 
         const uint16_t eff_token_idx         = token_idx - cache_token_idx_begin;
@@ -728,15 +769,14 @@ namespace simaai::llima
     {
         const auto* values        = reinterpret_cast<const Eigen::bfloat16*>(buf_ptr->get_virtual_addr());
         const uint32_t vocab_size = cfg_.lm_cfg.token_cfg.vocab_size;
-        float best_value          = static_cast<float>(values[0]);
-        uint32_t best_index       = 0;
+        float best_value          = -std::numeric_limits<float>::infinity();
+        uint32_t best_index       = std::numeric_limits<uint32_t>::max();
 #pragma omp parallel for num_threads(4)
         for (uint32_t part = 0; part < 4; ++part)
         {
-            const uint32_t begin                   = static_cast<uint64_t>(vocab_size) * part / 4;
-            const uint32_t end                     = static_cast<uint64_t>(vocab_size) * (part + 1) / 4;
-            const auto [local_value, local_offset] = argmax_bf16(values + begin, end - begin);
-            const uint32_t local_index             = begin + local_offset;
+            const uint32_t begin                  = static_cast<uint64_t>(vocab_size) * part / 4;
+            const uint32_t end                    = static_cast<uint64_t>(vocab_size) * (part + 1) / 4;
+            const auto [local_value, local_index] = argmax_token_range(values + begin, begin, end - begin);
 #pragma omp critical
             {
                 if (local_value > best_value || (local_value == best_value && local_index < best_index))

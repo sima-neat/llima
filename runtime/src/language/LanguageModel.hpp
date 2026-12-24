@@ -25,6 +25,7 @@
 #include "TextStreamer.hpp"
 #include "VlmConfig.hpp"
 #include "language/CacheSlots.hpp"
+#include "language/MediaSpan.hpp"
 #include "language/RopeUtils.hpp"
 #include "language/speculative/EagleHelpers.hpp"
 #include <spdlog/logger.h>
@@ -126,7 +127,12 @@ namespace simaai::llima
             std::vector<std::map<uint8_t, MlaBufferSlice>> images;
             std::vector<std::map<uint8_t, MlaBufferSlice>> audio;
         };
-        MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids);
+        MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids,
+                                             std::span<const MediaSpan> spans = {});
+        void prepare_image_attention(std::span<const MediaSpan> spans, size_t prompt_length);
+        void
+        upload_image_attention_masks(uint16_t begin, uint16_t valid_end, std::optional<uint16_t> scratch_slot = {});
+        uint32_t run_image_window(uint16_t begin, uint16_t end, uint16_t prompt_length);
         uint32_t run_model_once(uint16_t num_tokens,
                                 uint16_t token_idx,
                                 uint16_t num_input_tokens,
@@ -141,7 +147,7 @@ namespace simaai::llima
             uint32_t rows;
         };
         StepInput decode_embedding(uint32_t token_id);
-        StepInput select_step_input(uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id);
+        StepInput prompt_input(uint16_t num_tokens, uint16_t token_idx);
         void queue_step_layers(uint16_t num_tokens,
                                uint16_t token_idx,
                                uint16_t next_token_idx,
@@ -446,8 +452,10 @@ namespace simaai::llima
         struct LmHeadLogitView;
         void
         prepare_lm_head_logit_views(uint16_t num_tokens, uint16_t output_rows, std::vector<LmHeadLogitView>& views);
-        static uint32_t argmax_lm_head_row(std::span<const LmHeadLogitView> views, uint16_t row);
-        static uint32_t read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row);
+        std::pair<float, uint32_t>
+        argmax_token_range(const Eigen::bfloat16* logits, uint32_t begin, uint32_t count) const;
+        uint32_t argmax_lm_head_row(std::span<const LmHeadLogitView> views, uint16_t row) const;
+        uint32_t read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row) const;
         uint32_t argmax_gemma4_mtp_masked_row(uint16_t num_tokens, uint16_t row);
         std::vector<uint32_t> argmax_lm_head_rows(uint16_t num_tokens,
                                                   uint16_t valid_tokens,

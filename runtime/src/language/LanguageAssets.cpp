@@ -93,6 +93,28 @@ namespace simaai::llima
     void LanguageAssets::load()
     {
         if (ready) { return; }
+        if (cfg.is_gemma4_unified_target() && package->files->exists("devkit/generation_config.json"))
+        {
+            const auto generation =
+                nlohmann::json::parse(*package->files->open_stream("devkit/generation_config.json"));
+            const auto ids = generation.value("suppress_tokens", std::vector<uint32_t> {});
+            if (!ids.empty())
+            {
+                suppressed_tokens.assign(cfg.lm_cfg.token_cfg.vocab_size, false);
+                for (const auto id : ids)
+                {
+                    if (id >= suppressed_tokens.size())
+                    {
+                        throw std::runtime_error("Suppressed token exceeds vocabulary");
+                    }
+                    suppressed_tokens[id] = true;
+                }
+                if (std::all_of(suppressed_tokens.begin(), suppressed_tokens.end(), [](bool v) { return v; }))
+                {
+                    throw std::runtime_error("All vocabulary tokens are suppressed");
+                }
+            }
+        }
         const bool draft_model = cfg.lm_cfg.is_speculative_draft();
         // Upload language embeddings (drafts use the target's embeddings, so skip).
         const bool is_eagle3_draft = cfg.lm_cfg.is_eagle3_draft();

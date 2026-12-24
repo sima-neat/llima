@@ -181,7 +181,8 @@ namespace simaai::llima
             {
                 if (cfg_.pipeline_cfg.use_strided_kv_cache)
                 {
-                    cache_shape = { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens,
+                    cache_shape = { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(cfg_.lm_cfg.layer_types[i]),
+                                    cfg_.pipeline_cfg.max_num_tokens,
                                     cfg_.lm_cfg.attn_cfg.get_head_dim(cfg_.lm_cfg.layer_types[i]) };
                 }
                 else
@@ -198,7 +199,8 @@ namespace simaai::llima
                     {
                         // Keep the logical C=1 scale shape. MLABuffer aligns each BF16 row to
                         // the 16-byte MLA row required by the physical HWC16 layout.
-                        std::vector<size_t> scale_shape = { cfg_.lm_cfg.attn_cfg.num_key_value_heads,
+                        std::vector<size_t> scale_shape = { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(
+                                                                cfg_.lm_cfg.layer_types[i]),
                                                             cfg_.pipeline_cfg.max_num_tokens, 1 };
                         define_cache_buffer(fmt::format("cache_key_scale_l{}", i), scale_shape);
                         define_cache_buffer(fmt::format("cache_val_scale_l{}", i), scale_shape);
@@ -272,10 +274,15 @@ namespace simaai::llima
                           { static_cast<size_t>(group_size) * cfg_.pipeline_cfg.max_num_tokens }, "bfloat16", false);
         }
         if (use_group_token_models_ && cfg_.lm_cfg.attn_cfg.swa_enable
-            && get_cache_mask_size(LayerType::SlidingAttention, cfg_.pipeline_cfg.max_num_tokens, true) > group_size)
+            && (cfg_.is_unified_prefill(group_size)
+                || get_cache_mask_size(LayerType::SlidingAttention, cfg_.pipeline_cfg.max_num_tokens, true)
+                       > group_size))
         {
-            define_buffer("group_sliding_future_token_mask",
-                          { static_cast<size_t>(group_size) * cfg_.pipeline_cfg.max_num_tokens }, "bfloat16", false);
+            const auto capacity = cfg_.is_unified_prefill(group_size) ?
+                                      cfg_.get_prefill_cache_capacity(LayerType::SlidingAttention) :
+                                      cfg_.pipeline_cfg.max_num_tokens;
+            define_buffer("group_sliding_future_token_mask", { static_cast<size_t>(group_size) * capacity }, "bfloat16",
+                          false);
         }
 
         // Allocate intermediate tensors for each compiled width.

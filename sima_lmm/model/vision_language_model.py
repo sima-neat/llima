@@ -6,8 +6,8 @@ from pathlib import Path
 
 from sima_lmm.config.layer_id import LayerID
 from sima_lmm.config.vlm_config import (
-    ModelFormat, SPECULATIVE_BUDGET, SpeculativeDecodingMethod, VisionArchType,
-    VlmArchType, VlmConfig, model_file_type,
+    GEMMA4_ASSISTANT_TARGETS, ModelFormat, SPECULATIVE_BUDGET, SpeculativeDecodingMethod, VisionArchType,
+    UnifiedAudioConfig, VlmArchType, VlmConfig, model_file_type,
 )
 from sima_lmm.gguf.gguf_conversion import GgufModel
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
@@ -21,7 +21,7 @@ from sima_lmm.logging import sima_log_info
 
 def _detect_speculative_method(model_config: dict) -> str:
     """Detect a draft model's speculative method from its loaded configuration."""
-    if model_config.get("model_type") == "gemma4_assistant":
+    if model_config.get("model_type") in GEMMA4_ASSISTANT_TARGETS:
         return SpeculativeDecodingMethod.GEMMA4_MTP
 
     architectures = model_config.get("architectures", [])
@@ -101,6 +101,8 @@ class VisionLanguageModel(BaseModel):
         vlm_cfg = VlmConfig.from_hf_config(
             model_format, hf_cache_path, model_config, image_resolution=image_resolution
         )
+        if vlm_cfg.lm_cfg.is_gemma4_unified_target and override_language_group_size is None:
+            override_language_group_size = 128
         if max_audio_duration is None or max_audio_duration == 0:
             vlm_cfg.audio_cfg = None
         else:
@@ -108,7 +110,11 @@ class VisionLanguageModel(BaseModel):
                 raise ValueError("max_audio_duration must be between 0 and 30 seconds")
             if vlm_cfg.audio_cfg is None:
                 raise ValueError("max_audio_duration requires a model with an audio encoder")
-            vlm_cfg.audio_cfg.max_tokens = max_audio_duration * 25
+            if isinstance(vlm_cfg.audio_cfg, UnifiedAudioConfig):
+                processor = json.loads((Path(hf_cache_path) / "processor_config.json").read_text())
+                vlm_cfg.audio_cfg.set_duration(max_audio_duration, processor)
+            else:
+                vlm_cfg.audio_cfg.max_tokens = max_audio_duration * 25
         # Set the token size and offsets for group processing.
         vlm_cfg.config_pipeline(
             system_prompt, chat_template, max_num_tokens, override_language_group_size,
@@ -121,13 +127,17 @@ class VisionLanguageModel(BaseModel):
         vlm_cfg.pipeline_cfg.set_quantize_kv_cache(quantize_kv_cache)
 
         if target_model is not None:
+            unified_target = target_model.cfg.lm_cfg.is_gemma4_unified_target
+            if unified_target and speculative_method != SpeculativeDecodingMethod.GEMMA4_MTP:
+                raise ValueError("Gemma 4 Unified requires a matching Unified MTP assistant")
             if speculative_method == SpeculativeDecodingMethod.GEMMA4_MTP:
-                if target_model.cfg.model_type != VlmArchType.VLM_GEMMA4:
-                    raise ValueError("gemma4_mtp speculative decoding requires a Gemma4 target model")
-                if model_config.get("model_type") != "gemma4_assistant":
-                    raise ValueError(
-                        "gemma4_mtp speculative decoding requires a gemma4_assistant draft model"
-                    )
+                required_target = GEMMA4_ASSISTANT_TARGETS[model_config["model_type"]]
+                if target_model.cfg.model_type != required_target:
+                    raise ValueError(f"{model_config['model_type']} requires a {required_target} target")
+                if unified_target and (
+                    target_model.cfg.pipeline_cfg.input_token_group_size <= SPECULATIVE_BUDGET["gemma4_mtp_target"]
+                ):
+                    raise ValueError("Unified prefill group size must exceed the MTP verification width")
                 if vlm_cfg.lm_cfg.speculative_decoding_cfg.backbone_hidden_size != target_model.cfg.lm_cfg.hidden_size:
                     raise ValueError(
                         "Gemma4 MTP assistant backbone hidden size does not match target hidden size: "
@@ -237,6 +247,9 @@ class VisionLanguageModel(BaseModel):
     ):
         if method == SpeculativeDecodingMethod.GEMMA4_MTP:
             budget_key = "gemma4_mtp_draft" if is_draft else "gemma4_mtp_target"
+            # Every verification row needs a causal mask, even with exact-size cache buckets.
+            if not is_draft and self.cfg.pipeline_cfg.future_token_mask_size == 1:
+                self.cfg.pipeline_cfg.set_future_token_mask_size(SPECULATIVE_BUDGET[budget_key])
         else:
             budget_key = "draft" if is_draft else "target"
         speculative_budget = SPECULATIVE_BUDGET[budget_key]
@@ -318,7 +331,16 @@ class VisionLanguageModel(BaseModel):
         Returns:
             Generated output text or output logits.
         """
-        prompt, input_idxs, images, _ = self.vlm_helper.preprocess(chat)
+        audio_inputs = None
+        if chat.audios:
+            if self.cfg.audio_cfg is None:
+                raise ValueError("This model has no audio frontend")
+            if not isinstance(self.cfg.audio_cfg, UnifiedAudioConfig):
+                raise ValueError("Host audio evaluation requires a Gemma 4 Unified waveform projector")
+            from sima_lmm.preproc.gemma4_unified import audio_frames
+            audio_inputs = [audio_frames(path, self.cfg.audio_cfg) for path in chat.audios]
+        audio_kwargs = {"audio_inputs": audio_inputs} if audio_inputs else {}
+        prompt, input_idxs, images, positions = self.vlm_helper.preprocess(chat, **audio_kwargs)
 
         sima_log_info("prompt='%s'", prompt)
         sima_log_info("input_idxs=%s", input_idxs)
@@ -327,7 +349,7 @@ class VisionLanguageModel(BaseModel):
         if eval_mode == EvalMode.HF:
             output_dict = self.hf_model.execute_hf(
                 messages=chat.messages, images=chat.images,
-                max_new_tokens=self.cfg.pipeline_cfg.max_num_tokens, device="cpu"
+                max_new_tokens=self.cfg.pipeline_cfg.max_num_tokens, device="cpu", **audio_kwargs
             )
             num_input_tokens = output_dict["input_ids"].shape[1]
             output_tokens = output_dict["output_tokens"]
@@ -338,19 +360,76 @@ class VisionLanguageModel(BaseModel):
         else:
             ifms = [np.array([input_idxs])]
             if images is not None:
-                ifms.extend(
-                    [np.expand_dims(image, axis=0).astype(np.float32) for image in images]
-                )
+                if self.cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED:
+                    for image, xy in zip(images, positions, strict=True):
+                        ifms.extend([image.astype(np.float32), xy])
+                else:
+                    ifms.extend(
+                        [np.expand_dims(image, axis=0).astype(np.float32) for image in images]
+                    )
+            output_tokens = self.run_model(eval_mode, ifms, **audio_kwargs)
             if self.cfg.pipeline_cfg.return_logits:
-                return self.run_model(eval_mode, ifms)
-            output_tokens = self.run_model(eval_mode, ifms)
+                return output_tokens
             assert output_tokens.ndim == 2 and output_tokens.shape[0] == 1
             output_text = self.vlm_helper.decode(output_tokens[0].tolist())
         sima_log_info("output text=%s", output_text)
         return output_text
 
-    def run_model(self, eval_mode: EvalMode, ifms: list[np.ndarray]) -> list[np.ndarray]:
+    def run_model(self, eval_mode: EvalMode, ifms: list[np.ndarray], *,
+                  audio_inputs: list[np.ndarray] | None = None) -> list[np.ndarray]:
         embeddings_tensor, embeddings_scale = self.language_model.get_embeddings_tensor()
+        if audio_inputs and self.cfg.audio_cfg is None:
+            raise ValueError("This model has no audio frontend")
+        if self.cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED and (len(ifms) > 1 or audio_inputs):
+            if len(ifms) % 2 != 1:
+                raise ValueError("Unified image inputs require patches and positions for each image")
+            projected = {self.vlm_helper.image_token_id: []}
+            if self.cfg.audio_cfg is not None:
+                projected[self.cfg.audio_cfg.token_id] = []
+            if len(ifms) > 1:
+                vision = VisionModel(self.cfg, self.vision_model_name, sima_path=self.sima_path, hf_model=self.hf_model)
+                projected[self.vlm_helper.image_token_id] = [
+                    vision.run_model(eval_mode, ifms[i:i + 2]) for i in range(1, len(ifms), 2)
+                ]
+            if audio_inputs:
+                audio_model = AudioModel(self.cfg, self.model_name, sima_path=self.sima_path, hf_model=self.hf_model)
+                projected[self.cfg.audio_cfg.token_id] = [
+                    audio_model.run_model(eval_mode, [frames]) for frames in audio_inputs
+                ]
+            tokens = ifms[0][0].tolist()
+            hidden = embeddings_tensor[tokens].copy()
+            scales = embeddings_scale[tokens].copy() if embeddings_scale is not None else None
+            counts = dict.fromkeys(projected, 0)
+            spans = []
+            at = 0
+            while at < len(tokens):
+                if tokens[at] in projected:
+                    end = at + 1
+                    while end < len(tokens) and tokens[end] == tokens[at]:
+                        end += 1
+                    kind = tokens[at]
+                    if counts[kind] >= len(projected[kind]):
+                        raise ValueError("Media placeholders exceed the supplied attachments")
+                    outputs = projected[kind][counts[kind]]
+                    rows = outputs[0].reshape(-1, hidden.shape[-1])
+                    if len(rows) != end - at:
+                        raise ValueError("Media placeholder count does not match projected rows")
+                    hidden[at:end] = rows
+                    if scales is not None:
+                        scales[at:end] = outputs[1].reshape(-1, 1)
+                    counts[kind] += 1
+                    if kind == self.vlm_helper.image_token_id:
+                        spans.append((at, end))
+                    at = end
+                else:
+                    at += 1
+            if any(counts[kind] != len(rows) for kind, rows in projected.items()):
+                raise ValueError("Supplied attachment has no matching placeholder")
+            inputs = [hidden[None, None]]
+            if scales is not None:
+                inputs.append(scales[None, None])
+            return self.language_model.run_model(eval_mode, inputs,
+                embeddings_tensor=embeddings_tensor, embedding_scales=embeddings_scale, image_spans=spans)
         if len(ifms) == 1:
             text_token_idxs = ifms[0]
             num_queries = text_token_idxs.shape[0]

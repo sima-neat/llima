@@ -92,6 +92,9 @@ Once `llima run` starts in CLI mode, use these commands at the prompt:
 | `quit` | Quit. |
 | `help` | Print available commands. |
 
+Gemma 4 12B Unified uses up to 384 image tokens by default. It resizes images
+to multiples of 48 pixels and pads dimensions shorter than one patch.
+
 Audio-capable chat models accept `add audio <file>` followed by a question or
 transcription request. `clear history` removes attachments. Clips must fit the
 compiled audio duration (`--max_audio_duration`) and context limits. `set audio`

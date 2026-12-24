@@ -73,7 +73,7 @@ namespace simaai::llima
         uint8_t count;
         CacheMaskLayout mask_kind { CacheMaskLayout::None };
 
-        CachePorts(const VlmConfig& config, uint16_t queries, uint16_t mask_size)
+        CachePorts(const VlmConfig& config, uint16_t queries, uint16_t mask_size, bool unified_sliding = false)
         {
             const auto& language = config.lm_cfg;
             if (queries == language.get_single_num_tokens())
@@ -83,7 +83,7 @@ namespace simaai::llima
                     mask_kind = language.is_spec_decode() ? CacheMaskLayout::Speculative : CacheMaskLayout::Single;
                 }
             }
-            else if (mask_size > queries) { mask_kind = CacheMaskLayout::Group; }
+            else if (mask_size > queries || unified_sliding) { mask_kind = CacheMaskLayout::Group; }
             uint8_t next = Key + 1;
             if (config.pipeline_cfg.quantize_kv_cache) { key_scale = next++; }
             if (mask_kind != CacheMaskLayout::None) { mask = next++; }
@@ -109,7 +109,7 @@ namespace simaai::llima
                         T_Bind bind) const
         {
             const auto& attention   = config.lm_cfg.attn_cfg;
-            const uint32_t heads    = attention.num_key_value_heads;
+            const uint32_t heads    = attention.get_num_key_value_heads(type);
             const uint32_t capacity = config.pipeline_cfg.max_num_tokens;
             auto bind_pair          = [&](Dimensions offset, Dimensions shape) {
                 bind(Key, buffers.key, offset, shape);

@@ -31,6 +31,7 @@ from sima_lmm.config.layer_id import LayerID
 from sima_lmm.config.vlm_config import (
     LlmArchType,
     PipelineConfig,
+    SpeculativeDecodingMethod,
     VlmArchType,
 )
 
@@ -252,7 +253,10 @@ class LanguageModel(BaseModel):
         ifms: list[np.ndarray],
         embeddings_tensor: np.ndarray | None = None,
         embedding_scales: np.ndarray | None = None,
+        image_spans: list[tuple[int, int]] | None = None,
     ) -> list[np.ndarray]:
+        if self.cfg.lm_cfg.is_gemma4_unified_target:
+            return self._run_unified_model(eval_mode, ifms, embeddings_tensor, embedding_scales, image_spans or [])
         assert self.vlm_helper is not None
         expected_num_ifms = 2 if self.cfg.pipeline_cfg.quantize_embeddings else 1
         assert len(ifms) == expected_num_ifms
@@ -510,6 +514,141 @@ class LanguageModel(BaseModel):
         # Return the generated tokens.
         return np.array([new_tokens])
 
+    def _run_unified_model(self, eval_mode, ifms, vocabulary, vocabulary_scales, image_spans):
+        """Host mirror of normal chunk prefill and layer-major image windows."""
+        from sima_lmm.preproc.gemma4_unified import attention_mask, cache_view, image_windows
+        if vocabulary is None:
+            vocabulary, vocabulary_scales = self.get_embeddings_tensor()
+        quantize_embeddings = self.cfg.pipeline_cfg.quantize_embeddings
+        quantize_kv = self.cfg.pipeline_cfg.quantize_kv_cache
+        assert len(ifms) == (2 if quantize_embeddings else 1)
+        embeddings = ifms[0]
+        scales = ifms[1] if quantize_embeddings else None
+        group = self.cfg.pipeline_cfg.input_token_group_size
+        context = self.cfg.pipeline_cfg.max_num_tokens
+        prompt = embeddings.shape[2]
+        if not 0 < prompt <= context:
+            raise ValueError("Prompt must be nonempty and fit the compiled context")
+        windows = dict(image_windows(image_spans, group))
+        embeddings = np.pad(embeddings, ((0, 0), (0, 0), (0, (-prompt) % group), (0, 0)))
+        if scales is not None:
+            scales = np.pad(scales, ((0, 0), (0, 0), (0, (-prompt) % group), (0, 0)))
+        keys, values, key_scales, value_scales = [], [], [], []
+        sources = {}
+        for layer, kind in enumerate(self.cfg.lm_cfg.layer_types):
+            if self.cfg.lm_cfg.is_kv_shared_layer(layer):
+                source = sources[kind]
+                keys.append(keys[source])
+                values.append(values[source])
+                if quantize_kv:
+                    key_scales.append(key_scales[source])
+                    value_scales.append(value_scales[source])
+                continue
+            sources[kind] = layer
+            shape = (1, self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(kind), context,
+                     self.cfg.lm_cfg.attn_cfg.get_head_dim(kind))
+            keys.append(np.zeros(shape, np.int8 if quantize_kv else np.float32))
+            values.append(np.zeros(shape, np.int8 if quantize_kv else np.float32))
+            if quantize_kv:
+                key_scales.append(np.zeros((*shape[:-1], 1), np.float32))
+                value_scales.append(np.zeros((*shape[:-1], 1), np.float32))
+        frequencies = {kind: self.calc_freq_real_imag(kind == "sliding_attention")
+                       for kind in set(self.cfg.lm_cfg.layer_types)}
+        def forward(begin, end, hidden, rows, input_scales=None):
+            for layer, kind in enumerate(self.cfg.lm_cfg.layer_types):
+                real, imag = frequencies[kind]
+                queries = []
+                for offset in range(0, end - begin, rows):
+                    at = begin + offset
+                    pre = self._get_part_model("pre", rows, layer_idx=layer)
+                    inputs = [hidden[..., offset:offset + rows, :]]
+                    if layer == 0 and quantize_embeddings:
+                        inputs.append(input_scales[..., offset:offset + rows, :])
+                    inputs.extend([real[..., at:at + rows, :], imag[..., at:at + rows, :]])
+                    outputs = pre.run_model(eval_mode, inputs)
+                    if not self.cfg.lm_cfg.is_kv_shared_layer(layer):
+                        if quantize_kv:
+                            _, k, k_scale, v, v_scale = outputs
+                            key_scales[layer][..., at:at + rows, :] = k_scale
+                            value_scales[layer][..., at:at + rows, :] = v_scale
+                        else:
+                            _, k, v = outputs
+                        keys[layer][..., at:at + rows, :] = k
+                        values[layer][..., at:at + rows, :] = v
+                    queries.append(outputs[0])
+                final = layer + 1 == self.cfg.lm_cfg.num_hidden_layers
+                if final and end < prompt:
+                    return None
+                residuals = hidden
+                if layer == 0 and quantize_embeddings:
+                    hidden = np.empty(hidden.shape, np.float32)
+                for slot, q in enumerate(queries):
+                    offset = slot * rows
+                    at = begin + offset
+                    if final and at + rows < prompt:
+                        continue
+                    sliding = kind == "sliding_attention"
+                    key_begin = max(0, at + 1 - self.cfg.lm_cfg.attn_cfg.sliding_window) if sliding else 0
+                    if rows > 1 and sliding:
+                        key_begin, capacity = cache_view(at, rows, context,
+                            self.cfg.lm_cfg.attn_cfg.sliding_window, image_spans)
+                        cache_index = capacity - rows
+                    else:
+                        mask_size = self.cfg.pipeline_cfg.get_cache_mask_size(kind, at + rows - key_begin, is_group=rows > 1)
+                        capacity = min(round_up_to(at + rows - key_begin, mask_size), context - key_begin)
+                        cache_index = capacity - rows
+                    cache = self._get_part_model("sliding_cache" if sliding else "cache", rows, token_idx=cache_index)
+                    inputs = [q, keys[layer][..., key_begin:key_begin + capacity, :]]
+                    if quantize_kv:
+                        inputs.append(key_scales[layer][..., key_begin:key_begin + capacity, :])
+                    if cache.dynamic_mask or cache._uses_group_future_token_mask or (rows == 1 and cache._cache_mask_size > 1):
+                        inputs.append(attention_mask(at, rows, key_begin, capacity,
+                            min(end, prompt) if begin < prompt else end, image_spans,
+                            self.cfg.lm_cfg.attn_cfg.sliding_window if sliding else 0))
+                    inputs.append(values[layer][..., key_begin:key_begin + capacity, :])
+                    if quantize_kv:
+                        inputs.append(value_scales[layer][..., key_begin:key_begin + capacity, :])
+                    attended = cache.run_model(eval_mode, inputs)[0]
+                    residual = residuals[..., offset:offset + rows, :]
+                    residual_scale = input_scales[..., offset:offset + rows, :] if layer == 0 and quantize_embeddings else None
+                    post_rows = rows
+                    if final:
+                        last = min(end, prompt) - at - 1 if begin < prompt else 0
+                        residual = residual[..., last:last + 1, :]
+                        attended = attended[..., last:last + 1, :]
+                        if residual_scale is not None:
+                            residual_scale = residual_scale[..., last:last + 1, :]
+                        post_rows = 1
+                    post_inputs = [residual]
+                    if residual_scale is not None:
+                        post_inputs.append(residual_scale)
+                    post_inputs.append(attended)
+                    outputs = self._get_part_model("post", post_rows, layer_idx=layer).run_model(eval_mode, post_inputs)
+                    if final:
+                        return outputs
+                    hidden[..., offset:offset + rows, :] = outputs[0]
+        at = 0
+        while at < prompt:
+            end = windows.get(at, at + group)
+            outputs = forward(at, end, embeddings[..., at:end, :].copy(), group,
+                              scales[..., at:end, :] if scales is not None else None)
+            at = end
+        generated = []
+        for at in range(prompt, context):
+            if self.cfg.lm_cfg.lm_head_num_splits == 1 and not self.cfg.pipeline_cfg.return_logits:
+                token = int(outputs[0].item())
+            else:
+                logits = np.concatenate(outputs, axis=-1)
+                candidate_logits = logits.copy()
+                candidate_logits[..., getattr(self.vlm_helper, "suppress_tokens", [])] = -np.inf
+                token = int(np.argmax(candidate_logits))
+            generated.append(logits if self.cfg.pipeline_cfg.return_logits else token)
+            if token in self.vlm_helper.stop_tokens:
+                break
+            outputs = forward(at, at + 1, vocabulary[token][None, None, None].copy(), 1,
+                              vocabulary_scales[token][None, None, None] if quantize_embeddings else None)
+        return np.array([generated])
+
     def _run_moe_post(self, eval_mode, num_tokens, layer_idx, hidden, self_attn):
         """MoE post block: router (TopK+softmax on-graph) -> experts -> weighted-sum."""
         moe = self.cfg.lm_cfg.moe_cfg
@@ -605,6 +744,8 @@ class LanguageModel(BaseModel):
             assert isinstance(self.hf_model, GgufModel)
             embeddings_tensor = self.hf_model.load_np_param(weight_name, force_float=True)
         embeddings_tensor = embeddings_tensor.astype(np.float32)
+        if self.cfg.lm_cfg.is_gemma4_unified_target:
+            embed_scale = float(np.asarray(embed_scale, dtype=bfloat16))
         embeddings_tensor *= embed_scale
 
         if self.cfg.pipeline_cfg.quantize_embeddings:
@@ -614,6 +755,10 @@ class LanguageModel(BaseModel):
         return embeddings_tensor.astype(bfloat16).astype(np.float32), None
 
     def get_input_embeddings_tensor(self) -> tuple[np.ndarray | None, np.ndarray | None]:
+        spec = self.cfg.lm_cfg.speculative_decoding_cfg
+        if spec and spec.is_draft and spec.method == SpeculativeDecodingMethod.GEMMA4_MTP:
+            # The assistant uses its tied table only as the output head.
+            return None, None
         return self.get_embeddings_tensor()
 
     def get_per_layer_embeddings_tensor(self) -> tuple[np.ndarray, np.ndarray | None]:
@@ -675,7 +820,7 @@ class LanguageModel(BaseModel):
                 return LanguageCacheModel(
                     self.cfg, model_name, sima_path=self.sima_path,
                     hf_model=self.hf_model, num_tokens=num_tokens, token_idx=token_idx,
-                    logit_softcapping=self.cfg.lm_cfg.attn_logit_softcapping
+                    logit_softcapping=self.cfg.lm_cfg.attn_logit_softcapping,
                 )
             case "sliding_cache":
                 model_name = f"{self.model_name}_n{num_tokens}_sliding_cache_token{token_idx}"
@@ -684,7 +829,7 @@ class LanguageModel(BaseModel):
                     self.cfg, model_name, sima_path=self.sima_path,
                     hf_model=self.hf_model, num_tokens=num_tokens, token_idx=token_idx,
                     logit_softcapping=self.cfg.lm_cfg.attn_logit_softcapping,
-                    layer_type="sliding_attention"
+                    layer_type="sliding_attention",
                 )
             case "conv_fused":
                 model_name = f"{self.model_name}_n{num_tokens}_layer{layer_idx}_conv"

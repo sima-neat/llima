@@ -1,5 +1,6 @@
 #include "language/AttentionCache.hpp"
 #include "TestSupport.hpp"
+#include "language/Gemma4UnifiedAttention.hpp"
 #include "language/speculative/Gemma4MtpHelpers.hpp"
 
 #include <functional>
@@ -169,16 +170,48 @@ namespace
                 { 3, { "cache_val_l1", { 37, 0 }, { 64, 32 } } } });
     }
 
+    void test_unified_image_window()
+    {
+        // The two images share a prefill group, but neither can see the other's future rows.
+        const std::vector<MediaSpan> spans { { MediaKind::Audio, 4, 7 },
+                                             { MediaKind::Image, 11, 17 },
+                                             { MediaKind::Image, 18, 22 } };
+        require(gemma4_image_windows(spans, 4) == std::vector<ImageWindow> { { 8, 24 } },
+                "overlapping image groups must run layer by layer");
+        for (uint16_t group = 0; group < 24; group += 4)
+        {
+            const auto keys              = gemma4_cache_view(group, 4, 24, 8, spans);
+            const auto mask              = gemma4_attention_mask(group, 4, keys, 23, spans, 8);
+            const auto [begin, capacity] = keys;
+            for (int row = 0; row < 4; ++row)
+            {
+                const int q = group + row;
+                for (int k = 0; k < 24; ++k)
+                {
+                    const bool visible = begin <= k && k < begin + capacity
+                                         && mask[row * capacity + k - begin] == Eigen::bfloat16 { 0.0f };
+                    const bool same_image =
+                        (q >= 11 && q < 17 && k >= 11 && k < 17) || (q >= 18 && q < 22 && k >= 18 && k < 22);
+                    const bool expected = q == 23 ? k == begin : same_image || (q - 8 < k && k <= q);
+                    require(visible == expected, "sliding image mask must match the unchunked mask");
+                }
+            }
+        }
+        const auto mask = gemma4_attention_mask(8, 4, { 0, 24 }, 23, spans, 0);
+        require(mask[3 * 24 + 12] != Eigen::bfloat16 { 0.0f }, "global layers stay causal inside images");
+    }
+
     void test_mtp_shared_cache()
     {
         NamedBuffers names;
         auto target = make_config(
             { FullAttention, SlidingAttention, SlidingAttention, FullAttention, SlidingAttention, FullAttention });
-        target.lm_cfg.num_kv_shared_layers       = 2;
-        target.pipeline_cfg.quantize_kv_cache    = true;
-        target.pipeline_cfg.use_strided_kv_cache = true;
-        auto assistant                           = target;
-        assistant.lm_cfg.layer_types             = { FullAttention, SlidingAttention, FullAttention };
+        target.lm_cfg.num_kv_shared_layers                 = 2;
+        target.lm_cfg.attn_cfg.sliding_num_key_value_heads = 3;
+        target.pipeline_cfg.quantize_kv_cache              = true;
+        target.pipeline_cfg.use_strided_kv_cache           = true;
+        auto assistant                                     = target;
+        assistant.lm_cfg.layer_types                       = { FullAttention, SlidingAttention, FullAttention };
         assistant.lm_cfg.num_hidden_layers = assistant.lm_cfg.num_kv_shared_layers = 3;
         assistant.lm_cfg.speculative_decoding_cfg =
             SpeculativeDecodingConfig { .method = "gemma4_mtp", .is_draft = true };
@@ -212,11 +245,11 @@ namespace
                        true, full);
         check_bindings("assistant sliding", ports, target_layers[sources[1]], assistant, SlidingAttention,
                        { 37, 64, 58, 1 }, true,
-                       { { 1, { "cache_key_l2", { 0, 37, 0 }, { 2, 1024, 16 } } },
-                         { 2, { "cache_key_scale_l2", { 0, 37, 0 }, { 2, 1024, 1 } } },
+                       { { 1, { "cache_key_l2", { 0, 37, 0 }, { 3, 1024, 16 } } },
+                         { 2, { "cache_key_scale_l2", { 0, 37, 0 }, { 3, 1024, 1 } } },
                          { 3, { "mask", { 0, 0 }, { 1, 64 } } },
-                         { 4, { "cache_val_l2", { 0, 37, 0 }, { 2, 1024, 16 } } },
-                         { 5, { "cache_val_scale_l2", { 0, 37, 0 }, { 2, 1024, 1 } } } });
+                         { 4, { "cache_val_l2", { 0, 37, 0 }, { 3, 1024, 16 } } },
+                         { 5, { "cache_val_scale_l2", { 0, 37, 0 }, { 3, 1024, 1 } } } });
         check_bindings("assistant full again", ports, target_layers[sources[2]], assistant, FullAttention,
                        { 0, 128, 95, 1 }, true, full);
     }
@@ -229,6 +262,7 @@ int main()
     {
         test_layer_config();
         test_ordinary_cache();
+        test_unified_image_window();
         test_mtp_shared_cache();
         std::cout << "Layer configuration and attention cache bindings passed\n";
     }

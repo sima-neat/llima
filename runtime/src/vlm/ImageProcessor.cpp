@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <bit>
+#include <cmath>
 #include <fstream>
 #include <stdexcept>
 
@@ -39,15 +40,24 @@ namespace simaai::llima
 
     std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::filesystem::path& image_path)
     {
+        return preprocess_with_positions(image_path).patches;
+    }
+
+    PreprocessedImage ImageProcessor::preprocess_with_positions(const std::filesystem::path& image_path)
+    {
         if (image_path.extension() == ".bin")
         {
+            if (vlm_cfg_.is_gemma4_unified_target())
+            {
+                throw std::invalid_argument("Unified images require RGB input to derive patch positions");
+            }
             // Image is already preprocessed. Implicit assumption from the .bin extension.
             auto file_size = std::filesystem::file_size(image_path);
             std::vector<Eigen::bfloat16> image(file_size / 2);
             std::ifstream ifs(image_path, std::ios::binary);
             ifs.read(reinterpret_cast<char*>(image.data()), file_size);
             ifs.close();
-            return image;
+            return { std::move(image), {} };
         }
         else
         {
@@ -65,6 +75,11 @@ namespace simaai::llima
 
     std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const std::vector<uint8_t>& image_bytes)
     {
+        return preprocess_with_positions(image_bytes).patches;
+    }
+
+    PreprocessedImage ImageProcessor::preprocess_with_positions(const std::vector<uint8_t>& image_bytes)
+    {
         // Decode the image from bytes.
         auto image = cv::imdecode(image_bytes, cv::IMREAD_COLOR);
 
@@ -78,17 +93,24 @@ namespace simaai::llima
 
     std::vector<Eigen::bfloat16> ImageProcessor::preprocess(const cv::Mat& rgb_image)
     {
+        return preprocess_with_positions(rgb_image).patches;
+    }
+
+    PreprocessedImage ImageProcessor::preprocess_with_positions(const cv::Mat& rgb_image)
+    {
         if (rgb_image.type() != CV_8UC3)
         {
             throw std::runtime_error("ImageProcessor::preprocess requires CV_8UC3 RGB input");
         }
 
+        if (vlm_cfg_.is_gemma4_unified_target()) { return preprocess_unified(rgb_image); }
         return preprocess_image(rgb_image.clone());
     }
 
 
-    std::vector<Eigen::bfloat16> ImageProcessor::preprocess_image(cv::Mat image)
+    PreprocessedImage ImageProcessor::preprocess_image(cv::Mat image)
     {
+        if (vlm_cfg_.is_gemma4_unified_target()) { return preprocess_unified(image); }
         if (do_pad_to_square_) { image = pad_to_square(image); }
 
         int resize_height, resize_width;
@@ -144,7 +166,123 @@ namespace simaai::llima
             ofs.write(reinterpret_cast<char*>(cast_image.data()), cast_image.size() * 2);
             ofs.close();
         }
-        return cast_image;
+        return { std::move(cast_image), {} };
+    }
+
+
+    // Match Torchvision's antialiased uint8 bicubic path, including rounding between
+    // horizontal and vertical passes. OpenCV's cubic kernel uses a different filter.
+    static cv::Mat resize_unified_image(const cv::Mat& image, int height, int width)
+    {
+        auto resize_axis = [](const cv::Mat& src, int output_size, bool horizontal) {
+            const int input_size = horizontal ? src.cols : src.rows;
+            if (input_size == output_size) { return src; }
+            const double scale        = static_cast<double>(input_size) / output_size;
+            const double filter_scale = std::max(scale, 1.0);
+            std::vector<int> begins(output_size);
+            std::vector<std::vector<double>> weights(output_size);
+            double max_weight = 0;
+            for (int i = 0; i < output_size; ++i)
+            {
+                const double center = (i + 0.5) * scale;
+                const int first     = std::max(0, static_cast<int>(center - 2 * filter_scale + 0.5));
+                const int end       = std::min(input_size, static_cast<int>(center + 2 * filter_scale + 0.5));
+                begins[i]           = first;
+                double sum          = 0;
+                for (int j = first; j < end; ++j)
+                {
+                    const double x      = std::abs((j + 0.5 - center) / filter_scale);
+                    const double weight = x < 1 ? (1.5 * x - 2.5) * x * x + 1 :
+                                          x < 2 ? ((-0.5 * x + 2.5) * x - 4) * x + 2 :
+                                                  0;
+                    weights[i].push_back(weight);
+                    sum += weight;
+                }
+                for (auto& weight : weights[i])
+                {
+                    weight /= sum;
+                    max_weight = std::max(max_weight, weight);
+                }
+            }
+            int precision = 0;
+            while (precision < 22 && static_cast<int>(0.5 + max_weight * (1 << (precision + 1))) < 32768)
+            {
+                ++precision;
+            }
+            cv::Mat dst(horizontal ? src.rows : output_size, horizontal ? output_size : src.cols, CV_8UC3);
+            for (int y = 0; y < dst.rows; ++y)
+            {
+                for (int x = 0; x < dst.cols; ++x)
+                {
+                    const int i = horizontal ? x : y;
+                    for (int channel = 0; channel < 3; ++channel)
+                    {
+                        int64_t total = int64_t { 1 } << (precision - 1);
+                        for (size_t j = 0; j < weights[i].size(); ++j)
+                        {
+                            const double weight = weights[i][j];
+                            const int coefficient =
+                                static_cast<int>(weight * (1 << precision) + (weight < 0 ? -0.5 : 0.5));
+                            const auto pixel =
+                                src.at<cv::Vec3b>(horizontal ? y : begins[i] + j, horizontal ? begins[i] + j : x);
+                            total += coefficient * pixel[channel];
+                        }
+                        dst.at<cv::Vec3b>(y, x)[channel] = std::clamp<int64_t>(total >> precision, 0, 255);
+                    }
+                }
+            }
+            return dst;
+        };
+        return resize_axis(resize_axis(image, width, true), height, false);
+    }
+
+    PreprocessedImage ImageProcessor::preprocess_unified(const cv::Mat& image)
+    {
+        if (image.empty()) { throw std::invalid_argument("Cannot preprocess an empty image"); }
+        const auto& vm      = vlm_cfg_.vm_cfg.value();
+        const uint32_t side = vm.spatial_patch_size * vm.spatial_merge_size;
+        if (side == 0 || vm.max_soft_tokens == 0)
+        {
+            throw std::invalid_argument("Unified images require a positive patch size and token budget");
+        }
+        cv::Mat source = image;
+        if (image.rows < side || image.cols < side)
+        {
+            // A cropped Mat may still reference surrounding pixels in its parent image.
+            cv::copyMakeBorder(image, source, 0, std::max(0, static_cast<int>(side) - image.rows), 0,
+                               std::max(0, static_cast<int>(side) - image.cols),
+                               cv::BORDER_CONSTANT | cv::BORDER_ISOLATED, cv::Scalar::all(0));
+        }
+        const double factor =
+            std::min(1.0, std::sqrt(static_cast<double>(vm.max_soft_tokens) * side * side / source.total()));
+        int height = std::max<int>(side, std::floor(source.rows * factor / side) * side);
+        int width  = std::max<int>(side, std::floor(source.cols * factor / side) * side);
+        if (height == side) { width = std::min<uint32_t>(width, vm.max_soft_tokens * side); }
+        if (width == side) { height = std::min<uint32_t>(height, vm.max_soft_tokens * side); }
+        const auto resized = resize_unified_image(source, height, width);
+        PreprocessedImage result;
+        result.patches.reserve(static_cast<size_t>(height) * width * 3);
+        for (int row = 0; row < height; row += side)
+        {
+            for (int col = 0; col < width; col += side)
+            {
+                result.positions.push_back(col / side);
+                result.positions.push_back(row / side);
+                for (uint32_t y = 0; y < side; ++y)
+                {
+                    for (uint32_t x = 0; x < side; ++x)
+                    {
+                        const auto pixel = resized.at<cv::Vec3b>(row + y, col + x);
+                        for (int channel = 0; channel < 3; ++channel)
+                        {
+                            result.patches.emplace_back(static_cast<float>(pixel[channel])
+                                                        * static_cast<float>(rescale_factor_));
+                        }
+                    }
+                }
+            }
+        }
+        return result;
     }
 
 
