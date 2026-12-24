@@ -139,6 +139,8 @@ def _counts(report, records):
             "failed": sum(row["status"] == "failed" for row in rows),
             "unsupported": sum(row["status"] == "unsupported" for row in rows),
             "truncated": sum(row.get("runtime", {}).get("finish_reason") == "length" for row in rows),
+            "image_tags_as_text": sum(any(image.get("image_tags_as_text") for image in row.get("images", []))
+                                      for row in rows),
             "not_run": max(0, selected - len(rows)),
             "scored": selected if report.get("scoring_complete") else 0,
         }

@@ -66,9 +66,13 @@ def ordered_content(context: str, visuals) -> tuple[list[dict], list[dict]]:
         raise UnsupportedInput("Unsupported image placeholder syntax")
     if not matches:
         return encoded + [{"type": "text", "text": context}], identities
+    numbered = [match.group(1) is not None for match in matches]
+    if len(images) == 1 and len(matches) > 1 and all(numbered):
+        # Datasets such as MMStar merge the numbered images into one; the tags then only label its parts.
+        identities[0]["image_tags_as_text"] = True
+        return encoded + [{"type": "text", "text": context}], identities
     if len(matches) != len(images):
         raise UnsupportedInput("Image placeholder count does not match image inputs")
-    numbered = [match.group(1) is not None for match in matches]
     if any(numbered) and not all(numbered):
         raise UnsupportedInput("Mixed numbered and unnumbered image placeholders")
     indices = [int(match.group(1)) - 1 if match.group(1) else i for i, match in enumerate(matches)]
