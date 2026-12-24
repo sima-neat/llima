@@ -180,8 +180,9 @@ namespace
                 "overlapping image groups must run layer by layer");
         for (uint16_t group = 0; group < 24; group += 4)
         {
-            const auto [begin, capacity] = gemma4_cache_view(group, 4, 24, 8, spans);
-            const auto mask              = gemma4_attention_mask(group, 4, begin, capacity, 23, spans, 8);
+            const auto keys              = gemma4_cache_view(group, 4, 24, 8, spans);
+            const auto mask              = gemma4_attention_mask(group, 4, keys, 23, spans, 8);
+            const auto [begin, capacity] = keys;
             for (int row = 0; row < 4; ++row)
             {
                 const int q = group + row;
@@ -196,7 +197,7 @@ namespace
                 }
             }
         }
-        const auto mask = gemma4_attention_mask(8, 4, 0, 24, 23, spans, 0);
+        const auto mask = gemma4_attention_mask(8, 4, { 0, 24 }, 23, spans, 0);
         require(mask[3 * 24 + 12] != Eigen::bfloat16 { 0.0f }, "global layers stay causal inside images");
     }
 

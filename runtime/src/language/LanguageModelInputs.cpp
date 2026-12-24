@@ -31,8 +31,7 @@ namespace simaai::llima
             {
                 throw std::invalid_argument("Media tokens require image or audio inputs");
             }
-            workspace_->media_spans.assign(spans.begin(), spans.end());
-            prepare_image_windows(spans);
+            prepare_image_attention(spans, num_input_tokens);
             num_padded_input_tokens = round_up_to(num_input_tokens, cfg_.pipeline_cfg.input_token_group_size);
         }
         else if (use_group_token_models_)

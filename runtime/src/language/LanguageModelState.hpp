@@ -3,6 +3,7 @@
 // Private resource, cache and workspace owners; not an installed API header.
 #include "language/AttentionCache.hpp"
 #include "language/EmbeddingOffload.hpp"
+#include "language/Gemma4UnifiedAttention.hpp"
 #include "language/LanguageModel.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
@@ -192,7 +193,8 @@ namespace simaai::llima
         std::vector<uint32_t> prompt_per_layer_token_ids;
         // Image attention can span multiple prefill groups. Scratch grows to fit the largest window.
         std::vector<MediaSpan> media_spans;
-        std::vector<std::pair<uint16_t, uint16_t>> image_windows;
+        std::vector<ImageWindow> image_windows;
+        std::vector<CacheView> sliding_cache_views;
         uint16_t image_scratch_rows = 0;
         LanguageModel::DflashScratch dflash;
 

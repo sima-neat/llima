@@ -129,7 +129,7 @@ namespace simaai::llima
         };
         MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids,
                                              std::span<const MediaSpan> spans = {});
-        void prepare_image_windows(std::span<const MediaSpan> spans);
+        void prepare_image_attention(std::span<const MediaSpan> spans, size_t prompt_length);
         void
         upload_image_attention_masks(uint16_t begin, uint16_t valid_end, std::optional<uint16_t> scratch_slot = {});
         uint32_t run_image_window(uint16_t begin, uint16_t end, uint16_t prompt_length);

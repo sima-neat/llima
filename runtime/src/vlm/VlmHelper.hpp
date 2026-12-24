@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -77,6 +78,9 @@ namespace simaai::llima
 
     private:
 
+        std::vector<MediaSpan> collect_media_spans(std::span<const uint32_t> tokens,
+                                                   std::span<const size_t> image_rows,
+                                                   std::span<const AudioInput> audio) const;
         void init_chat_template(FileProvider& files,
                                 const nlohmann::json& tokenizer_config_json,
                                 std::optional<std::string> override_chat_template);

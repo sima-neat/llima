@@ -13,7 +13,6 @@
 #include <spdlog/spdlog.h>
 
 #include "Utils.hpp"
-#include "language/Gemma4UnifiedAttention.hpp"
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
 #include "language/LayerExecutor.hpp"
@@ -400,18 +399,17 @@ namespace simaai::llima
                     }
                     if (cfg_.is_unified_prefill(num_tokens))
                     {
-                        const auto window = std::find_if(
-                            workspace_->image_windows.begin(), workspace_->image_windows.end(),
-                            [&](const auto& w) { return w.first == token_idx && w.second > token_idx + num_tokens; });
-                        if (window != workspace_->image_windows.end())
+                        const auto& windows = workspace_->image_windows;
+                        const auto window   = std::ranges::find(windows, token_idx, &ImageWindow::begin);
+                        if (window != windows.end() && window->end > token_idx + num_tokens)
                         {
-                            next_token_id = run_image_window(token_idx, window->second, num_input_tokens);
+                            next_token_id = run_image_window(token_idx, window->end, num_input_tokens);
                             if (request_control_->is_cancelled())
                             {
                                 if (!cfg_.lm_cfg.is_gemma4_mtp_target()) { notify_interrupt(); }
                                 return next_token_id;
                             }
-                            token_idx = window->second;
+                            token_idx = window->end;
                             it        = std::lower_bound(it, offsets.end(), token_idx);
                             continue;
                         }
@@ -696,9 +694,7 @@ namespace simaai::llima
         if (layer_type != LayerType::SlidingAttention) { return 0; }
         if (cfg_.is_unified_prefill(num_tokens))
         {
-            return gemma4_cache_view(token_idx, num_tokens, cfg_.pipeline_cfg.max_num_tokens,
-                                     *cfg_.lm_cfg.attn_cfg.sliding_window, workspace_->media_spans)
-                .first;
+            return workspace_->sliding_cache_views.at(token_idx / num_tokens).begin;
         }
         // Retain the first query's full window for prefill and verification.
         return std::max(0, token_idx + 1 - static_cast<int>(cfg_.lm_cfg.attn_cfg.sliding_window.value()));
@@ -710,9 +706,7 @@ namespace simaai::llima
         const auto& layer_type = cfg_.lm_cfg.layer_types[layer_idx];
         if (layer_type == LayerType::SlidingAttention && cfg_.is_unified_prefill(num_tokens))
         {
-            const auto capacity = gemma4_cache_view(token_idx, num_tokens, cfg_.pipeline_cfg.max_num_tokens,
-                                                    *cfg_.lm_cfg.attn_cfg.sliding_window, workspace_->media_spans)
-                                      .second;
+            const auto capacity = workspace_->sliding_cache_views.at(token_idx / num_tokens).capacity;
             return { num_tokens, true, static_cast<uint16_t>(capacity - num_tokens) };
         }
         const uint16_t cache_token_idx_begin = get_cache_token_idx_begin(num_tokens, token_idx, layer_type);

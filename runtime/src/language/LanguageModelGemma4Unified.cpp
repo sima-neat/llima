@@ -4,17 +4,26 @@
 namespace simaai::llima
 {
 
-    void LanguageModel::prepare_image_windows(std::span<const MediaSpan> spans)
+    void LanguageModel::prepare_image_attention(std::span<const MediaSpan> spans, size_t prompt_length)
     {
-        const auto group          = cfg_.pipeline_cfg.input_token_group_size;
+        const auto group   = cfg_.pipeline_cfg.input_token_group_size;
+        const auto context = cfg_.pipeline_cfg.max_num_tokens;
+        const auto window  = cfg_.lm_cfg.attn_cfg.sliding_window.value();
+        workspace_->media_spans.assign(spans.begin(), spans.end());
         workspace_->image_windows = gemma4_image_windows(spans, group);
-        uint16_t rows             = group;
+
+        // Mask upload, ELF selection and KV binding share the same view for each prompt group.
+        auto& views = workspace_->sliding_cache_views;
+        views.clear();
+        for (size_t begin = 0; begin < prompt_length; begin += group)
+        {
+            views.push_back(gemma4_cache_view(begin, group, context, window, spans));
+        }
+
+        uint16_t rows = group;
         for (const auto& [begin, end] : workspace_->image_windows)
         {
-            if (end > cfg_.pipeline_cfg.max_num_tokens)
-            {
-                throw std::invalid_argument("Image window exceeds the compiled context");
-            }
+            if (end > context) { throw std::invalid_argument("Image window exceeds the compiled context"); }
             rows = std::max<uint16_t>(rows, end - begin);
         }
         if (rows == group || rows <= workspace_->image_scratch_rows) { return; }
@@ -44,32 +53,23 @@ namespace simaai::llima
                                                      std::optional<uint16_t> scratch_slot)
     {
         const auto group = cfg_.pipeline_cfg.input_token_group_size;
-        for (const auto type : { LayerType::FullAttention, LayerType::SlidingAttention })
-        {
-            const bool sliding = type == LayerType::SlidingAttention;
-            const auto stride  = cfg_.get_prefill_cache_capacity(type);
-            uint16_t capacity;
-            if (sliding)
-            {
-                capacity = gemma4_cache_view(begin, group, cfg_.pipeline_cfg.max_num_tokens,
-                                             *cfg_.lm_cfg.attn_cfg.sliding_window, workspace_->media_spans)
-                               .second;
-            }
-            else
-            {
-                const auto mask_size = get_cache_mask_size(type, begin + group, true);
-                if (mask_size <= group) { continue; } // Causal mask is baked into this ELF.
-                capacity = std::min<uint16_t>(round_up_to(begin + group, mask_size), stride);
-            }
-            const auto mask =
-                gemma4_attention_mask(begin, group, get_cache_token_idx_begin(group, begin, type), capacity, valid_end,
-                                      workspace_->media_spans, sliding ? *cfg_.lm_cfg.attn_cfg.sliding_window : 0);
-            const auto name = scratch_slot ? (sliding ? "image_sliding_masks" : "image_global_masks") :
-                                             (sliding ? "group_sliding_future_token_mask" : "group_future_token_mask");
-            auto offset     = static_cast<size_t>(scratch_slot.value_or(0)) * group * stride;
+        auto upload      = [&](const char* name, CacheView keys, uint16_t window, uint16_t stride) {
+            const auto mask     = gemma4_attention_mask(begin, group, keys, valid_end, workspace_->media_spans, window);
+            const size_t offset = static_cast<size_t>(scratch_slot.value_or(0)) * group * stride;
             get_buffer(name).upload_raw(mask.data(), offset * sizeof(Eigen::bfloat16),
-                                        mask.size() * sizeof(Eigen::bfloat16));
-        }
+                                             mask.size() * sizeof(Eigen::bfloat16));
+        };
+
+        upload(scratch_slot ? "image_sliding_masks" : "group_sliding_future_token_mask",
+               workspace_->sliding_cache_views.at(begin / group), cfg_.lm_cfg.attn_cfg.sliding_window.value(),
+               cfg_.get_prefill_cache_capacity(LayerType::SlidingAttention));
+
+        // Small global attention programs already contain a causal mask.
+        const auto mask_size = get_cache_mask_size(LayerType::FullAttention, begin + group, true);
+        if (mask_size <= group) { return; }
+        const auto context  = cfg_.pipeline_cfg.max_num_tokens;
+        const auto capacity = std::min<uint16_t>(round_up_to(begin + group, mask_size), context);
+        upload(scratch_slot ? "image_global_masks" : "group_future_token_mask", { 0, capacity }, 0, context);
     }
 
     uint32_t LanguageModel::run_image_window(uint16_t begin, uint16_t end, uint16_t prompt_length)

@@ -103,6 +103,7 @@ namespace simaai::llima
             throw std::runtime_error("ImageProcessor::preprocess requires CV_8UC3 RGB input");
         }
 
+        if (vlm_cfg_.is_gemma4_unified_target()) { return preprocess_unified(rgb_image); }
         return preprocess_image(rgb_image.clone());
     }
 
@@ -175,7 +176,7 @@ namespace simaai::llima
     {
         auto resize_axis = [](const cv::Mat& src, int output_size, bool horizontal) {
             const int input_size = horizontal ? src.cols : src.rows;
-            if (input_size == output_size) { return src.clone(); }
+            if (input_size == output_size) { return src; }
             const double scale        = static_cast<double>(input_size) / output_size;
             const double filter_scale = std::max(scale, 1.0);
             std::vector<int> begins(output_size);
@@ -247,9 +248,10 @@ namespace simaai::llima
         cv::Mat source = image;
         if (image.rows < side || image.cols < side)
         {
+            // A cropped Mat may still reference surrounding pixels in its parent image.
             cv::copyMakeBorder(image, source, 0, std::max(0, static_cast<int>(side) - image.rows), 0,
-                               std::max(0, static_cast<int>(side) - image.cols), cv::BORDER_CONSTANT,
-                               cv::Scalar::all(0));
+                               std::max(0, static_cast<int>(side) - image.cols),
+                               cv::BORDER_CONSTANT | cv::BORDER_ISOLATED, cv::Scalar::all(0));
         }
         const double factor =
             std::min(1.0, std::sqrt(static_cast<double>(vm.max_soft_tokens) * side * side / source.total()));

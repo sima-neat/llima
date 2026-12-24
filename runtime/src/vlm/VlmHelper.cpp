@@ -160,6 +160,47 @@ namespace simaai::llima
         return image_processor_ptr_->preprocess_with_positions(image);
     }
 
+    std::vector<MediaSpan> VlmHelper::collect_media_spans(std::span<const uint32_t> tokens,
+                                                          std::span<const size_t> image_rows,
+                                                          std::span<const AudioInput> audio) const
+    {
+        if (tokens.size() > vlm_cfg_.pipeline_cfg.max_num_tokens)
+        {
+            throw std::invalid_argument("Prompt exceeds the compiled context");
+        }
+
+        // Each placeholder run consumes the next attachment of its kind in prompt order.
+        std::vector<MediaSpan> spans;
+        size_t next_image = 0, next_audio = 0;
+        for (size_t begin = 0; begin < tokens.size();)
+        {
+            const auto token = tokens[begin];
+            if (token != image_token_id_ && token != audio_token_id_)
+            {
+                ++begin;
+                continue;
+            }
+
+            const bool image = token == image_token_id_;
+            size_t rows;
+            if (image && next_image < image_rows.size()) { rows = image_rows[next_image++]; }
+            else if (!image && next_audio < audio.size()) { rows = audio[next_audio++].num_tokens; }
+            else { throw std::invalid_argument("Media placeholder has no matching attachment"); }
+
+            size_t end = begin + 1;
+            while (end < tokens.size() && tokens[end] == token) { ++end; }
+            if (end - begin != rows) { throw std::invalid_argument("Media token count does not match the attachment"); }
+            spans.push_back({ image ? MediaKind::Image : MediaKind::Audio, static_cast<uint16_t>(begin),
+                              static_cast<uint16_t>(end) });
+            begin = end;
+        }
+        if (next_image != image_rows.size() || next_audio != audio.size())
+        {
+            throw std::invalid_argument("Media attachment has no matching placeholder");
+        }
+        return spans;
+    }
+
     PreprocessedChat VlmHelper::preprocess(const Chat& chat, std::span<const size_t> external_image_rows)
     {
         // Apply chat template.
@@ -393,42 +434,7 @@ namespace simaai::llima
         }
 
         std::vector<MediaSpan> media_spans;
-        if (unified)
-        {
-            if (input_token_ids.size() > vlm_cfg_.pipeline_cfg.max_num_tokens)
-            {
-                throw std::invalid_argument("Prompt exceeds the compiled context");
-            }
-            size_t image_index = 0, audio_index = 0;
-            for (size_t begin = 0; begin < input_token_ids.size();)
-            {
-                const auto token    = input_token_ids[begin];
-                const bool is_image = image_token_id_ == token;
-                if (!is_image && audio_token_id_ != token)
-                {
-                    ++begin;
-                    continue;
-                }
-                size_t end = begin + 1;
-                while (end < input_token_ids.size() && input_token_ids[end] == token) { ++end; }
-                const size_t index = is_image ? image_index++ : audio_index++;
-                size_t rows;
-                if (is_image && index < image_rows.size()) { rows = image_rows[index]; }
-                else if (!is_image && index < audio_tensors.size()) { rows = audio_tensors[index].num_tokens; }
-                else { throw std::invalid_argument("Media placeholder has no matching attachment"); }
-                if (end - begin != rows)
-                {
-                    throw std::invalid_argument("Media token count does not match the attachment");
-                }
-                media_spans.push_back({ is_image ? MediaKind::Image : MediaKind::Audio, static_cast<uint16_t>(begin),
-                                        static_cast<uint16_t>(end) });
-                begin = end;
-            }
-            if (image_index != num_images || audio_index != audio_tensors.size())
-            {
-                throw std::invalid_argument("Media attachment has no matching placeholder");
-            }
-        }
+        if (unified) { media_spans = collect_media_spans(input_token_ids, image_rows, audio_tensors); }
 
         uint16_t stable_prefix_token_count = 0;
         const auto& messages               = chat.get_messages();

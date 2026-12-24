@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <limits>
 #include <span>
-#include <utility>
 #include <vector>
 
 #include "Utils.hpp"
@@ -11,7 +10,19 @@
 
 namespace simaai::llima
 {
-    using ImageWindow = std::pair<uint16_t, uint16_t>;
+    // Half-open range of prompt rows processed together at every layer.
+    struct ImageWindow
+    {
+        uint16_t begin;
+        uint16_t end;
+        bool operator==(const ImageWindow&) const = default;
+    };
+
+    struct CacheView
+    {
+        uint16_t begin;
+        uint16_t capacity;
+    };
 
     // Groups touched by the same image must complete each layer together.
     inline std::vector<ImageWindow> gemma4_image_windows(std::span<const MediaSpan> spans, uint16_t group)
@@ -22,9 +33,9 @@ namespace simaai::llima
             if (span.kind != MediaKind::Image) { continue; }
             const uint16_t first = span.begin / group * group;
             const uint16_t last  = (span.end + group - 1) / group * group;
-            if (!windows.empty() && first < windows.back().second)
+            if (!windows.empty() && first < windows.back().end)
             {
-                windows.back().second = std::max(last, windows.back().second);
+                windows.back().end = std::max(last, windows.back().end);
             }
             else { windows.emplace_back(first, last); }
         }
@@ -32,11 +43,11 @@ namespace simaai::llima
     }
 
     // Include the oldest key visible to the first query and the last token in any intersecting image.
-    inline std::pair<uint16_t, uint16_t> gemma4_cache_view(uint16_t query_begin,
-                                                           uint16_t rows,
-                                                           uint16_t context,
-                                                           uint16_t window,
-                                                           std::span<const MediaSpan> spans)
+    inline CacheView gemma4_cache_view(uint16_t query_begin,
+                                       uint16_t rows,
+                                       uint16_t context,
+                                       uint16_t window,
+                                       std::span<const MediaSpan> spans)
     {
         const uint16_t begin = std::max(0, static_cast<int>(query_begin) + 1 - window);
         uint16_t end         = query_begin + rows;
@@ -54,12 +65,12 @@ namespace simaai::llima
     // Only sliding layers allow a query to look ahead within its own image.
     inline std::vector<Eigen::bfloat16> gemma4_attention_mask(uint16_t query_begin,
                                                               uint16_t rows,
-                                                              uint16_t key_begin,
-                                                              uint16_t capacity,
+                                                              CacheView keys,
                                                               uint16_t valid_end,
                                                               std::span<const MediaSpan> spans,
                                                               uint16_t window)
     {
+        const auto [key_begin, capacity] = keys;
         std::vector<Eigen::bfloat16> mask(static_cast<size_t>(rows) * capacity,
                                           std::numeric_limits<Eigen::bfloat16>::lowest());
         for (uint32_t row = 0; row < rows; ++row)
