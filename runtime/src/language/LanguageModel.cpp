@@ -18,6 +18,7 @@
 #include "language/LayerExecutor.hpp"
 #include "language/RequestScope.hpp"
 #include "language/speculative/EagleHelpers.hpp"
+#include "language/speculative/StopTokens.hpp"
 
 
 namespace simaai::llima
@@ -201,12 +202,15 @@ namespace simaai::llima
         }
         if (!timer) { timer.emplace(true); }
         const auto& spec = *cfg_.lm_cfg.speculative_decoding_cfg;
-        if (spec.is_gemma4_mtp()) { return run_model_gemma4_mtp(*draft, ids, max_tokens, *timer, performance); }
-        if (spec.is_dflash())
+        std::optional<std::vector<uint32_t>> output;
+        if (spec.is_gemma4_mtp()) { output = run_model_gemma4_mtp(*draft, ids, max_tokens, *timer, performance); }
+        else if (spec.is_dflash())
         {
-            return run_model_dflash_speculative_decoding(*draft, ids, max_tokens, *timer, performance, stable_prefix);
+            output = run_model_dflash_speculative_decoding(*draft, ids, max_tokens, *timer, performance, stable_prefix);
         }
-        return run_model_eagle3_speculative_decoding(*draft, ids, max_tokens, *timer, performance);
+        else { output = run_model_eagle3_speculative_decoding(*draft, ids, max_tokens, *timer, performance); }
+        if (output) { trim_at_stop_token(*output, state.limits.stop_token_ids); }
+        return output;
     }
 
     std::optional<std::vector<uint32_t>> LanguageModel::run_model_ordinary(std::span<const uint32_t> input_token_ids,

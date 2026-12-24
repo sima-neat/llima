@@ -1088,13 +1088,15 @@ namespace simaai::llima
     }
 
 
-    void LanguageModel::stop_eagle3_at_cache_limit(LanguageModel& draft)
+    void LanguageModel::stop_eagle3_at_cache_limit(LanguageModel& draft, bool stopped)
     {
         active_cache_->cached_token_ids.clear();
         draft.active_cache_->cached_token_ids.clear();
         active_cache_->cached_eagle3_tree       = {};
         active_cache_->cached_eagle3_prompt_len = 0;
-        notify_cache_full();
+        // The final batch can end at a stop token. Report that as a stop, as the other paths do.
+        if (stopped) { notify_stop(); }
+        else { notify_cache_full(); }
     }
 
     // EAGLE3 speculative-decoding driver. Loops InitializeTree → DecodeTree →
@@ -1120,7 +1122,7 @@ namespace simaai::llima
         {
             logger_->info("stop (pre-init): input_len {} + spec_budget {} > max_length {}", input_len, spec_budget,
                           max_length);
-            stop_eagle3_at_cache_limit(draft_lm);
+            stop_eagle3_at_cache_limit(draft_lm, false);
             return std::nullopt;
         }
 
@@ -1156,6 +1158,7 @@ namespace simaai::llima
         auto iter_begin            = run_model_begin;
         bool first_round           = true;
         bool cache_full            = false;
+        bool stopped               = false;
 
         size_t idx = 0;
         for (; idx < max_length; ++idx)
@@ -1227,14 +1230,23 @@ namespace simaai::llima
                 tree = std::move(next_tree);
             }
 
+            // A round can accept tokens after a configured stop token. Stream up
+            // to and including the first stop token only, as the other paths do.
+            const auto& stop_token_ids = get_stop_token_ids();
+            const auto stop_it         = std::find_if(input_ids.begin() + input_len, input_ids.end(),
+                                                      [&](uint32_t t) { return stop_token_ids.contains(t); });
+            stopped                    = stop_it != input_ids.end();
+            const size_t stream_end =
+                stopped ? static_cast<size_t>(std::distance(input_ids.begin(), stop_it)) + 1 : input_ids.size();
+
             // Stream the newly-accepted tokens. The first round's root was already
             // emitted by InitializeTree, so skip it here.
             const auto iter_end        = std::chrono::steady_clock::now();
             const double iter_duration = std::chrono::duration<double>(iter_end - iter_begin).count();
             const size_t stream_begin  = prev_size + (first_round ? 1 : 0);
-            const size_t streamed      = input_ids.size() - stream_begin;
+            const size_t streamed      = stream_end - stream_begin;
             const double per_token     = streamed > 0 ? iter_duration / static_cast<double>(streamed) : 0.0;
-            for (size_t i = stream_begin; i < input_ids.size(); ++i)
+            for (size_t i = stream_begin; i < stream_end; ++i)
             {
                 // Offset 0 is the target-generated tree seed. It is skipped in
                 // round 1 because InitializeTree already emitted that root;
@@ -1256,9 +1268,7 @@ namespace simaai::llima
 
             // Stop when any configured stop token appears in the generated tail.
             // Cache-overflow is checked at the top of the next iteration.
-            const auto& stop_token_ids = get_stop_token_ids();
-            if (std::any_of(input_ids.begin() + input_len, input_ids.end(),
-                            [&](uint32_t t) { return stop_token_ids.contains(t); }))
+            if (stopped)
             {
                 logger_->info("[iter {}] stop: stop token in generated tokens", idx);
                 break;
@@ -1286,7 +1296,7 @@ namespace simaai::llima
         // Signal end-of-stream; the request boundary waits for the streamer to flush.
         // Use CACHE_FULL when generation stopped because the K-cache was exhausted,
         // mirroring non-spec; the streamer prints the "Cache full" notice.
-        if (cache_full) { stop_eagle3_at_cache_limit(draft_lm); }
+        if (cache_full) { stop_eagle3_at_cache_limit(draft_lm, stopped); }
         else { notify_stop(); }
 
         return std::vector<uint32_t>(input_ids.begin() + input_len, input_ids.end());
