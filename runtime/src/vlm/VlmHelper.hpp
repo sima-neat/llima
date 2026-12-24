@@ -18,6 +18,7 @@
 #include "Tokenizer.hpp"
 #include "VlmConfig.hpp"
 #include "vlm/AudioPreprocessing.hpp"
+#include "vlm/ImageProcessorSettings.hpp"
 
 
 namespace simaai::llima

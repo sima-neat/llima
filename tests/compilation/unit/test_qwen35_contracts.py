@@ -194,12 +194,14 @@ def test_linear_attention_lora_targets_disable_ab_projection_fusion(monkeypatch)
         lambda *_args: pytest.fail("targeted A/B projections must not be fused"),
     )
 
-    a, b = model._build_ab_projections(
+    a, b, biased = model._build_ab_projections(
         ModelGraph(model, {"input": (1, 1, 1, 16)}, False),
         "model.layers.0.linear_attn",
         object(),
         merged_lora=True,
     )
+
+    assert not biased
 
     assert (a.name, b.name) == (
         "model.layers.0.linear_attn.in_proj_a",

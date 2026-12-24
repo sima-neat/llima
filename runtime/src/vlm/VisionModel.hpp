@@ -32,6 +32,17 @@ namespace simaai::llima
 
         void run_model(const std::vector<Eigen::bfloat16>& ifm_tensor, std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr);
 
+        // Allocates `count` input buffers so several images can be queued before one run_queue().
+        void define_input_slots(size_t count);
+        // Uploads into input slot `slot` and queues the encoder; the caller runs the MLA queue.
+        void queue_model(size_t slot,
+                         const std::vector<Eigen::bfloat16>& ifm_tensor,
+                         std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr);
+        // Queues the encoder on `input`, a buffer already holding the encoder input; the caller runs the queue.
+        void queue_model(const MlaBufferSlice& input, std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr);
+        // The first vision program's input-0 size from its ELF descriptor (0 when the ELF names no ports).
+        [[nodiscard]] uint64_t get_input_bytes() const;
+
     private:
 
         friend class VisionLanguageModel;
@@ -45,6 +56,9 @@ namespace simaai::llima
         std::vector<std::unique_ptr<MlaModelWithBuffer>> models_;
         std::vector<std::vector<std::byte>> encode(const std::vector<Eigen::bfloat16>& tensor);
         void run_encoder(const std::vector<Eigen::bfloat16>& tensor, std::map<uint8_t, MlaBufferSlice>* outputs);
+        void submit_layers(std::map<uint8_t, MlaBufferSlice>* inputs,
+                           std::map<uint8_t, MlaBufferSlice>* outputs,
+                           bool queued);
         void define_buffer(const std::string& name,
                            const std::vector<size_t>& shape,
                            const std::string& dtype = "bfloat16",

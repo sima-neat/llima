@@ -1,8 +1,9 @@
 from dataclasses import dataclass
+import math
 import numpy as np
 
 from sima_lmm.model.base import BaseModel
-from sima_lmm.model.model_graph import Node
+from sima_lmm.model.model_graph import ModelGraph, Node
 from sima_lmm.config.vlm_config import LlmArchType, SpeculativeDecodingMethod, VlmArchType
 
 
@@ -81,6 +82,162 @@ class LanguagePartBaseModel(BaseModel):
     @property
     def uses_quantized_input_embeddings(self) -> bool:
         return self.cfg.pipeline_cfg.quantize_embeddings
+
+    # Attention projections shared by every part that builds a transformer layer's
+    # queries, keys and values.  Subclasses define layer_type, _head_dim, _q_size,
+    # _kv_size and _is_proportional_rope_layer.
+    def _build_rotary_emb(
+        self, graph: ModelGraph, data: Node, freq_real: Node, freq_imag: Node
+    ):
+        """
+        Create nodes that compute rotary embedding.
+        """
+        return graph.rope(
+            data,
+            freq_real,
+            freq_imag,
+            self.cfg.lm_cfg.rope_cfg.get_rope_dimension_count(self.layer_type),
+            proportional=self._is_proportional_rope_layer,
+        )
+
+    def _build_attn_query(
+        self,
+        graph: ModelGraph,
+        base_name: str,
+        rms_norm: Node,
+        freq_real: Node,
+        freq_imag: Node,
+        merged_lora: bool = False,
+    ) -> Node | tuple[Node, Node]:
+        lora_rank = None
+        if self.cfg.lm_cfg.lora_cfg is not None:
+            lora_rank = self.cfg.lm_cfg.get_lora_rank(base_name, "q_proj")
+        attn_cfg = self.cfg.lm_cfg.attn_cfg
+        fused = getattr(self.cfg, "fused_graph_forms", False)
+        # q and its output gate interleave per head in the projection's rows; its rows permuted
+        # to [q of all heads | gate of all heads] give both by one aligned channel slice each.
+        gate_rows = attn_cfg.attn_output_gate and fused and lora_rank is None
+        permute = {}
+        if gate_rows:
+            order = np.arange(2 * attn_cfg.num_attention_heads * attn_cfg.head_dim).reshape(
+                attn_cfg.num_attention_heads, 2, attn_cfg.head_dim).transpose(1, 0, 2).reshape(-1)
+            permute = {key: (lambda value: value[order])
+                       for key in ("weight_process_func", "scale_process_func", "bias_process_func")}
+        q_proj = graph.linear(
+            f"{base_name}.q_proj",
+            rms_norm,
+            merged_lora=merged_lora,
+            q_size=self._q_size,
+            kv_size=self._kv_size,
+            lora_rank=lora_rank,
+            **permute,
+        )
+
+        q_norm_name = None
+        for suffix in ("q_layernorm", "q_norm"):
+            if self.check_hf_param(f"{base_name}.{suffix}.weight"):
+                q_norm_name = f"{base_name}.{suffix}"
+                break
+
+        if q_norm_name and self.cfg.lm_cfg.arch == LlmArchType.OLMOE:
+            q_proj = graph.rms_norm(q_norm_name, q_proj)
+
+        gate_out = None
+        if gate_rows:
+            width = attn_cfg.num_attention_heads * attn_cfg.head_dim
+            gate_out = graph.slice(q_proj, start=width, stop=2 * width, axis=3)
+            reshape1 = graph.split_heads(graph.slice(q_proj, start=0, stop=width, axis=3),
+                                         attn_cfg.num_attention_heads)
+        elif self.cfg.lm_cfg.attn_cfg.attn_output_gate:
+            q_fused = graph.split_heads(q_proj, self.cfg.lm_cfg.attn_cfg.num_attention_heads)
+            head_dim = self.cfg.lm_cfg.attn_cfg.head_dim
+            gate_out = graph.slice(q_fused, start=head_dim, stop=2 * head_dim, axis=3)
+            q_proj = graph.slice(q_fused, start=0, stop=head_dim, axis=3)
+            gate_out = graph.merge_heads(gate_out)
+            reshape1 = q_proj
+        elif self.cfg.lm_cfg.attn_cfg.num_attention_heads > 1:
+            reshape1 = graph.split_heads(q_proj, self.cfg.lm_cfg.attn_cfg.num_attention_heads)
+        else:
+            reshape1 = q_proj
+
+        scale = None if self.cfg.model_type == VlmArchType.VLM_GEMMA4 else self._head_dim**-0.5
+        # RoPE is linear: a power-of-two score scale goes into the q norm's weight exactly.
+        fold = (fused and scale is not None and q_norm_name is not None
+                and self.cfg.lm_cfg.arch != LlmArchType.OLMOE and math.log2(scale).is_integer())
+        if q_norm_name and self.cfg.lm_cfg.arch != LlmArchType.OLMOE:
+            reshape1 = graph.rms_norm(q_norm_name, reshape1, scale=scale if fold else None)
+
+        rotary_emb = self._build_rotary_emb(graph, reshape1, freq_real, freq_imag)
+
+        if scale is not None and not fold:
+            rotary_emb = graph.mul(
+                rotary_emb,
+                graph.constant([scale]),
+            )
+        if gate_out is not None:
+            return rotary_emb, gate_out
+        return rotary_emb
+
+    def _build_attn_key(
+        self,
+        graph: ModelGraph,
+        base_name: str,
+        rms_norm: Node,
+        freq_real: Node,
+        freq_imag: Node,
+        merged_lora: bool = False,
+    ) -> Node:
+        lora_rank = None
+        if self.cfg.lm_cfg.lora_cfg is not None:
+            lora_rank = self.cfg.lm_cfg.get_lora_rank(base_name, "k_proj")
+        k_proj = graph.linear(
+            f"{base_name}.k_proj",
+            rms_norm,
+            merged_lora=merged_lora,
+            q_size=self._q_size,
+            kv_size=self._kv_size,
+            lora_rank=lora_rank,
+        )
+
+        k_norm_name = None
+        for suffix in ("k_layernorm", "k_norm"):
+            if self.check_hf_param(f"{base_name}.{suffix}.weight"):
+                k_norm_name = f"{base_name}.{suffix}"
+                break
+
+        if k_norm_name and self.cfg.lm_cfg.arch == LlmArchType.OLMOE:
+            k_proj = graph.rms_norm(k_norm_name, k_proj)
+
+        reshape1 = graph.split_heads(k_proj, self.cfg.lm_cfg.attn_cfg.num_key_value_heads)
+
+        if k_norm_name and self.cfg.lm_cfg.arch != LlmArchType.OLMOE:
+            reshape1 = graph.rms_norm(k_norm_name, reshape1)
+
+        rotary_emb = self._build_rotary_emb(graph, reshape1, freq_real, freq_imag)
+        return rotary_emb
+
+    def _build_attn_value(
+        self, graph: ModelGraph, base_name: str, input_node: Node, merged_lora: bool = False
+    ) -> Node:
+        lora_rank = None
+        if self.cfg.lm_cfg.lora_cfg is not None:
+            lora_rank = self.cfg.lm_cfg.get_lora_rank(base_name, "v_proj")
+        v_proj = graph.linear(
+            f"{base_name}.v_proj",
+            input_node,
+            merged_lora=merged_lora,
+            q_size=self._q_size,
+            kv_size=self._kv_size,
+            lora_rank=lora_rank,
+        )
+        if self.cfg.model_type != VlmArchType.VLM_GEMMA4:
+            # Strided cache stores KV heads explicitly instead of flattened into kv_size.
+            return graph.split_heads(v_proj, self.cfg.lm_cfg.attn_cfg.num_key_value_heads)
+
+        # Gemma4 applies value RMS norm per KV head before writing V to cache.
+        split = graph.split_heads(v_proj, self.cfg.lm_cfg.attn_cfg.num_key_value_heads)
+        split = graph.rms_norm(None, split)
+        return split
 
 
 @dataclass

@@ -103,6 +103,16 @@ class ModelGraph(SimaBuilder):
         """Multiply tensors elementwise with broadcasting."""
         return self.create_mul_node(lhs, rhs)
 
+    def read_once(self, data: NodeOrHandle) -> NodeOrHandle:
+        """Copy a graph input into an intermediate that later nodes read.
+
+        Every direct read of a graph input is a DMA descriptor that the device driver re-patches
+        at each submit; a table that many layers read should be read once. The copy is an exact
+        multiply by one, which the compiler keeps as a materialized node (an identity or a
+        reshape would be folded away and the layers would read the input again).
+        """
+        return self.create_mul_node(data, self.constant(np.ones((1,) * len(tensor_type(data).shape))))
+
     def matmul(
         self, lhs: NodeOrHandle, rhs: NodeOrHandle,
         transpose_a: bool = False, transpose_b: bool = False,
@@ -211,6 +221,8 @@ class ModelGraph(SimaBuilder):
         self.quantizable = quantizable
         self.dtype = np.dtype(activation_dtype(quantizable))
         self._finished_net: AwesomeNet | None = None
+        # Role (the last part of the projection's source name, e.g. out_proj) -> conv node names.
+        self.weight_roles: dict[str, list[str]] = {}
         input_dtypes = {} if input_dtypes is None else input_dtypes
         unknown = input_dtypes.keys() - input_specs.keys()
         if unknown:
@@ -324,6 +336,8 @@ class ModelGraph(SimaBuilder):
             self.finish(outputs, transform_subnet=transform_subnet)
         elif outputs is not None or transform_subnet is not None:
             raise ValueError("Graph is already finished; call save() without outputs or transform_subnet")
+        if self.quantizable and isinstance(self.model, BaseModel):
+            self.model.write_node_precision(self.weight_roles)
         save_awesomenet(
             self._finished_net,
             self.model.model_name + (".fp32" if self.quantizable else ""),
@@ -492,11 +506,17 @@ class ModelGraph(SimaBuilder):
         )
 
     def layer_norm(
-        self, name: str, data: NodeOrHandle, *, epsilon: float = 1e-5, axis: int = -1
+        self, name: str | None, data: NodeOrHandle, *, epsilon: float = 1e-5, axis: int = -1,
+        affine: bool = True,
     ) -> NodeOrHandle:
-        """Apply LayerNorm along axis with source scale and optional bias."""
+        """Apply LayerNorm along axis with source scale and optional bias.
+
+        affine=False only normalizes, for norms without parameters; name is then unused.
+        """
         epsilon = float(np.float32(epsilon))
         layer_norm = self.create_layer_norm_node(data, axis, epsilon)
+        if not affine:
+            return layer_norm
 
         # Depthwise convolution for element-wise scale and bias.
         ifm_type = tensor_type(layer_norm)
@@ -537,12 +557,13 @@ class ModelGraph(SimaBuilder):
 
     def rms_norm(
         self, name: str | None, data: NodeOrHandle, *,
-        epsilon: float | None = None, weight_offset: float | None = None,
+        epsilon: float | None = None, weight_offset: float | None = None, scale: float | None = None,
     ) -> NodeOrHandle:
         """Normalize channel RMS with source weights, or unit weights when name is None.
 
         Omitted epsilon selects the language configuration's epsilon and weight
-        offset. Explicit epsilon uses zero weight offset unless overridden.
+        offset. Explicit epsilon uses zero weight offset unless overridden. ``scale``
+        multiplies the weight (offset included).
         """
         if epsilon is None:
             cfg = getattr(getattr(self.model, "cfg", None), "lm_cfg", None)
@@ -558,6 +579,8 @@ class ModelGraph(SimaBuilder):
             if name is None
             else self.parameter(name + ".weight") + weight_offset
         )
+        if scale is not None:
+            weight = (weight * np.float32(scale)).astype(weight.dtype)
         return self.create_rms_norm_node(data, float(np.float32(epsilon)), weight)
 
     def activation(self, data: NodeOrHandle, name: str) -> NodeOrHandle:
@@ -810,8 +833,12 @@ class ModelGraph(SimaBuilder):
         imag_y = self.add(self.mul(yr, sin_y), self.mul(yi, cos_y))
         return self.concat([real_x, imag_x, real_y, imag_y], axis=3)
 
-    def space_to_depth(self, data: NodeOrHandle, blocksize: int) -> NodeOrHandle:
-        """Merge spatial blocks into channels, grouping channels by position within each block."""
+    def space_to_depth(
+        self, data: NodeOrHandle, blocksize: int, *, channel_major: bool = False
+    ) -> NodeOrHandle:
+        """Merge spatial blocks into channels, grouping channels by position within each block
+        (output channel (dy * blocksize + dx) * C + c), or with channel_major by input channel
+        (c * blocksize**2 + dy * blocksize + dx, torch.nn.functional.pixel_unshuffle's order)."""
         shape = tensor_type(data).shape
         if (
             len(shape) != 4
@@ -832,7 +859,9 @@ class ModelGraph(SimaBuilder):
         for i in range(in_channels):
             for j in range(blocksize):
                 for k in range(blocksize):
-                    weights[i + (j * blocksize + k) * in_channels, i, j, k] = 1.0
+                    position = j * blocksize + k
+                    out = i * blocksize**2 + position if channel_major else i + position * in_channels
+                    weights[out, i, j, k] = 1.0
 
         weights = np.transpose(np.expand_dims(weights, 0), (3, 4, 2, 0, 1))
         conv_attrs = ConvAttrs(
@@ -1083,6 +1112,7 @@ class ModelGraph(SimaBuilder):
             scales=scales,
             c_block_size=c_block_size,
         )
+        self.weight_roles.setdefault(base_name.rsplit(".", 1)[-1], []).append(as_handle(conv).name)
         if padded_channels != output_channels:
             return self._create_channel_slice(conv, 0, output_channels)
         return conv
