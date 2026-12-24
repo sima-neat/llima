@@ -1,5 +1,6 @@
 #include "vlm/UnifiedMediaProjector.hpp"
-#include "vlm/VlmHelper.hpp"
+#include "ImageProcessor.hpp"
+#include "vlm/AudioPreprocessing.hpp"
 
 namespace simaai::llima
 {
@@ -43,71 +44,44 @@ namespace simaai::llima
         }
     }
 
-    std::vector<std::vector<std::byte>> UnifiedMediaProjector::encode_image(const PreprocessedImage& image)
+    void UnifiedMediaProjector::project_image(const PreprocessedImage& image, const OutputMap& outputs)
     {
-        std::vector<std::vector<std::byte>> outputs(outputs_.size());
-        project(MediaKind::Image, image.patches, image.positions, 0, image.positions.size() / 2,
-                [&](size_t port, size_t, std::span<const std::byte> bytes) {
-                    auto& output = outputs.at(port);
-                    output.insert(output.end(), bytes.begin(), bytes.end());
-                });
-        return outputs;
+        project(MediaKind::Image, image.patches, image.positions, &outputs);
     }
 
-    void UnifiedMediaProjector::fill_rows(const PreprocessedChat& prompt,
-                                          const MediaSpan& span,
-                                          size_t first_row,
-                                          const std::vector<std::vector<std::byte>>* cached_image,
-                                          const MlaBufferSlice& embeddings,
-                                          const MlaBufferSlice* scales)
+    void UnifiedMediaProjector::project_audio(const AudioInput& audio, const OutputMap& outputs)
     {
-        const size_t rows = embeddings.get_buf_shapes()->front();
-        const auto write  = [&](size_t port, size_t offset, std::span<const std::byte> bytes) {
-            const auto& dst = port == 0 ? embeddings : *scales;
-            dst.get_buf_ptr()->upload_raw(bytes.data(), dst.get_byte_offset() + offset, bytes.size());
-        };
-        if (cached_image)
-        {
-            for (size_t port = 0; port < cached_image->size(); ++port)
-            {
-                const auto bytes    = std::span(cached_image->at(port));
-                const size_t stride = bytes.size() / (span.end - span.begin);
-                write(port, 0, bytes.subspan(first_row * stride, rows * stride));
-            }
-        }
-        else if (span.kind == MediaKind::Audio)
-        {
-            project(span.kind, prompt.audio_tensors.at(span.attachment_index).features, {}, first_row, rows, write);
-        }
-        else
-        {
-            const auto& image = prompt.image_tensors.at(span.attachment_index);
-            project(span.kind, image.patches, image.positions, first_row, rows, write);
-        }
+        project(MediaKind::Audio, audio.features, {}, &outputs);
     }
 
-    void UnifiedMediaProjector::project(MediaKind kind,
-                                        std::span<const Eigen::bfloat16> features,
-                                        std::span<const uint16_t> positions,
-                                        size_t first_row,
-                                        size_t row_count,
-                                        const WriteOutput& write)
+    UnifiedMediaProjector::EncodedOutputs UnifiedMediaProjector::encode_image(const PreprocessedImage& image)
+    {
+        return project(MediaKind::Image, image.patches, image.positions, nullptr);
+    }
+
+    UnifiedMediaProjector::EncodedOutputs UnifiedMediaProjector::project(MediaKind kind,
+                                                                         std::span<const Eigen::bfloat16> features,
+                                                                         std::span<const uint16_t> positions,
+                                                                         const OutputMap* destinations)
     {
         const bool image   = kind == MediaKind::Image;
         auto& input        = buffers_.at(image ? "patches" : "pcm");
         const auto width   = input.get_shape().back();
         const size_t group = cfg_.pipeline_cfg.input_token_group_size;
-        const auto end     = first_row + row_count;
-        if (end > features.size() / width || (image && end > positions.size() / 2))
+        const size_t rows  = destinations ? destinations->at(0).get_buf_shapes()->front() : positions.size() / 2;
+        if (features.size() != rows * width || (image && positions.size() != 2 * rows))
         {
-            throw std::invalid_argument("Insufficient Unified media rows for the prompt");
+            throw std::invalid_argument("Unified media rows do not match the prompt");
         }
-        for (size_t row = first_row; row < end; row += group)
+
+        EncodedOutputs encoded;
+        if (!destinations) { encoded.resize(outputs_.size()); }
+        for (size_t row = 0; row < rows; row += group)
         {
-            const size_t valid = std::min(group, end - row);
+            const size_t valid = std::min(group, rows - row);
             // The projector operates independently on each row. The unused tail never enters the prompt.
-            const auto data = features.subspan(row * width, valid * width);
-            input.upload_raw(data.data(), 0, data.size_bytes());
+            const auto chunk = features.subspan(row * width, valid * width);
+            input.upload_raw(chunk.data(), 0, chunk.size_bytes());
             if (image)
             {
                 auto& buffer      = buffers_.at("positions");
@@ -130,14 +104,21 @@ namespace simaai::llima
                 buffer.upload(embedding.data());
             }
             (image ? image_model_ : audio_model_)->run();
-            for (size_t port = 0; port < outputs_.size(); ++port)
+            for (uint8_t port = 0; port < outputs_.size(); ++port)
             {
                 auto& output        = *outputs_[port];
                 const size_t stride = output.get_allocation_size() / group;
-                output.invalidate_cache(0, valid * stride);
-                write(port, (row - first_row) * stride,
-                      { static_cast<const std::byte*>(output.get_virtual_addr()), valid * stride });
+                const size_t bytes  = valid * stride;
+                output.invalidate_cache(0, bytes);
+                const auto* data = static_cast<const std::byte*>(output.get_virtual_addr());
+                if (destinations)
+                {
+                    const auto& dst = destinations->at(port);
+                    dst.get_buf_ptr()->upload_raw(data, dst.get_byte_offset() + row * stride, bytes);
+                }
+                else { encoded[port].insert(encoded[port].end(), data, data + bytes); }
             }
         }
+        return encoded;
     }
 } // namespace simaai::llima

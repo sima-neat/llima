@@ -8,7 +8,7 @@
 namespace simaai::llima
 {
     struct PreprocessedImage;
-    struct PreprocessedChat;
+    struct AudioInput;
 
     // Unified projects independent image patches or PCM frames directly into language embedding rows.
     class UnifiedMediaProjector
@@ -17,25 +17,20 @@ namespace simaai::llima
 
         explicit UnifiedMediaProjector(const ModelResources<VlmConfig>& resources);
 
-        std::vector<std::vector<std::byte>> encode_image(const PreprocessedImage& image);
-        void fill_rows(const PreprocessedChat& prompt,
-                       const MediaSpan& span,
-                       size_t first_row,
-                       const std::vector<std::vector<std::byte>>* cached_image,
-                       const MlaBufferSlice& embeddings,
-                       const MlaBufferSlice* scales);
+        using OutputMap      = std::map<uint8_t, MlaBufferSlice>;
+        using EncodedOutputs = std::vector<std::vector<std::byte>>;
+
+        void project_image(const PreprocessedImage& image, const OutputMap& outputs);
+        void project_audio(const AudioInput& audio, const OutputMap& outputs);
+        EncodedOutputs encode_image(const PreprocessedImage& image);
 
     private:
 
-        // Each call supplies contiguous output bytes and their byte offset within this request.
-        // The optional second output contains the per-row scale for quantized embeddings.
-        using WriteOutput = std::function<void(size_t port, size_t offset, std::span<const std::byte> bytes)>;
-        void project(MediaKind kind,
-                     std::span<const Eigen::bfloat16> features,
-                     std::span<const uint16_t> positions,
-                     size_t first_row,
-                     size_t row_count,
-                     const WriteOutput& write);
+        // With no prompt destination, retain the projected image for encode_images().
+        EncodedOutputs project(MediaKind kind,
+                               std::span<const Eigen::bfloat16> features,
+                               std::span<const uint16_t> positions,
+                               const OutputMap* destinations);
 
         const VlmConfig& cfg_;
         std::vector<Eigen::bfloat16> position_table_;

@@ -195,8 +195,7 @@ namespace simaai::llima
                                                                         std::optional<uint16_t> limit,
                                                                         std::optional<ChronoTimer> timer,
                                                                         GenerationPerformanceResult* performance,
-                                                                        uint16_t stable_prefix,
-                                                                        const MediaLoader& media_loader)
+                                                                        uint16_t stable_prefix)
     {
         if (request.is_cancelled())
         {
@@ -207,7 +206,7 @@ namespace simaai::llima
         auto& max_tokens = state.limits.max_num_tokens;
         if (limit) { max_tokens = std::min(*limit, cfg_.pipeline_cfg.max_num_tokens); }
         auto* draft = request.get_draft();
-        if (!draft) { return run_model_ordinary(ids, timer, stable_prefix, performance, media_loader); }
+        if (!draft) { return run_model_ordinary(ids, timer, stable_prefix, performance); }
         draft->request_control_->require_active_request();
         if (performance)
         {
@@ -216,10 +215,7 @@ namespace simaai::llima
         }
         if (!timer) { timer.emplace(true); }
         const auto& spec = *cfg_.lm_cfg.speculative_decoding_cfg;
-        if (spec.is_gemma4_mtp())
-        {
-            return run_model_gemma4_mtp(*draft, ids, max_tokens, *timer, performance, media_loader);
-        }
+        if (spec.is_gemma4_mtp()) { return run_model_gemma4_mtp(*draft, ids, max_tokens, *timer, performance); }
         if (spec.is_dflash())
         {
             return run_model_dflash_speculative_decoding(*draft, ids, max_tokens, *timer, performance, stable_prefix);
@@ -230,8 +226,7 @@ namespace simaai::llima
     std::optional<std::vector<uint32_t>> LanguageModel::run_model_ordinary(std::span<const uint32_t> input_token_ids,
                                                                            std::optional<ChronoTimer> timer_ttft,
                                                                            uint16_t stable_prefix_token_count,
-                                                                           GenerationPerformanceResult* performance,
-                                                                           const MediaLoader& media_loader)
+                                                                           GenerationPerformanceResult* performance)
     {
         request_control_->require_active_request();
         if (performance) { *performance = {}; }
@@ -254,7 +249,7 @@ namespace simaai::llima
 
             // Prefill.
             auto token_id                    = prefill(input_token_ids, num_cached_tokens, timer_ttft, durations,
-                                    performance ? &performance->cached_prompt_tokens : nullptr, media_loader);
+                                    performance ? &performance->cached_prompt_tokens : nullptr);
             const auto output_token_id_begin = input_token_ids.size();
             if (request_control_->is_cancelled()) { return std::nullopt; }
             if (input_token_ids.size() == request_control_->get_limits().max_num_tokens)
@@ -344,8 +339,7 @@ namespace simaai::llima
                                     uint16_t num_cached_tokens,
                                     std::optional<ChronoTimer> timer_ttft,
                                     std::vector<double>* durations,
-                                    uint32_t* cached_prompt_tokens,
-                                    const MediaLoader& media_loader)
+                                    uint32_t* cached_prompt_tokens)
     {
         request_control_->require_active_request();
         if (cfg_.is_gemma4_unified_target() && input_token_ids.empty())
@@ -411,7 +405,6 @@ namespace simaai::llima
                             [&](const auto& w) { return w.first == token_idx && w.second > token_idx + num_tokens; });
                         if (window != workspace_->image_windows.end())
                         {
-                            stage_unified_input(input_token_ids, token_idx, window->second, media_loader);
                             next_token_id = run_image_window(token_idx, window->second, num_input_tokens);
                             if (request_control_->is_cancelled())
                             {
@@ -422,7 +415,6 @@ namespace simaai::llima
                             it        = std::lower_bound(it, offsets.end(), token_idx);
                             continue;
                         }
-                        stage_unified_input(input_token_ids, token_idx, token_idx + num_tokens, media_loader);
                     }
                     next_token_id = run_model_once(num_tokens, token_idx, num_input_tokens, 0);
                     ++it;
@@ -433,10 +425,6 @@ namespace simaai::llima
                     if (uses_per_layer_inputs())
                     {
                         compute_and_upload_per_layer_inputs_prefill(1, token_idx, num_input_tokens);
-                    }
-                    if (cfg_.is_gemma4_unified_target())
-                    {
-                        stage_unified_input(input_token_ids, token_idx, token_idx + 1, media_loader);
                     }
                     next_token_id = run_model_once(1, token_idx, num_input_tokens, 0);
                     token_idx += 1;
@@ -578,7 +566,7 @@ namespace simaai::llima
         if (cfg_.is_unified_prefill(num_tokens)) { upload_image_attention_masks(token_idx, next_token_idx); }
         else { upload_group_future_token_masks(num_tokens, token_idx); }
 
-        const auto input = select_step_input(num_tokens, token_idx, use_input_tokens, token_id);
+        const auto input = use_input_tokens ? prompt_input(num_tokens, token_idx) : decode_embedding(token_id);
         queue_step_layers(num_tokens, token_idx, next_token_idx, num_input_tokens, token_id, input);
         finish_step(num_tokens, token_idx, next_token_idx, use_input_tokens);
 
@@ -592,14 +580,10 @@ namespace simaai::llima
         return read_step_token(num_tokens, next_token_idx - token_idx - 1);
     }
 
-    LanguageModel::StepInput
-    LanguageModel::select_step_input(uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id)
+    LanguageModel::StepInput LanguageModel::prompt_input(uint16_t num_tokens, uint16_t token_idx)
     {
-        if (!use_input_tokens) { return decode_embedding(token_id); }
-
         auto& values = get_buffer("input_embeds");
         auto* scales = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
-        if (cfg_.is_gemma4_unified_target()) { return { &values, scales, 0, num_tokens }; }
         if (assets_->offloaded_embeddings) { prepare_offloaded_prompt(num_tokens, token_idx); }
         const uint32_t row = assets_->offloaded_embeddings && workspace_->offload_chunk_staging ? 0 : token_idx;
         return { &values, scales, row, num_tokens };

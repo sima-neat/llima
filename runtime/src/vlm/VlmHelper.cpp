@@ -420,8 +420,8 @@ namespace simaai::llima
                 {
                     throw std::invalid_argument("Media token count does not match the attachment");
                 }
-                media_spans.push_back({ is_image ? MediaKind::Image : MediaKind::Audio, index,
-                                        static_cast<uint16_t>(begin), static_cast<uint16_t>(end) });
+                media_spans.push_back({ is_image ? MediaKind::Image : MediaKind::Audio, static_cast<uint16_t>(begin),
+                                        static_cast<uint16_t>(end) });
                 begin = end;
             }
             if (image_index != num_images || audio_index != audio_tensors.size())

@@ -129,11 +129,7 @@ namespace simaai::llima
         };
         MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids,
                                              std::span<const MediaSpan> spans = {});
-        uint16_t prepare_image_windows(std::span<const MediaSpan> spans);
-        void stage_unified_input(std::span<const uint32_t> ids,
-                                 uint16_t begin,
-                                 uint16_t end,
-                                 const MediaLoader& media_loader);
+        void prepare_image_windows(std::span<const MediaSpan> spans);
         void
         upload_image_attention_masks(uint16_t begin, uint16_t valid_end, std::optional<uint16_t> scratch_slot = {});
         uint32_t run_image_window(uint16_t begin, uint16_t end, uint16_t prompt_length);
@@ -151,7 +147,7 @@ namespace simaai::llima
             uint32_t rows;
         };
         StepInput decode_embedding(uint32_t token_id);
-        StepInput select_step_input(uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id);
+        StepInput prompt_input(uint16_t num_tokens, uint16_t token_idx);
         void queue_step_layers(uint16_t num_tokens,
                                uint16_t token_idx,
                                uint16_t next_token_idx,
@@ -240,23 +236,19 @@ namespace simaai::llima
                                                              std::optional<uint16_t> limit,
                                                              std::optional<ChronoTimer> timer,
                                                              GenerationPerformanceResult* performance,
-                                                             uint16_t stable_prefix,
-                                                             const MediaLoader& media_loader = {});
+                                                             uint16_t stable_prefix);
         std::optional<std::vector<uint32_t>> run_model_ordinary(std::span<const uint32_t> ids,
                                                                 std::optional<ChronoTimer> timer,
                                                                 uint16_t stable_prefix,
-                                                                GenerationPerformanceResult* performance,
-                                                                const MediaLoader& media_loader);
+                                                                GenerationPerformanceResult* performance);
         std::optional<uint32_t> prefill_gemma4_mtp(std::span<const uint32_t> ids,
                                                    ChronoTimer timer_ttft,
-                                                   GenerationPerformanceResult* performance,
-                                                   const MediaLoader& media_loader);
+                                                   GenerationPerformanceResult* performance);
         std::optional<std::vector<uint32_t>> run_model_gemma4_mtp(LanguageModel& draft,
                                                                   std::span<const uint32_t> ids,
                                                                   uint16_t limit,
                                                                   ChronoTimer timer,
-                                                                  GenerationPerformanceResult* performance,
-                                                                  const MediaLoader& media_loader);
+                                                                  GenerationPerformanceResult* performance);
         LogLikelihoodResult score(std::span<const uint32_t> ids,
                                   size_t continuation_start,
                                   std::span<const uint32_t> continuation_ids,
@@ -496,8 +488,7 @@ namespace simaai::llima
                          uint16_t num_cached_tokens,
                          std::optional<ChronoTimer> timer_ttft,
                          std::vector<double>* durations,
-                         uint32_t* cached_prompt_tokens  = nullptr,
-                         const MediaLoader& media_loader = {});
+                         uint32_t* cached_prompt_tokens = nullptr);
         void decode(uint16_t num_input_tokens, uint32_t token_id, std::vector<double>* durations);
         void notify_first_token(uint32_t token_id, double duration);
         void notify_new_token(uint32_t token_id, double duration, bool from_draft = false);

@@ -173,9 +173,9 @@ namespace
     void test_unified_image_window()
     {
         // The two images share a prefill group, but neither can see the other's future rows.
-        const std::vector<MediaSpan> spans { { MediaKind::Audio, 0, 4, 7 },
-                                             { MediaKind::Image, 0, 11, 17 },
-                                             { MediaKind::Image, 1, 18, 22 } };
+        const std::vector<MediaSpan> spans { { MediaKind::Audio, 4, 7 },
+                                             { MediaKind::Image, 11, 17 },
+                                             { MediaKind::Image, 18, 22 } };
         require(gemma4_image_windows(spans, 4) == std::vector<ImageWindow> { { 8, 24 } },
                 "overlapping image groups must run layer by layer");
         for (uint16_t group = 0; group < 24; group += 4)

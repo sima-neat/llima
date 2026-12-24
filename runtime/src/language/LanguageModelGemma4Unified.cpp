@@ -4,40 +4,7 @@
 namespace simaai::llima
 {
 
-    void LanguageModel::stage_unified_input(std::span<const uint32_t> ids,
-                                            uint16_t begin,
-                                            uint16_t end,
-                                            const MediaLoader& media_loader)
-    {
-        auto& input  = get_buffer("input_embeds");
-        auto* scales = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
-        input.clear(false);
-        if (scales) { scales->clear(false); }
-        const uint16_t valid_end = std::min<size_t>(end, ids.size());
-        uint16_t at              = begin;
-        auto gather_text_until   = [&](uint16_t next) {
-            if (at < next) { gather_embedding_rows(ids.subspan(at, next - at), input, scales, at - begin); }
-        };
-        for (const auto& span : workspace_->media_spans)
-        {
-            if (span.end <= begin) { continue; }
-            if (span.begin >= valid_end) { break; }
-            if (!media_loader) { throw std::invalid_argument("Media tokens require image/audio inputs"); }
-            const uint16_t first = std::max(begin, span.begin);
-            const uint16_t last  = std::min(valid_end, span.end);
-            gather_text_until(first);
-            const uint32_t offset = first - begin, rows = last - first;
-            const MlaBufferSlice values { &input, { offset, 0 }, { rows, cfg_.lm_cfg.hidden_size } };
-            const MlaBufferSlice scale_rows { scales, { offset, 0 }, { rows, 1 } };
-            media_loader(span, first - span.begin, values, scales ? &scale_rows : nullptr);
-            at = last;
-        }
-        gather_text_until(valid_end);
-        input.flush_cache();
-        if (scales) { scales->flush_cache(); }
-    }
-
-    uint16_t LanguageModel::prepare_image_windows(std::span<const MediaSpan> spans)
+    void LanguageModel::prepare_image_windows(std::span<const MediaSpan> spans)
     {
         const auto group          = cfg_.pipeline_cfg.input_token_group_size;
         workspace_->image_windows = gemma4_image_windows(spans, group);
@@ -50,7 +17,7 @@ namespace simaai::llima
             }
             rows = std::max<uint16_t>(rows, end - begin);
         }
-        if (rows == group || rows <= workspace_->image_scratch_rows) { return rows; }
+        if (rows == group || rows <= workspace_->image_scratch_rows) { return; }
 
         // Invalidate before replacing the old buffers. If growth fails, retry every allocation.
         workspace_->image_scratch_rows = 0;
@@ -70,7 +37,6 @@ namespace simaai::llima
         allocate("image_sliding_masks",
                  { static_cast<size_t>(rows) * cfg_.get_prefill_cache_capacity(LayerType::SlidingAttention) });
         workspace_->image_scratch_rows = rows;
-        return rows;
     }
 
     void LanguageModel::upload_image_attention_masks(uint16_t begin,
@@ -113,7 +79,7 @@ namespace simaai::llima
         const uint32_t hidden   = cfg_.lm_cfg.hidden_size;
         auto& hidden_rows       = get_buffer("image_hidden");
         auto& queries           = get_buffer("image_queries");
-        auto* scales = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
+        const auto input        = prompt_input(end - begin, begin);
         for (uint16_t offset = 0; begin + offset < end; offset += group)
         {
             upload_image_attention_masks(begin + offset, std::min(end, prompt_length), offset / group);
@@ -125,17 +91,22 @@ namespace simaai::llima
             const auto type            = cfg_.lm_cfg.layer_types[layer];
             const bool sliding         = type == LayerType::SlidingAttention;
             const uint32_t query_width = cfg_.lm_cfg.attn_cfg.get_q_size(type);
-            auto* residual             = layer == 0 ? &get_buffer("input_embeds") : &hidden_rows;
-            const bool last_layer      = layer + 1 == cfg_.lm_cfg.num_hidden_layers;
+            // The prompt uses absolute rows. Later layers reuse window-local scratch.
+            auto* residual                = layer == 0 ? input.values : &hidden_rows;
+            const uint32_t residual_begin = layer == 0 ? input.row : 0;
+            const bool last_layer         = layer + 1 == cfg_.lm_cfg.num_hidden_layers;
 
             // Materialize all keys and values for this layer before any query reads
             // its image's future tokens across a group boundary.
             for (uint32_t row = 0; begin + row < end; row += group)
             {
-                auto programs = LayerExecutor::bind_attention(*this, group, begin + row, layer, scales, row);
-                LayerExecutor::Overrides input { { 0, { residual, { row, 0 }, { group, hidden } } } };
+                auto programs =
+                    LayerExecutor::bind_attention(*this, group, begin + row, layer, input.scales, input.row + row);
+                LayerExecutor::Overrides residual_input {
+                    { 0, { residual, { residual_begin + row, 0 }, { group, hidden } } }
+                };
                 LayerExecutor::Overrides output { { 0, { &queries, { row * query_width }, { group * query_width } } } };
-                programs.pre.add_to_queue(&input, &output);
+                programs.pre.add_to_queue(&residual_input, &output);
             }
             MlaModelWithBuffer::run_queue();
             if (request_control_->is_cancelled()) { return 0; }
@@ -144,7 +115,8 @@ namespace simaai::llima
             for (uint32_t row = last_layer ? end - begin - group : 0; begin + row < end; row += group)
             {
                 const uint16_t position = begin + row;
-                auto programs           = LayerExecutor::bind_attention(*this, group, position, layer, scales, row);
+                auto programs =
+                    LayerExecutor::bind_attention(*this, group, position, layer, input.scales, input.row + row);
                 LayerExecutor::Overrides cache_inputs {
                     { CachePorts::Query, { &queries, { row * query_width }, { group * query_width } } }
                 };
@@ -164,14 +136,16 @@ namespace simaai::llima
                 {
                     const auto window = LayerExecutor::make_logits_window(cfg_.lm_cfg, group, last_row);
                     auto inputs       = LayerExecutor::make_post_rows(*this, group, layer, position, window.first,
-                                                                      window.width, residual, row);
+                                                                      window.width, residual, residual_begin + row);
                     programs.post.add_to_queue(&inputs);
                 }
                 else
                 {
-                    LayerExecutor::Overrides input { { 0, { residual, { row, 0 }, { group, hidden } } } };
+                    LayerExecutor::Overrides residual_input {
+                        { 0, { residual, { residual_begin + row, 0 }, { group, hidden } } }
+                    };
                     LayerExecutor::Overrides output { { 0, { &hidden_rows, { row, 0 }, { group, hidden } } } };
-                    programs.post.add_to_queue(&input, &output);
+                    programs.post.add_to_queue(&residual_input, &output);
                 }
             }
             MlaModelWithBuffer::run_queue();

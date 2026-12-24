@@ -395,8 +395,7 @@ namespace simaai::llima
 
     std::optional<uint32_t> LanguageModel::prefill_gemma4_mtp(std::span<const uint32_t> ids,
                                                               ChronoTimer timer_ttft,
-                                                              GenerationPerformanceResult* performance,
-                                                              const MediaLoader& media_loader)
+                                                              GenerationPerformanceResult* performance)
     {
         // MTP verification overwrites the first RoPE rows with its own positions.
         const auto width = cfg_.lm_cfg.get_single_num_tokens();
@@ -410,7 +409,7 @@ namespace simaai::llima
         workspace_->gemma4_mtp.prefill_hidden_state.reset();
         const auto begin      = std::chrono::steady_clock::now();
         const auto token      = prefill(ids, prefill_cached, timer_ttft, nullptr,
-                                   performance ? &performance->cached_prompt_tokens : nullptr, media_loader);
+                                   performance ? &performance->cached_prompt_tokens : nullptr);
         const double duration = std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
         if (request_control_->is_cancelled()) { return std::nullopt; }
 
@@ -428,8 +427,7 @@ namespace simaai::llima
                                         std::span<const uint32_t> input_token_ids,
                                         uint16_t max_length,
                                         ChronoTimer timer_ttft,
-                                        GenerationPerformanceResult* performance_result,
-                                        const MediaLoader& media_loader)
+                                        GenerationPerformanceResult* performance_result)
     {
         if (input_token_ids.empty())
         {
@@ -457,7 +455,7 @@ namespace simaai::llima
         if (input_ids.size() >= max_length) { cache_full = true; }
         else
         {
-            if (const auto token = prefill_gemma4_mtp(input_token_ids, timer_ttft, performance_result, media_loader))
+            if (const auto token = prefill_gemma4_mtp(input_token_ids, timer_ttft, performance_result))
             {
                 const auto first_token = *token;
                 output_token_ids.push_back(first_token);

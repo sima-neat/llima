@@ -190,8 +190,7 @@ namespace simaai::llima
         std::vector<uint32_t> offload_prompt_ids;
         bool offload_chunk_staging = false;
         std::vector<uint32_t> prompt_per_layer_token_ids;
-        // Only 12B Unified stages embeddings a window at a time. The image scratch
-        // buffers live in the workspace buffer map and grow to fit the largest window.
+        // Image attention can span multiple prefill groups. Scratch grows to fit the largest window.
         std::vector<MediaSpan> media_spans;
         std::vector<std::pair<uint16_t, uint16_t>> image_windows;
         uint16_t image_scratch_rows = 0;

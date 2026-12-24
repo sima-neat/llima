@@ -32,7 +32,8 @@ namespace simaai::llima
                 throw std::invalid_argument("Media tokens require image or audio inputs");
             }
             workspace_->media_spans.assign(spans.begin(), spans.end());
-            num_padded_input_tokens = prepare_image_windows(spans);
+            prepare_image_windows(spans);
+            num_padded_input_tokens = round_up_to(num_input_tokens, cfg_.pipeline_cfg.input_token_group_size);
         }
         else if (use_group_token_models_)
         {
@@ -62,10 +63,10 @@ namespace simaai::llima
         }
 
         // Allocate the input embeds with padding to the buffer.
-        if (!unified && assets_->offloaded_embeddings)
+        if (assets_->offloaded_embeddings)
         {
             workspace_->offload_chunk_staging =
-                audio_starts.empty()
+                spans.empty() && audio_starts.empty()
                 && (!image_token_id_
                     || std::find(input_token_ids.begin(), input_token_ids.end(), *image_token_id_)
                            == input_token_ids.end());
@@ -89,12 +90,6 @@ namespace simaai::llima
             scale_buf.clear();
         }
 
-        if (unified)
-        {
-            workspace_->publish_buffer_bytes();
-            return {};
-        }
-
         const auto embedding_outputs = [&](uint32_t begin, uint32_t rows) {
             std::map<uint8_t, MlaBufferSlice> outputs {
                 { 0, { &input_embeds_buf, { begin, 0 }, { rows, cfg_.lm_cfg.hidden_size } } }
@@ -106,6 +101,16 @@ namespace simaai::llima
             return outputs;
         };
         MediaOutputMaps outputs;
+        if (unified)
+        {
+            for (const auto& span : spans)
+            {
+                auto& destinations = span.kind == MediaKind::Image ? outputs.images : outputs.audio;
+                destinations.push_back(embedding_outputs(span.begin, span.end - span.begin));
+            }
+            workspace_->publish_buffer_bytes();
+            return outputs;
+        }
         for (const auto start : audio_starts)
         {
             outputs.audio.push_back(embedding_outputs(start, cfg_.audio_cfg->max_tokens));
@@ -165,7 +170,7 @@ namespace simaai::llima
         {
             if (is_media_token(state.offload_prompt_ids[begin]))
             {
-                ++begin; // Vision has already written this position.
+                ++begin; // Media embeddings are already in place.
                 continue;
             }
             size_t next = begin + 1;
@@ -188,44 +193,24 @@ namespace simaai::llima
         logger_->info("Cached token ids: [{}]", fmt::join(active_cache_->cached_token_ids, ", "));
 
         const uint16_t num_input_tokens = input_token_ids.size();
-        if (assets_->offloaded_embeddings && !cfg_.is_gemma4_unified_target())
+        if (assets_->offloaded_embeddings)
         {
             workspace_->offload_prompt_ids.assign(input_token_ids.begin(), input_token_ids.end());
         }
         MlaBuffer& buf        = get_buffer("input_embeds");
         MlaBuffer* scales_buf = cfg_.pipeline_cfg.quantize_embeddings ? &get_buffer("input_embedding_scales") : nullptr;
         uint32_t token_idx    = 0;
-        uint32_t num_images   = 0;
-        bool seen_media       = false;
+        bool has_image        = false;
         uint16_t num_cached_tokens = 0;
-        if (cfg_.is_gemma4_unified_target())
-        {
-            // A matching placeholder can name a different image or clip. Only the
-            // preceding text is reusable. Embedding upload happens during prefill.
-            const auto prefix = input_token_ids.first(
-                workspace_->media_spans.empty() ? num_input_tokens : workspace_->media_spans.front().begin);
-            const auto& cached = active_cache_->cached_token_ids;
-            num_cached_tokens =
-                std::mismatch(prefix.begin(), prefix.end(), cached.begin(), cached.end()).first - prefix.begin();
-            token_idx = num_input_tokens;
-        }
         while (token_idx < num_input_tokens)
         {
             const auto& token_id = input_token_ids[token_idx];
             if (is_media_token(token_id))
             {
-                seen_media = true;
-                if (token_id == audio_token_id_)
-                {
-                    do {
-                        ++token_idx;
-                    } while (token_idx < num_input_tokens && input_token_ids[token_idx] == token_id);
-                }
-                else
-                {
-                    ++num_images;
-                    token_idx += cfg_.mm_cfg.value().mm_tokens_per_image;
-                }
+                if (token_id == image_token_id_) { has_image = true; }
+                do {
+                    ++token_idx;
+                } while (token_idx < num_input_tokens && input_token_ids[token_idx] == token_id);
             }
             else
             {
@@ -239,13 +224,13 @@ namespace simaai::llima
                     gather_embedding_rows(input_token_ids.subspan(token_idx, next_token_idx - token_idx), buf,
                                           scales_buf, token_idx);
                 }
-                for (auto idx = token_idx; idx < next_token_idx; ++idx)
+                // A placeholder can refer to different media. Only the initial text run is reusable.
+                if (token_idx == 0)
                 {
-                    if (!seen_media && idx == num_cached_tokens && idx < active_cache_->cached_token_ids.size()
-                        && input_token_ids[idx] == active_cache_->cached_token_ids[idx])
-                    {
-                        ++num_cached_tokens;
-                    }
+                    const auto prefix  = input_token_ids.first(next_token_idx);
+                    const auto& cached = active_cache_->cached_token_ids;
+                    num_cached_tokens  = std::mismatch(prefix.begin(), prefix.end(), cached.begin(), cached.end()).first
+                                        - prefix.begin();
                 }
                 token_idx = next_token_idx;
             }
@@ -261,7 +246,7 @@ namespace simaai::llima
         }
         // Update rope table if needed.
         if (cfg_.lm_cfg.rope_cfg.rope_scaling.rope_type == "mrope"
-            && (workspace_->rope.has_image_positions || num_images > 0))
+            && (workspace_->rope.has_image_positions || has_image))
         {
             // Previous or current input has image.
             logger_->info("Update rope table");
@@ -269,7 +254,7 @@ namespace simaai::llima
                 calc_mrope_with_image(cfg_, assets_->master_rope_table, image_token_id_.value(), input_token_ids);
             upload_rope_tables(rope_table);
         }
-        workspace_->rope.has_image_positions = num_images > 0;
+        workspace_->rope.has_image_positions = has_image;
 
         logger_->info("Matching prompt tokens: {:d}", num_cached_tokens);
         return num_cached_tokens;

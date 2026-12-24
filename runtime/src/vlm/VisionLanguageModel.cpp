@@ -298,24 +298,11 @@ namespace simaai::llima
         }
         const auto images = chat ? options.images : std::span<const ImageInput>(prepared_images);
         stage_chat_inputs(request, input, images);
-        MediaLoader load_media;
-        if (language_->projector)
-        {
-            load_media = [&](const MediaSpan& span, uint16_t first, const MlaBufferSlice& embeddings,
-                             const MlaBufferSlice* scales) {
-                const auto* encoded = span.kind == MediaKind::Image && !images.empty() ?
-                                          std::get_if<EncodedImage>(&images[span.attachment_index]) :
-                                          nullptr;
-                language_->projector->fill_rows(input, span, first, encoded ? &encoded->data_->outputs : nullptr,
-                                                embeddings, scales);
-            };
-        }
 
         const auto limit = get_context_limit(input.input_token_ids.size(), options.max_new_tokens,
                                              get_config().pipeline_cfg.max_num_tokens);
-        auto ids =
-            models.get_target().generate_tokens(request, input.input_token_ids, limit, timer_ttft, &result.performance,
-                                                input.stable_prefix_token_count, load_media);
+        auto ids         = models.get_target().generate_tokens(request, input.input_token_ids, limit, timer_ttft,
+                                                               &result.performance, input.stable_prefix_token_count);
         request.finish(&result.performance);
 
         if (request.is_cancelled())
@@ -458,20 +445,23 @@ namespace simaai::llima
     {
         if (request.is_cancelled()) { return; }
 
-        // Create buffers for the input embeds and deepstack features (for qwen3) and ofm maps for
-        // vision models.
+        // All encoders and projectors write to their assigned rows before language prefill.
         auto outputs = language_->model->create_input_buffers(prompt.input_token_ids, prompt.media_spans);
-        if (language_->projector) { return; } // Unified projects only the rows needed for each prefill window.
         if (outputs.audio.size() != prompt.audio_tensors.size())
         {
             throw std::invalid_argument("Audio attachments do not match the prompt");
         }
 
-        // Audio ELFs write their padded extent. Later clips, images and text fill their rows afterward.
         const auto audio_token_id = language_->helper.get_audio_token_id();
         for (size_t i = 0; i < outputs.audio.size(); ++i)
         {
             if (request.is_cancelled()) { return; }
+            if (language_->projector)
+            {
+                language_->projector->project_audio(prompt.audio_tensors[i], outputs.audio[i]);
+                continue;
+            }
+            // Layered encoders write padded rows. Check the actual placeholder length.
             const auto row   = outputs.audio[i].at(0).get_buf_begins()->front();
             const auto begin = prompt.input_token_ids.begin() + row;
             const auto end   = std::find_if(begin, prompt.input_token_ids.end(),
@@ -483,8 +473,6 @@ namespace simaai::llima
             audio_model_->run(prompt.audio_tensors[i], outputs.audio[i], request);
         }
 
-        // Encode the image tensors to embeddings. The image embeddings are directly written to the
-        // input embeddings for the language models.
         ChronoTimer timer_image_encode(true);
         for (size_t i = 0; i < prompt.image_tensors.size(); ++i)
         {
@@ -493,7 +481,9 @@ namespace simaai::llima
             const auto* encoded = images.empty() ? nullptr : std::get_if<EncodedImage>(&images[i]);
             if (!encoded)
             {
-                vision_model_->run_model(prompt.image_tensors[i].patches, &destinations);
+                const auto& image = prompt.image_tensors[i];
+                if (language_->projector) { language_->projector->project_image(image, destinations); }
+                else { vision_model_->run_model(image.patches, &destinations); }
                 continue;
             }
             const auto& outputs = encoded->data_->outputs;
