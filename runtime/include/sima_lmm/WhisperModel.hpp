@@ -77,13 +77,14 @@ namespace simaai::llima
     template <class T_Config>
     struct ModelResources;
 
-    // Language, task, callbacks and cancellation for one transcription request.
+    // Language, task, callbacks, cancellation and context for one transcription request.
     struct TranscriptionOptions
     {
         std::string language = "en";
         std::string task     = "transcribe";
         StreamCallbacks callbacks;
         std::stop_token stop; // Cooperative cancellation of this transcription.
+        std::string prompt;   // Preceding-context text, as OpenAI's `prompt`; empty disables it.
     };
 
     // Runs audio encoding and autoregressive transcription or translation.
@@ -117,6 +118,8 @@ namespace simaai::llima
         TranscriptionResult transcribe(const std::filesystem::path& audio_file, const TranscriptionOptions& options);
         TranscriptionResult
         transcribe_from_pcm(std::span<const float> pcm, uint32_t sample_rate, const TranscriptionOptions& options);
+        // Throws std::invalid_argument when the prompt cannot be used as decoder context.
+        void validate_prompt(const std::string& prompt) const;
         void set_info_callback(InfoCallback callback);
         void set_text_callback(TextCallback callback);
         void set_performance_summary_enabled(bool enabled);
@@ -125,6 +128,7 @@ namespace simaai::llima
 
     private:
 
+        friend struct WhisperModelTestAccess;
         std::shared_ptr<ModelResources<WhisperConfig>> resources_;
         const WhisperConfig& cfg_;
         const std::filesystem::path& elf_dir_;
@@ -145,6 +149,7 @@ namespace simaai::llima
         WhisperDecodeResult transcribe_mel(const ArrayXXbf& mel,
                                            const std::string& language,
                                            const std::string& task,
+                                           const std::vector<uint32_t>& prompt_ids,
                                            std::stop_token stop);
 
         void define_buffers();
@@ -153,6 +158,10 @@ namespace simaai::llima
         // ELF of one compiled stage: <elf dir>/<model name>_<stage>_stage1_mla.elf.
         [[nodiscard]] std::filesystem::path get_elf_path(std::string_view stage) const;
         void run_encoder();
+        [[nodiscard]] std::vector<uint32_t> encode_prompt(const std::string& prompt) const;
+        // Decoder prefix consumed by the last transcription, for tests.
+        [[nodiscard]] const std::vector<uint32_t>& get_decoder_prefix() const;
+        void queue_decoder_step(uint32_t token_idx, uint32_t token_id);
         [[nodiscard]] bool is_auto_language(const std::string& language) const;
         // Language candidate index and no-speech probability from the detection graph.
         struct LanguageDetectResult

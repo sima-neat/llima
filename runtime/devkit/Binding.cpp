@@ -68,18 +68,19 @@ NB_MODULE(cpp_ext, m)
 
     nb::class_<Cli>(m, "CLI")
         .def(nb::init<std::filesystem::path, std::optional<std::filesystem::path>, std::optional<std::filesystem::path>,
-                      std::optional<std::string>, std::optional<std::string>>(),
+                      std::optional<std::string>, std::optional<std::string>, std::optional<std::string>>(),
              nb::arg("model_path"), nb::arg("whisper_model_path") = nb::none(),
              nb::arg("draft_model_path") = nb::none(), nb::arg("system_prompt") = nb::none(),
-             nb::arg("chat_template") = nb::none())
+             nb::arg("chat_template") = nb::none(), nb::arg("stt_prompt") = nb::none())
         .def("run", &Cli::run);
 
     nb::class_<Web>(m, "WEB")
         .def(nb::init<std::filesystem::path, std::optional<std::filesystem::path>, std::optional<std::filesystem::path>,
-                      std::optional<std::string>, std::optional<std::string>, bool>(),
+                      std::optional<std::string>, std::optional<std::string>, bool, std::optional<std::string>>(),
              nb::arg("model_path"), nb::arg("whisper_model_path") = nb::none(),
              nb::arg("draft_model_path") = nb::none(), nb::arg("system_prompt") = nb::none(),
-             nb::arg("chat_template") = nb::none(), nb::arg("enable_thinking") = false)
+             nb::arg("chat_template") = nb::none(), nb::arg("enable_thinking") = false,
+             nb::arg("stt_prompt") = nb::none())
         .def("run", &Web::run);
 
     nb::class_<ZmqServer>(m, "ZMQServer")
