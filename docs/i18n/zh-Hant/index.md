@@ -1,6 +1,6 @@
 # GenAI搭配LLiMa
 
-LLiMa 是 GenAI 工具組，用於在 Model Compiler 中編譯、測試、進行基準測試、部署和執行 LLM、VLM 和 ASR 模型，並在 Modalix 上運行。
+LLiMa 是 Model Compiler 中的 GenAI 工具組，用於在 Modalix 上編譯、測試、基準測試、部署和執行 LLM、VLM、ASR 以及機器人策略（VLA）模型。
 
 LLiMa 支援三種輸入格式：
 
@@ -50,6 +50,11 @@ LLiMa 執行階段會原生安裝在 Modalix 上，作為 Neat 執行階段的�
 | [ Qwen 3 VL ](https://huggingface.co/collections/Qwen/qwen3-vl) | VLM | [2b](https://huggingface.co/simaai/Qwen3-VL-2B-Instruct-GPTQ-a16w4), [4b](https://huggingface.co/simaai/Qwen3-VL-4B-Instruct-GPTQ-a16w4), [8b](https://huggingface.co/simaai/Qwen3-VL-8B-Instruct-GPTQ-a16w4) |
 | [LFM 2](https://huggingface.co/collections/LiquidAI/lfm2-vl) | VLM | [450m](https://huggingface.co/simaai/LFM2-VL-450M-a16w4)，[1.6b](https://huggingface.co/simaai/LFM2-VL-1.6B-a16w4)，[3b](https://huggingface.co/simaai/LFM2-VL-3B-a16w4)。 |
 | [Whisper](https://huggingface.co/openai/whisper-small) | ASR | [small](https://huggingface.co/simaai/whisper-small-a16w8) |
+| SmolVLA (LeRobot) | VLA | 請參閱[機器人策略（VLA）](vla.md) |
+| π0.5 (LeRobot) | VLA | 請參閱[機器人策略（VLA）](vla.md) |
+| GR00T N1.6 (Isaac-GR00T) | VLA | 請參閱[機器人策略（VLA）](vla.md) |
+| GR00T N1.7 (Isaac-GR00T) | VLA | 請參閱[機器人策略（VLA）](vla.md) |
+| OpenFly（無人機導航） | VLA | 請參閱[機器人策略（VLA）](vla.md#drone-navigation-openfly) |
 
 ## 限制事項
 

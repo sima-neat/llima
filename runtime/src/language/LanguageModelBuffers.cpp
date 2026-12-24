@@ -9,6 +9,7 @@
 
 #include "language/LanguageModel.hpp"
 #include "language/LanguageModelState.hpp"
+#include "language/LinearLayerPorts.hpp"
 #include "language/RopeUtils.hpp"
 
 
@@ -136,6 +137,15 @@ namespace simaai::llima
                 "linear_valid_mask",
                 { std::max(cfg_.pipeline_cfg.input_token_group_size, cfg_.lm_cfg.get_single_num_tokens()), 1 },
                 "bfloat16", true);
+            if (cfg_.prefix)
+            {
+                // Every prefix starts from a zero state: the linear layers read these, which nothing
+                // writes (the action model clears them once at load).
+                const auto& linear_cfg = get_linear_attn_cfg();
+                define_buffer(std::string(LinearPrefixZeroConv),
+                              { static_cast<size_t>(linear_cfg.conv_kernel_dim - 1), linear_cfg.get_conv_dim() });
+                define_buffer(std::string(LinearPrefixZeroState), { 1, linear_cfg.get_recurrent_state_size() });
+            }
         }
     }
 
@@ -415,6 +425,22 @@ namespace simaai::llima
 
         workspace_->rope.global_real = &workspace_->buffers.at("global_freq_real");
         workspace_->rope.global_imag = &workspace_->buffers.at("global_freq_imag");
+        if (cfg_.prefix)
+        {
+            // The prefix rows, their mask and their RoPE rows (positions follow the valid rows).
+            // The global tables stay indexed by position for programs that bind them by row.
+            const uint16_t width = get_prefix_width();
+            define_buffer("input_embeds", { width, cfg_.lm_cfg.hidden_size },
+                          cfg_.pipeline_cfg.quantize_embeddings ? "int8" : "bfloat16");
+            if (cfg_.pipeline_cfg.quantize_embeddings) { define_buffer("input_embedding_scales", { width, 1 }); }
+            // MLA rows: each mask row is padded to 16 bytes.
+            define_buffer("prefix_attention_mask", { width, width });
+            const auto rope_dim = workspace_->rope.global_real->get_shape().back();
+            define_buffer("prefix_freq_real", { width, rope_dim });
+            define_buffer("prefix_freq_imag", { width, rope_dim });
+            workspace_->rope.global_real = &workspace_->buffers.at("prefix_freq_real");
+            workspace_->rope.global_imag = &workspace_->buffers.at("prefix_freq_imag");
+        }
         if (cfg_.lm_cfg.attn_cfg.swa_enable)
         {
             workspace_->rope.local_real = &workspace_->buffers.at("local_freq_real");
@@ -425,6 +451,14 @@ namespace simaai::llima
     void LanguageModel::define_output_buffers(std::span<const uint16_t> widths)
     {
         const bool is_draft = cfg_.lm_cfg.is_speculative_draft();
+        if (cfg_.prefix)
+        {
+            if (cfg_.prefix->keeps_hidden())
+            {
+                define_buffer("prefix_hidden", { get_prefix_width(), cfg_.lm_cfg.hidden_size });
+            }
+            return;
+        }
         if (!cfg_.lm_cfg.is_spec_decode())
         {
             if (!lm_head_returns_logits_) { define_buffer("n1_buffer4", { 1 }, "int32"); }

@@ -2,7 +2,9 @@
 #include <array>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numbers>
+#include <stdexcept>
 
 #include <fmt/format.h>
 
@@ -395,6 +397,103 @@ namespace simaai::llima
             token_idx += mm_tokens_per_image;
         }
         return updated_rope_table;
+    }
+
+
+    std::vector<int32_t> make_prefix_positions(std::span<const uint8_t> valid)
+    {
+        std::vector<int32_t> positions(valid.size());
+        int32_t count = 0;
+        for (size_t row = 0; row < positions.size(); ++row)
+        {
+            count += valid[row] != 0;
+            positions[row] = std::max(count - 1, 0);
+        }
+        return positions;
+    }
+
+
+    RopeTable make_prefix_mrope(const VlmConfig& vlm_cfg,
+                                const RopeTable& master_rope_table,
+                                std::span<const uint8_t> valid,
+                                std::span<const uint8_t> image)
+    {
+        if (!image.empty() && image.size() != valid.size())
+        {
+            throw std::invalid_argument("M-RoPE image flags must cover every prefix row");
+        }
+        const size_t max_num_tokens = vlm_cfg.pipeline_cfg.max_num_tokens;
+        if (valid.size() > max_num_tokens || master_rope_table.re.size() % max_num_tokens != 0)
+        {
+            throw std::invalid_argument("The prefix is wider than the M-RoPE table");
+        }
+        const size_t per_image = vlm_cfg.mm_cfg.has_value() ? vlm_cfg.mm_cfg->mm_tokens_per_image : 0;
+        // The valid rows as one sequence; the walk finds images by a placeholder ID.
+        constexpr uint32_t image_row = std::numeric_limits<uint32_t>::max();
+        std::vector<uint32_t> ids;
+        size_t image_run = 0;
+        for (size_t row = 0; row <= valid.size(); ++row)
+        {
+            const bool is_image = row < valid.size() && valid[row] && !image.empty() && image[row];
+            if (is_image) { ++image_run; }
+            else if (image_run)
+            {
+                if (per_image == 0 || image_run % per_image != 0)
+                {
+                    throw std::invalid_argument(
+                        fmt::format("An image run of {} prefix rows is not a whole number of {}-token images",
+                                    image_run, per_image));
+                }
+                image_run = 0;
+            }
+            if (row < valid.size() && valid[row]) { ids.push_back(is_image ? image_row : 0); }
+        }
+        const size_t dim = master_rope_table.re.size() / max_num_tokens;
+        RopeTable rows;
+        rows.re.assign(valid.size() * dim, Eigen::bfloat16 { 0.0f });
+        rows.im.assign(rows.re.size(), Eigen::bfloat16 { 0.0f });
+        if (ids.empty()) { return rows; }
+        const auto sequence = calc_mrope_with_image(vlm_cfg, master_rope_table, image_row, ids);
+        size_t index        = 0;
+        for (size_t row = 0; row < valid.size(); ++row)
+        {
+            if (!valid[row]) { continue; }
+            std::copy_n(sequence.re.data() + index * dim, dim, rows.re.data() + row * dim);
+            std::copy_n(sequence.im.data() + index * dim, dim, rows.im.data() + row * dim);
+            ++index;
+        }
+        return rows;
+    }
+
+
+    uint32_t make_prefix_mrope_next_position(const VlmConfig& vlm_cfg,
+                                             std::span<const uint8_t> valid,
+                                             std::span<const uint8_t> image)
+    {
+        if (!image.empty() && image.size() != valid.size())
+        {
+            throw std::invalid_argument("M-RoPE image flags must cover every prefix row");
+        }
+        size_t text_rows  = 0;
+        size_t image_rows = 0;
+        for (size_t row = 0; row < valid.size(); ++row)
+        {
+            if (!valid[row]) { continue; }
+            if (!image.empty() && image[row]) { ++image_rows; }
+            else { ++text_rows; }
+        }
+        if (image_rows == 0) { return static_cast<uint32_t>(text_rows); }
+        const auto& vm_cfg     = vlm_cfg.vm_cfg.value();
+        const size_t per_image = vlm_cfg.mm_cfg.value().mm_tokens_per_image;
+        if (per_image == 0 || image_rows % per_image != 0)
+        {
+            throw std::invalid_argument(
+                fmt::format("{} image rows are not a whole number of {}-token images", image_rows, per_image));
+        }
+        // As calc_mrope_with_image: each image advances the position by max(grid h, grid w).
+        const size_t grid = std::max<size_t>(vm_cfg.num_spatial_patches[0] / vm_cfg.spatial_merge_size,
+                                             vm_cfg.num_spatial_patches[1] / vm_cfg.spatial_merge_size);
+        return static_cast<uint32_t>(text_rows + image_rows / per_image * grid);
     }
 
 

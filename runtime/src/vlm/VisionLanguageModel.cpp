@@ -143,6 +143,11 @@ namespace simaai::llima
     VisionLanguageModel::VisionLanguageModel(std::filesystem::path model_path, ModelOptions options) :
         language_([&] {
             if (!options.max_cache_slots) { throw std::invalid_argument("max_cache_slots must be positive"); }
+            if (ModelResources<VlmConfig>::acquire(model_path, options.files)->cfg.prefix)
+            {
+                throw std::invalid_argument(
+                    fmt::format("{} is an action-model package; load it with ActionModel", model_path.string()));
+            }
             return std::make_shared<LanguageRuntime>(model_path, options.files, options.system_prompt,
                                                      options.chat_template);
         }())
