@@ -70,6 +70,9 @@ modalix:~$ ssh sima@192.168.1.20
 modalix:~$ llima run <model_name>
 ```
 
+액션 모델의 경우 `llima-deploy`는 `--data`로 컴파일할 때 기록된 요청인 `fixtures/`도 복사합니다.
+`llima run`은 이 요청으로 정책을 확인합니다([LLiMa CLI](runtime.md)의 "DevKit에서 로봇 정책 확인하기" 참조).
+
 ## 추론적 디코딩 모델
 
 `llima-compile`에 `--draft_model_path`를 입력하면, 결과에는 대상 및 초안 컴파일러의 출력이 하나의 상위 디렉터리에 포함됩니다. 상위 디렉터리를 한 번의 명령으로 배포합니다.

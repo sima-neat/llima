@@ -6,6 +6,8 @@ from typing import Any
 
 
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.config.vlm_config import VlmConfig
+from sima_lmm.model.action.vla_config import ACTION_HEAD_PARTS, VlaConfig
 from sima_lmm.model import (
     FileGenPrecision, VisionLanguageModel, LoraGenMode, GenConfiguration, LayerConfiguration
 )
@@ -40,6 +42,8 @@ _ENCODE_LAYER_PART: dict[str, tuple[bool, str]] = {
     "single_expert": (False, "EXPERT"),
     "group_weightedsum": (True, "WEIGHTEDSUM"),
     "single_weightedsum": (False, "WEIGHTEDSUM"),
+    # Action-model head graphs; index is the first layer or block inside the graph.
+    **{part: (False, name) for part, name in ACTION_HEAD_PARTS.items()},
 }
 
 
@@ -131,11 +135,11 @@ def _decode_layer_configuration(c: dict) -> LayerConfiguration | None:
 
 
 def _fetch_configuration(
-    configuration_path: str | Path, num_hidden_layers: int, layer_ids: list[LayerID],
-    is_draft_model: bool = False,
+    configuration_path: str | Path, model_properties: dict[str, Any], layer_ids: list[LayerID],
 ) -> GenConfiguration:
     """
     Read configuration from the file at configuration_path.
+    model_properties is passed unchanged to get_layer_configuration.
     Returns the configuration as a mapping from LayerID to FileGenPrecision for
     layers to be compiled.
     """
@@ -147,10 +151,6 @@ def _fetch_configuration(
             "get_layer_configuration(model_properties, layer) as a function"
         )
 
-    model_properties = {
-        "num_hidden_layers": num_hidden_layers,
-        "is_draft_model": is_draft_model,
-    }
     precision_configuration = {}
     lora_configuration = {}
     for layer_id in layer_ids:
@@ -172,22 +172,30 @@ def _fetch_configuration(
     return {"precision": precision_configuration, "lora": lora_configuration}
 
 
+def model_properties(cfg: VlmConfig | VlaConfig) -> dict[str, Any]:
+    """
+    Describe the model to get_layer_configuration.
+    """
+    if isinstance(cfg, VlaConfig):
+        return cfg.model_properties()
+    speculative_cfg = cfg.lm_cfg.speculative_decoding_cfg
+    return {
+        "num_hidden_layers": cfg.lm_cfg.num_hidden_layers,
+        "is_draft_model": speculative_cfg is not None and speculative_cfg.is_draft,
+        "model_type": str(cfg.model_type),
+        "layer_types": list(cfg.lm_cfg.layer_types or []),
+    }
+
+
 def read_configuration_file(
     model: VisionLanguageModel, configuration_path: Path
 ) -> GenConfiguration:
     """
     Read parameters for each layer from a configuration file.
     """
-    num_hidden_layers = model.cfg.lm_cfg.num_hidden_layers
-    layer_ids = model.cfg.get_layer_ids()
-    speculative_cfg = model.cfg.lm_cfg.speculative_decoding_cfg
-    configurations = _fetch_configuration(
-        configuration_path,
-        num_hidden_layers,
-        layer_ids,
-        is_draft_model=speculative_cfg is not None and speculative_cfg.is_draft,
+    return _fetch_configuration(
+        configuration_path, model_properties(model.cfg), model.cfg.get_layer_ids()
     )
-    return configurations
 
 
 def default_configuration(
@@ -235,5 +243,7 @@ def read_configuration_file_lora(
     """
     if layer_ids is None:
         layer_ids = _get_lora_layer_ids(num_layers)
-    configurations = _fetch_configuration(configuration_path, num_layers, layer_ids)
+    configurations = _fetch_configuration(
+        configuration_path, {"num_hidden_layers": num_layers, "is_draft_model": False}, layer_ids
+    )
     return configurations

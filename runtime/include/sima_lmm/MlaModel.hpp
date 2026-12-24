@@ -36,6 +36,10 @@ namespace simaai::llima
 
     // Binds a compiled ELF program to input/output buffer slices and relocation data.
     // Shares the native program with other bindings. Queued runs keep its native resources alive.
+    // Imports `buffer` into the MLA run time now; otherwise its first submit imports it. The import lasts until
+    // the buffer is freed.
+    void import_mla_buffer(const MlaBuffer& buffer);
+
     class MlaModelWithBuffer
     {
         friend class LanguageModel;
@@ -56,6 +60,9 @@ namespace simaai::llima
         void add_to_queue(std::map<uint8_t, MlaBufferSlice>* ifm_map_ptr = nullptr,
                           std::map<uint8_t, MlaBufferSlice>* ofm_map_ptr = nullptr);
         void update_reloc(const std::map<std::string, MlaBuffer*>& reloc_buffers);
+        // The loaded program's port sizes from its ELF descriptors, by logical port (inputs, or outputs);
+        // empty when the ELF names no ports.
+        [[nodiscard]] std::vector<uint64_t> get_port_bytes(bool outputs) const;
         void reset_reloc();
 
         static void discard_queue();

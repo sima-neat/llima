@@ -375,13 +375,18 @@ def test_configuration_identifies_speculative_draft_model(tmp_path):
 
     layer_ids = [LayerID("single_pre", 0)]
     target_cfg = SimpleNamespace(
-        lm_cfg=SimpleNamespace(num_hidden_layers=32, speculative_decoding_cfg=None),
+        model_type="llm-llama",
+        lm_cfg=SimpleNamespace(
+            num_hidden_layers=32, speculative_decoding_cfg=None, layer_types=[]
+        ),
         get_layer_ids=lambda: layer_ids,
     )
     draft_cfg = SimpleNamespace(
+        model_type="llm-llama",
         lm_cfg=SimpleNamespace(
             num_hidden_layers=6,
             speculative_decoding_cfg=SimpleNamespace(is_draft=True),
+            layer_types=[],
         ),
         get_layer_ids=lambda: layer_ids,
     )
@@ -601,3 +606,28 @@ def test_sliding_attention_supports_groups_at_least_as_large_as_window(group):
     config.config_pipeline(None, None, 2048, group, 128)
 
     assert _layer_indices(config, "group_sliding_cache") == ([511] if group == 512 else [0, 511])
+
+
+def test_configuration_receives_model_type_and_layer_types(tmp_path):
+    configuration_file = tmp_path / "precision.py"
+    configuration_file.write_text(
+        "def get_layer_configuration(model_properties, layer):\n"
+        "    assert model_properties['model_type'] == 'vlm-gemma3'\n"
+        "    kind = model_properties['layer_types'][layer['index']]\n"
+        "    return {'precision': 'BF16' if kind == 'full_attention' else 'A_BF16_W_INT8'}\n"
+    )
+    layer_ids = [LayerID("single_pre", 0), LayerID("single_pre", 1)]
+    cfg = SimpleNamespace(
+        model_type=VlmArchType.VLM_GEMMA3,
+        lm_cfg=SimpleNamespace(
+            num_hidden_layers=2,
+            speculative_decoding_cfg=None,
+            layer_types=["sliding_attention", "full_attention"],
+        ),
+        get_layer_ids=lambda: layer_ids,
+    )
+    configuration = read_configuration_file(SimpleNamespace(cfg=cfg), configuration_file)
+    assert configuration["precision"] == {
+        layer_ids[0]: FileGenPrecision.A_BF16_W_INT8,
+        layer_ids[1]: FileGenPrecision.BF16,
+    }

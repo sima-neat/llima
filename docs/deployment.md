@@ -72,6 +72,10 @@ Then run the model using the `llima` CLI. See [LLiMa CLI](runtime.md) for detail
 modalix:~$ llima run <model_name>
 ```
 
+For an action model, `llima-deploy` also copies `fixtures/`, the requests recorded when it was
+compiled with `--data`; `llima run` checks the policy against them (see "Check a robot policy on
+your DevKit" in [LLiMa CLI](runtime.md)).
+
 ## Speculative decoding models
 
 When `llima-compile` is given `--draft_model_path`, its output contains target and

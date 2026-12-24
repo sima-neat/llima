@@ -72,6 +72,8 @@ class LanguageModel(BaseModel):
     dflash_target_hf_model: LocalHuggingFaceModel | GgufModel | None = field(
         default=None, kw_only=True
     )
+    # Factor applied to the token embedding table on top of the architecture's own scale.
+    embedding_scale: float = field(default=1.0, kw_only=True)
 
     def __post_init__(self):
         if self.cfg.pipeline_cfg.input_token_group_offsets:
@@ -435,7 +437,7 @@ class LanguageModel(BaseModel):
                     cache_ifms.append(
                         cache_key_scale[layer_idx][..., token_idx_begin:aligned_token_idx + num_tokens, :]
                     )
-                if self.cfg.model_type == VlmArchType.VLM_PALIGEMMA and num_tokens > 1:
+                if self.cfg.attention_mask_input and num_tokens > 1:
                     assert is_global
                     mask = np.zeros((1, 1, num_tokens, token_idx + num_tokens), dtype=np.float32)
                     mask[0, 0, :, num_input_tokens - token_idx:] = np.finfo(np.float32).min
@@ -582,7 +584,10 @@ class LanguageModel(BaseModel):
         self,
         weight_name: str | None = None,
         embed_scale: float = 1.0,
+        rows: np.ndarray | None = None,
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
+        """The (scaled, BF16-rounded or row-quantized) embedding table and its row scales;
+        ``rows`` selects token rows before any arithmetic (every step is per row)."""
         assert self.hf_model, "HF cache needs to be provided to obtain the embeddings tensor."
         is_draft = (
             self.cfg.lm_cfg.speculative_decoding_cfg is not None
@@ -597,6 +602,7 @@ class LanguageModel(BaseModel):
             weight_name = f"{base_name}.embed_tokens.weight"
             if self.cfg.lm_cfg.arch == LlmArchType.GEMMA:
                 embed_scale = self.cfg.lm_cfg.hidden_size ** 0.5
+            embed_scale *= self.embedding_scale
         if is_draft and weight_name not in self.hf_model.weight_map:
             return None, None
         if isinstance(self.hf_model, LocalHuggingFaceModel):
@@ -604,6 +610,8 @@ class LanguageModel(BaseModel):
         else:
             assert isinstance(self.hf_model, GgufModel)
             embeddings_tensor = self.hf_model.load_np_param(weight_name, force_float=True)
+        if rows is not None:
+            embeddings_tensor = embeddings_tensor[rows]
         embeddings_tensor = embeddings_tensor.astype(np.float32)
         embeddings_tensor *= embed_scale
 
@@ -613,8 +621,8 @@ class LanguageModel(BaseModel):
 
         return embeddings_tensor.astype(bfloat16).astype(np.float32), None
 
-    def get_input_embeddings_tensor(self) -> tuple[np.ndarray | None, np.ndarray | None]:
-        return self.get_embeddings_tensor()
+    def get_input_embeddings_tensor(self, rows: np.ndarray | None = None) -> tuple[np.ndarray | None, np.ndarray | None]:
+        return self.get_embeddings_tensor(rows=rows)
 
     def get_per_layer_embeddings_tensor(self) -> tuple[np.ndarray, np.ndarray | None]:
         base_name = self.hf_model.language_model_param_base_name

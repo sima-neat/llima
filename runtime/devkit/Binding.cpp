@@ -13,6 +13,7 @@
 #include <spdlog/spdlog.h>
 
 #include "Setup.hpp"
+#include "frontends/ActionCheck.hpp"
 #include "frontends/Cli.hpp"
 #include "frontends/Web.hpp"
 #include "frontends/ZmqServer.hpp"
@@ -81,6 +82,10 @@ NB_MODULE(cpp_ext, m)
              nb::arg("draft_model_path") = nb::none(), nb::arg("system_prompt") = nb::none(),
              nb::arg("chat_template") = nb::none(), nb::arg("enable_thinking") = false)
         .def("run", &Web::run);
+
+    nb::class_<ActionCheck>(m, "ActionCheck")
+        .def(nb::init<std::filesystem::path>(), nb::arg("model_path"))
+        .def("run", &ActionCheck::run, nb::arg("repeat"));
 
     nb::class_<ZmqServer>(m, "ZMQServer")
         .def(nb::init<const std::filesystem::path&, uint32_t, std::optional<std::filesystem::path>>(),
