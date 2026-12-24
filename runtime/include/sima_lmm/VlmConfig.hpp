@@ -294,8 +294,24 @@ namespace simaai::llima
 
         std::vector<uint8_t> target_layer_ids; // NOLINT(readability-identifier-naming): JSON key
         int32_t mask_token_id = -1;            // NOLINT(readability-identifier-naming): JSON key
+        // The DFlash draft's is_causal for every attention layer; unset keeps
+        // sliding layers causal and full layers bidirectional.
+        std::optional<bool> dflash_is_causal; // NOLINT(readability-identifier-naming): JSON key
+        // DFlash 2 only; zero for DFlash drafts and every other method.
+        uint16_t dflash_conv_kernel_size = 0; // NOLINT(readability-identifier-naming): JSON key
+        uint16_t dflash_conv_group_size  = 0; // NOLINT(readability-identifier-naming): JSON key
+        uint32_t dflash_selector_rank    = 0; // NOLINT(readability-identifier-naming): JSON key
+        uint32_t dflash_selector_top_k   = 0; // NOLINT(readability-identifier-naming): JSON key
+        // Scale on the draft logits before selection, then a soft cap when positive.
+        float dflash_output_multiplier       = 1.0f; // NOLINT(readability-identifier-naming): JSON key
+        float dflash_final_logit_softcapping = 0.0f; // NOLINT(readability-identifier-naming): JSON key
 
         [[nodiscard]] bool is_dflash() const { return method == "dflash"; }
+        [[nodiscard]] bool is_dflash2() const { return is_dflash() && dflash_selector_rank > 0; }
+        [[nodiscard]] bool is_dflash_causal(LayerType layer_type) const
+        {
+            return dflash_is_causal.value_or(layer_type == LayerType::SlidingAttention);
+        }
         [[nodiscard]] bool is_eagle3() const { return method == "eagle3"; }
         [[nodiscard]] bool is_gemma4_mtp() const { return method == "gemma4_mtp"; }
     };
@@ -308,7 +324,14 @@ namespace simaai::llima
                                                     num_centroids,
                                                     centroid_intermediate_top_k,
                                                     target_layer_ids,
-                                                    mask_token_id)
+                                                    mask_token_id,
+                                                    dflash_is_causal,
+                                                    dflash_conv_kernel_size,
+                                                    dflash_conv_group_size,
+                                                    dflash_selector_rank,
+                                                    dflash_selector_top_k,
+                                                    dflash_output_multiplier,
+                                                    dflash_final_logit_softcapping)
 
     // Total expert count and the number selected for each token.
     struct MixtureOfExpertsConfig

@@ -40,6 +40,14 @@ target_include_directories(sima_lmm_relocation_layout_test PRIVATE "${test_suppo
 add_test(NAME runtime.relocation_layout COMMAND sima_lmm_relocation_layout_test)
 set_tests_properties(runtime.relocation_layout PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
 
+add_executable(sima_lmm_dflash2_selector_test Dflash2SelectorTest.cpp
+    "${runtime_dir}/src/language/speculative/DflashHelpers.cpp")
+target_compile_features(sima_lmm_dflash2_selector_test PRIVATE cxx_std_20)
+target_include_directories(sima_lmm_dflash2_selector_test PRIVATE "${runtime_dir}/src")
+target_link_libraries(sima_lmm_dflash2_selector_test PRIVATE Eigen3::Eigen)
+add_test(NAME runtime.dflash2_selector COMMAND sima_lmm_dflash2_selector_test)
+set_tests_properties(runtime.dflash2_selector PROPERTIES LABELS "devkit;runtime;unit" TIMEOUT 30)
+
 add_executable(sima_lmm_rope_tables_test RopeTablesTest.cpp "${runtime_dir}/src/language/RopeUtils.cpp")
 target_compile_features(sima_lmm_rope_tables_test PRIVATE cxx_std_20)
 target_include_directories(sima_lmm_rope_tables_test PRIVATE "${test_support_dir}"
