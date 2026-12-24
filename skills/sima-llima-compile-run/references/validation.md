@@ -86,5 +86,5 @@ Capture:
 - LLM/VLM scenario and result; and
 - redacted failures or unavailable Modalix validation.
 
-Application integration is a separate task; use `neat-application-builder`
+Application integration is a separate task; use `sima-build-app`
 when that workflow is requested and available.
