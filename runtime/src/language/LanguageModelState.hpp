@@ -116,6 +116,8 @@ namespace simaai::llima
         bool allocated = false;
         std::map<std::string, MlaBuffer> buffers;
         std::vector<uint32_t> cached_token_ids;
+        // Reuse the saved first token only when this complete prompt repeats.
+        uint16_t cached_prompt_len            = 0;
         uint32_t cached_first_generated_token = 0;
         // Restore the prior EAGLE3 tree only when the complete prompt matches.
         EagleProposalTree cached_eagle3_tree;

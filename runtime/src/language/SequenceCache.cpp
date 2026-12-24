@@ -146,6 +146,7 @@ namespace simaai::llima
     void SequenceCache::invalidate_reuse()
     {
         cached_token_ids.clear();
+        cached_prompt_len            = 0;
         cached_first_generated_token = 0;
         cached_eagle3_tree           = {};
         cached_eagle3_prompt_len     = 0;
