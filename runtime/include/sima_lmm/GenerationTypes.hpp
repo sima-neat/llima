@@ -59,6 +59,8 @@ namespace simaai::llima
         std::optional<uint32_t> accepted_draft_tokens;
         uint32_t cached_prompt_tokens = 0;
         bool cache_created            = false;
+        // Full prompt length after preprocessing, including reused and media tokens.
+        uint32_t prompt_tokens = 0;
     };
 
     enum class FinishReason
