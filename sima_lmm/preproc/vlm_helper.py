@@ -212,8 +212,8 @@ class VlmHelper:
             image_grid_thw = processed_dict.get("image_grid_thw")
             if self.vlm_cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED:
                 image_grid_thw = np.asarray(processed_dict.get("image_position_ids")) if processed_images is not None else None
-            if image_grid_thw is not None and not isinstance(image_grid_thw, list):
-                    image_grid_thw = np.array(image_grid_thw).tolist()
+            elif image_grid_thw is not None and not isinstance(image_grid_thw, list):
+                image_grid_thw = np.array(image_grid_thw).tolist()
             # Processed_images can be a numpy array or a list of numpy arrays
             # or a list of torch.Tensor or a single torch.Tensor.
             if processed_images is not None:

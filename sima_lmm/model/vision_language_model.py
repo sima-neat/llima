@@ -10,7 +10,7 @@ from sima_lmm.config.vlm_config import (
     UnifiedAudioConfig, VlmArchType, VlmConfig, model_file_type,
 )
 from sima_lmm.gguf.gguf_conversion import GgufModel
-from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
+from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel, find_file
 from sima_lmm.model.base import BaseModel, EvalMode, FileGenMode, GenConfiguration
 from sima_lmm.model.language_model import LanguageModel
 from sima_lmm.model.vision_model import VisionModel
@@ -111,7 +111,9 @@ class VisionLanguageModel(BaseModel):
             if vlm_cfg.audio_cfg is None:
                 raise ValueError("max_audio_duration requires a model with an audio encoder")
             if isinstance(vlm_cfg.audio_cfg, UnifiedAudioConfig):
-                processor = json.loads((Path(hf_cache_path) / "processor_config.json").read_text())
+                # Keep the snapshot directory even when config.json links to the HF blob store.
+                config_file = find_file(Path(hf_cache_path), "config.json", resolve=False)
+                processor = json.loads(config_file.with_name("processor_config.json").read_text())
                 vlm_cfg.audio_cfg.set_duration(max_audio_duration, processor)
             else:
                 vlm_cfg.audio_cfg.max_tokens = max_audio_duration * 25

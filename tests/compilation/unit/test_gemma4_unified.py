@@ -2,14 +2,15 @@
 from dataclasses import asdict
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import json
 import wave
 
 import numpy as np
 import pytest
 import torch
-from transformers import Gemma4UnifiedConfig, Gemma4UnifiedForConditionalGeneration
+from PIL import Image
+from transformers import Gemma4UnifiedConfig, Gemma4UnifiedForConditionalGeneration, ProcessorMixin
 
 from sima_lmm.config.vlm_config import UnifiedAudioConfig, ModelFormat, VlmConfig
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
@@ -19,6 +20,7 @@ from sima_lmm.model.language_model import LanguageModel
 from sima_lmm.model.model_graph import ModelGraph, tensor_type
 from sima_lmm.preproc.gemma4_unified import cache_view, image_windows
 from sima_lmm.preproc.gemma4_unified import audio_frames
+from sima_lmm.preproc.vlm_helper import Chat, VlmHelper
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
@@ -191,19 +193,37 @@ def test_n128_image_windows_match_full_decoder(unified, length, spans):
     np.testing.assert_allclose(actual.reshape(1, 64), expected, atol=3e-5, rtol=2e-4)
 
 
-@pytest.mark.parametrize("duration", [None, 2])
-def test_unified_audio_package(unified, tmp_path, monkeypatch, duration):
+def test_unified_image_positions_keep_patch_coordinates(unified, tmp_path):
+    _, language, _ = unified
+    xy = [[0, 0], [1, 0], [-1, -1]]
+    processor = Mock(spec=ProcessorMixin, return_value={
+        "input_ids": [[60, 60]], "pixel_values": np.zeros((1, 3, 192)), "image_position_ids": [xy],
+    })
+    processor.tokenizer = SimpleNamespace(chat_template=None, bos_token=None, eos_token_id=1)
+    (tmp_path / "tokenizer.json").touch()
+    with patch("sima_lmm.preproc.vlm_helper.AutoProcessor.from_pretrained", return_value=processor):
+        helper = VlmHelper(language.cfg, tmp_path)
+    chat = Chat(helper, images=[Image.new("RGB", (16, 8))])
+    chat.add_query("Describe the image.")
+    _, _, _, positions = helper.preprocess(chat)
+    np.testing.assert_array_equal(positions[0].reshape(-1, 2), xy)
+
+
+@pytest.mark.parametrize("duration,subdir", [(None, "."), (2, "."), (2, "snapshots/revision")])
+def test_unified_audio_package(unified, tmp_path, monkeypatch, duration, subdir):
     _, language, _ = unified
     source = language.hf_model
     source.config["vision_config"]["max_soft_tokens"] = 16
     source.config["audio_config"] = {"audio_embed_dim": 640}
     source.config.update(boa_token_id=62, eoa_token_id=63)
     source.hf_cache = tmp_path / "source"
-    source.hf_cache.mkdir()
+    model_dir = source.hf_cache / subdir
+    model_dir.mkdir(parents=True)
+    (model_dir / "config.json").write_text(json.dumps(source.config))
     processor = {"audio_seq_length": 750, "feature_extractor": {
         "sampling_rate": 16000, "audio_samples_per_token": 640,
     }}
-    (source.hf_cache / "processor_config.json").write_text(json.dumps(processor))
+    (model_dir / "processor_config.json").write_text(json.dumps(processor))
     monkeypatch.setattr(LocalHuggingFaceModel, "create_from_directory", lambda **_: source)
     monkeypatch.setattr("sima_lmm.model.vision_language_model.VlmHelper", lambda *_: language.vlm_helper)
     model = VisionLanguageModel.from_hf_cache(
