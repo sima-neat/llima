@@ -14,7 +14,7 @@ LLiMa compiles Hugging Face model directories and GGUF files. For an ONNX
 export of an LLM or VLM, ask for the source checkpoint. Use
 `sima-model-quantize-compile` for other ONNX or PyTorch models. For application
 code around a deployed model, use
-`neat-application-builder` when available.
+`sima-build-app` when available.
 
 ## Load Only the Needed Guidance
 
