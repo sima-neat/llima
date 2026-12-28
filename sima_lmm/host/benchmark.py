@@ -8,7 +8,7 @@ from sima_lmm.mole.mole import perf_bench, prepare_mole, run
 from sima_lmm.mole.workloads import IMAGE_DATASETS
 
 def main():
-    parser = argparse.ArgumentParser(description="LLM benchmark tool")
+    parser = argparse.ArgumentParser(description="LLM benchmark tool", allow_abbrev=False)
 
     common_parser = argparse.ArgumentParser(add_help=False)
     common_parser.add_argument("model_id", type=str, help="Model/tokenizer for text workloads; run label for image workloads")
@@ -41,7 +41,7 @@ def main():
     subparsers = parser.add_subparsers(dest="command", required=True)
     acc_parser = subparsers.add_parser(
         "accuracy", parents=[common_parser], formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-        help="Benchmark accuracy"
+        help="Benchmark accuracy", allow_abbrev=False
     )
     acc_parser.add_argument(
         "--accuracy_manifest", type=Path,
@@ -65,7 +65,7 @@ def main():
 
     perf_parser = subparsers.add_parser(
         "perf", parents=[common_parser], formatter_class=argparse.ArgumentDefaultsHelpFormatter,
-        help="Benchmark performance"
+        help="Benchmark performance", allow_abbrev=False
     )
     perf_parser.set_defaults(backend="modalix", task=[])
     perf_parser.add_argument(

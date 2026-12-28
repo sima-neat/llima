@@ -243,7 +243,7 @@ def benchmark_model(args: argparse.Namespace) -> int:
 
 
 def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
-    run_parser = subparsers.add_parser("run", help="Run a model")
+    run_parser = subparsers.add_parser("run", help="Run a model", allow_abbrev=False)
     run_parser.add_argument("model", type=str, help="Model path or model ID")
     run_parser.add_argument(
         "--mode",
@@ -278,31 +278,31 @@ def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def _add_search_parser(subparsers: argparse._SubParsersAction) -> None:
-    search_parser = subparsers.add_parser("search", help="Search remote models")
+    search_parser = subparsers.add_parser("search", help="Search remote models", allow_abbrev=False)
     search_parser.add_argument("term", nargs="?", default="", help="Search term (optional)")
     search_parser.set_defaults(func=search_models)
 
 
 def _add_pull_parser(subparsers: argparse._SubParsersAction) -> None:
-    pull_parser = subparsers.add_parser("pull", help="Download a model")
+    pull_parser = subparsers.add_parser("pull", help="Download a model", allow_abbrev=False)
     pull_parser.add_argument("model", type=str, help="Model ID")
     pull_parser.set_defaults(func=pull_model)
 
 
 def _add_list_parser(subparsers: argparse._SubParsersAction) -> None:
-    list_parser = subparsers.add_parser("list", help="List local models")
+    list_parser = subparsers.add_parser("list", help="List local models", allow_abbrev=False)
     list_parser.set_defaults(func=list_models)
 
 
 def _add_rm_parser(subparsers: argparse._SubParsersAction) -> None:
-    rm_parser = subparsers.add_parser("rm", help="Remove a local model")
+    rm_parser = subparsers.add_parser("rm", help="Remove a local model", allow_abbrev=False)
     rm_parser.add_argument("model", type=str, help="Model ID or path")
     rm_parser.set_defaults(func=rm_model)
 
 
 def _add_benchmark_parser(subparsers: argparse._SubParsersAction) -> None:
     bm_parser = subparsers.add_parser(
-        "benchmark-server", help="Start a server for benchmarking a model"
+        "benchmark-server", help="Start a server for benchmarking a model", allow_abbrev=False
     )
     bm_parser.add_argument("model", type=str, help="Model ID or path")
     bm_parser.add_argument("--port", type=int, help="Listening port")
@@ -310,7 +310,7 @@ def _add_benchmark_parser(subparsers: argparse._SubParsersAction) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Llima unified CLI")
+    parser = argparse.ArgumentParser(description="Llima unified CLI", allow_abbrev=False)
     subparsers = parser.add_subparsers(dest="command", required=True)
     _add_run_parser(subparsers)
     _add_search_parser(subparsers)
