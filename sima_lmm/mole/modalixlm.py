@@ -13,6 +13,8 @@ import numpy as np
 import torch
 import transformers
 import zmq
+from huggingface_hub import _CACHED_NO_EXIST, hf_hub_download, try_to_load_from_cache
+from huggingface_hub.errors import LocalEntryNotFoundError, RemoteEntryNotFoundError
 from lm_eval.api.instance import Instance
 from lm_eval.api.model import TemplateLM
 from lm_eval.models.huggingface import HFLM, TOKENIZER_INFINITY
@@ -204,16 +206,30 @@ class ModalixLM(HFLM):
     @cached_property
     def native_stop_token_ids(self) -> list[int]:
         """Resolve the checkpoint's generation stops once for both accuracy and performance."""
-        path = transformers.utils.cached_file(
-            self.pretrained, "generation_config.json", revision=self.revision,
-            subfolder=self.subfolder, _raise_exceptions_for_missing_entries=False,
-        )
-        stops = json.loads(Path(path).read_text()).get("eos_token_id") if path else None
+        path = self._find_generation_config()
+        stops = json.loads(path.read_text()).get("eos_token_id") if path else None
         if stops is None:
             stops = getattr(self.config, "eos_token_id", None)
         if stops is None:
             stops = self.tokenizer.eos_token_id
         return [stops] if isinstance(stops, int) else list(stops or [])
+
+    def _find_generation_config(self) -> Path | None:
+        """Return the checkpoint's generation config, or None only if the checkpoint has none."""
+        filename = (Path(self.subfolder) / "generation_config.json").as_posix()
+        if Path(self.pretrained).is_dir():
+            path = Path(self.pretrained) / filename
+            return path if path.is_file() else None
+        try:
+            return Path(hf_hub_download(self.pretrained, filename, revision=self.revision))
+        except RemoteEntryNotFoundError:
+            return None
+        except LocalEntryNotFoundError:
+            # Offline, only the cache's record of a missing file proves that it is absent.
+            cached = try_to_load_from_cache(self.pretrained, filename, revision=self.revision)
+            if cached is _CACHED_NO_EXIST:
+                return None
+            raise
 
     @property
     def max_length(self) -> int:
