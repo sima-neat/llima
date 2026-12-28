@@ -323,7 +323,7 @@ int main(int argc, char** argv)
         };
         const auto skipped = first->generate(option_chat, options);
         require(skipped.finish == FinishReason::Cancelled && skipped.token_ids.empty() && skipped.text.empty()
-                    && skipped.performance.generated_tokens == 0,
+                    && skipped.performance.generated_tokens == 0 && skipped.performance.prompt_tokens == 0,
                 "An already-cancelled request generated output");
         require_throws<RequestCancelledError>([&] { first->run_model(a, { .stop = options.stop }); },
                                               "Pre-cancelled token generation succeeded");
@@ -339,8 +339,25 @@ int main(int argc, char** argv)
             if (key == "END" || key == "FULL") { current.request_stop(); }
         };
         next = first->generate(option_chat, options);
-        require(next.finish == FinishReason::Cancelled && next.token_ids.empty() && next.text.empty(),
+        require(next.finish == FinishReason::Cancelled && next.token_ids.empty() && next.text.empty()
+                    && next.performance.prompt_tokens == 0,
                 "A terminal callback cancelled too late to affect ChatResult");
+
+        require(a.size() != b.size(), "Prompt-count checks need prompts of different lengths");
+        // EAGLE3 drops its reusable prefix when it stops at the token budget.
+        const bool keeps_prompt       = !draft || cfg.lm_cfg.is_dflash() || cfg.lm_cfg.is_gemma4_mtp_target();
+        const auto check_prompt_count = [&](const Chat& prompt, size_t expected) {
+            const GenerationOptions count_options { .max_new_tokens = 64, .performance_summary = false };
+            first->clear_caches();
+            const auto cold = first->generate(prompt, count_options).performance;
+            const auto warm = first->generate(prompt, count_options).performance;
+            require(cold.cached_prompt_tokens == 0 && (!keeps_prompt || warm.cached_prompt_tokens > 0),
+                    "Prompt-count checks did not run cold and then warm");
+            require(cold.prompt_tokens == expected && warm.prompt_tokens == expected,
+                    "The prompt count must be the full prompt length, cold or reused");
+        };
+        check_prompt_count(primes, a.size());
+        check_prompt_count(moon, b.size());
 
         require(generate(a) == gold_a, "Warming the timing prompt changed generated tokens");
         trace->reset();
@@ -348,6 +365,7 @@ int main(int argc, char** argv)
         const auto prefill_positions = trace->get_positions();
         require(!prefill_positions.empty() && prefill_positions.front() == 0,
                 "Timing reused a preceding text request instead of starting cold");
+        require(timing.prompt_tokens == a.size(), "Timing reported the wrong prompt length");
         require(timing.generated_tokens > 1, "Nested prefill leaked its output limit into decode");
         require(generate(a) == gold_a, "Performance request left stale prompt state");
         if (!draft)

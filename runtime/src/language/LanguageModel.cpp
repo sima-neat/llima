@@ -183,22 +183,16 @@ namespace simaai::llima
                                                                         GenerationPerformanceResult* performance,
                                                                         uint16_t stable_prefix)
     {
-        if (request.is_cancelled())
-        {
-            if (performance) { *performance = {}; }
-            return std::nullopt;
-        }
+        if (performance) { *performance = {}; }
+        if (request.is_cancelled()) { return std::nullopt; }
+        if (performance) { performance->prompt_tokens = ids.size(); }
         auto& state      = request_control_->require_active_request();
         auto& max_tokens = state.limits.max_num_tokens;
         if (limit) { max_tokens = std::min(*limit, cfg_.pipeline_cfg.max_num_tokens); }
         auto* draft = request.get_draft();
         if (!draft) { return run_model_ordinary(ids, timer, stable_prefix, performance); }
         draft->request_control_->require_active_request();
-        if (performance)
-        {
-            *performance                       = {};
-            performance->accepted_draft_tokens = 0;
-        }
+        if (performance) { performance->accepted_draft_tokens = 0; }
         if (!timer) { timer.emplace(true); }
         const auto& spec = *cfg_.lm_cfg.speculative_decoding_cfg;
         if (spec.is_gemma4_mtp()) { return run_model_gemma4_mtp(*draft, ids, max_tokens, *timer, performance); }
@@ -215,7 +209,6 @@ namespace simaai::llima
                                                                            GenerationPerformanceResult* performance)
     {
         request_control_->require_active_request();
-        if (performance) { *performance = {}; }
         auto* durations = performance ? &performance->token_durations : nullptr;
 
         std::optional<std::vector<uint32_t>> output_token_ids {};

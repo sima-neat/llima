@@ -1,9 +1,11 @@
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
 #include <utility>
 
+#include <nlohmann/json.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #include <spdlog/common.h>
@@ -122,8 +124,16 @@ int main()
             pair_options.max_new_tokens = 8;
             std::vector<simaai::llima::ImageInput> ordered { pair[0], pair[1] };
             pair_options.images       = ordered;
-            const auto pair_reference = model.generate(pair_chat, pair_options).token_ids;
-            ordered[0]                = rgb;
+            const auto pair_result    = model.generate(pair_chat, pair_options);
+            const auto pair_reference = pair_result.token_ids;
+            // The text alone is far shorter than the tokens of the two images.
+            const auto config           = nlohmann::json::parse(std::ifstream(model_dir / "devkit/vlm_config.json"));
+            const auto tokens_per_image = config.at("mm_cfg").at("mm_tokens_per_image").get<size_t>();
+            if (pair_result.performance.prompt_tokens <= originals.size() * tokens_per_image)
+            {
+                throw std::runtime_error("The prompt count leaves out image tokens");
+            }
+            ordered[0] = rgb;
             if (pair_reference.empty() || model.generate(pair_chat, pair_options).token_ids != pair_reference)
             {
                 throw std::runtime_error("Fresh-before-cached images differ from the encoded reference");
