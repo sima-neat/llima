@@ -31,7 +31,9 @@ namespace simaai::llima
         MlaBuffer& operator=(const MlaBuffer&) = delete;
         MlaBuffer(MlaBuffer&&)                 = delete;
         MlaBuffer& operator=(MlaBuffer&&)      = delete;
-        void allocate();
+        // Allocates from heap: the shared simaai,mla heap (DMS with Linux RAM and CMA fallback) unless a
+        // caller needs one tier of it, e.g. simaai,dms to fill DMS before anything falls back.
+        void allocate(const char* heap = "simaai,mla");
         void try_allocate()
         {
             if (!simaai_dmabuf_ptr_) { allocate(); }

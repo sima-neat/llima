@@ -349,23 +349,9 @@ namespace simaai::llima
         define_model(workspace_->stages.router, model_key,
                      reserve_elf(fmt::format("n{}_router_layer{}", moe_nt, layer_idx)), post_ifms, router_ofms);
 
-        // Experts consume norm(h), scaled by their routing-weight column (runtime runs the top-k).
-        for (uint16_t e = 0; e < num_experts; ++e)
-        {
-            std::vector<MlaBufferSlice> expert_ifms {
-                MlaBufferSlice { &get_buffer(fmt::format("n{}_norm_hidden", moe_nt)) },
-                MlaBufferSlice { &get_buffer(fmt::format("n{}_router_weights", moe_nt)) },
-            };
-            // Decode always overrides OFM 0 with the selected combine slot when queuing.
-            const uint16_t output_slot = moe_nt == 1 ? 0 : e;
-            std::vector<MlaBufferSlice> expert_ofms {
-                MlaBufferSlice { &get_buffer(fmt::format("n{}_expert{}", moe_nt, output_slot)) },
-            };
-            ExpertProgramKey expert_key { num_tokens, layer_idx, e };
-            define_model(workspace_->stages.experts, expert_key,
-                         reserve_elf(fmt::format("n{}_post_layer{}_expert{}", moe_nt, layer_idx, e)), expert_ifms,
-                         expert_ofms);
-        }
+        // Experts consume norm(h), scaled by their routing weight, on the expert templates (the runtime runs the
+        // top-k).
+        workspace_->expert_templates->define_experts(num_tokens, layer_idx, moe_nt);
 
         // Weighted sum of the routing-weighted expert outputs + residual (decode sums the top-k).
         const uint16_t n_combine = (moe_nt == 1) ? top_k : num_experts;

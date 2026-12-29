@@ -24,7 +24,6 @@ namespace simaai::llima
             mh.num_tokens              = nt;
             mh.values                  = &get_buffer(fmt::format("n{}_router_values", nt));
             mh.indices                 = &get_buffer(fmt::format("n{}_router_indices", nt));
-            mh.weights                 = &get_buffer(fmt::format("n{}_router_weights", nt));
             const uint16_t num_outputs = nt == 1 ? top_k : num_experts;
             mh.expert_out.reserve(num_outputs);
             for (uint16_t e = 0; e < num_outputs; ++e)
@@ -80,7 +79,7 @@ namespace simaai::llima
         // Flush this layer's pre+cache+router (+ prev layer's experts+ws) so indices are ready.
         MlaModelWithBuffer::run_queue();
 
-        // Host: scatter the k weights into dense router_weights (indices are int32 from the MLA).
+        // Host: scatter the k weights into dense per-expert weights (indices are int32 from the MLA).
         MoeHostCache& mh = get_moe_host(moe_nt);
         auto& values     = mh.values_scratch;
         auto& indices    = mh.indices_scratch;
@@ -109,7 +108,9 @@ namespace simaai::llima
                 activated[expert]                                      = 1;
             }
         }
-        mh.weights->upload(weights.data());
+        auto& templates = *workspace_->expert_templates;
+        // Expert templates read each expert's weight from their own buffer (ExpertTemplates).
+        templates.upload_weights(moe_nt, values, weights);
 
         // Experts. Prefill runs the selected experts (rest zeroed); decode runs the top-k,
         // routing each into the first combine slots.
@@ -127,7 +128,8 @@ namespace simaai::llima
             {
                 const uint16_t e = static_cast<uint16_t>(indices[slot]); // moe_nt==1 row 0
                 // Route this expert's output into combine slot `slot` (prebuilt override).
-                workspace_->stages.experts.at({ num_tokens, layer_idx, e }).add_to_queue(nullptr, &mh.slot_ofm[slot]);
+                workspace_->stages.experts.at({ num_tokens, layer_idx, e })
+                    .add_to_queue(templates.get_slot_input(slot), &mh.slot_ofm[slot]);
             }
         }
 

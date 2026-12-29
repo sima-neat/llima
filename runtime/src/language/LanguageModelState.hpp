@@ -3,6 +3,7 @@
 // Private resource, cache and workspace owners; not an installed API header.
 #include "language/AttentionCache.hpp"
 #include "language/EmbeddingOffload.hpp"
+#include "language/ExpertTemplates.hpp"
 #include "language/LanguageModel.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
@@ -142,7 +143,6 @@ namespace simaai::llima
         uint16_t num_tokens = 0;            // the moe_nt this entry serves
         MlaBuffer* values   = nullptr;      // n{nt}_router_values
         MlaBuffer* indices  = nullptr;      // n{nt}_router_indices
-        MlaBuffer* weights  = nullptr;      // n{nt}_router_weights
         std::vector<MlaBuffer*> expert_out; // top_k decode slots or num_experts prefill outputs
         // Decode only: top_k OFM overrides routing each expert into its combine slot.
         std::vector<std::map<uint8_t, MlaBufferSlice>> slot_ofm;
@@ -272,6 +272,10 @@ namespace simaai::llima
 
         // Addresses of buffer pointers in bindings stay stable for the workspace lifetime.
         std::map<std::string, std::vector<MlaBuffer**>> cache_bindings;
+
+        // MoE experts on relocatable expert templates, for packages with them. Declared after the
+        // buffers and stages it binds, so it is destroyed first.
+        std::unique_ptr<ExpertTemplates> expert_templates;
     };
 
     // Stop-token IDs and total token limit, including the prompt.

@@ -397,7 +397,8 @@ def test_prequantized_linear_lora_branch_uses_int8_relocations(weight_dtype, blo
         (int4, 1, 1024, False, False, 1024),
         (int4, 1, 8960, False, False, 8960),
         (int4, 1, 256, False, False, 256),
-        (int4, 1, 896, True, False, 896),
+        # Relocatable weights are padded too; their records follow the same padding.
+        (int4, 1, 896, True, False, 1024),
     ],
 )
 def test_linear_padding_preserves_grouped_projection(dtype, tokens, channels, relocatable, clipped, padded):

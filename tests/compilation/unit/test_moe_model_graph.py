@@ -11,8 +11,12 @@ from sima_lmm.model.model_graph import ModelGraph
 from sima_lmm.config.vlm_config import LlmArchType, PipelineConfig
 from sima_lmm.model.language_cache_model import LanguageCacheModel
 from sima_lmm.model.language_moe_router_model import LanguageMoeRouterModel
+from sima_lmm.model.language_moe_template_model import (
+    TEMPLATE_EXPERT_IDX,
+    TEMPLATE_LAYER_IDX,
+    LanguageMoeExpertTemplateModel,
+)
 from sima_lmm.model.language_moe_weightedsum_model import LanguageMoeWeightedSumModel
-from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
@@ -113,8 +117,7 @@ def test_moe_router_outputs_and_embedding_scale(tmp_path, arch, norm, tokens, qu
 
 @pytest.mark.parametrize("quantizable", [True, False])
 @pytest.mark.parametrize("tokens", [1, 4])
-@pytest.mark.parametrize("bundled", [True, False])
-def test_moe_expert_bundled_and_separate_weights(tmp_path, bundled, tokens, quantizable):
+def test_moe_expert_template_weights_and_routing_weight(tmp_path, tokens, quantizable):
     cfg = _config(LlmArchType.GPT_OSS)
     rng = np.random.default_rng(3)
     gate = rng.normal(0, 0.1, (INTERMEDIATE, HIDDEN)).astype(np.float32)
@@ -122,26 +125,19 @@ def test_moe_expert_bundled_and_separate_weights(tmp_path, bundled, tokens, quan
     down = rng.normal(0, 0.1, (HIDDEN, INTERMEDIATE)).astype(np.float32)
     gate_bias = np.linspace(-10, 10, INTERMEDIATE, dtype=np.float32)
     up_bias = -gate_bias
-    if bundled:
-        combined = np.stack([gate.T, up.T], axis=-1).reshape(HIDDEN, 2 * INTERMEDIATE)
-        combined_bias = np.stack([gate_bias, up_bias], axis=-1).reshape(-1)
-        params = {
-            f"{BASE}.mlp.experts.gate_up_proj": np.stack([combined] * EXPERTS),
-            f"{BASE}.mlp.experts.gate_up_proj_bias": np.stack([combined_bias] * EXPERTS),
-            f"{BASE}.mlp.experts.down_proj": np.stack([down.T] * EXPERTS),
-        }
-    else:
-        prefix = f"{BASE}.mlp.experts.1"
-        params = {
-            f"{prefix}.gate_proj.weight": gate, f"{prefix}.up_proj.weight": up,
-            f"{prefix}.down_proj.weight": down,
-            f"{prefix}.gate_proj.bias": gate_bias, f"{prefix}.up_proj.bias": up_bias,
-        }
-    model = _model(LanguagePostModel, cfg, params, tmp_path, num_tokens=tokens, layer_idx=0, final_softcapping=None, expert_idx=1)
+    prefix = f"{BASE}.mlp.experts.0"
+    params = {
+        f"{prefix}.gate_proj.weight": gate, f"{prefix}.up_proj.weight": up,
+        f"{prefix}.down_proj.weight": down,
+        f"{prefix}.gate_proj.bias": gate_bias, f"{prefix}.up_proj.bias": up_bias,
+    }
+    model = _model(
+        LanguageMoeExpertTemplateModel, cfg, params, tmp_path, num_tokens=tokens,
+        layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX, final_softcapping=None,
+    )
     x = rng.normal(0, 0.1, (1, 1, tokens, HIDDEN)).astype(np.float32)
-    routing = np.zeros((1, 1, tokens, EXPERTS), np.float32)
-    routing[..., 1] = 0.25
-    outputs, _ = _run(model, {"norm_hidden": x, "router": routing}, quantizable)
+    weight = np.full((1, 1, tokens, 1), 0.25, np.float32)
+    outputs, _ = _run(model, {"norm_hidden": x, "weight": weight}, quantizable)
     g = np.minimum(x @ gate.T + gate_bias, 7)
     u = np.clip(x @ up.T + up_bias, -7, 7)
     expected = ((u + 1) * g / (1 + np.exp(-1.702 * g))) @ down.T * 0.25

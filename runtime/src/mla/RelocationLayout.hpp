@@ -86,6 +86,49 @@ namespace simaai::llima
         }
     }
 
+    // Places sections in order and allocates their slabs one at a time: allocate(bytes) returns whether it
+    // allocated the next slab. When a slab fails, as on a fragmented heap, the slab size halves for the
+    // remaining sections, so the slabs already allocated are kept and only the tail goes to smaller ones.
+    // When a slab holding a single section fails, throws, or with until_full returns the sections placed so
+    // far (placements.size() < lengths.size()).
+    template <class T_Allocate>
+    RelocationLayout
+    allocate_relocation_slabs(const std::vector<size_t>& lengths, T_Allocate allocate, bool until_full = false)
+    {
+        RelocationLayout layout;
+        layout.placements.reserve(lengths.size());
+        size_t slab_bytes = RelocationSlabBytes;
+        size_t next       = 0;
+        while (next < lengths.size())
+        {
+            std::vector<size_t> offsets;
+            size_t size = 0;
+            for (size_t i = next; i < lengths.size(); ++i)
+            {
+                if (lengths[i] == 0) { throw std::invalid_argument("Relocation sections must not be empty"); }
+                const size_t offset = (size + RelocationAlignment - 1) / RelocationAlignment * RelocationAlignment;
+                if (!offsets.empty() && (offset > slab_bytes || lengths[i] > slab_bytes - offset)) { break; }
+                offsets.push_back(offset);
+                size = offset + lengths[i];
+            }
+            if (!allocate(size))
+            {
+                if (offsets.size() == 1)
+                {
+                    if (until_full) { return layout; }
+                    throw std::runtime_error("Could not allocate a relocation slab of " + std::to_string(size)
+                                             + " bytes");
+                }
+                slab_bytes = std::max(slab_bytes / 2, RelocationAlignment);
+                continue;
+            }
+            for (const auto offset : offsets) { layout.placements.push_back({ layout.slab_sizes.size(), offset }); }
+            layout.slab_sizes.push_back(size);
+            next += offsets.size();
+        }
+        return layout;
+    }
+
     // Throws unless RelocationAlignment is a multiple of the alignment each relocatable section of an MLA ELF
     // declares.
     inline void check_relocation_alignment(const std::filesystem::path& elf)

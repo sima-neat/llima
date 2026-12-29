@@ -10,35 +10,46 @@ from sima_lmm.config.vlm_config import LlmArchType, SpeculativeDecodingMethod, V
 class LanguagePartBaseModel(BaseModel):
 
     def _build_mlp(
-        self, graph, base_name: str, input_nodes: list[Node], merged_lora: bool = False, with_residual_add: bool =  False
+        self, graph, base_name: str, input_nodes: list[Node], merged_lora: bool = False, with_residual_add: bool =  False,
+        relocatable: bool = False,
     ) -> Node:
         """Build the MLP using the model's projection, expert and LoRA configuration.
 
         Handles both LFM2-style weights (w1/w2/w3) and standard weights (gate_proj/up_proj/down_proj).
+        With relocatable, the projections' weights, scales and biases are relocatable (the MoE expert
+        template).
         """
         assert len(input_nodes) == (2 if with_residual_add else 1)
         projections = ("w1", "w3", "w2") if self.check_hf_param(f"{base_name}.w2.weight") else (
             "gate_proj", "up_proj", "down_proj"
         )
         expert_idx = getattr(self, "expert_idx", -1)
-        ranks = {}
-        if self.cfg.lm_cfg.lora_cfg is not None:
-            bundled = {
-                "gate_proj": "experts.gate_up_proj", "up_proj": "experts.gate_up_proj",
-                "down_proj": "experts.down_proj",
-            }
-            for name in projections:
-                rank = self.cfg.lm_cfg.get_lora_rank(base_name, name)
-                if rank is None and expert_idx >= 0:
-                    rank = self.cfg.lm_cfg.get_lora_rank(base_name, bundled[name])
-                ranks[name] = rank
+        ranks = self._lora_ranks(base_name, projections) if self.cfg.lm_cfg.lora_cfg is not None else {}
         return graph.mlp(
             base_name, input_nodes[0], self.cfg.lm_cfg.mlp_cfg.act,
             projections=projections, residual=input_nodes[1] if with_residual_add else None,
             lora_ranks=ranks, merged_lora=merged_lora, expert_idx=expert_idx,
             de_interleave=self.cfg.lm_cfg.arch == LlmArchType.GPT_OSS,
-            swiglu_limit=self.cfg.lm_cfg.mlp_cfg.swiglu_limit,
+            swiglu_limit=self.cfg.lm_cfg.mlp_cfg.swiglu_limit, relocatable=relocatable,
         )
+
+    def _lora_ranks(self, base_name: str, projections: tuple[str, ...]) -> dict[str, int | None]:
+        """The LoRA rank of each MLP projection of base_name, None where the adapter skips it.
+
+        An expert projection is also adapted when the adapter targets the checkpoint's fused expert
+        tensor (gpt-oss experts.gate_up_proj / experts.down_proj).
+        """
+        bundled = {
+            "gate_proj": "experts.gate_up_proj", "up_proj": "experts.gate_up_proj",
+            "down_proj": "experts.down_proj",
+        }
+        ranks = {}
+        for name in projections:
+            rank = self.cfg.lm_cfg.get_lora_rank(base_name, name)
+            if rank is None and getattr(self, "expert_idx", -1) >= 0 and name in bundled:
+                rank = self.cfg.lm_cfg.get_lora_rank(base_name, bundled[name])
+            ranks[name] = rank
+        return ranks
 
     @property
     def is_draft(self) -> bool:

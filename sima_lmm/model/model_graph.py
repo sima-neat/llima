@@ -58,6 +58,7 @@ class WeightOptions(TypedDict, total=False):
     q_size: int
     kv_size: int
     relocatable: bool
+    reloc_block_quantize: bool
     activation: ReluAttrs | ClipAttrs | None
     expert_idx: int
     de_interleave: bool
@@ -877,8 +878,13 @@ class ModelGraph(SimaBuilder):
         expert_idx: int = -1,
         de_interleave: bool = False,
         swiglu_limit: float | None = None,
+        relocatable: bool = False,
     ) -> NodeOrHandle:
-        """Build dense or expert MLPs, optionally using GPT-OSS's clamped SwiGLU."""
+        """Build dense or expert MLPs, optionally using GPT-OSS's clamped SwiGLU.
+
+        With relocatable, every projection's weight, scales and bias are relocatable and quantized
+        like a fixed weight (the MoE expert template).
+        """
         if len(projections) not in (2, 3):
             raise ValueError("MLP needs two projection names or three names in gate/up/down order")
         ranks = lora_ranks or {}
@@ -894,9 +900,10 @@ class ModelGraph(SimaBuilder):
                     a_min=bounds[0], a_max=bounds[1],
                     shape=(*input_type.shape[:-1], channels), scalar_type=input_type.scalar,
                 )
+            reloc = {"relocatable": True, "reloc_block_quantize": True} if relocatable else {}
             output = self.linear(
                 f"{name}.{proj}", node, lora_rank=rank, merged_lora=merged_lora,
-                expert_idx=expert_idx, de_interleave=de_interleave, activation=clip,
+                expert_idx=expert_idx, de_interleave=de_interleave, activation=clip, **reloc,
             )
             return self.clip(output, *bounds) if bounds is not None and branch_lora else output
 
@@ -951,6 +958,7 @@ class ModelGraph(SimaBuilder):
         bias_process_func = kwargs.pop("bias_process_func", lambda x: x)
         q_size = kwargs.pop("q_size", None)
         kv_size = kwargs.pop("kv_size", None)
+        reloc_block_quantize = kwargs.pop("reloc_block_quantize", False)
         activation = kwargs.pop("activation", None)
         expert_idx = kwargs.pop("expert_idx", -1)
         de_interleave = kwargs.pop("de_interleave", False)
@@ -1041,17 +1049,16 @@ class ModelGraph(SimaBuilder):
             bias_tensor = None
 
         output_channels = weight_tensor.shape[-1]
-        split_width = ((ceil_div_row(output_channels) + 31) // 32) * mla_row_size
         padded_channels = output_channels
         if (
-            pad_output and not relocatable and not self.quantizable
+            pad_output and not self.quantizable
             and weight_tensor.dtype.name == "int4" and scales is not None
-            and output_channels > 512 and output_channels % mla_row_size == 0
-            and output_channels - 31 * split_width <= 0
         ):
-            # Uniform 32-way partitions need a positive final partition. Pad only
-            # output rows; input-channel groups and their scales remain unchanged.
-            padded_channels = 32 * split_width
+            # Uniform 32-way partitions need a positive final partition. Pad only output rows;
+            # input-channel groups and their scales remain unchanged. Relocatable weights are padded
+            # the same way: their records follow (expert_templates.records).
+            padded_channels = self.int4_split_padded_channels(output_channels)
+        if padded_channels != output_channels:
             extra = padded_channels - output_channels
             weight_tensor = np.pad(weight_tensor, ((0, 0),) * 4 + ((0, extra),))
             scales = np.pad(scales, ((0, 0), (0, extra)), constant_values=1)
@@ -1073,6 +1080,8 @@ class ModelGraph(SimaBuilder):
             input_spatial_shape=ifm_type.shape[1:-1],
             batch_size=1,
             input_type=ifm_type.scalar,
+            # Only set when requested, so the attribute (an AFE addition) is not needed otherwise.
+            **({"reloc_block_quantize": True} if relocatable and reloc_block_quantize else {}),
         )
         conv = self.create_conv_node(
             ifm,
@@ -1086,6 +1095,23 @@ class ModelGraph(SimaBuilder):
         if padded_channels != output_channels:
             return self._create_channel_slice(conv, 0, output_channels)
         return conv
+
+    @staticmethod
+    def int4_split_padded_channels(output_channels: int) -> int:
+        """Output channels of a pre-quantized INT4 projection padded for a 32-way split.
+
+        The compiler splits a projection's outputs over tiles in equal groups of MLA rows; a 32-way
+        split needs a positive last group, so channel counts that leave it empty or negative are
+        zero-padded to 32 equal groups. Others (512 or fewer, not whole rows, already fitting) keep
+        their size.
+        """
+        split_width = ((ceil_div_row(output_channels) + 31) // 32) * mla_row_size
+        if (
+            output_channels > 512 and output_channels % mla_row_size == 0
+            and output_channels - 31 * split_width <= 0
+        ):
+            return 32 * split_width
+        return output_channels
 
     def _create_channel_slice(self, input_node: NodeOrHandle, begin: int, end: int) -> NodeOrHandle:
         """Slice channels with an aligned native slice or a selector convolution."""

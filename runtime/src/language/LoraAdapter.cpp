@@ -1,9 +1,11 @@
+#include "language/ExpertTemplates.hpp"
 #include "language/LanguageModelState.hpp"
 #include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
 #include <cnpy.h>
 #include <cstdio>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <numeric>
@@ -49,14 +51,38 @@ namespace simaai::llima
         };
         std::vector<Change> changes;
         const Sections empty;
+        std::deque<Sections> overlaid; // expert-template instances: their base sections with the adapter's
         std::map<size_t, std::shared_ptr<const RuntimeRelocation>> prepared;
+        const auto* templates = workspace_->expert_templates.get();
         for_each_adapter_model(*workspace_, [&](MlaModelWithBuffer& model) {
-            const auto index        = model.program_->index;
-            const Sections* desired = &empty;
+            const auto index      = model.program_->index;
+            const Sections* found = nullptr;
             if (adapter)
             {
-                const auto found = adapter->bindings.find(index);
-                if (found != adapter->bindings.end()) { desired = &found->second; }
+                const auto entry = adapter->bindings.find(index);
+                if (entry != adapter->bindings.end()) { found = &entry->second; }
+            }
+            const Sections* desired = found ? found : &empty;
+            // An expert template instance keeps its expert's record; the adapter replaces its LoRA sections
+            // (or, merged, the expert's weights) by name.
+            if (const auto* base = templates ? templates->base_sections(index) : nullptr)
+            {
+                desired = base;
+                if (found)
+                {
+                    auto& sections = overlaid.emplace_back(*base);
+                    for (const auto& [name, binding] : *found)
+                    {
+                        const auto slot = sections.find(name);
+                        if (slot == sections.end())
+                        {
+                            throw std::invalid_argument("LoRA names a section the expert template does not have: "
+                                                        + name);
+                        }
+                        slot->second = binding;
+                    }
+                    desired = &sections;
+                }
             }
             if (model.reloc_buffers_ == *desired) { return; }
             // A grouped final post can share its ELF with the single-token path.
@@ -124,14 +150,41 @@ namespace simaai::llima
                 const auto index = model.program_->index;
                 active_graphs.emplace(paths.at(index).filename().string(), index);
             });
+            // Expert template sections are per (width, layer, expert); the key is the section name.
+            static const std::regex TemplatePattern(
+                R"(_n(\d+)_moe_expert_template_layer(\d+)_expert(\d+)_.*_mla_reloc\.(.+)$)");
             // Compiler weight-map names identify the ELF before the relocation section.
             static const std::regex GraphPattern(
-                R"(_(n(\d+)_(?:pre_layer\d+|post_layer\d+(?:_expert\d+|_conv_final)?|router_layer\d+|layer\d+_(?:conv|linear)))(?!_expert|_conv_final)(?=[_.]))");
+                R"(_(n(\d+)_(?:pre_layer\d+|post_layer\d+(?:_conv_final)?|router_layer\d+|layer\d+_(?:conv|linear)))(?!_conv_final)(?=[_.]))");
+            // Packages may retain compiled group graphs which this configuration skips.
+            const auto skipped_group = [&](unsigned long width, const std::string& stage) {
+                return width > 1 && width != cfg_.lm_cfg.get_single_num_tokens()
+                       && (!use_group_token_models_ || width == cfg_.pipeline_cfg.input_token_group_size)
+                       && has_elf(stage);
+            };
             for (const auto& entry : std::filesystem::directory_iterator(directory))
             {
                 if (entry.path().extension() != ".npy") { continue; }
                 std::smatch match;
                 const auto filename = entry.path().filename().string();
+                const auto stem     = entry.path().stem().string();
+                if (std::regex_search(stem, match, TemplatePattern))
+                {
+                    const auto* templates = workspace_->expert_templates.get();
+                    const auto program    = templates ?
+                                                templates->instance_program(static_cast<uint16_t>(std::stoul(match[1])),
+                                                                            static_cast<uint8_t>(std::stoul(match[2])),
+                                                                            static_cast<uint16_t>(std::stoul(match[3]))) :
+                                                std::nullopt;
+                    if (!program)
+                    {
+                        const auto width = std::stoul(match[1]);
+                        if (skipped_group(width, fmt::format("n{}_moe_expert_template", width))) { continue; }
+                        throw std::invalid_argument("LoRA names an expert not present in the model: " + filename);
+                    }
+                    graph_files[*program].emplace(match[4].str(), filename);
+                    continue;
+                }
                 if (!std::regex_search(filename, match, GraphPattern))
                 {
                     throw std::invalid_argument("Invalid file name for relocation: " + filename);
@@ -140,14 +193,7 @@ namespace simaai::llima
                 const auto graph = active_graphs.find(get_elf_name(stage));
                 if (graph == active_graphs.end())
                 {
-                    const auto width = std::stoul(match[2]);
-                    // Packages may retain compiled group graphs which this configuration skips.
-                    if (width > 1 && width != cfg_.lm_cfg.get_single_num_tokens()
-                        && (!use_group_token_models_ || width == cfg_.pipeline_cfg.input_token_group_size)
-                        && has_elf(stage))
-                    {
-                        continue;
-                    }
+                    if (skipped_group(std::stoul(match[2]), stage)) { continue; }
                     throw std::invalid_argument("LoRA names a graph not present in the model: " + filename);
                 }
                 graph_files[graph->second].emplace(entry.path().stem().string(), filename);
