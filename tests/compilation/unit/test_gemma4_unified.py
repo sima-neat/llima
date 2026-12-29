@@ -111,6 +111,30 @@ def test_unified_geometry_and_component_contract(unified, quantize_embeddings, q
         cfg.config_pipeline(None, None, 1024, 1, 1)
 
 
+def test_unified_attention_policy(unified):
+    _, model, _ = unified
+    raw = model.hf_model.config
+    text = raw["text_config"]
+
+    def load():
+        return VlmConfig.from_hf_config(ModelFormat.FORMAT_HF, Path("tiny"), raw)
+
+    text.pop("use_bidirectional_attention", None)
+    default = load()
+    text["use_bidirectional_attention"] = "vision"
+    assert load() == default
+    for policy in (None, "all"):
+        text["use_bidirectional_attention"] = policy
+        with pytest.raises(ValueError, match="use_bidirectional_attention"):
+            load()
+
+    text["use_bidirectional_attention"] = "vision"
+    text["layer_types"] = ["full_attention"] * text["num_hidden_layers"]
+    text.pop("per_layer_config", None)
+    with pytest.raises(ValueError, match="sliding_attention"):
+        load()
+
+
 def test_image_windows_and_cache_views():
     assert image_windows([(577, 833), (834, 1090)], 128) == [(512, 1152)]
     assert image_windows([(512, 768), (768, 1024)], 128) == [(512, 768), (768, 1024)]

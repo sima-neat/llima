@@ -596,6 +596,7 @@ class AttentionBlockConfig(BaseConfig):
         num_key_value_heads: The number of key/value heads.
         head_dim: The full/default dimension of query, key, and value heads.
         sliding_head_dim: Optional sliding-attention head dimension override.
+        sliding_num_key_value_heads: Optional KV head count for sliding attention.
         swa_enable: The flag to turn on sliding window attention.
         sliding_window: The size of sliding window for SWA.
         attention_bias: Reserved for future.
@@ -606,13 +607,13 @@ class AttentionBlockConfig(BaseConfig):
     num_key_value_heads: int = 0
     head_dim: int = 0
     sliding_head_dim: int | None = None
-    sliding_num_key_value_heads: int | None = None
     swa_enable: bool = False
     sliding_window: int = 0
     attention_bias: bool = False
     attention_dropout: float = 0.0
     query_pre_attn_scalar: int = 0
     attn_output_gate: bool = False  # Qwen3.5: per-head sigmoid gate on attention output.
+    sliding_num_key_value_heads: int | None = None
 
     def set_config(self, text_cfg: dict, layer_types: list[str]):
         super().set_config(text_cfg)
@@ -1289,6 +1290,11 @@ class VlmConfig(BaseConfig):
             self.vm_cfg.set_config(vm_arch, model_cfg, vision_cfg)
             self.mm_cfg.set_config(vm_arch, self.lm_cfg.hidden_size, model_cfg)
             if vm_arch == VisionArchType.GEMMA4_UNIFIED:
+                policy = text_cfg.get("use_bidirectional_attention", "vision")
+                if policy != "vision":
+                    raise ValueError(f"Gemma 4 Unified requires use_bidirectional_attention='vision', got {policy!r}")
+                if "sliding_attention" not in self.lm_cfg.layer_types:
+                    raise ValueError("Gemma 4 Unified prefill requires at least one sliding_attention layer")
                 self.mm_cfg.mm_tokens_per_image = self.vm_cfg.max_soft_tokens
         self.pipeline_cfg = PipelineConfig()
 

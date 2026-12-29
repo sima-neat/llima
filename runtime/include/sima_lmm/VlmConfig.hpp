@@ -89,11 +89,11 @@ namespace simaai::llima
         uint16_t spatial_patch_size;                   // NOLINT(readability-identifier-naming): JSON key
         uint16_t spatial_merge_size;                   // NOLINT(readability-identifier-naming): JSON key
         uint32_t hidden_size;                          // NOLINT(readability-identifier-naming): JSON key
-        uint16_t max_soft_tokens         = 0;          // NOLINT(readability-identifier-naming): JSON key
-        uint16_t num_position_embeddings = 0;          // NOLINT(readability-identifier-naming): JSON key
         std::vector<uint8_t> deepstack_visual_indexes; // NOLINT(readability-identifier-naming): JSON key
 
         std::vector<uint16_t> num_spatial_patches; // NOLINT(readability-identifier-naming): JSON key
+        uint16_t max_soft_tokens         = 0;      // NOLINT(readability-identifier-naming): JSON key
+        uint16_t num_position_embeddings = 0;      // NOLINT(readability-identifier-naming): JSON key
     };
 
 
@@ -226,16 +226,16 @@ namespace simaai::llima
     // Attention head dimensions, KV layout and sliding-window settings.
     struct AttentionBlockConfig
     {
-        uint8_t num_attention_heads;                        // NOLINT(readability-identifier-naming): JSON key
-        uint8_t num_key_value_heads;                        // NOLINT(readability-identifier-naming): JSON key
-        uint32_t head_dim;                                  // NOLINT(readability-identifier-naming): JSON key
-        std::optional<uint32_t> sliding_head_dim;           // NOLINT(readability-identifier-naming): JSON key
+        uint8_t num_attention_heads;              // NOLINT(readability-identifier-naming): JSON key
+        uint8_t num_key_value_heads;              // NOLINT(readability-identifier-naming): JSON key
+        uint32_t head_dim;                        // NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint32_t> sliding_head_dim; // NOLINT(readability-identifier-naming): JSON key
+        bool swa_enable;                          // NOLINT(readability-identifier-naming): JSON key
+        uint8_t swa_ratio = 0;                    // Deprecated in 2.1. NOLINT(readability-identifier-naming): JSON key
+        std::optional<uint32_t> sliding_window;   // NOLINT(readability-identifier-naming): JSON key
+        bool attn_output_gate = false;            // Qwen3.5: per-head sigmoid gate on attention output.
+                                                  // NOLINT(readability-identifier-naming): JSON key
         std::optional<uint8_t> sliding_num_key_value_heads; // NOLINT(readability-identifier-naming): JSON key
-        bool swa_enable;                                    // NOLINT(readability-identifier-naming): JSON key
-        uint8_t swa_ratio = 0;                  // Deprecated in 2.1. NOLINT(readability-identifier-naming): JSON key
-        std::optional<uint32_t> sliding_window; // NOLINT(readability-identifier-naming): JSON key
-        bool attn_output_gate = false;          // Qwen3.5: per-head sigmoid gate on attention output.
-                                                // NOLINT(readability-identifier-naming): JSON key
 
 
         [[nodiscard]] uint32_t get_head_dim(LayerType layer_type) const
@@ -266,11 +266,11 @@ namespace simaai::llima
                                                     num_key_value_heads,
                                                     head_dim,
                                                     sliding_head_dim,
-                                                    sliding_num_key_value_heads,
                                                     swa_enable,
                                                     swa_ratio,
                                                     sliding_window,
-                                                    attn_output_gate)
+                                                    attn_output_gate,
+                                                    sliding_num_key_value_heads)
 
     // Dimensions of linear-attention heads, convolution history and recurrent state.
     struct LinearAttentionConfig
@@ -504,6 +504,10 @@ namespace simaai::llima
     struct AudioModelNames : std::vector<std::string>
     {
         using std::vector<std::string>::vector;
+        using std::vector<std::string>::operator=;
+
+        AudioModelNames() = default;
+        AudioModelNames(std::vector<std::string> names) : std::vector<std::string>(std::move(names)) {}
     };
 
     inline void from_json(const nlohmann::json& j, AudioModelNames& names)

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from sima_lmm.config.vlm_config import (
+    AttentionBlockConfig,
     ModelFormat,
     PipelineConfig,
     SPECULATIVE_BUDGET,
@@ -38,6 +39,13 @@ def _load_reference_config(filename: str) -> VlmConfig:
 
 def _layer_indices(config: VlmConfig, part: str) -> list[int]:
     return [layer.part_idx for layer in config.get_layer_ids() if layer.part == part]
+
+
+def test_attention_config_preserves_positional_arguments():
+    attention = AttentionBlockConfig(8, 2, 64, None, True, 1024)
+    assert attention.swa_enable is True
+    assert attention.sliding_window == 1024
+    assert attention.sliding_num_key_value_heads is None
 
 
 def test_whisper_finds_generation_config_in_cache_root(tmp_path):

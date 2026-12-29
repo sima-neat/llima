@@ -7,6 +7,7 @@
 #include <iostream>
 #include <map>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 // The planner only passes buffer identities to its caller. This executable has no MLA dependency.
@@ -26,6 +27,27 @@ namespace
     using enum LayerType;
 
     using simaai::llima::test::require;
+
+    void test_config_compatibility()
+    {
+        constexpr AttentionBlockConfig attention { 8, 2, 64, std::nullopt, true };
+        static_assert(attention.swa_enable && !attention.sliding_num_key_value_heads);
+        const VisionModelConfig vision { { 224, 224 }, false, 1, 16, 2, 512, { 2, 3 }, { 14, 14 } };
+        require(vision.deepstack_visual_indexes == std::vector<uint8_t> { 2, 3 }, "preserve vision field order");
+
+        VlmConfig cfg {};
+        static_assert(std::is_convertible_v<std::vector<std::string>, decltype(cfg.audio_model_name)>);
+        cfg.audio_model_name = std::vector<std::string> { "audio" };
+        const auto legacy    = nlohmann::json { { "audio_model_name", "audio" } }.get<VlmConfig>();
+        require(legacy.audio_model_name == cfg.audio_model_name, "read legacy audio projector name");
+        require(nlohmann::json(legacy).at("audio_model_name") == nlohmann::json::array({ "audio" }),
+                "write audio names as an array");
+        const auto empty = nlohmann::json { { "audio_model_name", "" } }.get<VlmConfig>();
+        require(empty.audio_model_name.empty(), "empty legacy audio name disables audio");
+        cfg.audio_model_name = { "first", "last" };
+        require(nlohmann::json(cfg).get<VlmConfig>().audio_model_name == cfg.audio_model_name,
+                "round-trip audio names");
+    }
 
     void test_layer_config()
     {
@@ -260,6 +282,7 @@ int main()
 {
     try
     {
+        test_config_compatibility();
         test_layer_config();
         test_ordinary_cache();
         test_unified_image_window();
