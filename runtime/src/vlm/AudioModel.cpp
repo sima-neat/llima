@@ -50,28 +50,25 @@ namespace simaai::llima
                 timings.reset_ms = elapsed_ms(begin);
                 record("reset", begin);
             }
-            std::vector<float> forward(std::span<const float> values) override
+            void forward(std::span<const float> values) override
             {
                 const auto begin = Clock::now();
-                auto output      = model.forward(values);
+                model.forward(values);
                 timings.forward_ms += elapsed_ms(begin);
                 record(forward_calls++ ? "backbone" : "prefill", begin, values.size() / hidden_size());
-                return output;
             }
-            std::vector<float> text_logits(std::span<const float> values) override
+            std::vector<float> text_logits() override
             {
                 const auto begin = Clock::now();
-                auto output      = model.text_logits(values);
+                auto output      = model.text_logits();
                 timings.text_head_ms += elapsed_ms(begin);
                 record("text_head", begin);
                 return output;
             }
-            std::array<uint32_t, 8> audio_codes(std::span<const float> values,
-                                                const AudioSamplingOptions& options,
-                                                std::mt19937_64& random) override
+            std::array<uint32_t, 8> audio_codes(const AudioSamplingOptions& options, std::mt19937_64& random) override
             {
                 const auto begin = Clock::now();
-                auto output      = model.audio_codes(values, options, random);
+                auto output      = model.audio_codes(options, random);
                 timings.depth_ms += elapsed_ms(begin);
                 record("depth", begin);
                 return output;

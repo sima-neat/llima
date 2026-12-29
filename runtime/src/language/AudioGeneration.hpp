@@ -54,15 +54,14 @@ namespace simaai::llima
     {
     public:
 
-        virtual ~AudioGenerationBackend()                                     = default;
-        virtual size_t hidden_size() const                                    = 0;
-        virtual void reset()                                                  = 0;
-        virtual std::vector<float> forward(std::span<const float> embeddings) = 0;
-        virtual std::vector<float> text_logits(std::span<const float> hidden) = 0;
-        virtual std::array<uint32_t, 8>
-        audio_codes(std::span<const float> hidden, const AudioSamplingOptions&, std::mt19937_64&) = 0;
-        virtual std::vector<float> text_embedding(uint32_t token)                                 = 0;
-        virtual std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes)          = 0;
+        virtual ~AudioGenerationBackend()                                                          = default;
+        virtual size_t hidden_size() const                                                         = 0;
+        virtual void reset()                                                                       = 0;
+        virtual void forward(std::span<const float> embeddings)                                    = 0;
+        virtual std::vector<float> text_logits()                                                   = 0;
+        virtual std::array<uint32_t, 8> audio_codes(const AudioSamplingOptions&, std::mt19937_64&) = 0;
+        virtual std::vector<float> text_embedding(uint32_t token)                                  = 0;
+        virtual std::vector<float> audio_embedding(const std::array<uint32_t, 8>& codes)           = 0;
     };
 
     class AudioGenerationEngine

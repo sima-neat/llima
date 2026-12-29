@@ -37,10 +37,12 @@ int main(int argc, char** argv)
                 auto row = model.text_embedding(100 + 37 * token);
                 input.insert(input.end(), row.begin(), row.end());
             }
-            save(model.forward(input));
+            model.forward(input);
+            save(model.read_hidden());
             for (size_t next = 0; next < 3; ++next)
             {
-                save(model.forward(model.text_embedding(100 + 37 * (length + next))));
+                model.forward(model.text_embedding(100 + 37 * (length + next)));
+                save(model.read_hidden());
             }
         }
         output.close();

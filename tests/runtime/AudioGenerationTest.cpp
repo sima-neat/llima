@@ -35,16 +35,15 @@ namespace
             trace.clear();
             embeddings.clear();
         }
-        std::vector<float> forward(std::span<const float>) override { return { 1.f, 2.f }; }
-        std::vector<float> text_logits(std::span<const float>) override
+        void forward(std::span<const float>) override {}
+        std::vector<float> text_logits() override
         {
             trace.push_back('T');
             std::vector<float> logits(131, -10.f);
             logits.at(text.at(text_index++)) = 10.f;
             return logits;
         }
-        std::array<uint32_t, 8>
-        audio_codes(std::span<const float>, const AudioSamplingOptions&, std::mt19937_64&) override
+        std::array<uint32_t, 8> audio_codes(const AudioSamplingOptions&, std::mt19937_64&) override
         {
             trace.push_back('A');
             std::array<uint32_t, 8> codes { 0, 1, 2, 3, 4, 5, 6, 7 };

@@ -499,7 +499,7 @@ namespace simaai::llima
         self.decode_profile  = {};
     }
 
-    std::vector<float> Lfm2AudioModel::forward(std::span<const float> embeddings)
+    void Lfm2AudioModel::forward(std::span<const float> embeddings)
     {
         auto& self = *impl_;
         std::lock_guard lock(self.mutex);
@@ -528,20 +528,23 @@ namespace simaai::llima
             self.last_hidden = self.run_family(self.backbone, input, length, last_valid);
             offset += last_valid * width;
         }
-        auto values               = read_rows(self.last_hidden, last_valid - 1, 1, width);
         self.last_hidden.begin[2] = last_valid - 1;
         self.last_hidden.shape[2] = 1;
-        return values;
     }
 
-    std::vector<float> Lfm2AudioModel::text_logits(std::span<const float> hidden)
+    std::vector<float> Lfm2AudioModel::read_hidden()
     {
         auto& self = *impl_;
         std::lock_guard lock(self.mutex);
-        if (hidden.size() != hidden_size() || !self.last_hidden.buffer)
-        {
-            throw std::invalid_argument("No audio backbone hidden state");
-        }
+        if (!self.last_hidden.buffer) { throw std::logic_error("No audio backbone hidden state"); }
+        return read_rows(self.last_hidden, self.last_hidden.begin[2], 1, hidden_size());
+    }
+
+    std::vector<float> Lfm2AudioModel::text_logits()
+    {
+        auto& self = *impl_;
+        std::lock_guard lock(self.mutex);
+        if (!self.last_hidden.buffer) { throw std::invalid_argument("No audio backbone hidden state"); }
         std::vector<float> logits;
         for (size_t index = 0;; ++index)
         {
@@ -556,16 +559,11 @@ namespace simaai::llima
         return logits;
     }
 
-    std::array<uint32_t, 8> Lfm2AudioModel::audio_codes(std::span<const float> hidden,
-                                                        const AudioSamplingOptions& options,
-                                                        std::mt19937_64& random)
+    std::array<uint32_t, 8> Lfm2AudioModel::audio_codes(const AudioSamplingOptions& options, std::mt19937_64& random)
     {
         auto& self = *impl_;
         std::lock_guard lock(self.mutex);
-        if (hidden.size() != hidden_size() || !self.last_hidden.buffer)
-        {
-            throw std::invalid_argument("No audio backbone hidden state");
-        }
+        if (!self.last_hidden.buffer) { throw std::invalid_argument("No audio backbone hidden state"); }
         self.reset_family(self.depth);
         auto& projection = self.unit("depth_input");
         projection.run({ { "hidden", self.last_hidden } });

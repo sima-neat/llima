@@ -122,13 +122,12 @@ namespace simaai::llima
         for (uint32_t index = 0; index < max_new_tokens && !stopped_.load(); ++index)
         {
             if (mode == Mode::Interleaved) { --left; }
-            auto hidden = backend_.forward(input);
-            if (hidden.size() != width) { throw std::runtime_error("Audio backbone returned an invalid hidden state"); }
+            backend_.forward(input);
             AudioGeneratedToken token;
             token.is_audio = audio;
             if (!audio)
             {
-                token.text = sample_audio_model_token(backend_.text_logits(hidden), text_options, random_);
+                token.text = sample_audio_model_token(backend_.text_logits(), text_options, random_);
                 // Sequential generation yields EOS. Interleaved generation stops before yielding it.
                 if (mode == Mode::Interleaved && token.text == 7) { return StopReason::EndOfSequence; }
                 if (!callback(token)) { return stopped_.load() ? StopReason::Cancelled : StopReason::CallbackStopped; }
@@ -153,7 +152,7 @@ namespace simaai::llima
             {
                 // The backend executes every depth step, including steps following an
                 // end-of-audio semantic token. Overwrite the frame only after sampling.
-                token.codes = backend_.audio_codes(hidden, audio_options, random_);
+                token.codes = backend_.audio_codes(audio_options, random_);
                 if (mode == Mode::Interleaved && left == 0 && !text_done)
                 {
                     audio = false;
