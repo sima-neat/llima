@@ -69,14 +69,16 @@ namespace simaai::llima
                     const int budget     = processor.at("image_processor").value("max_soft_tokens", 280);
                     if (budget <= 0 || budget > cfg.vm_cfg->max_soft_tokens)
                     {
-                        throw std::invalid_argument("Unified image token budget must be positive and fit the compiled capacity");
+                        throw std::invalid_argument(
+                            "Unified image token budget must be positive and fit the compiled capacity");
                     }
-                    const auto capacity = cfg.get_prefill_cache_capacity(LayerType::SlidingAttention);
-                    cfg.vm_cfg->max_soft_tokens            = budget;
+                    const auto capacity         = cfg.get_prefill_cache_capacity(LayerType::SlidingAttention);
+                    cfg.vm_cfg->max_soft_tokens = budget;
                     cfg.mm_cfg.value().mm_tokens_per_image = budget;
                     if (cfg.get_prefill_cache_capacity(LayerType::SlidingAttention) != capacity)
                     {
-                        throw std::invalid_argument("Recompile the Unified model for this processor's image token budget");
+                        throw std::invalid_argument(
+                            "Recompile the Unified model for this processor's image token budget");
                     }
                 }
                 if (cfg.lm_cfg.rope_cfg.rope_dimension_count == 0)
