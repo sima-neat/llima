@@ -37,8 +37,8 @@ namespace
             trace.clear();
             embeddings.clear();
         }
-        std::vector<float> forward(std::span<const float>) override { return { 1.f, 2.f }; }
-        std::vector<float> text_logits(std::span<const float>) override
+        void forward(std::span<const float>) override {}
+        std::vector<float> text_logits() override
         {
             trace.push_back('T');
             std::vector<float> logits(131, -10.f);
@@ -46,7 +46,7 @@ namespace
             for (auto token : extra_logits) { logits.at(token) = 20.f; }
             return logits;
         }
-        AudioCodeFrame audio_codes(std::span<const float>, const AudioSamplingOptions&, std::mt19937_64&) override
+        AudioCodeFrame audio_codes(const AudioSamplingOptions&, std::mt19937_64&) override
         {
             trace.push_back('A');
             if (!frames.empty()) { return frames.at(audio_index++); }

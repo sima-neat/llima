@@ -5,6 +5,7 @@
 #include <minja/chat-template.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -18,6 +19,7 @@
 #include <stdexcept>
 #include <string>
 #include <sys/mman.h>
+#include <tuple>
 #include <unistd.h>
 
 namespace simaai::llima
@@ -395,6 +397,10 @@ namespace simaai::llima
             const std::string prefix = family.name + "_n" + std::to_string(length);
             auto& cache              = unit(prefix + "_cache" + std::to_string(family.capacity));
             View current;
+            std::map<size_t, std::vector<float>> masks;
+            std::optional<size_t> uploaded_window;
+            using Rotary = std::pair<std::vector<float>, std::vector<float>>;
+            std::map<std::tuple<size_t, size_t, uint32_t, bool>, Rotary> rotary_tables;
             for (size_t index = 0; index < family.layers.size(); ++index)
             {
                 const auto layer = prefix + "_layer" + std::to_string(index);
@@ -426,42 +432,58 @@ namespace simaai::llima
                 }
                 else
                 {
-                    const bool sliding  = family.layers[index] == "sliding_attention";
-                    const size_t window = sliding ? family.attention_window : family.window;
-                    std::vector<float> mask(length * family.capacity, -0x1.fep127f);
-                    for (size_t row = 0; row < length; ++row)
+                    const bool sliding    = family.layers[index] == "sliding_attention";
+                    const size_t window   = sliding ? family.attention_window : family.window;
+                    auto [mask, new_mask] = masks.try_emplace(window);
+                    if (new_mask)
                     {
-                        for (size_t column = 0; column < family.cached + valid; ++column)
+                        mask->second.assign(length * family.capacity, -0x1.fep127f);
+                        for (size_t row = 0; row < length; ++row)
                         {
-                            const int64_t distance =
-                                static_cast<int64_t>(family.cached + row) - static_cast<int64_t>(column);
-                            if (distance >= 0 && (!window || distance < static_cast<int64_t>(window)))
+                            for (size_t column = 0; column < family.cached + valid; ++column)
                             {
-                                mask[row * family.capacity + column] = 0.f;
+                                const int64_t distance =
+                                    static_cast<int64_t>(family.cached + row) - static_cast<int64_t>(column);
+                                if (distance >= 0 && (!window || distance < static_cast<int64_t>(window)))
+                                {
+                                    mask->second[row * family.capacity + column] = 0.f;
+                                }
                             }
                         }
                     }
-                    upload(cache.input("attn_mask"), mask);
-                    const size_t count       = (sliding ? family.local_rope_width : family.rope_width) / 2;
-                    const size_t denominator = !sliding && family.proportional ? dim : count * 2;
-                    const float theta        = sliding ? family.local_theta : family.theta;
-                    std::vector<float> real(length * count), imaginary(real.size());
-                    for (size_t row = 0; row < length; ++row)
+                    if (uploaded_window != window)
                     {
-                        for (size_t pair = 0; pair < count; ++pair)
+                        upload(cache.input("attn_mask"), mask->second);
+                        uploaded_window = window;
+                    }
+                    const size_t count        = (sliding ? family.local_rope_width : family.rope_width) / 2;
+                    const size_t denominator  = !sliding && family.proportional ? dim : count * 2;
+                    const float theta         = sliding ? family.local_theta : family.theta;
+                    const bool proportional   = !sliding && family.proportional;
+                    auto [rotary, new_rotary] = rotary_tables.try_emplace(
+                        std::make_tuple(count, denominator, std::bit_cast<uint32_t>(theta), proportional));
+                    auto& [real, imaginary] = rotary->second;
+                    if (new_rotary)
+                    {
+                        real.resize(length * count);
+                        imaginary.resize(real.size());
+                        for (size_t row = 0; row < length; ++row)
                         {
-                            const float phase = static_cast<float>(family.position + row)
-                                                / std::pow(theta, static_cast<float>(2 * pair) / denominator);
-                            real[row * count + pair]      = std::cos(phase);
-                            imaginary[row * count + pair] = std::sin(phase);
+                            for (size_t pair = 0; pair < count; ++pair)
+                            {
+                                const float phase = static_cast<float>(family.position + row)
+                                                    / std::pow(theta, static_cast<float>(2 * pair) / denominator);
+                                real[row * count + pair]      = std::cos(phase);
+                                imaginary[row * count + pair] = std::sin(phase);
+                            }
+                        }
+                        if (family.rope_full_width)
+                        {
+                            expand_audio_rotary_tables(real, imaginary, length, dim, proportional);
                         }
                     }
                     auto& pre = unit(layer + "_pre");
                     if (!current.buffer) { upload(pre.input("input"), embeddings); }
-                    if (family.rope_full_width)
-                    {
-                        expand_audio_rotary_tables(real, imaginary, length, dim, !sliding && family.proportional);
-                    }
                     upload(pre.input("freq_real"), real);
                     upload(pre.input("freq_imag"), imaginary);
                     auto key       = View { family.keys[index].get(),
@@ -553,7 +575,7 @@ namespace simaai::llima
         self.decode_profile  = {};
     }
 
-    std::vector<float> LfmAudioModel::forward(std::span<const float> embeddings)
+    void LfmAudioModel::forward(std::span<const float> embeddings)
     {
         auto& self = *impl_;
         std::lock_guard lock(self.mutex);
@@ -582,20 +604,23 @@ namespace simaai::llima
             self.last_hidden = self.run_family(self.backbone, input, length, last_valid);
             offset += last_valid * width;
         }
-        auto values               = read_rows(self.last_hidden, last_valid - 1, 1, width);
         self.last_hidden.begin[2] = last_valid - 1;
         self.last_hidden.shape[2] = 1;
-        return values;
     }
 
-    std::vector<float> LfmAudioModel::text_logits(std::span<const float> hidden)
+    std::vector<float> LfmAudioModel::read_hidden()
     {
         auto& self = *impl_;
         std::lock_guard lock(self.mutex);
-        if (hidden.size() != hidden_size() || !self.last_hidden.buffer)
-        {
-            throw std::invalid_argument("No audio backbone hidden state");
-        }
+        if (!self.last_hidden.buffer) { throw std::logic_error("No audio backbone hidden state"); }
+        return read_rows(self.last_hidden, self.last_hidden.begin[2], 1, hidden_size());
+    }
+
+    std::vector<float> LfmAudioModel::text_logits()
+    {
+        auto& self = *impl_;
+        std::lock_guard lock(self.mutex);
+        if (!self.last_hidden.buffer) { throw std::invalid_argument("No audio backbone hidden state"); }
         std::vector<float> logits;
         for (size_t index = 0;; ++index)
         {
@@ -610,16 +635,11 @@ namespace simaai::llima
         return logits;
     }
 
-    AudioCodeFrame LfmAudioModel::audio_codes(std::span<const float> hidden,
-                                              const AudioSamplingOptions& options,
-                                              std::mt19937_64& random)
+    AudioCodeFrame LfmAudioModel::audio_codes(const AudioSamplingOptions& options, std::mt19937_64& random)
     {
         auto& self = *impl_;
         std::lock_guard lock(self.mutex);
-        if (hidden.size() != hidden_size() || !self.last_hidden.buffer)
-        {
-            throw std::invalid_argument("No audio backbone hidden state");
-        }
+        if (!self.last_hidden.buffer) { throw std::invalid_argument("No audio backbone hidden state"); }
         auto& projection = self.unit("depth_input");
         projection.run({ { "hidden", self.last_hidden } });
         if (self.lfm3)

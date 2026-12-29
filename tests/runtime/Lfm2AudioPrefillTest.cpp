@@ -56,18 +56,22 @@ int main(int argc, char** argv)
                 std::vector<std::vector<float>> states;
                 if (one_at_a_time)
                 {
-                    std::vector<float> hidden;
                     for (size_t token = 0; token < length; ++token)
                     {
-                        hidden = model.forward(
+                        model.forward(
                             std::span<const float>(input).subspan(token * model.hidden_size(), model.hidden_size()));
                     }
-                    states.push_back(std::move(hidden));
+                    states.push_back(model.read_hidden());
                 }
-                else { states.push_back(model.forward(input)); }
+                else
+                {
+                    model.forward(input);
+                    states.push_back(model.read_hidden());
+                }
                 for (size_t next = 0; next < 3; ++next)
                 {
-                    states.push_back(model.forward(model.text_embedding(100 + 37 * (length + next))));
+                    model.forward(model.text_embedding(100 + 37 * (length + next)));
+                    states.push_back(model.read_hidden());
                 }
                 return states;
             };

@@ -128,13 +128,12 @@ namespace simaai::llima
         for (uint32_t index = 0; index < max_new_tokens && !stopped_.load(); ++index)
         {
             if (mode == Mode::Interleaved) { --left; }
-            auto hidden = backend_.forward(input);
-            if (hidden.size() != width) { throw std::runtime_error("Audio backbone returned an invalid hidden state"); }
+            backend_.forward(input);
             AudioGeneratedToken token;
             token.is_audio = audio;
             if (!audio)
             {
-                token.text = sample_audio_model_token(backend_.text_logits(hidden), text_options, random_);
+                token.text = sample_audio_model_token(backend_.text_logits(), text_options, random_);
                 // Sequential generation yields EOS. Interleaved generation stops before yielding it.
                 if (mode == Mode::Interleaved && token.text == 7) { return StopReason::EndOfSequence; }
                 if (!callback(token)) { return stopped_.load() ? StopReason::Cancelled : StopReason::CallbackStopped; }
@@ -159,7 +158,7 @@ namespace simaai::llima
             {
                 // The backend executes every depth step, including steps following an
                 // end-of-audio semantic token. Overwrite the frame only after sampling.
-                token.codes = backend_.audio_codes(hidden, audio_options, random_);
+                token.codes = backend_.audio_codes(audio_options, random_);
                 if (token.codes.size() != config_.codebooks)
                 {
                     throw std::runtime_error("Invalid audio codebook count");
@@ -196,18 +195,14 @@ namespace simaai::llima
         std::vector<float> input(prompt.begin(), prompt.end());
         for (uint32_t index = 0; index < max_new_tokens && !stopped_.load(); ++index)
         {
-            auto hidden = backend_.forward(input);
-            if (hidden.size() != backend_.hidden_size())
-            {
-                throw std::runtime_error("Invalid audio backbone hidden state");
-            }
+            backend_.forward(input);
             const bool interleaving = mode == Mode::Interleaved;
             AudioGeneratedToken token;
             token.is_audio = mode == Mode::Audio || (interleaving && speaking);
             bool finished  = false;
             if (token.is_audio)
             {
-                token.codes = backend_.audio_codes(hidden, audio_options, random_);
+                token.codes = backend_.audio_codes(audio_options, random_);
                 if (token.codes.size() != config_.codebooks)
                 {
                     throw std::runtime_error("Invalid audio codebook count");
@@ -224,7 +219,7 @@ namespace simaai::llima
             }
             else
             {
-                auto logits = backend_.text_logits(hidden);
+                auto logits = backend_.text_logits();
                 for (const auto id : { config_.audio_input, config_.audio_output })
                 {
                     if (id >= logits.size()) { throw std::runtime_error("Audio placeholder exceeds vocabulary"); }

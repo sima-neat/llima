@@ -38,10 +38,10 @@ namespace simaai::llima
         AudioGenerationConfig generation_config() const;
         AudioSamplingOptions sampling_options(std::string_view task) const;
         void reset() override;
-        std::vector<float> forward(std::span<const float> embeddings) override;
-        std::vector<float> text_logits(std::span<const float> hidden) override;
-        AudioCodeFrame
-        audio_codes(std::span<const float> hidden, const AudioSamplingOptions&, std::mt19937_64&) override;
+        void forward(std::span<const float> embeddings) override;
+        std::vector<float> read_hidden();
+        std::vector<float> text_logits() override;
+        AudioCodeFrame audio_codes(const AudioSamplingOptions&, std::mt19937_64&) override;
         std::vector<float> text_embedding(uint32_t token) override;
         std::vector<float> audio_embedding(const AudioCodeFrame& codes) override;
         std::vector<float> make_prompt(std::span<const AudioPromptMessage> messages,
