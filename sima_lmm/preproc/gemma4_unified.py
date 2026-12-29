@@ -1,38 +1,9 @@
 """Aligned image windows and self-attention masks for Gemma 4 Unified."""
-from math import sqrt
 
 import numpy as np
-from PIL import Image, ImageOps
-from torchvision.transforms.v2 import functional as tvF
 
-from sima_lmm.config.vlm_config import VisionModelConfig
 from sima_lmm.utils import round_up_to
 from sima_lmm.preproc.audio_preprocessing import load_audio
-
-
-def resize_image(image: Image.Image, config: VisionModelConfig) -> Image.Image:
-    """Downscale to the token ceiling and align to merged patches without upscaling."""
-    side = config.patch_size * config.spatial_merge_size
-    budget = config.max_soft_tokens
-    if side <= 0 or budget <= 0:
-        raise ValueError("Unified images require a positive patch size and token budget")
-    image = image.convert("RGB")
-    width, height = image.size
-    if width < side or height < side:
-        image = ImageOps.expand(image, (0, 0, max(0, side - width), max(0, side - height)), fill=0)
-        width, height = image.size
-    factor = min(1.0, sqrt(budget * side * side / (width * height)))
-    target_h = max(side, int(height * factor / side) * side)
-    target_w = max(side, int(width * factor / side) * side)
-    if target_h == side:
-        target_w = min(target_w, budget * side)
-    if target_w == side:
-        target_h = min(target_h, budget * side)
-    if image.size == (target_w, target_h):
-        return image
-    pixels = tvF.resize(tvF.pil_to_tensor(image), [target_h, target_w],
-                       interpolation=tvF.InterpolationMode.BICUBIC, antialias=True)
-    return tvF.to_pil_image(pixels)
 
 
 def audio_frames(path, config) -> np.ndarray:

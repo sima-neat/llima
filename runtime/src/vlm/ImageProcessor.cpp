@@ -209,6 +209,15 @@ namespace simaai::llima
             {
                 ++precision;
             }
+            std::vector<std::vector<int>> coefficients(output_size);
+            for (int i = 0; i < output_size; ++i)
+            {
+                coefficients[i].reserve(weights[i].size());
+                for (double weight : weights[i])
+                {
+                    coefficients[i].push_back(static_cast<int>(std::round(weight * (1 << precision))));
+                }
+            }
             cv::Mat dst(horizontal ? src.rows : output_size, horizontal ? output_size : src.cols, CV_8UC3);
             for (int y = 0; y < dst.rows; ++y)
             {
@@ -218,14 +227,11 @@ namespace simaai::llima
                     for (int channel = 0; channel < 3; ++channel)
                     {
                         int64_t total = int64_t { 1 } << (precision - 1);
-                        for (size_t j = 0; j < weights[i].size(); ++j)
+                        for (size_t j = 0; j < coefficients[i].size(); ++j)
                         {
-                            const double weight = weights[i][j];
-                            const int coefficient =
-                                static_cast<int>(weight * (1 << precision) + (weight < 0 ? -0.5 : 0.5));
                             const auto pixel =
                                 src.at<cv::Vec3b>(horizontal ? y : begins[i] + j, horizontal ? begins[i] + j : x);
-                            total += coefficient * pixel[channel];
+                            total += coefficients[i][j] * pixel[channel];
                         }
                         dst.at<cv::Vec3b>(y, x)[channel] = std::clamp<int64_t>(total >> precision, 0, 255);
                     }
@@ -239,27 +245,29 @@ namespace simaai::llima
     PreprocessedImage ImageProcessor::preprocess_unified(const cv::Mat& image)
     {
         if (image.empty()) { throw std::invalid_argument("Cannot preprocess an empty image"); }
-        const auto& vm      = vlm_cfg_.vm_cfg.value();
-        const uint32_t side = vm.spatial_patch_size * vm.spatial_merge_size;
+        const auto& vm = vlm_cfg_.vm_cfg.value();
+        const int side = vm.spatial_patch_size * vm.spatial_merge_size;
         if (side == 0 || vm.max_soft_tokens == 0)
         {
             throw std::invalid_argument("Unified images require a positive patch size and token budget");
         }
-        cv::Mat source = image;
-        if (image.rows < side || image.cols < side)
+        // Like Gemma4UnifiedImageProcessor, fill the pixel budget and round down to merged patches.
+        const double scale = std::sqrt(static_cast<double>(vm.max_soft_tokens) * side * side / image.total());
+        int rows           = static_cast<int>(image.rows * scale / side);
+        int columns        = static_cast<int>(image.cols * scale / side);
+        if (rows == 0)
         {
-            // A cropped Mat may still reference surrounding pixels in its parent image.
-            cv::copyMakeBorder(image, source, 0, std::max(0, static_cast<int>(side) - image.rows), 0,
-                               std::max(0, static_cast<int>(side) - image.cols),
-                               cv::BORDER_CONSTANT | cv::BORDER_ISOLATED, cv::Scalar::all(0));
+            rows    = 1;
+            columns = std::min<int>(image.cols / image.rows, vm.max_soft_tokens);
         }
-        const double factor =
-            std::min(1.0, std::sqrt(static_cast<double>(vm.max_soft_tokens) * side * side / source.total()));
-        int height = std::max<int>(side, std::floor(source.rows * factor / side) * side);
-        int width  = std::max<int>(side, std::floor(source.cols * factor / side) * side);
-        if (height == side) { width = std::min<uint32_t>(width, vm.max_soft_tokens * side); }
-        if (width == side) { height = std::min<uint32_t>(height, vm.max_soft_tokens * side); }
-        const auto resized = resize_unified_image(source, height, width);
+        else if (columns == 0)
+        {
+            columns = 1;
+            rows    = std::min<int>(image.rows / image.cols, vm.max_soft_tokens);
+        }
+        const int height   = rows * side;
+        const int width    = columns * side;
+        const auto resized = resize_unified_image(image, height, width);
         PreprocessedImage result;
         result.patches.reserve(static_cast<size_t>(height) * width * 3);
         for (int row = 0; row < height; row += side)
@@ -268,9 +276,9 @@ namespace simaai::llima
             {
                 result.positions.push_back(col / side);
                 result.positions.push_back(row / side);
-                for (uint32_t y = 0; y < side; ++y)
+                for (int y = 0; y < side; ++y)
                 {
-                    for (uint32_t x = 0; x < side; ++x)
+                    for (int x = 0; x < side; ++x)
                     {
                         const auto pixel = resized.at<cv::Vec3b>(row + y, col + x);
                         for (int channel = 0; channel < 3; ++channel)

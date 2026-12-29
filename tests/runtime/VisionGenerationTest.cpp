@@ -8,6 +8,7 @@
 #include <opencv2/imgproc.hpp>
 #include <spdlog/common.h>
 
+#include "ImageProcessor.hpp"
 #include "RuntimeTestUtils.hpp"
 #include "TestSupport.hpp"
 #include "VisionLanguageModel.hpp"
@@ -17,12 +18,53 @@ namespace
 
     constexpr const char* ModelEnv = "SIMA_TEST_LLIMA_VLM_MODEL";
 
+    void test_unified_image_sizing()
+    {
+        using namespace simaai::llima;
+        VlmConfig cfg {};
+        cfg.model_type            = "vlm-gemma4_unified";
+        auto& vision              = cfg.vm_cfg.emplace();
+        vision.image_sizes        = { 48, 48 };
+        vision.spatial_patch_size = 16;
+        vision.spatial_merge_size = 3;
+        vision.max_soft_tokens    = 280;
+        ImageProcessor processor(cfg, false, false, cv::INTER_CUBIC, 1.0 / 255, {}, {});
+
+        // Merged patch grids from Gemma4UnifiedImageProcessor with the 12B checkpoint settings.
+        auto check = [&](int width, int height, int columns, int rows) {
+            const cv::Mat image(height, width, CV_8UC3, cv::Scalar::all(255));
+            const auto output = processor.preprocess_with_positions(image);
+            test::require(output.positions.size() == 2u * columns * rows, "Unexpected Unified image token count");
+            test::require(output.positions[output.positions.size() - 2] == columns - 1
+                              && output.positions.back() == rows - 1,
+                          "Unexpected Unified image grid");
+            test::require(static_cast<float>(output.patches.back()) == 1.0f, "Unified resize added padding");
+        };
+        check(96, 96, 16, 16);
+        check(640, 480, 19, 14);
+        check(1280, 720, 22, 12);
+        check(1, 512, 1, 280);
+        check(512, 1, 280, 1);
+
+        // Torchvision bicubic samples at the start of each 48-pixel patch across a black-to-white edge.
+        cv::Mat edge(2, 2, CV_8UC3, cv::Scalar::all(0));
+        edge.col(1).setTo(cv::Scalar::all(255));
+        const auto resized = processor.preprocess_with_positions(edge);
+        size_t offset      = 0;
+        for (int pixel : { 0, 0, 0, 0, 0, 22, 53, 89, 128, 166, 203, 233, 255, 255, 255, 255 })
+        {
+            test::require(resized.patches.at(offset) == Eigen::bfloat16(pixel / 255.0f), "Unexpected bicubic sample");
+            offset += 48 * 48 * 3;
+        }
+    }
+
 } // namespace
 
 int main()
 {
     try
     {
+        test_unified_image_sizing();
         const std::filesystem::path model_dir = simaai::llima::test::resolve_model_dir(
             ModelEnv, simaai::llima::test::DefaultVlmModelName, "LLiMa VLM", "devkit/vlm_config.json");
         const std::filesystem::path image = simaai::llima::test::resolve_asset("sjc.jpg");

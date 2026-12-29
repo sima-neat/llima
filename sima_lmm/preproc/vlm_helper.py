@@ -155,15 +155,6 @@ class VlmHelper:
             else:
                 images = None
             processor_kwargs = {}
-            if self.vlm_cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED and images:
-                from sima_lmm.preproc.gemma4_unified import resize_image
-                vm = self.vlm_cfg.vm_cfg
-                images = [resize_image(image, vm) for image in images]
-                side = vm.patch_size * vm.spatial_merge_size
-                largest = max((image.width // side) * (image.height // side) for image in images)
-                # HF requires a preset for tensor padding; LLiMa keeps only valid rows.
-                padding_budget = next(n for n in (70, 140, 280, 560, 1120) if n >= largest)
-                processor_kwargs["images_kwargs"] = {"do_resize": False, "max_soft_tokens": padding_budget}
             if self.input_res is not None and images is not None:
                 if isinstance(self.input_res, list):
                     target_h, target_w = self.input_res

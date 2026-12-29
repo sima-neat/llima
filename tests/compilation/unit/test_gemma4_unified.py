@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 import torch
 from PIL import Image
-from transformers import Gemma4UnifiedConfig, Gemma4UnifiedForConditionalGeneration, ProcessorMixin
+from transformers import (
+    Gemma4UnifiedConfig, Gemma4UnifiedForConditionalGeneration, Gemma4UnifiedImageProcessor, ProcessorMixin,
+)
 
 from sima_lmm.config.vlm_config import UnifiedAudioConfig, ModelFormat, VlmConfig
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
@@ -51,9 +53,9 @@ def unified(tmp_path):
     params = {name: value.detach().numpy() for name, value in reference.state_dict().items()}
     raw = config.to_dict()
     raw.update(architectures=["Gemma4UnifiedForConditionalGeneration"], dtype="float32")
+    raw["vision_config"]["num_soft_tokens"] = 16
     cfg = VlmConfig.from_hf_config(ModelFormat.FORMAT_HF, Path("tiny"), raw)
-    assert cfg.vm_cfg.max_soft_tokens == cfg.mm_cfg.mm_tokens_per_image == 384
-    cfg.vm_cfg.max_soft_tokens = 16
+    assert cfg.vm_cfg.max_soft_tokens == cfg.mm_cfg.mm_tokens_per_image == 16
     cfg.config_pipeline(None, None, 1024, 128, 1)
     cfg.pipeline_cfg.return_logits = True
     source = LocalHuggingFaceModel(tmp_path, {}, raw, {name: "memory" for name in params}, {}, {}, params=params)
@@ -195,34 +197,45 @@ def test_n128_image_windows_match_full_decoder(unified, length, spans):
 
 def test_unified_image_positions_keep_patch_coordinates(unified, tmp_path):
     _, language, _ = unified
-    xy = [[0, 0], [1, 0], [-1, -1]]
-    processor = Mock(spec=ProcessorMixin, return_value={
-        "input_ids": [[60, 60]], "pixel_values": np.zeros((1, 3, 192)), "image_position_ids": [xy],
-    })
+    raw = language.hf_model.config
+    del raw["vision_config"]["num_soft_tokens"]
+    cfg = VlmConfig.from_hf_config(ModelFormat.FORMAT_HF, Path("tiny"), raw)
+    image_processor = Gemma4UnifiedImageProcessor()
+    assert cfg.vm_cfg.max_soft_tokens == cfg.mm_cfg.mm_tokens_per_image == image_processor.max_soft_tokens
+
+    def process(images, **kwargs):
+        features = image_processor(images, **kwargs.get("images_kwargs", {}))
+        features["image_position_ids"] = features["image_position_ids"].tolist()
+        return {"input_ids": [[60]], **features}
+
+    processor = Mock(spec=ProcessorMixin, side_effect=process)
     processor.tokenizer = SimpleNamespace(chat_template=None, bos_token=None, eos_token_id=1)
     (tmp_path / "tokenizer.json").touch()
     with patch("sima_lmm.preproc.vlm_helper.AutoProcessor.from_pretrained", return_value=processor):
-        helper = VlmHelper(language.cfg, tmp_path)
-    chat = Chat(helper, images=[Image.new("RGB", (16, 8))])
+        helper = VlmHelper(cfg, tmp_path)
+    images = [Image.new("RGB", size) for size in ((96, 96), (640, 480), (1280, 720))]
+    chat = Chat(helper, images=images)
     chat.add_query("Describe the image.")
     _, _, _, positions = helper.preprocess(chat)
-    np.testing.assert_array_equal(positions[0].reshape(-1, 2), xy)
+    np.testing.assert_array_equal((positions[:, :, 0] >= 0).sum(axis=1), [256, 266, 264])
+    np.testing.assert_array_equal(positions, image_processor(images)["image_position_ids"])
 
 
 @pytest.mark.parametrize("duration,subdir", [(None, "."), (2, "."), (2, "snapshots/revision")])
 def test_unified_audio_package(unified, tmp_path, monkeypatch, duration, subdir):
     _, language, _ = unified
     source = language.hf_model
-    source.config["vision_config"]["max_soft_tokens"] = 16
     source.config["audio_config"] = {"audio_embed_dim": 640}
     source.config.update(boa_token_id=62, eoa_token_id=63)
     source.hf_cache = tmp_path / "source"
     model_dir = source.hf_cache / subdir
     model_dir.mkdir(parents=True)
     (model_dir / "config.json").write_text(json.dumps(source.config))
-    processor = {"audio_seq_length": 750, "feature_extractor": {
-        "sampling_rate": 16000, "audio_samples_per_token": 640,
-    }}
+    processor = {
+        "image_processor": {"max_soft_tokens": 140},
+        "audio_seq_length": 750,
+        "feature_extractor": {"sampling_rate": 16000, "audio_samples_per_token": 640},
+    }
     (model_dir / "processor_config.json").write_text(json.dumps(processor))
     monkeypatch.setattr(LocalHuggingFaceModel, "create_from_directory", lambda **_: source)
     monkeypatch.setattr("sima_lmm.model.vision_language_model.VlmHelper", lambda *_: language.vlm_helper)
@@ -232,6 +245,7 @@ def test_unified_audio_package(unified, tmp_path, monkeypatch, duration, subdir)
     model.gen_devkit_files(precision={})
     saved = json.loads((model.sima_devkit_path / "vlm_config.json").read_text())
     parts = [layer.part_idx for layer in model.cfg.get_layer_ids() if layer.part == "audio"]
+    assert saved["vm_cfg"]["max_soft_tokens"] == saved["mm_cfg"]["mm_tokens_per_image"] == 140
     assert model.cfg.pipeline_cfg.input_token_group_size == 128
     assert not (model.sima_devkit_path / "audio_preprocessor_config.json").exists()
     if duration is None:

@@ -81,6 +81,8 @@ output_directory/
 
 `llima-compile` 도구는 컴파일 프로세스를 사용자 정의하기 위한 다양한 인수를 허용합니다. 다음 표에는 사용 가능한 옵션이 설명되어 있습니다.
 
+Gemma 4 12B Unified에서는 `--input_height`와 `--input_width`를 생략하세요. 프로세서는 체크포인트의 토큰 280개 한도에 맞게 각 이미지를 확대하거나 축소한 다음, 너비와 높이를 각각 48픽셀의 배수로 내림합니다.
+
 | 논쟁 | 설명 |
 |----|----|
 | `model_path` | 모델 경로를 입력하세요(HuggingFace 디렉터리, GGUF 파일 또는 미리 양자화된 압축된 텐서 디렉터리). |
@@ -90,8 +92,8 @@ output_directory/
 | `--resume` | 기존 파일을 건너뛰어 빌드를 재개하여 중단된 빌드를 이어갑니다. |
 | `-j, --jobs` | 동시에 실행되는 컴파일 작업의 수입니다. 기본값: 실제 CPU 코어의 수입니다. |
 | `--log_level` | 로그 기록 수준(DEBUG, INFO, WARNING, ERROR). 기본값: WARNING. |
-| `--input_height` | 픽셀 단위의 입력 이미지 높이입니다. `--input_width`와 함께 제공해야 합니다. Qwen 2 VL, Qwen 3 VL, Qwen3.5, Gemma 4 모델에 필수이며, SigLIP2 모델의 설정된 크기를 변경할 때 선택적으로 사용할 수 있습니다. |
-| `--input_width` | 픽셀 단위의 입력 이미지 너비입니다. `--input_height`와 함께 제공해야 합니다. Qwen 2 VL, Qwen 3 VL, Qwen3.5, Gemma 4 모델에 필수이며, SigLIP2 모델의 설정된 크기를 변경할 때 선택적으로 사용할 수 있습니다. |
+| `--input_height` | 픽셀 단위의 입력 이미지 높이입니다. `--input_width`와 함께 제공해야 합니다. Qwen 2 VL, Qwen 3 VL, Qwen3.5, Gemma 4 (Unified 제외) 모델에 필수이며, SigLIP2 모델의 설정된 크기를 변경할 때 선택적으로 사용할 수 있습니다. |
+| `--input_width` | 픽셀 단위의 입력 이미지 너비입니다. `--input_height`와 함께 제공해야 합니다. Qwen 2 VL, Qwen 3 VL, Qwen3.5, Gemma 4 (Unified 제외) 모델에 필수이며, SigLIP2 모델의 설정된 크기를 변경할 때 선택적으로 사용할 수 있습니다. |
 | `--system_prompt` | CLI 모드와 모델 초기화를 위해 저장할 시스템 프롬프트입니다. |
 | `--system_prompt_file` | 시스템 프롬프트를 포함하는 텍스트 파일의 경로입니다. |
 | `--chat_template` | 컴파일된 모델에 저장할 채팅 템플릿 문자열입니다. `--chat_template_file`과 상호 배타적입니다. |
@@ -108,7 +110,7 @@ output_directory/
 | `--no-quantize_embeddings` | 기본적으로 지원되는 LLM 및 VLM에 대해 활성화되어 있는 임베딩 테이블 양자화를 비활성화합니다. |
 | `--no-quantize_kv_cache` | 기본적으로 활성화되어 있는 KV 캐시 양자화를 비활성화합니다. |
 | `--return_logits` | 마지막 레이어의 출력에서 로짓 값을 반환합니다(모델 평가에 필요). |
-| `--max_audio_duration` | 생략하거나 0으로 설정하면 오디오 인코더를 컴파일하지 않습니다. 1~30초로 설정하면 해당 길이를 최대 클립 길이로 사용하여 컴파일합니다. 설정을 변경할 때는 새 출력 디렉터리를 사용하세요. |
+| `--max_audio_duration` | 생략하거나 0으로 설정하면 오디오 지원을 컴파일하지 않습니다. 1~30초로 설정하면 해당 길이를 최대 클립 길이로 사용하여 컴파일합니다. 설정을 변경할 때는 새 출력 디렉터리를 사용하세요. |
 | `--draft_model_path` | 호환 가능한 EAGLE3, Gemma4 MTP 또는 DFlash 초안 모델의 경로입니다. 방식은 자동으로 감지됩니다. |
 | `--speculative_block_size` | DFlash 검증 너비: 4, 8 또는 16. 기본값: 8. |
 | `--lora_name` | 기본 모델과 함께 컴파일되는 LoRA 어댑터의 이름입니다. |
@@ -157,7 +159,7 @@ LLM 추론은 두 개의 뚜렷한 단계로 구성되며, 컴파일러는 각 �
 
 - `layer`: 다음 항목이 포함된 사전:
   - `"part"`: `"PRE"`, `"CACHE"`, `"POST"`와 같은 논리적 구성 요소
-    `"VISION"`, `"DRAFT_FC"` 또는 `"PER_LAYER"`. Mixture-of-Experts 모델은
+    `"VISION"`, `"AUDIO"`, `"DRAFT_FC"` 또는 `"PER_LAYER"`. Mixture-of-Experts 모델은
     `"ROUTER"`, `"EXPERT"`, `"WEIGHTEDSUM"`을 추가합니다.
   - `"is_group"`: 다중 토큰/그룹 변형의 경우 `True`이고, 그렇지 않은 경우 `False`입니다.
   - `"index"`: 해당 컴파일러 단위의 인덱스입니다. `"PRE"` 및 `"POST"`의 경우

@@ -297,7 +297,7 @@ class VisionModelConfig(BaseConfig):
             self.spatial_merge_size = vision_cfg["pooling_kernel_size"]
             self.hidden_size = vision_cfg["mm_embed_dim"]
             self.num_hidden_layers = 1
-            self.max_soft_tokens = vision_cfg.get("max_soft_tokens", 384)
+            self.max_soft_tokens = vision_cfg.get("num_soft_tokens", 280)
             self.num_position_embeddings = vision_cfg["mm_posemb_size"]
             self.image_size = self.patch_size * self.spatial_merge_size
         if "rope_parameters" in vision_cfg:
@@ -1522,8 +1522,8 @@ class VlmConfig(BaseConfig):
             group_size = self.pipeline_cfg.input_token_group_size
             if group_size <= 1 or max_num_tokens % group_size:
                 raise ValueError("Gemma 4 Unified requires grouped prefill and context divisible by language_group_size")
-            if self.vm_cfg.max_soft_tokens > self.lm_cfg.attn_cfg.sliding_window:
-                raise ValueError("Gemma 4 Unified image token budget must not exceed sliding_window")
+            if not 0 < self.vm_cfg.max_soft_tokens <= self.lm_cfg.attn_cfg.sliding_window:
+                raise ValueError("Gemma 4 Unified image token budget must be positive and fit within sliding_window")
 
         group_size = self.pipeline_cfg.input_token_group_size
         if (

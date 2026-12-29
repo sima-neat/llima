@@ -101,8 +101,6 @@ class VisionLanguageModel(BaseModel):
         vlm_cfg = VlmConfig.from_hf_config(
             model_format, hf_cache_path, model_config, image_resolution=image_resolution
         )
-        if vlm_cfg.lm_cfg.is_gemma4_unified_target and override_language_group_size is None:
-            override_language_group_size = 128
         if max_audio_duration is None or max_audio_duration == 0:
             vlm_cfg.audio_cfg = None
         else:
@@ -110,13 +108,21 @@ class VisionLanguageModel(BaseModel):
                 raise ValueError("max_audio_duration must be between 0 and 30 seconds")
             if vlm_cfg.audio_cfg is None:
                 raise ValueError("max_audio_duration requires a model with an audio encoder")
+
+        if vlm_cfg.lm_cfg.is_gemma4_unified_target:
+            if override_language_group_size is None:
+                override_language_group_size = 128
+            # Keep the snapshot directory even when config.json links to the HF blob store.
+            config_file = find_file(Path(hf_cache_path), "config.json", resolve=False)
+            processor = json.loads(config_file.with_name("processor_config.json").read_text())
+            image_budget = processor["image_processor"].get("max_soft_tokens", vlm_cfg.vm_cfg.max_soft_tokens)
+            vlm_cfg.vm_cfg.max_soft_tokens = image_budget
+            vlm_cfg.mm_cfg.mm_tokens_per_image = image_budget
             if isinstance(vlm_cfg.audio_cfg, UnifiedAudioConfig):
-                # Keep the snapshot directory even when config.json links to the HF blob store.
-                config_file = find_file(Path(hf_cache_path), "config.json", resolve=False)
-                processor = json.loads(config_file.with_name("processor_config.json").read_text())
                 vlm_cfg.audio_cfg.set_duration(max_audio_duration, processor)
-            else:
-                vlm_cfg.audio_cfg.max_tokens = max_audio_duration * 25
+        elif vlm_cfg.audio_cfg is not None:
+            vlm_cfg.audio_cfg.max_tokens = max_audio_duration * 25
+
         # Set the token size and offsets for group processing.
         vlm_cfg.config_pipeline(
             system_prompt, chat_template, max_num_tokens, override_language_group_size,
