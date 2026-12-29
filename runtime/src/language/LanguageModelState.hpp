@@ -4,6 +4,7 @@
 #include "language/AttentionCache.hpp"
 #include "language/EmbeddingOffload.hpp"
 #include "language/LanguageModel.hpp"
+#include "language/VisualGrid.hpp"
 #include "language/streamed_moe/StreamedMoe.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
@@ -214,6 +215,7 @@ namespace simaai::llima
             MlaBuffer* local_real    = nullptr;
             MlaBuffer* local_imag    = nullptr;
             bool has_image_positions = false;
+            std::optional<VisualGrid> pooled_grid;
 
             // Sliding-window layers read the local tables, all others the global ones.
             [[nodiscard]] MlaBuffer& get_real(LayerType layer_type) const

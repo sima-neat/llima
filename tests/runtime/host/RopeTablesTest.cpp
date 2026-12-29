@@ -1,5 +1,6 @@
 #include "TestSupport.hpp"
 #include "language/RopeUtils.hpp"
+#include "language/VisualGrid.hpp"
 
 #include <bit>
 #include <cstdint>
@@ -97,12 +98,62 @@ namespace
         cfg.mm_cfg             = mm;
         return cfg;
     }
+
+    void test_visual_grid()
+    {
+        auto cfg = mrope_config(false, false);
+        cfg.model_type = "vlm-qwen3_5";
+        cfg.lm_cfg.moe_cfg.emplace();
+        cfg.lm_cfg.hidden_size = 2048;
+        cfg.pipeline_cfg.max_num_tokens = 128;
+        cfg.pipeline_cfg.quantize_embeddings = false;
+        cfg.vm_cfg->num_spatial_patches = { 8, 8 };
+        cfg.mm_cfg->mm_tokens_per_image = 16;
+        require(!VisualGrid::parse(cfg, "4"), "Identity grid should bypass pooling");
+        const auto grid = VisualGrid::parse(cfg, "4x3").value();
+        auto positions = grid.position_config(cfg);
+        require(positions.vm_cfg->num_spatial_patches == std::vector<uint16_t> { 6, 8 }
+                    && positions.mm_cfg->mm_tokens_per_image == 12 && cfg.mm_cfg->mm_tokens_per_image == 16,
+                "Incorrect rectangular rotary grid");
+        std::vector<uint32_t> ids { 1 };
+        std::vector<Eigen::bfloat16> features(128 * 2048, Eigen::bfloat16(0.0f));
+        for (unsigned i = 0; i < 6; ++i)
+        {
+            for (unsigned j = 0; j < 16; ++j)
+            {
+                features[ids.size() * 2048] = Eigen::bfloat16(float(16 * i + j));
+                ids.push_back(9);
+            }
+            ids.push_back(2);
+        }
+        grid.compact(ids, 9, features);
+        require(ids.size() == 79 && ids.front() == 1, "Incorrect compact prompt length");
+        for (unsigned i = 0; i < 6; ++i)
+        {
+            const auto start = 1 + i * 13;
+            require(ids[start] == 9 && ids[start + 12] == 2, "Image placeholder shift");
+            require(float(features[start * 2048]) == 16 * i && float(features[(start + 8) * 2048]) == 16 * i + 10,
+                    "Pooled image order or average changed");
+        }
+        const auto& rope = positions.lm_cfg.rope_cfg;
+        const auto master = calc_freq_real_imag(128, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, false);
+        const auto table = calc_mrope_with_image(positions, master, 9, ids);
+        // First image starts at 1. Its last row uses height 3 and width 4.
+        require(table.re[12 * 16 + 4] == master.re[3 * 16 + 4] && table.re[12 * 16 + 10] == master.re[4 * 16 + 10],
+                "Wrong mRoPE image coordinates");
+        simaai::llima::test::require_throws<std::invalid_argument>(
+            [&] { VisualGrid::parse(cfg, "5x3"); }, "Oversized visual grid accepted");
+        std::vector<uint32_t> short_ids { 1, 9, 2 };
+        simaai::llima::test::require_throws<std::invalid_argument>(
+            [&] { grid.compact(short_ids, 9, features); }, "Incomplete visual span accepted");
+    }
 } // namespace
 
 int main()
 {
     try
     {
+        test_visual_grid();
         // Models compiled before full-width tables have no rope_full_width field.
         const auto legacy = nlohmann::json::parse(R"({"rope_theta": 10000.0, "rope_local_base_freq": 10000.0})");
         require(!legacy.get<RopeConfig>().rope_full_width, "A config without rope_full_width selected full width");

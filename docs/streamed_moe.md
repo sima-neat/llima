@@ -202,6 +202,16 @@ checks filter and scale layouts across widths before sharing one 1,585,152-byte
 record per expert. Regenerate indexes and records for a new build. An older bank
 with the same stride alone does not establish compatibility.
 
+### Optional image optimizations
+
+With the matching C++ runtime, `SIMA_LLIMA_QWEN_FAST=1` parallelizes preprocessing
+of multiple external RGB inputs. The image encoder still executes each image.
+`COUPANG_VISUAL_GRID=3` or `COUPANG_VISUAL_GRID=4x3` pools projected BF16 features
+before prefill. The rectangular format is columns by rows. Six 128 px images
+contribute 96 visual tokens without pooling, 54 at 3×3 or 72 at 4×3. Pooling
+discards detail and disables prompt reuse for that request. Leave both variables
+unset for the baseline.
+
 ## Expert sources
 
 ### PCIe
