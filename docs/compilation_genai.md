@@ -99,6 +99,7 @@ output_directory/
     │   ├── <adapter_name>/
     │   │   └── *.npy
     │   └── ...
+    ├── expert_files/          # MoE expert weights (only for Mixture-of-Experts models)
     └── ...
 ```
 
@@ -192,7 +193,8 @@ receives:
     `"VISION"`, `"DRAFT_FC"`, or `"PER_LAYER"`. Mixture-of-Experts models add
     `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`. `"EXPERT"` is the expert
     template, one per token width with index `0`: every layer's experts run on
-    it, so all experts share its precision.
+    it, so all experts share its precision. Give the group and single
+    templates the same precision.
   - `"is_group"`: `True` for a multi-token/group variant and `False` otherwise
   - `"index"`: Index of that compiler unit. For `"PRE"` and `"POST"` this
     normally corresponds to a transformer layer. For `"CACHE"` it identifies

@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 
 from sima_lmm.config.vlm_config import (
+    MixtureOfExpertsConfig,
     ModelFormat,
     PipelineConfig,
     SPECULATIVE_BUDGET,
@@ -193,6 +194,17 @@ def test_invalid_future_token_mask_is_rejected_for_long_context():
 
     with pytest.raises(ValueError, match="greater than zero"):
         config.set_future_token_mask_size(0)
+
+
+@pytest.mark.parametrize("method", list(SpeculativeDecodingMethod.values()))
+def test_speculative_decoding_rejects_moe_models(method):
+    # Any MoE language model rejects every speculative decoding method at configuration.
+    config = _load_reference_config("gemma3_vlm_config.json")
+    config.lm_cfg.moe_cfg = MixtureOfExpertsConfig()
+    config.lm_cfg.moe_cfg.set_config({"num_local_experts": 32, "num_experts_per_tok": 4})
+
+    with pytest.raises(ValueError, match="not supported for Mixture-of-Experts models"):
+        config.lm_cfg.set_speculative_decoding_config({"method": method})
 
 
 def test_speculative_decoding_rejects_sliding_attention():

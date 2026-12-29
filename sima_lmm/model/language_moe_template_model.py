@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from sima_lmm.model.base import EvalMode, LayerConfiguration
+from sima_lmm.model.base import EvalMode, LayerConfiguration, LoraGenMode
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.model_graph import ModelGraph
 
@@ -21,8 +21,6 @@ TEMPLATE_EXPERT_IDX = 0
 
 # Projection names in gate/up/down order, as in the HF expert MLP.
 EXPERT_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
-# Fused projection layouts of templates; none in this layout.
-PADDED_EXPERT_PROJECTIONS = ()
 
 
 def expert_param_base(base_name: str, layer_idx: int, expert_idx: int) -> str:
@@ -30,7 +28,7 @@ def expert_param_base(base_name: str, layer_idx: int, expert_idx: int) -> str:
     return f"{base_name}.layers.{layer_idx}.mlp.experts.{expert_idx}"
 
 
-def expert_weights(load, prefix: str, padded: bool, exists=lambda _: False) -> dict[str, np.ndarray]:
+def expert_weights(load, prefix: str, exists=lambda _: False) -> dict[str, np.ndarray]:
     """One expert's projection weights (out, in) and biases as the expert template compiles them.
 
     Shared by the template and the records generator, so records match the template's layout.
@@ -38,7 +36,6 @@ def expert_weights(load, prefix: str, padded: bool, exists=lambda _: False) -> d
     Args:
         load: Loads a parameter by name.
         prefix: The expert's parameter prefix (expert_param_base).
-        padded: A fused, padded projection layout; not supported by this template.
         exists: Whether a parameter exists; projections with a bias (gpt-oss) get it under
             "<projection>.bias".
 
@@ -46,8 +43,6 @@ def expert_weights(load, prefix: str, padded: bool, exists=lambda _: False) -> d
         The weights by projection name, and the biases by "<projection>.bias". A pre-quantized
         checkpoint's weight is its (scales, quantized weight, block size) as load returns it.
     """
-    if padded:
-        raise NotImplementedError("The relocatable expert template has no fused projection layout")
     raw = {}
     for proj in EXPERT_PROJECTIONS:
         weight = load(f"{prefix}.{proj}.weight")
@@ -78,9 +73,12 @@ class LanguageMoeExpertTemplateModel(LanguagePostModel):
         mlp_base = f"{self._layer_base_name}.mlp.experts.{self.expert_idx}"
         if not self.check_hf_param(f"{mlp_base}.gate_proj.weight"):
             raise NotImplementedError(
-                f"Relocatable expert templates need per-expert weights ({mlp_base}.gate_proj.weight)"
+                f"No expert weights for {mlp_base}: the checkpoint needs per-expert or fused expert tensors"
             )
-        expert = self._build_mlp(graph, mlp_base, [graph.inputs["norm_hidden"]], relocatable=True)
+        merged_lora = layer_cfg.get("lora", LoraGenMode.LORA_DISABLED) == LoraGenMode.LORA_MERGED
+        expert = self._build_mlp(
+            graph, mlp_base, [graph.inputs["norm_hidden"]], merged_lora, relocatable=True
+        )
         graph.save([graph.mul(expert, graph.inputs["weight"])])
 
     def _lora_ranks(self, base_name: str, projections: tuple[str, ...]) -> dict[str, int | None]:
@@ -126,6 +124,6 @@ class LanguageMoeExpertTemplateModel(LanguagePostModel):
         from sima_lmm.host.expert_templates.records import bind_expert_weights  # noqa: PLC0415
 
         prefix = expert_param_base(self.hf_model.language_model_param_base_name, layer_idx, expert_idx)
-        weights = expert_weights(self.hf_model.load_np_param, prefix, False, self.hf_model.param_exists)
+        weights = expert_weights(self.hf_model.load_np_param, prefix, self.hf_model.param_exists)
         bind_expert_weights(self._load_sdk_model()._net, weights)
         return self.run_model(eval_mode, ifms)

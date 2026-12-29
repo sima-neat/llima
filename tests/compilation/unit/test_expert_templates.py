@@ -1,13 +1,18 @@
 """Relocatable MoE expert templates: their records, their LoRA ports and their adapter files."""
+import json
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 from ml_dtypes import int4
+from safetensors.numpy import save_file
 from sima_lmm.config.layer_id import LayerID
+from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.host.compile_lora_adapter import _expert_template_targets, _layer_id_from_weight_map
 from sima_lmm.host.expert_templates.records import (
     adapter_sections_from_map,
+    bind_expert_weights,
     layout_from_map,
     quantized_projection,
 )
@@ -16,6 +21,7 @@ from sima_lmm.model.language_moe_template_model import (
     TEMPLATE_EXPERT_IDX,
     TEMPLATE_LAYER_IDX,
     LanguageMoeExpertTemplateModel,
+    expert_weights,
 )
 from sima_lmm.model.model_graph import ModelGraph
 
@@ -40,6 +46,42 @@ def test_prequantized_projection_padded_like_the_template():
     assert not qw.reshape(in_channels, padded)[:, out_channels:].any()
     np.testing.assert_array_equal(qs[:, :out_channels], scales.T)
     np.testing.assert_array_equal(qs[:, out_channels:], 1)
+
+
+@dataclass
+class _Requant:
+    sc_correction: np.ndarray
+
+
+@dataclass
+class _ConvQuantAttrs:
+    conv_attrs: SimpleNamespace
+    weight_quant_data: np.ndarray
+    bias_quant_data: np.ndarray | None
+    requant: _Requant
+
+
+@pytest.mark.parametrize("template_channels", [2880, 3072])
+def test_bound_expert_weights_follow_the_template_padding(template_channels):
+    # A template with a LoRA branch keeps its INT4 outputs unpadded (2880), one without pads them to
+    # the 32-way split (3072); the bound expert fills the real channels either way.
+    out_channels, in_channels, blocks = 2880, 512, 2
+    rng = np.random.default_rng(1)
+    quantized = rng.integers(-8, 8, size=(out_channels, in_channels)).astype(int4)
+    scales = rng.uniform(0.01, 0.1, size=(out_channels, blocks)).astype(np.float32)
+    attrs = _ConvQuantAttrs(
+        SimpleNamespace(reloc_name="model.layers.0.mlp.experts.0.down_proj.weight"),
+        np.zeros((1, 1, in_channels, 1, template_channels), int4), None,
+        _Requant(np.ones((blocks, template_channels), np.float32)),
+    )
+    node = SimpleNamespace(ir=SimpleNamespace(quant_attrs=attrs))
+    bind_expert_weights(SimpleNamespace(nodes={"conv": node}), {"down_proj": (scales, quantized, 256)})
+    bound = node.ir.quant_attrs
+    weight = np.asarray(bound.weight_quant_data, np.int8).reshape(in_channels, template_channels)
+    np.testing.assert_array_equal(weight[:, :out_channels], quantized.astype(np.int8).T)
+    assert not weight[:, out_channels:].any()
+    np.testing.assert_array_equal(bound.requant.sc_correction[:, :out_channels], scales.T)
+    np.testing.assert_array_equal(bound.requant.sc_correction[:, out_channels:], 1)
 
 
 def _section(name, size):
@@ -102,3 +144,59 @@ def test_template_rejects_lora_ranks_that_differ_between_layers():
 
     with pytest.raises(NotImplementedError, match="differ between layers"):
         _template(3, rank)._lora_ranks("model.layers.0.mlp.experts.0", ("gate_proj",))
+
+
+def _checkpoint(path, model_type, tensors):
+    path.mkdir()
+    (path / "config.json").write_text(json.dumps({"model_type": model_type}))
+    save_file(tensors, str(path / "model.safetensors"))
+    return LocalHuggingFaceModel.create_from_directory(path)
+
+
+@pytest.mark.parametrize("expert", [0, 2])
+def test_fused_gpt_oss_experts_read_as_per_expert_tensors(tmp_path, expert):
+    # gpt-oss: gate_up_proj (E, hidden, 2 * inter) with gate/up interleaved on the last axis, as
+    # transformers' GptOssExperts computes it; down_proj (E, inter, hidden); biases alongside.
+    np_rng = np.random.default_rng(5)
+    experts, hidden, inter = 3, 8, 6
+    gate_up = np_rng.normal(size=(experts, hidden, 2 * inter)).astype(np.float32)
+    gate_up_bias = np_rng.normal(size=(experts, 2 * inter)).astype(np.float32)
+    down = np_rng.normal(size=(experts, inter, hidden)).astype(np.float32)
+    down_bias = np_rng.normal(size=(experts, hidden)).astype(np.float32)
+    base = "model.layers.1.mlp.experts"
+    hf = _checkpoint(tmp_path / "ckpt", "gpt_oss", {
+        f"{base}.gate_up_proj": gate_up, f"{base}.gate_up_proj_bias": gate_up_bias,
+        f"{base}.down_proj": down, f"{base}.down_proj_bias": down_bias,
+    })
+    name = f"{base}.{expert}"
+    x = np_rng.normal(size=(hidden,)).astype(np.float32)
+    fused_gate_up = x @ gate_up[expert] + gate_up_bias[expert]
+    for proj, ref in [("gate_proj", fused_gate_up[0::2]), ("up_proj", fused_gate_up[1::2])]:
+        assert hf.param_exists(f"{name}.{proj}.weight")
+        w, b = hf.load_np_param(f"{name}.{proj}.weight"), hf.load_np_param(f"{name}.{proj}.bias")
+        assert w.shape == (inter, hidden)
+        np.testing.assert_allclose(w @ x + b, ref, rtol=1e-5, atol=1e-5)
+    y = np_rng.normal(size=(inter,)).astype(np.float32)
+    w, b = hf.load_np_param(f"{name}.down_proj.weight"), hf.load_np_param(f"{name}.down_proj.bias")
+    np.testing.assert_allclose(w @ y + b, y @ down[expert] + down_bias[expert], rtol=1e-5, atol=1e-5)
+    # A layer without fused tensors has no per-expert view.
+    assert not hf.param_exists("model.layers.5.mlp.experts.0.gate_proj.weight")
+    # The record builder reads the same per-expert views.
+    weights = expert_weights(hf.load_np_param, name, hf.param_exists)
+    assert set(weights) == {"gate_proj", "up_proj", "down_proj", "gate_proj.bias", "up_proj.bias",
+                            "down_proj.bias"}
+
+
+def test_fused_chunked_experts_read_as_per_expert_tensors(tmp_path):
+    # Qwen3.5-MoE layout: gate_up_proj (E, 2 * inter, hidden), first half gate; down_proj (E, hidden, inter).
+    np_rng = np.random.default_rng(6)
+    experts, hidden, inter = 2, 8, 6
+    gate_up = np_rng.normal(size=(experts, 2 * inter, hidden)).astype(np.float32)
+    down = np_rng.normal(size=(experts, hidden, inter)).astype(np.float32)
+    base = "model.layers.0.mlp.experts"
+    hf = _checkpoint(tmp_path / "ckpt", "qwen3_5_moe_text",
+                     {f"{base}.gate_up_proj": gate_up, f"{base}.down_proj": down})
+    np.testing.assert_array_equal(hf.load_np_param(f"{base}.1.gate_proj.weight"), gate_up[1, :inter])
+    np.testing.assert_array_equal(hf.load_np_param(f"{base}.1.up_proj.weight"), gate_up[1, inter:])
+    np.testing.assert_array_equal(hf.load_np_param(f"{base}.1.down_proj.weight"), down[1])
+    assert not hf.param_exists(f"{base}.1.gate_proj.bias")

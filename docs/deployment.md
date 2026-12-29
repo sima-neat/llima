@@ -23,6 +23,7 @@ When you run this command, the deployment tool performs three key steps:
     - `devkit/` - Runtime orchestration files
     - `elf_files/` - Extracted binary files
     - `npy_files/` - LoRA adapter weights (automatically included if present)
+    - `expert_files/` - Mixture-of-Experts expert weights (automatically included if present)
 
 The tool uses `rsync` internally for efficient file transfer and will skip files that are already up-to-date.
 

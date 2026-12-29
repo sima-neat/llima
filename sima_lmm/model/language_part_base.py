@@ -23,13 +23,11 @@ class LanguagePartBaseModel(BaseModel):
         projections = ("w1", "w3", "w2") if self.check_hf_param(f"{base_name}.w2.weight") else (
             "gate_proj", "up_proj", "down_proj"
         )
-        expert_idx = getattr(self, "expert_idx", -1)
         ranks = self._lora_ranks(base_name, projections) if self.cfg.lm_cfg.lora_cfg is not None else {}
         return graph.mlp(
             base_name, input_nodes[0], self.cfg.lm_cfg.mlp_cfg.act,
             projections=projections, residual=input_nodes[1] if with_residual_add else None,
-            lora_ranks=ranks, merged_lora=merged_lora, expert_idx=expert_idx,
-            de_interleave=self.cfg.lm_cfg.arch == LlmArchType.GPT_OSS,
+            lora_ranks=ranks, merged_lora=merged_lora,
             swiglu_limit=self.cfg.lm_cfg.mlp_cfg.swiglu_limit, relocatable=relocatable,
         )
 

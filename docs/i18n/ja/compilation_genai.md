@@ -74,6 +74,7 @@ output_directory/
     │   ├── <adapter_name>/
     │   │   └── *.npy
     │   └── ...
+    ├── expert_files/          # MoE expert weights (only for Mixture-of-Experts models)
     └── ...
 ```
 
@@ -157,7 +158,9 @@ LLM 推論は、2つの明確なフェーズで構成され、コンパイラは
 - `layer`：次の要素を含む辞書：
   - `"part"`：`"PRE"`、`"CACHE"`、`"POST"`などの論理コンポーネント。
     `"VISION"`、`"DRAFT_FC"`、または`"PER_LAYER"`。Mixture-of-Experts モデルでは
-    `"ROUTER"`、`"EXPERT"`、`"WEIGHTEDSUM"` が追加されます。
+    `"ROUTER"`、`"EXPERT"`、`"WEIGHTEDSUM"` が追加されます。`"EXPERT"` はエキスパートテンプレートで、
+    トークン幅ごとに1つ、インデックスは `0` です。すべての層のエキスパートがこのテンプレートで実行されるため、
+    すべてのエキスパートが同じ精度になります。グループとシングルのテンプレートには同じ精度を指定してください。
   - `"is_group"`: 複数のトークン/グループのバリアントの場合は`True`、それ以外の場合は`False`
   - `"index"`：そのコンパイラユニットのインデックス。`"PRE"`および`"POST"`の場合
     通常は、トランスフォーマー層に対応します。`"CACHE"` の場合は、トランスフォーマー層ではなく、キャッシュまたはトークン位置のバリアントを識別します。

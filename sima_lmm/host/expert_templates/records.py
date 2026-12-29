@@ -44,7 +44,6 @@ from sima_lmm.host.compile_lora_adapter import (
 from sima_lmm.model import FileGenPrecision
 from sima_lmm.model.language_moe_template_model import (
     EXPERT_PROJECTIONS,
-    PADDED_EXPERT_PROJECTIONS,
     TEMPLATE_EXPERT_IDX,
     TEMPLATE_LAYER_IDX,
     expert_param_base,
@@ -154,7 +153,7 @@ def layout_from_map(weight_map: dict, template_base: str) -> list[SectionSpec]:
             continue
         kind, weight_name = section_kind(key)
         projection = weight_name.removeprefix(f"{template_base}.").removesuffix(".weight")
-        if projection not in EXPERT_PROJECTIONS + PADDED_EXPERT_PROJECTIONS:
+        if projection not in EXPERT_PROJECTIONS:
             raise ValueError(f"Unexpected relocatable weight {weight_name} in the expert template")
         specs.append(SectionSpec(section, size, offset, key, projection, kind))
         offset += round_up_to(size, SECTION_ALIGNMENT)
@@ -240,7 +239,7 @@ def bind_expert_weights(net: AwesomeNet, weights: dict[str, np.ndarray]) -> None
 
     Every relocatable convolution of the template gets the expert's weight, scales and bias, quantized
     like the expert's record (quantized_projection) and padded to the template's output channels with
-    zero weights, unit scales and zero bias.
+    zero weights, unit scales and zero bias. Only INT4 and INT8 templates are supported.
 
     Args:
         net: The template's quantized network (the quantized Model SDK file), changed in place.
@@ -256,12 +255,21 @@ def bind_expert_weights(net: AwesomeNet, weights: dict[str, np.ndarray]) -> None
         if not reloc_name or is_lora_key(reloc_name):
             continue
         projection = reloc_name.removesuffix(".weight").rsplit(".", 1)[-1]
-        weight = attrs.weight_quant_data
-        precision = PREQUANTIZED_PRECISIONS[weight.dtype.name]
-        qw, qs, _, _ = quantized_projection(weights[projection], precision)
+        # BF16 convolutions keep float weights in weights_attrs and have no weight_quant_data.
+        weight = getattr(attrs, "weight_quant_data", None)
+        precision = None if weight is None else PREQUANTIZED_PRECISIONS.get(weight.dtype.name)
+        if precision is None:
+            raise NotImplementedError(
+                f"{reloc_name}: Model SDK evaluation binds expert weights into INT4 or INT8 expert "
+                "templates only; compile the EXPERT part with A_BF16_W_INT4 or A_BF16_W_INT8"
+            )
+        qw, qs, extra, _ = quantized_projection(weights[projection], precision)
+        # The template pads INT4 outputs only without a LoRA branch (ModelGraph.linear), so drop
+        # quantized_projection's padding and pad to the template's channels instead.
+        out_channels = qw.shape[-1] - extra
         channels = weight.shape[-1]
-        qw = _pad_channels(qw, channels).astype(weight.dtype)
-        qs = _pad_channels(np.asarray(qs, np.float32), channels, 1)
+        qw = _pad_channels(qw[..., :out_channels], channels).astype(weight.dtype)
+        qs = _pad_channels(np.asarray(qs, np.float32)[..., :out_channels], channels, 1)
         if qw.shape != weight.shape or qs.shape != attrs.requant.sc_correction.shape:
             raise ValueError(
                 f"{reloc_name}: expert weight {qw.shape} / scales {qs.shape} do not fit the template's "
@@ -277,21 +285,6 @@ def bind_expert_weights(net: AwesomeNet, weights: dict[str, np.ndarray]) -> None
             attrs, weight_quant_data=qw, bias_quant_data=bias,
             requant=dataclasses.replace(attrs.requant, sc_correction=qs),
         )
-
-
-def _expert_weights(
-    hf: LocalHuggingFaceModel, base_name: str, layer: int, expert: int, padded: bool = False
-) -> dict[str, np.ndarray]:
-    """The expert's weights and biases in the template's layout (padded: pad_mlp_projections)."""
-    # load_np_param also slices fused expert tensors (Qwen3.5-MoE, Gemma 4, gpt-oss).
-    return expert_weights(
-        hf.load_np_param, expert_param_base(base_name, layer, expert), padded, hf.param_exists
-    )
-
-
-def is_padded_layout(specs: list[SectionSpec]) -> bool:
-    """Whether the template uses the pad_mlp_projections layout (a fused gate_up section)."""
-    return any(spec.projection == "gate_up_proj" for spec in specs)
 
 
 @dataclass(frozen=True)
@@ -337,17 +330,17 @@ def shared_layout(layouts: dict[int, TemplateLayout]) -> tuple[int, dict[int, li
 
 
 def build_shared_record(
-    weights: dict[int, dict[str, np.ndarray]], layouts: dict[int, TemplateLayout],
+    weights: dict[str, np.ndarray], layouts: dict[int, TemplateLayout],
     size: int, offsets: dict[int, list[int]], precision: FileGenPrecision,
 ) -> np.ndarray:
-    """One expert's shared record (see shared_layout); weights per width in its layout."""
+    """One expert's shared record (see shared_layout) from its weights (expert_weights)."""
     shared = np.zeros(size, dtype=np.int8)
-    decode = build_record(weights[1], layouts[1].weight_map, layouts[1].specs, precision)
+    decode = build_record(weights, layouts[1].weight_map, layouts[1].specs, precision)
     shared[:decode.size] = decode
     for width, layout in layouts.items():
         if width == 1:
             continue
-        record = build_record(weights[width], layout.weight_map, layout.specs, precision)
+        record = build_record(weights, layout.weight_map, layout.specs, precision)
         for spec, offset in zip(layout.specs, offsets[width], strict=True):
             section = record[spec.offset:spec.offset + spec.size]
             if spec.kind != "weight":
@@ -371,10 +364,9 @@ def _write_layer(args) -> int:
     base_name = hf.language_model_param_base_name
 
     def build(expert: int) -> bytes:
-        weights = {
-            width: _expert_weights(hf, base_name, layer, expert, is_padded_layout(layout.specs))
-            for width, layout in layouts.items()
-        }
+        weights = expert_weights(
+            hf.load_np_param, expert_param_base(base_name, layer, expert), hf.param_exists
+        )
         return build_shared_record(weights, layouts, size, offsets, precision).tobytes()
 
     write_layer_records(Path(out_dir), layer, num_experts, build)
@@ -405,7 +397,7 @@ def write_layer_records(
 
 def generate(
     model_dir: Path, compile_out: Path, out_dir: Path, precision: FileGenPrecision, jobs: int,
-    widths: list[int], layers: list[int] | None = None,
+    widths: list[int],
 ) -> dict[int, dict]:
     """Write the record indexes and the per-layer record files.
 
@@ -416,13 +408,12 @@ def generate(
         precision: Expert weight precision.
         jobs: Layers written in parallel.
         widths: Token widths of the compiled expert templates.
-        layers: Only these layers (default: all).
 
     Returns:
         The record index of each width.
     """
     hf = LocalHuggingFaceModel.create_from_directory(model_dir)
-    # VLM checkpoints (Gemma 4) keep the language model's settings under text_config.
+    # VLM checkpoints keep the language model's settings under text_config.
     cfg = hf.config.get("text_config", hf.config)
     moe = MixtureOfExpertsConfig()
     moe.set_config(cfg)
@@ -437,9 +428,9 @@ def generate(
         layouts[width] = TemplateLayout(width, weight_map, layout_from_map(weight_map, template_base))
     size, offsets = shared_layout(layouts)
 
-    layers = list(range(num_layers)) if layers is None else layers
     work = [
-        (str(model_dir), str(out_dir), L, num_experts, layouts, size, offsets, precision) for L in layers
+        (str(model_dir), str(out_dir), L, num_experts, layouts, size, offsets, precision)
+        for L in range(num_layers)
     ]
     with multiprocessing.get_context("spawn").Pool(jobs) as pool:
         for layer in pool.imap_unordered(_write_layer, work):

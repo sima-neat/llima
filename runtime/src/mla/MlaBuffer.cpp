@@ -140,6 +140,12 @@ namespace simaai::llima
     }
 
 
+    void MlaBuffer::allocate()
+    {
+        allocate("simaai,mla");
+    }
+
+
     void MlaBuffer::allocate(const char* heap_name)
     {
         // Check if the buffer is already allocated.
@@ -148,8 +154,8 @@ namespace simaai::llima
             throw std::runtime_error("Failed to allocate buffer (" + name_ + "): Already allocated");
         }
 
-        // Allocate the buffer. By default from the same shared heap as the MLA driver, so tensor allocations
-        // follow its DMS, ordinary Linux RAM, and CMA fallback policy.
+        // Allocate the buffer. allocate() uses the MLA driver's shared heap, so tensor allocations follow its
+        // DMS, ordinary Linux RAM, and CMA fallback policy.
         simaai_heap_t* heap = simaai_heap_open(heap_name);
         if (!heap)
         {

@@ -965,6 +965,10 @@ class LanguageModelConfig(BaseConfig):
         if cfg is None:
             self.speculative_decoding_cfg = None
         else:
+            if self.moe_cfg is not None:
+                # The MoE expert templates run one routed expert per job; the runtime has no
+                # speculative verification for them.
+                raise ValueError("Speculative decoding is not supported for Mixture-of-Experts models")
             method = cfg.get("method", SpeculativeDecodingMethod.EAGLE3)
             if method not in SpeculativeDecodingMethod.values():
                 raise ValueError(f"Unsupported speculative decoding method: {method}")

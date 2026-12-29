@@ -20,6 +20,7 @@ from mlc.compiler.tensor_format import TensorShape, TensorType
 from sima_lmm.config.vlm_config import MixtureOfExpertsConfig, ModelFormat, model_file_type
 from sima_lmm.config.layer_id import LayerID
 from sima_lmm.model import FileGenPrecision, LoraGenMode
+from sima_lmm.model.language_moe_template_model import TEMPLATE_EXPERT_IDX, TEMPLATE_LAYER_IDX
 from sima_lmm.model.model_graph import _derive_lora_name_from_base_model, _layout_array
 from sima_lmm.hf.hf_transformer import find_file, LocalHuggingFaceModel
 from sima_lmm.logging import ScopedLogLevel, sima_log_dbg, sima_log_info
@@ -41,8 +42,10 @@ _MODEL_ID_PATTERN = re.compile(
 # MoE parts, tried before _MODEL_ID_PATTERN.
 _TEMPLATE_ID_PATTERN = re.compile(r"_(n\d+)_moe_expert_template(?:_|\.|$)")
 _ROUTER_ID_PATTERN = re.compile(r"_(n\d+)_router_layer(\d+)(?:_|\.|$)")
-# The expert template is compiled from layer 0's expert 0 (language_moe_template_model).
-_TEMPLATE_EXPERT_PREFIX = re.compile(r"\.layers\.0\.mlp\.experts\.0\.")
+# The expert template's tensor names: those of the expert it is compiled from.
+_TEMPLATE_EXPERT_PREFIX = re.compile(
+    re.escape(f".layers.{TEMPLATE_LAYER_IDX}.mlp.experts.{TEMPLATE_EXPERT_IDX}.")
+)
 # A fused expert tensor's per-expert split (process_bundled_weights), and the per-expert name it has
 # in an adapter that targets the experts one by one.
 _SPLIT_EXPERT_LORA = re.compile(
