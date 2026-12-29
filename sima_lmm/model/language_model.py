@@ -595,7 +595,8 @@ class LanguageModel(BaseModel):
                         cache_index = capacity - rows
                     else:
                         mask_size = self.cfg.pipeline_cfg.get_cache_mask_size(kind, at + rows - key_begin, is_group=rows > 1)
-                        capacity = min(round_up_to(at + rows - key_begin, mask_size), context - key_begin)
+                        limit = min(context, self.cfg.lm_cfg.attn_cfg.sliding_window) if sliding else context
+                        capacity = min(round_up_to(at + rows - key_begin, mask_size), limit)
                         cache_index = capacity - rows
                     cache = self._get_part_model("sliding_cache" if sliding else "cache", rows, token_idx=cache_index)
                     inputs = [q, keys[layer][..., key_begin:key_begin + capacity, :]]

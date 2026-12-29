@@ -716,9 +716,11 @@ namespace simaai::llima
         const uint16_t single_num_tokens     = cfg_.lm_cfg.get_single_num_tokens();
         const bool is_single_model           = num_tokens == single_num_tokens;
         const uint16_t sliding_window        = cfg_.lm_cfg.attn_cfg.sliding_window.value_or(0);
+        const auto& attention                = cfg_.lm_cfg.attn_cfg;
         const bool separate_sliding_cache =
-            (layer_type == LayerType::SlidingAttention && cfg_.lm_cfg.attn_cfg.sliding_head_dim.has_value()
-             && cfg_.lm_cfg.attn_cfg.sliding_head_dim.value() != cfg_.lm_cfg.attn_cfg.head_dim);
+            layer_type == LayerType::SlidingAttention
+            && (attention.get_head_dim(layer_type) != attention.head_dim
+                || attention.get_num_key_value_heads(layer_type) != attention.num_key_value_heads);
         // Bucket differences matter only when the sliding window truncates the context.
         const bool sliding_cache_mask_differs =
             (layer_type == LayerType::SlidingAttention && !separate_sliding_cache
@@ -750,9 +752,10 @@ namespace simaai::llima
             aligned_eff_token_idx = aligned_eff_num_cached_tokens - num_tokens;
         }
         else { aligned_eff_token_idx = eff_token_idx; }
-        if (use_sliding_cache && is_single_model && cfg_.lm_cfg.is_spec_decode())
+        if (use_sliding_cache && is_single_model)
         {
-            aligned_eff_token_idx = std::min<uint16_t>(aligned_eff_token_idx, sliding_window + num_tokens - 2);
+            // The last bucket spans the first query's window and the remaining verification rows.
+            aligned_eff_token_idx = std::min<int>(aligned_eff_token_idx, sliding_window + num_tokens - 2);
         }
 
         return { num_tokens, use_sliding_cache, aligned_eff_token_idx };

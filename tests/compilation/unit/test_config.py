@@ -526,6 +526,42 @@ def test_gemma4_keeps_separate_sliding_cache_models():
     assert _layer_indices(config, "single_sliding_cache") == [127, 255, 383, 511]
 
 
+@pytest.mark.parametrize(
+    ("mask_size", "expected_tail"),
+    [(7, [1014, 1021, 1023]), (96, [863, 959, 1023]), (100, [899, 999, 1023]),
+     (192, [767, 959, 1023]), (384, [383, 767, 1023])],
+)
+def test_gemma4_sliding_cache_ends_at_window(mask_size, expected_tail):
+    config = _load_reference_config("gemma4_e2b_it_vlm_config.json")
+    config.lm_cfg.attn_cfg.sliding_window = 1024
+    config.config_pipeline(None, None, 4096, 128, mask_size)
+    assert _layer_indices(config, "single_sliding_cache")[-3:] == expected_tail
+
+
+def test_gemma4_mtp_sliding_cache_covers_verification_across_window():
+    config = _load_reference_config("gemma4_e2b_it_vlm_config.json")
+    config.lm_cfg.attn_cfg.sliding_window = 1024
+    config.lm_cfg.set_speculative_decoding_config(
+        dict(method=SpeculativeDecodingMethod.GEMMA4_MTP, is_draft=False, speculative_budget=7)
+    )
+    config.config_pipeline(None, None, 4096, 128, 7)
+    # The last two batches need 1029 and 1030 KV rows respectively.
+    assert _layer_indices(config, "single_sliding_cache")[-3:] == [1021, 1028, 1029]
+
+
+def test_gemma4_separates_cache_for_different_kv_head_counts():
+    config = _load_reference_config("gemma4_e2b_it_vlm_config.json")
+    attention = config.lm_cfg.attn_cfg
+    attention.sliding_head_dim = attention.head_dim
+    attention.sliding_num_key_value_heads = 2
+    config.config_pipeline(None, None, 2048, 128, 128)
+    assert _layer_indices(config, "group_sliding_cache") == [0, 128, 256, 384, 511]
+    assert _layer_indices(config, "single_sliding_cache") == [127, 255, 383, 511]
+
+    attention.sliding_num_key_value_heads = attention.num_key_value_heads
+    assert _layer_indices(config, "single_sliding_cache") == []
+
+
 def test_non_default_mask_only_buckets_single_cache_models_through_2k():
     config = _load_reference_config("gemma4_e2b_it_vlm_config.json")
     config.config_pipeline(None, None, 2048, 128, 256)

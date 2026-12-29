@@ -1633,11 +1633,12 @@ class VlmConfig(BaseConfig):
                 group_cache_indices = group_cache_model_indices(pipeline_cfg)
                 single_cache_indices = single_cache_model_indices(pipeline_cfg)
                 has_sliding_attn = "sliding_attention" in layer_types
-                separate_sliding_cache = (
-                    lm_cfg.attn_cfg.sliding_head_dim is not None
-                    and lm_cfg.attn_cfg.sliding_head_dim != lm_cfg.attn_cfg.head_dim
+                attention = lm_cfg.attn_cfg
+                separate_sliding_cache = has_sliding_attn and (
+                    attention.get_head_dim("sliding_attention") != attention.head_dim
+                    or attention.get_num_key_value_heads("sliding_attention") != attention.num_key_value_heads
                 )
-                terminal_sliding_cache = False
+                first_sliding_index = 0 if separate_sliding_cache else None
                 if has_sliding_attn and not separate_sliding_cache:
                     sliding_window = lm_cfg.attn_cfg.sliding_window
                     mask_context = min(sliding_window, pipeline_cfg.max_num_tokens)
@@ -1650,10 +1651,11 @@ class VlmConfig(BaseConfig):
                         )
                         for is_group in (False, True)
                     )
-                    terminal_sliding_cache = (
-                        (sliding_cache_mask_differs or verification_width > 1)
-                        and sliding_window <= pipeline_cfg.max_num_tokens
-                    )
+                    # Shared decode graphs cover the prefix. Verification can cross the window.
+                    if sliding_cache_mask_differs or is_gemma4_mtp_draft:
+                        first_sliding_index = sliding_window - 1
+                    elif verification_width > 1:
+                        first_sliding_index = sliding_window
                     if not sliding_cache_mask_differs:
                         single_cache_indices = single_shared_sliding_cache_model_indices(
                             pipeline_cfg, sliding_window
@@ -1670,26 +1672,14 @@ class VlmConfig(BaseConfig):
                         if lm_cfg.is_gemma4_unified_target or separate_sliding_cache
                         or n + pipeline_cfg.input_token_group_size > lm_cfg.attn_cfg.sliding_window
                     )
-                if separate_sliding_cache:
+                if first_sliding_index is not None:
                     layers.extend(
                         LayerID("single_sliding_cache", n)
                         for n in single_sliding_cache_model_indices(
-                            pipeline_cfg, lm_cfg.attn_cfg.sliding_window, verification_width
+                            pipeline_cfg, attention.sliding_window, verification_width
                         )
+                        if n >= first_sliding_index
                     )
-                elif terminal_sliding_cache:
-                    layers.append(LayerID(
-                        "single_sliding_cache",
-                        min(sliding_window + verification_width - 1, pipeline_cfg.max_num_tokens) - 1
-                        if verification_width > 1 else
-                        _cache_model_index(
-                            pipeline_cfg,
-                            "sliding_attention",
-                            sliding_window,
-                            1,
-                            is_group=False,
-                        ),
-                    ))
             if has_conv and layer_types[-1] == "conv":
                 layers.append(LayerID("conv_post_final", lm_cfg.num_hidden_layers - 1))
         else:
@@ -1923,34 +1913,21 @@ def single_cache_model_indices(cfg: PipelineConfig) -> list[int]:
 def single_sliding_cache_model_indices(
     cfg: PipelineConfig, sliding_window: int, num_tokens: int = 1
 ) -> list[int]:
-    """
-    Get the indices of all single-token sliding-window cache models.
-
-    For single-token decode, the effective cache index saturates at sliding_window - 1 once
-    the window is fully filled. Only the future_token_mask_size-aligned bucket indices up to
-    and including sliding_window - 1 are unique; everything beyond maps to the same compiled
-    model.
-
-    Returns:
-        Indices of single sliding cache models in ascending order.
-    """
-    indices = [
-        n for n in _single_cache_model_indices(cfg, "sliding_attention")
-        if n < sliding_window
-    ]
-    if num_tokens > 1:
-        # Verification retains the union of all query-row windows.
-        indices.append(min(sliding_window + num_tokens - 1, cfg.max_num_tokens) - 1)
-    return sorted(set(indices))
+    """Cap each decode bucket at the union of the query rows' sliding windows."""
+    last_index = sliding_window + num_tokens - 2
+    return sorted({
+        min(index, last_index) for index in _single_cache_model_indices(cfg, "sliding_attention")
+    })
 
 
 def single_shared_sliding_cache_model_indices(
     cfg: PipelineConfig, sliding_window: int
 ) -> list[int]:
     """Get cache indices needed by single-token full and sliding attention."""
-    return sorted(set(single_cache_model_indices(cfg)) | set(
-        single_sliding_cache_model_indices(cfg, sliding_window)
-    ))
+    return sorted(set(single_cache_model_indices(cfg)) | {
+        index for index in _single_cache_model_indices(cfg, "sliding_attention")
+        if index < sliding_window
+    })
 
 
 if __name__ == "__main__":
