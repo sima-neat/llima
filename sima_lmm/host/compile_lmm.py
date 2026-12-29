@@ -311,7 +311,7 @@ def main():
              "zero weights. The LoRA weights are applied or updated at run time."
     )
     group.add_argument(
-        "--compile_lora", type=bool, action=argparse.BooleanOptionalAction, default=True,
+        "--compile_lora", action=argparse.BooleanOptionalAction, default=True,
         help="Set to compile LoRA weights."
     )
 

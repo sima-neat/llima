@@ -26,7 +26,7 @@ def main():
     )
     common_parser.add_argument("--board_port", type=int, default=8002, help="Board port")
     common_parser.add_argument(
-        "--board_start_server", type=bool, action=argparse.BooleanOptionalAction, default=True,
+        "--board_start_server", action=argparse.BooleanOptionalAction, default=True,
         help="Start board server"
     )
     common_parser.add_argument("--board_venv_path", type=str, help="Python venv path on the board")
