@@ -35,6 +35,7 @@
 #include "language/streamed_moe/ExpertReader.hpp"
 #include "language/streamed_moe/ExpertRecords.hpp"
 #include "language/streamed_moe/ExpertSlotPool.hpp"
+#include "language/streamed_moe/QwenExpertBudget.hpp"
 #include "language/streamed_moe/StreamingSettings.hpp"
 #include "mla/MlaModelStreaming.hpp"
 
@@ -139,7 +140,7 @@ namespace simaai::llima
 
         void flush(ExpertPhaseStats& stats);
         void submit();
-        std::vector<Eigen::bfloat16> select_host_topk(std::vector<int32_t>& indices);
+        std::vector<Eigen::bfloat16> select_host_topk(std::vector<int32_t>& indices, uint8_t layer);
         void queue_expert_chain(uint16_t moe_nt,
                                 uint8_t layer,
                                 std::span<const uint32_t> experts,
@@ -159,6 +160,7 @@ namespace simaai::llima
         LanguageModel& model_;
         FileProvider& files_;
         StreamedMoeConfig cfg_;
+        std::unique_ptr<QwenExpertBudget> budget_;
         // The expert source (one of them, by settings.source). Declared before the widths, whose
         // readers fetch through it, so it is closed after them.
         std::shared_ptr<PcieExpertTransport> transport_;

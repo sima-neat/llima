@@ -170,6 +170,22 @@ namespace simaai::llima
         if (!units.streamed_experts) { throw std::logic_error("StreamedMoe needs a streamed-MoE package"); }
         if (lm.is_spec_decode()) { throw std::runtime_error("Streamed MoE does not support speculative decoding"); }
         const auto& s = cfg_.settings;
+        const auto mask = get_env_string("SIMA_LLIMA_QWEN_EXPERT_MASK", std::string {});
+        if (!mask.empty())
+        {
+            if (s.qwen35_grouped != "full" || s.source != ExpertStreamingSettings::Source::Nvme
+                || !units.norm_topk_prob)
+            {
+                throw std::invalid_argument(
+                    "SIMA_LLIMA_QWEN_EXPERT_MASK requires full grouped Qwen, normalized routing and NVMe");
+            }
+            std::ifstream in(mask);
+            if (!in) { throw std::invalid_argument("Cannot open SIMA_LLIMA_QWEN_EXPERT_MASK file"); }
+            budget_ = std::make_unique<QwenExpertBudget>(in);
+            spdlog::warn(
+                "Experimental approximate Qwen routing enabled with {} resident experts and adaptive top-4/8 decode",
+                QwenExpertBudget::Resident);
+        }
         for (const uint16_t width : model_.get_compiled_widths())
         {
             const auto dir = fmt::format("{}/n{}", RecordsDir, width);
@@ -203,9 +219,11 @@ namespace simaai::llima
             {
                 grouped_qwen::check_index(state.index);
                 if ((width != 1 && width != grouped_qwen::Tokens)
-                    || decode_entries != static_cast<uint64_t>(decode.num_layers) * decode.num_experts)
+                    || (budget_ ? decode_entries < QwenExpertBudget::Resident + QwenExpertBudget::Scratch :
+                                  decode_entries != static_cast<uint64_t>(decode.num_layers) * decode.num_experts))
                 {
-                    throw std::runtime_error("Grouped Qwen requires widths 1/128 and cache space for all experts");
+                    throw std::runtime_error(
+                        "Grouped Qwen requires widths 1/128 and cache space for the selected policy");
                 }
                 continue;
             }
@@ -433,6 +451,7 @@ namespace simaai::llima
             add(2, "decode2");
             add(4, "decode4");
         }
+        if (nt == 1 && budget_) { add(4, "decode4"); }
         add(8, nt == 1 ? "decode8" : "prefill8x16");
     }
 
@@ -447,7 +466,10 @@ namespace simaai::llima
         const auto count = prefill ? Slots : indices.size();
         auto& kernel = width.grouped.at(count);
         std::vector<Slot> slots;
-        if (prefill) { slots = pack(indices, std::min(valid_rows_, nt)); }
+        if (prefill)
+        {
+            slots = pack(indices, std::min(valid_rows_, nt), budget_ ? values : std::span<const Eigen::bfloat16> {});
+        }
         else
         {
             for (const auto index : indices) { slots.push_back({ static_cast<uint32_t>(index) }); }
@@ -458,6 +480,29 @@ namespace simaai::llima
         std::vector<Eigen::bfloat16> selectors(prefill ? Slots * Rows * Tokens : 0);
         std::vector<Eigen::bfloat16> scales(prefill ? Slots * Rows : 0);
         store.cache->begin_batch();
+        // The router barrier has retired all previous-layer jobs. The trailing scratch
+        // records are never admitted into the resident cache and can be reused here.
+        std::array<uint32_t, 256> scratch {};
+        if (budget_ && prefill)
+        {
+            std::vector<ExpertReader::Request> reads;
+            for (const auto& slot : slots)
+            {
+                if (budget_->resident(layer, slot.expert) || scratch.at(slot.expert)) { continue; }
+                if (reads.size() >= QwenExpertBudget::Scratch) { throw std::logic_error("Expert scratch overflow"); }
+                const uint32_t id = store.cache->get_num_entries() - 1 - static_cast<uint32_t>(reads.size());
+                if (store.cache->get_entry(id).key >= 0) { throw std::logic_error("Expert scratch overlaps cache"); }
+                scratch.at(slot.expert) = id;
+                reads.push_back(make_read(store, { layer, slot.expert }, id));
+            }
+            if (!reads.empty())
+            {
+                const auto start = std::chrono::steady_clock::now();
+                store.reader->read(reads);
+                stats.read_ns += get_ns_since(start);
+                stats.misses += reads.size();
+            }
+        }
         size_t current = 0;
         for (size_t start = 0; start < slots.size(); start += count)
         {
@@ -474,10 +519,14 @@ namespace simaai::llima
                     continue;
                 }
                 const auto& slot = slots[start + i];
-                bool miss = false;
-                entries[i] = store.cache->acquire({ layer, slot.expert }, miss);
-                if (miss) { throw std::logic_error("Grouped expert missing after full preload"); }
-                ++stats.hits;
+                entries[i]       = scratch.at(slot.expert);
+                if (!entries[i])
+                {
+                    bool miss  = false;
+                    entries[i] = store.cache->acquire({ layer, slot.expert }, miss);
+                    if (miss) { throw std::logic_error("Grouped expert missing after preload"); }
+                    ++stats.hits;
+                }
                 for (uint32_t j = 0; j < slot.count; ++j)
                 {
                     const auto sel = slot.selection[j];
@@ -626,7 +675,8 @@ namespace simaai::llima
         }
         store->record_size = di.record_size;
         const uint64_t num_entries =
-            ExpertCache::compute_num_records(s.cache_bytes, di.record_size, di.num_layers, di.num_experts);
+            budget_ ? QwenExpertBudget::Resident + QwenExpertBudget::Scratch :
+                      ExpertCache::compute_num_records(s.cache_bytes, di.record_size, di.num_layers, di.num_experts);
         const auto layout = allocate_relocation_layout(
             std::vector<size_t>(num_entries, di.record_size), [&](const RelocationLayout& candidate) {
                 store->slabs.clear();
@@ -724,12 +774,14 @@ namespace simaai::llima
         log_phase("predictors and read-ahead readers");
         if (s.qwen35_grouped != "off")
         {
-            // A corpus hot list can omit rarely selected experts. Grouped execution
-            // needs every record resident, including those absent from that list.
+            // A corpus hot list can omit records required by the selected routing policy.
             std::vector<ExpertKey> keys;
             for (uint32_t layer = di.num_layers; layer-- > 0;)
             {
-                for (uint32_t expert = di.num_experts; expert-- > 0;) { keys.push_back({ layer, expert }); }
+                for (uint32_t expert = di.num_experts; expert-- > 0;)
+                {
+                    if (!budget_ || budget_->resident(layer, expert)) { keys.push_back({ layer, expert }); }
+                }
             }
             preload_records(keys);
         }
@@ -846,7 +898,7 @@ namespace simaai::llima
         MlaModelStreamingAccess::submit_queue(QueueDepth);
     }
 
-    std::vector<Eigen::bfloat16> StreamedMoe::select_host_topk(std::vector<int32_t>& indices)
+    std::vector<Eigen::bfloat16> StreamedMoe::select_host_topk(std::vector<int32_t>& indices, uint8_t layer)
     {
         // As the MLA router: the top_k largest logits in descending order (ties: lower expert id),
         // weighted by the softmax over those logits when norm_topk_prob, else over all experts.
@@ -859,6 +911,10 @@ namespace simaai::llima
         std::vector<float> logits(raw.begin(), raw.end());
         std::vector<int32_t> order(num_experts);
         std::iota(order.begin(), order.end(), 0);
+        if (budget_)
+        {
+            std::erase_if(order, [&](int32_t expert) { return !budget_->resident(layer, expert); });
+        }
         std::partial_sort(order.begin(), order.begin() + top_k, order.end(), [&](int32_t a, int32_t b) {
             return logits[a] > logits[b] || (logits[a] == logits[b] && a < b);
         });
@@ -1231,8 +1287,9 @@ namespace simaai::llima
         {
             // Top-k on the host: it dominated the router on the MLA, and the host waits here anyway.
             const auto route_start = std::chrono::steady_clock::now();
-            auto values = select_host_topk(indices);
-            if (grouped)
+            auto values            = select_host_topk(indices, layer);
+            if (budget_) { selected = QwenExpertBudget::decode_count(values, layer, decode_phase_); }
+            else if (grouped)
             {
                 selected = grouped_qwen::decode_count(values, layer, cfg_.settings.qwen35_grouped == "4-2-4",
                                                        decode_phase_);
@@ -1268,6 +1325,11 @@ namespace simaai::llima
         {
             grouped_values.resize(indices.size());
             model_.get_buffer(fmt::format("n{}_router_values", moe_nt)).download(grouped_values.data());
+            if (budget_)
+            {
+                budget_->select_prefill(indices, grouped_values, std::min(valid_rows_, moe_nt), layer,
+                                        model_.workspace_->rope.has_image_positions);
+            }
         }
         else
         {

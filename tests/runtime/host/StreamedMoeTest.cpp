@@ -13,6 +13,7 @@
 #include "language/streamed_moe/NvmeExpertSource.hpp"
 #include "language/streamed_moe/PcieExpertTransport.hpp"
 #include "language/streamed_moe/PcieProtocol.hpp"
+#include "language/streamed_moe/QwenExpertBudget.hpp"
 #include "language/streamed_moe/StreamingSettings.hpp"
 
 #include <unistd.h>
@@ -30,6 +31,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -645,6 +647,68 @@ namespace
             "Invalid model accepted");
     }
 
+    void test_qwen_budget()
+    {
+        using BF     = Eigen::bfloat16;
+        using Policy = simaai::llima::QwenExpertBudget;
+        namespace q  = simaai::llima::grouped_qwen;
+        std::string mask;
+        for (unsigned i = 0; i < 39; ++i) { mask += std::string(40, 'f') + std::string(24, '0') + "\n"; }
+        const auto parse = [](const std::string& s) {
+            std::istringstream in(s);
+            return Policy(in);
+        };
+        require_throws<std::invalid_argument>([&] { parse(mask); }, "Truncated bank mask accepted");
+        require_throws<std::invalid_argument>([&] { parse(mask + std::string(64, '0')); }, "Incomplete final layer");
+        mask += std::string(64, 'f');
+        require_throws<std::invalid_argument>([&] { parse(mask + "\nf"); }, "Trailing mask accepted");
+        require_throws<std::invalid_argument>([&] { parse("z" + mask.substr(1)); }, "Invalid mask character");
+        const auto policy = parse(mask);
+        require(policy.resident(38, 159) && !policy.resident(38, 160) && policy.resident(39, 255),
+                "Incorrect mask ordering");
+        require(uint64_t(Policy::Resident + Policy::Scratch) * 1585152 == 10500046848ULL,
+                "Incorrect expert allocation");
+
+        std::array<BF, 8> probabilities {};
+        probabilities.fill(BF(0.125f));
+        require(Policy::decode_count(probabilities, 4, true) == 8, "Diffuse distribution pruned");
+        probabilities[0] = BF(0.25f);
+        probabilities[7] = BF(0.f);
+        require(Policy::decode_count(probabilities, 4, false) == 8, "Last prefill row pruned");
+        require(Policy::decode_count(probabilities, 3, true) == 8 && Policy::decode_count(probabilities, 34, true) == 8,
+                "Outer decode layers pruned");
+        require(Policy::decode_count(probabilities, 33, true) == 4, "Concentrated decode kept all eight routes");
+        require(std::abs(float(probabilities[0]) - 0.25f / std::pow(.625f, .65f)) < .002f, "Retained mass scaling");
+
+        std::vector<int32_t> ids(128 * 8);
+        std::vector<BF> weights(ids.size(), BF(.125f));
+        // The first row has no resident matches. Other rows repeatedly use the same eight experts.
+        for (size_t i = 0; i < ids.size(); ++i) { ids[i] = static_cast<int32_t>(i % 8 + (i < 8 ? 200 : 0)); }
+        weights[2] = BF(.25f);
+        weights[7] = BF(0.f);
+        policy.select_prefill(ids, weights, 128, 5, true);
+        const auto slots = q::pack(ids, 128, weights);
+        require(slots.front().expert == 202 && slots.front().count == 1, "Missing strongest fallback route");
+        std::array<unsigned, 128> hits {};
+        for (const auto& slot : slots)
+        {
+            require(slot.count <= q::Rows, "Slot exceeds its template");
+            for (uint32_t i = 0; i < slot.count; ++i)
+            {
+                const auto k = slot.selection[i];
+                require(float(weights[k]) > 0 && slot.expert == static_cast<uint32_t>(ids[k]), "Packed invalid route");
+                ++hits[k / 8];
+            }
+        }
+        require(hits[0] == 1 && std::all_of(hits.begin(), hits.end(), [](auto count) { return count > 0; }),
+                "Prefill row has no routed expert");
+        require_throws<std::invalid_argument>([&] { policy.select_prefill(ids, weights, 129, 0, false); },
+                                              "Invalid rows");
+        weights[0] = BF(-1.f);
+        require_throws<std::runtime_error>([&] { policy.select_prefill(ids, weights, 128, 0, false); },
+                                           "Negative weight");
+    }
+
     void test_settings()
     {
         const auto defaults = StreamedMoeConfig::parse(R"({"lm_cfg": {"moe_cfg": {"num_experts": 256,
@@ -723,6 +787,7 @@ int main()
         test_predictor();
         test_records();
         test_grouped_qwen();
+        test_qwen_budget();
         test_settings();
         test_kv_heads();
     }

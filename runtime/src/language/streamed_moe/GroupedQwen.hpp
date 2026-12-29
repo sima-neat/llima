@@ -65,11 +65,46 @@ namespace simaai::llima::grouped_qwen
         std::array<uint32_t, Rows> selection {};
     };
 
-    inline std::vector<Slot> pack(std::span<const int32_t> indices, uint16_t rows)
+    inline std::vector<Slot>
+    pack(std::span<const int32_t> indices, uint16_t rows, std::span<const Eigen::bfloat16> weights = {})
     {
-        if (!rows || rows > Tokens || indices.size() < rows * Slots)
+        if (!rows || rows > Tokens || indices.size() < rows * Slots
+            || (!weights.empty() && weights.size() < rows * Slots))
         {
             throw std::invalid_argument("Invalid grouped prefill rows");
+        }
+        // Preserve the full router's first-seen expert order, even if its first
+        // occurrence was removed. Split popular experts into consecutive jobs.
+        if (!weights.empty())
+        {
+            std::array<std::vector<uint32_t>, 256> routes;
+            std::array<bool, 256> seen {};
+            std::vector<uint32_t> order;
+            for (uint32_t i = 0; i < rows * Slots; ++i)
+            {
+                const auto expert = static_cast<uint32_t>(indices[i]);
+                if (!seen.at(expert))
+                {
+                    order.push_back(expert);
+                    seen[expert] = true;
+                }
+                if (float(weights[i]) > 0) { routes[expert].push_back(i); }
+            }
+            std::vector<Slot> result;
+            for (auto expert : order)
+            {
+                for (auto i : routes[expert])
+                {
+                    if (result.empty() || result.back().expert != expert || result.back().count == Rows)
+                    {
+                        result.push_back({ expert });
+                    }
+                    auto& slot                   = result.back();
+                    slot.selection[slot.count++] = i;
+                }
+            }
+            if (result.empty()) { throw std::invalid_argument("Empty Qwen prefill routes"); }
+            return result;
         }
         std::array<int, 256> active;
         active.fill(-1);

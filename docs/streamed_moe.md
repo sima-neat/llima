@@ -202,6 +202,38 @@ checks filter and scale layouts across widths before sharing one 1,585,152-byte
 record per expert. Regenerate indexes and records for a new build. An older bank
 with the same stride alone does not establish compatibility.
 
+### Optional reduced expert bank
+
+For the grouped Qwen3.5-35B-A3B package above, build the 4- and 8-expert kernels with
+the existing configuration. Keep `qwen35_grouped` set to `"full"`, use the NVMe
+source and copy [the example mask](../tools/qwen35_experts.txt) to the device. Set
+this variable in the runtime process before loading the model.
+
+```bash
+export SIMA_LLIMA_QWEN_EXPERT_MASK=/media/nvme/qwen35_experts.txt
+```
+
+This is an **approximate** policy. Unset the variable and reload to restore full
+routing. The mask has 40 lines of 64 lowercase hexadecimal digits each, with
+expert 0 in the most significant bit. Each of the first 39 layers retains 160
+experts. The last retains all 256. The example ranks experts by accumulated
+normalized routing weight in text and image calibration prompts, using the
+prefill share plus 0.65 times the decode share. Recheck quality on your inputs.
+
+The mask limits the expert allocation to 6,496 resident records plus 128 scratch
+records (10,500,046,848 bytes). The configuration's cache limit must still allow
+full routing when the override is absent. Keep the entire original bank on NVMe.
+For prefill the runtime ranks groups of up to 16 rows, targeting 88 slots for
+text or 40 for images, plus 16 on layers 0–2 and 36–38. It keeps at least one
+route per row. A row without a resident match reads its strongest expert into
+scratch. Decode ranks only resident experts. Layers 4–33 retain four when their
+normalized mass reaches 0.56, otherwise eight. Other layers keep eight.
+
+The example mask was evaluated using a compatibility worker with a paired
+128 px encoder and 3×3 pooled image features. Native end-to-end timing requires
+a compatible Runner and a separate benchmark. The expert allocation excludes
+vision, language, operating system and other device memory.
+
 ### Optional image optimizations
 
 With the matching C++ runtime, `SIMA_LLIMA_QWEN_FAST=1` parallelizes preprocessing
