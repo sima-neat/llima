@@ -70,6 +70,7 @@ namespace simaai::llima
         uint32_t prefetch_topk     = 10;
         uint32_t prefetch_far_topk = 8;
         bool fixed_order           = false;
+        std::string qwen35_grouped = "off";
         Source source              = Source::Pcie;
         Pcie pcie;
         Nvme nvme;

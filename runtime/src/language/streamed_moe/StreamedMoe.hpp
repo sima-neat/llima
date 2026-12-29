@@ -116,6 +116,7 @@ namespace simaai::llima
             std::filesystem::path template_elf;
             std::shared_ptr<RecordStore> store;
             std::vector<MlaModelWithBuffer> slot_models;
+            std::map<size_t, MlaModelWithBuffer> grouped; // number of experts -> fused program
             std::unique_ptr<ExpertSlotPool> pool;
             uint32_t num_slots = 0;
             std::vector<PrefetchBatch> prefetch; // decode width only
@@ -129,6 +130,9 @@ namespace simaai::llima
         Width& get_width(uint16_t moe_nt) { return widths_.at(moe_nt); }
         // Read of key into cache entry `entry`.
         [[nodiscard]] static ExpertReader::Request make_read(const RecordStore& store, ExpertKey key, uint32_t entry);
+        void define_grouped(Width& width, uint16_t nt);
+        void queue_grouped(uint16_t nt, uint8_t layer, std::span<const int32_t> indices,
+                           std::span<const Eigen::bfloat16> values, const MlaBufferSlice& output);
         void bind_slot(Width& width, uint32_t slot, uint32_t entry);
         std::unique_ptr<ExpertReader> create_reader(bool urgent);
         void verify_landed(const ExpertReader::Request& request);
@@ -147,6 +151,7 @@ namespace simaai::llima
         void start_decode_prediction(uint8_t layer);
         void start_prefill_prediction(uint8_t layer, uint16_t moe_nt, uint16_t rows);
         void preload(std::istream& hot_list);
+        void preload_records(const std::vector<ExpertKey>& keys);
         void save_usage() const;
         void dump_route(uint8_t layer, std::span<const uint32_t> experts);
         void report_stats(bool decode, double seconds, uint64_t tokens) const;

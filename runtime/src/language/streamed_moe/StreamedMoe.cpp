@@ -18,6 +18,7 @@
 
 #include "Utils.hpp"
 #include "language/LanguageModelState.hpp"
+#include "language/streamed_moe/GroupedQwen.hpp"
 #include "language/streamed_moe/NvmeExpertSource.hpp"
 #include "language/streamed_moe/PcieExpertTransport.hpp"
 #include "mla/MlaModelStreaming.hpp"
@@ -198,6 +199,16 @@ namespace simaai::llima
             ExpertCache::compute_num_records(s.cache_bytes, decode.record_size, decode.num_layers, decode.num_experts);
         for (auto& [width, state] : widths_)
         {
+            if (s.qwen35_grouped != "off")
+            {
+                grouped_qwen::check_index(state.index);
+                if ((width != 1 && width != grouped_qwen::Tokens)
+                    || decode_entries != static_cast<uint64_t>(decode.num_layers) * decode.num_experts)
+                {
+                    throw std::runtime_error("Grouped Qwen requires widths 1/128 and cache space for all experts");
+                }
+                continue;
+            }
             // Decode: one slot per cache entry, so each entry is bound once. Prefill: prefill_slots, at
             // least two batches (the next batch is bound while the current one runs).
             state.num_slots    = width == single ?
@@ -277,7 +288,15 @@ namespace simaai::llima
         {
             define(fmt::format("n{}_router_values", nt), { nt, top_k });
             define(fmt::format("n{}_router_indices", nt), { nt, top_k }, "int32");
-            define(fmt::format("n{}_moe_chain_weights", nt), { static_cast<size_t>(units.num_experts) * nt, 1 });
+            if (cfg_.settings.qwen35_grouped != "off")
+            {
+                define("moe_selectors", { grouped_qwen::Slots * grouped_qwen::Rows, nt });
+                define("moe_scales", { grouped_qwen::Slots * grouped_qwen::Rows, 1 });
+            }
+            else
+            {
+                define(fmt::format("n{}_moe_chain_weights", nt), { static_cast<size_t>(units.num_experts) * nt, 1 });
+            }
         }
         if (nt == get_single_width())
         {
@@ -363,6 +382,7 @@ namespace simaai::llima
         }
 
         auto& width = get_width(moe_nt);
+        if (cfg_.settings.qwen35_grouped != "off") { return define_grouped(width, moe_nt); }
         if (!width.slot_models.empty()) { return; }
         // Default bindings fix the template's port shapes; every job overrides them.
         const std::vector<MlaBufferSlice> ifms {
@@ -382,6 +402,122 @@ namespace simaai::llima
         width.acc[0]      = &model_.get_buffer(fmt::format("n{}_moe_acc0", moe_nt));
         width.acc[1]      = &model_.get_buffer(fmt::format("n{}_moe_acc1", moe_nt));
         width.norm_hidden = &model_.get_buffer(fmt::format("n{}_norm_hidden", moe_nt));
+    }
+
+    void StreamedMoe::define_grouped(Width& width, uint16_t nt)
+    {
+        if (!width.grouped.empty()) { return; }
+        width.norm_hidden = &model_.get_buffer(fmt::format("n{}_norm_hidden", nt));
+        width.acc[0] = &model_.get_buffer(fmt::format("n{}_moe_acc0", nt));
+        width.acc[1] = &model_.get_buffer(fmt::format("n{}_moe_acc1", nt));
+        const auto add = [&](size_t count, const std::string& name) {
+            std::vector<MlaBufferSlice> inputs { width.norm_hidden, width.acc[0] };
+            if (nt == 1)
+            {
+                auto& weights = model_.get_buffer("n1_moe_wslots");
+                for (uint32_t j = 0; j < count; ++j)
+                {
+                    inputs.emplace_back(&weights, std::vector<uint32_t> { j, 0 }, std::vector<uint32_t> { 1, 1 });
+                }
+            }
+            else
+            {
+                inputs.emplace_back(&model_.get_buffer("moe_selectors"));
+                inputs.emplace_back(&model_.get_buffer("moe_scales"));
+            }
+            width.grouped.try_emplace(count, model_.reserve_elf("moe_" + name), std::move(inputs),
+                                      std::vector<MlaBufferSlice> { width.acc[1] });
+        };
+        if (nt == 1 && cfg_.settings.qwen35_grouped == "4-2-4")
+        {
+            add(2, "decode2");
+            add(4, "decode4");
+        }
+        add(8, nt == 1 ? "decode8" : "prefill8x16");
+    }
+
+    void StreamedMoe::queue_grouped(uint16_t nt, uint8_t layer, std::span<const int32_t> indices,
+                                    std::span<const Eigen::bfloat16> values, const MlaBufferSlice& output)
+    {
+        using namespace grouped_qwen;
+        auto& width = get_width(nt);
+        auto& store = *width.store;
+        auto& stats = stats_[decode_phase_ ? 1 : 0];
+        const bool prefill = nt != 1;
+        const auto count = prefill ? Slots : indices.size();
+        auto& kernel = width.grouped.at(count);
+        std::vector<Slot> slots;
+        if (prefill) { slots = pack(indices, std::min(valid_rows_, nt)); }
+        else
+        {
+            for (const auto index : indices) { slots.push_back({ static_cast<uint32_t>(index) }); }
+        }
+
+        std::vector<MlaRelocBinding> ports;
+        ports.reserve(count * width.index.sections.size());
+        std::vector<Eigen::bfloat16> selectors(prefill ? Slots * Rows * Tokens : 0);
+        std::vector<Eigen::bfloat16> scales(prefill ? Slots * Rows : 0);
+        store.cache->begin_batch();
+        size_t current = 0;
+        for (size_t start = 0; start < slots.size(); start += count)
+        {
+            // The previous batch shares these inputs and relocation ports.
+            if (start != 0) { flush(stats); }
+            std::fill(selectors.begin(), selectors.end(), Eigen::bfloat16(0.0f));
+            std::fill(scales.begin(), scales.end(), Eigen::bfloat16(0.0f));
+            std::array<uint32_t, Slots> entries {};
+            for (size_t i = 0; i < count; ++i)
+            {
+                if (start + i >= slots.size())
+                {
+                    entries[i] = entries[0]; // padding has zero selectors and scales
+                    continue;
+                }
+                const auto& slot = slots[start + i];
+                bool miss = false;
+                entries[i] = store.cache->acquire({ layer, slot.expert }, miss);
+                if (miss) { throw std::logic_error("Grouped expert missing after full preload"); }
+                ++stats.hits;
+                for (uint32_t j = 0; j < slot.count; ++j)
+                {
+                    const auto sel = slot.selection[j];
+                    const auto row = i * Rows + j;
+                    selectors[row * Tokens + sel / Slots] = Eigen::bfloat16(1.0f);
+                    scales[row] = values[sel];
+                }
+            }
+            if (prefill)
+            {
+                model_.get_buffer("moe_selectors").upload(selectors.data());
+                model_.get_buffer("moe_scales").upload(scales.data());
+            }
+            // Sorted ELF ports: all slots' filters, then all slots' scales.
+            const auto bind_start = std::chrono::steady_clock::now();
+            ports.clear();
+            for (size_t base : { 0u, 3u })
+            {
+                for (size_t i = 0; i < count; ++i)
+                {
+                    const auto& entry = store.cache->get_entry(entries[i]);
+                    for (size_t k = base; k < base + 3; ++k)
+                    {
+                        const auto& section = width.index.sections[k];
+                        ports.push_back({ store.slabs.at(entry.slab).get(), entry.offset + section.offset, section.size });
+                    }
+                }
+            }
+            MlaModelStreamingAccess::bind_relocation(kernel, ports);
+            stats.rebind_ns += get_ns_since(bind_start);
+            ++stats.rebinds;
+            const bool last = start + count >= slots.size();
+            std::map<uint8_t, MlaBufferSlice> in { { 1, width.acc[current] } };
+            std::map<uint8_t, MlaBufferSlice> out { { 0, last ? output : MlaBufferSlice { width.acc[1 - current] } } };
+            kernel.add_to_queue(&in, &out);
+            submit();
+            if (start == 0) { stats.first_submit_ns += get_ns_since(router_done_); }
+            ++stats.expert_jobs;
+            current = 1 - current;
+        }
     }
 
     ExpertReader::Request StreamedMoe::make_read(const RecordStore& store, ExpertKey key, uint32_t entry)
@@ -514,17 +650,21 @@ namespace simaai::llima
         {
             auto& state = entry.second;
             state.store = store;
+            if (!state.grouped.empty()) { continue; }
             state.pool  = std::make_unique<ExpertSlotPool>(
                 state.num_slots, [this, &state](uint32_t slot, uint32_t entry) { bind_slot(state, slot, entry); });
         }
         decode.store->reader = create_reader(PcieExpertTransport::DemandReadsFirst);
         log_phase("slot pools and reader");
-        const auto bind_start = std::chrono::steady_clock::now();
-        decode.pool->bind_all(store->cache->get_num_entries());
-        decode.rebind_ns = 0;
-        spdlog::info("Streamed MoE: bound {} decode template slots in {:.1f} s", decode.pool->get_num_slots(),
-                     std::chrono::duration<double>(std::chrono::steady_clock::now() - bind_start).count());
-        log_phase("relocation binds");
+        if (decode.pool)
+        {
+            const auto bind_start = std::chrono::steady_clock::now();
+            decode.pool->bind_all(store->cache->get_num_entries());
+            decode.rebind_ns = 0;
+            spdlog::info("Streamed MoE: bound {} decode template slots in {:.1f} s", decode.pool->get_num_slots(),
+                         std::chrono::duration<double>(std::chrono::steady_clock::now() - bind_start).count());
+            log_phase("relocation binds");
+        }
 
         if (s.debug.verify_crc)
         {
@@ -540,7 +680,7 @@ namespace simaai::llima
         }
 
         // Read-ahead predicts one token's experts: each decode token, and each prompt row of a prefill chunk.
-        if (s.prefetch_topk > 0)
+        if (s.qwen35_grouped == "off" && s.prefetch_topk > 0)
         {
             const uint32_t hidden = model_.cfg_.lm_cfg.hidden_size;
             predictor_            = load_predictor(files_, fmt::format("{}/{}", RecordsDir, RouterGates), di.num_layers,
@@ -582,7 +722,18 @@ namespace simaai::llima
             route_dump_far_.assign(di.num_layers, {});
         }
         log_phase("predictors and read-ahead readers");
-        if (const auto hot_list = read_optional(files_, fmt::format("{}/{}", RecordsDir, HotList)))
+        if (s.qwen35_grouped != "off")
+        {
+            // A corpus hot list can omit rarely selected experts. Grouped execution
+            // needs every record resident, including those absent from that list.
+            std::vector<ExpertKey> keys;
+            for (uint32_t layer = di.num_layers; layer-- > 0;)
+            {
+                for (uint32_t expert = di.num_experts; expert-- > 0;) { keys.push_back({ layer, expert }); }
+            }
+            preload_records(keys);
+        }
+        else if (const auto hot_list = read_optional(files_, fmt::format("{}/{}", RecordsDir, HotList)))
         {
             std::istringstream in(*hot_list);
             preload(in);
@@ -615,6 +766,13 @@ namespace simaai::llima
         const size_t keep_free = cfg_.settings.preload.keep_free;
         const size_t capacity  = cache.get_num_entries() > keep_free ? cache.get_num_entries() - keep_free : 0;
         if (keys.size() > capacity) { keys.resize(capacity); }
+        preload_records(keys);
+    }
+
+    void StreamedMoe::preload_records(const std::vector<ExpertKey>& keys)
+    {
+        auto& decode = widths_.at(get_single_width());
+        auto& cache = *decode.store->cache;
         const auto start = std::chrono::steady_clock::now();
         // Acquire the least important first, so the most important end up most recently used.
         std::vector<ExpertReader::Request> reads;
@@ -1066,11 +1224,19 @@ namespace simaai::llima
         std::vector<int32_t> indices(static_cast<size_t>(moe_nt) * top_k);
         std::vector<uint32_t> experts;
         std::vector<MlaBufferSlice> weights;
+        const bool grouped = cfg_.settings.qwen35_grouped != "off";
+        std::vector<Eigen::bfloat16> grouped_values;
+        size_t selected = top_k;
         if (moe_nt == 1)
         {
             // Top-k on the host: it dominated the router on the MLA, and the host waits here anyway.
             const auto route_start = std::chrono::steady_clock::now();
-            const auto values      = select_host_topk(indices);
+            auto values = select_host_topk(indices);
+            if (grouped)
+            {
+                selected = grouped_qwen::decode_count(values, layer, cfg_.settings.qwen35_grouped == "4-2-4",
+                                                       decode_phase_);
+            }
             if (!weight_slots_)
             {
                 weight_slots_ = &model_.get_buffer("n1_moe_wslots");
@@ -1095,7 +1261,13 @@ namespace simaai::llima
 
         if (moe_nt == 1)
         {
-            for (uint16_t j = 0; j < top_k; ++j) { experts.push_back(static_cast<uint32_t>(indices[j])); }
+            for (size_t j = 0; j < selected; ++j) { experts.push_back(static_cast<uint32_t>(indices[j])); }
+            indices.resize(selected);
+        }
+        else if (grouped)
+        {
+            grouped_values.resize(indices.size());
+            model_.get_buffer(fmt::format("n{}_router_values", moe_nt)).download(grouped_values.data());
         }
         else
         {
@@ -1162,7 +1334,8 @@ namespace simaai::llima
         const std::span<const MlaBufferSlice> chain_weights =
             moe_nt == 1 ? std::span<const MlaBufferSlice>(weight_slot_slices_.data(), experts.size()) :
                           std::span<const MlaBufferSlice>(weights);
-        queue_expert_chain(moe_nt, layer, experts, chain_weights, chain_output_.at(key), start_prediction);
+        if (grouped) { queue_grouped(moe_nt, layer, indices, grouped_values, chain_output_.at(key)); }
+        else { queue_expert_chain(moe_nt, layer, experts, chain_weights, chain_output_.at(key), start_prediction); }
         if (units.expert_output_norm) { moe_combine_.at(key).add_to_queue(); }
         if (is_last) { final_head_.at(key).add_to_queue(); }
 

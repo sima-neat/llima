@@ -61,7 +61,7 @@ namespace simaai::llima
         if (!doc.contains("expert_streaming") || doc.at("expert_streaming").is_null()) { return cfg; }
         const auto& es = doc.at("expert_streaming");
         reject_unknown(es,
-                       { "cache_bytes", "prefill_slots", "prefetch_topk", "prefetch_far_topk", "fixed_order", "source",
+                       { "cache_bytes", "prefill_slots", "prefetch_topk", "prefetch_far_topk", "fixed_order", "source", "qwen35_grouped",
                          "pcie", "nvme", "preload", "debug" },
                        "expert_streaming");
         auto& s = cfg.settings;
@@ -70,6 +70,20 @@ namespace simaai::llima
         read(es, "prefetch_topk", s.prefetch_topk);
         read(es, "prefetch_far_topk", s.prefetch_far_topk);
         read(es, "fixed_order", s.fixed_order);
+        read(es, "qwen35_grouped", s.qwen35_grouped);
+        if (s.qwen35_grouped != "off")
+        {
+            if (s.qwen35_grouped != "full" && s.qwen35_grouped != "4-2-4")
+            {
+                throw std::runtime_error("expert_streaming.qwen35_grouped must be off, full or 4-2-4");
+            }
+            if (!cfg.units.streamed_experts || cfg.units.expert_output_norm || cfg.units.num_experts != 256
+                || cfg.units.num_experts_per_tok != 8 || lm.at("num_hidden_layers") != 40 || lm.at("hidden_size") != 2048
+                || !lm.at("moe_cfg").value("split_expert_int4", false))
+            {
+                throw std::runtime_error("Grouped routing requires Qwen3.5-35B-A3B split INT4 templates");
+            }
+        }
         if (es.contains("source") && !es.at("source").is_null())
         {
             const auto source = es.at("source").get<std::string>();

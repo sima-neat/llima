@@ -9,6 +9,7 @@
 #include "language/streamed_moe/ExpertReader.hpp"
 #include "language/streamed_moe/ExpertRecords.hpp"
 #include "language/streamed_moe/ExpertSlotPool.hpp"
+#include "language/streamed_moe/GroupedQwen.hpp"
 #include "language/streamed_moe/NvmeExpertSource.hpp"
 #include "language/streamed_moe/PcieExpertTransport.hpp"
 #include "language/streamed_moe/PcieProtocol.hpp"
@@ -602,6 +603,48 @@ namespace
         require(other.get_num_key_value_heads(LayerType::SlidingAttention) == 2, "Uniform KV heads");
     }
 
+    void test_grouped_qwen()
+    {
+        namespace q = simaai::llima::grouped_qwen;
+        std::vector<int32_t> indices(128 * 8, -1);
+        for (int row = 0; row < 33; ++row)
+        {
+            for (int j = 0; j < 8; ++j) { indices[row * 8 + j] = j; }
+        }
+        const auto slots = q::pack(indices, 33);
+        require(slots.size() == 24, "Popular experts must span multiple slots");
+        std::vector<unsigned> seen(33 * 8);
+        for (const auto& slot : slots)
+        {
+            require(slot.count <= 16, "Expert slot overflow");
+            for (uint32_t j = 0; j < slot.count; ++j)
+            {
+                const auto sel = slot.selection[j];
+                require(slot.expert == sel % 8 && sel < seen.size(), "Incorrect token routing");
+                ++seen[sel];
+            }
+        }
+        require(std::all_of(seen.begin(), seen.end(), [](auto n) { return n == 1; }), "Lost or duplicated route");
+        require_throws<std::out_of_range>([&] { q::pack(indices, 34); }, "Invalid expert accepted");
+        for (unsigned layer = 0; layer < 40; ++layer)
+        {
+            std::vector<Eigen::bfloat16> weights(8, Eigen::bfloat16(0.125f));
+            require(q::decode_count(weights, layer, true, false) == 8, "Prefill must keep full routing");
+            require(q::decode_count(weights, layer, false, true) == 8, "Full decode pruned");
+            const auto n = layer < 4 || layer >= 32 ? 4u : 2u;
+            require(q::decode_count(weights, layer, true, true) == n, "Incorrect reduced policy");
+            require(std::abs(float(weights[0]) - 0.125f / std::pow(n / 8.0f, 0.65f)) < 0.002f,
+                    "Incorrect retained mass scaling");
+        }
+        const auto config = StreamedMoeConfig::parse(R"({"lm_cfg": {"num_hidden_layers": 40, "hidden_size": 2048,
+            "moe_cfg": {"streamed_experts": true, "num_experts": 256, "num_experts_per_tok": 8,
+            "split_expert_int4": true}}, "expert_streaming": {"qwen35_grouped": "full"}})");
+        require(config.settings.qwen35_grouped == "full", "Failed to parse grouped settings");
+        require_throws<std::runtime_error>(
+            [] { StreamedMoeConfig::parse(R"({"lm_cfg": {}, "expert_streaming": {"qwen35_grouped": "full"}})"); },
+            "Invalid model accepted");
+    }
+
     void test_settings()
     {
         const auto defaults = StreamedMoeConfig::parse(R"({"lm_cfg": {"moe_cfg": {"num_experts": 256,
@@ -679,6 +722,7 @@ int main()
         test_slot_pool();
         test_predictor();
         test_records();
+        test_grouped_qwen();
         test_settings();
         test_kv_heads();
     }

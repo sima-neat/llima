@@ -186,6 +186,16 @@ baseline use 448 for both dimensions and BF16 for all vision layers.
   `ConvAttrs.reloc_block_quantize`. Set both `EXPERT` widths to `A_BF16_W_INT4`.
   This path reads the original floating-point weights during quantization. With
   `qwen35_grouped` omitted it can use ordinary streaming and a smaller cache.
+- **Grouped full routing** requires split INT4 and width 128. The compiler builds
+  the grouped MPKs and validates every slot against the single-expert template.
+  The runtime loads all 10,240 records before inference, bypassing hot-list limits
+  and read-ahead. Allow 15.12 GiB for the bank plus memory for the remaining model
+  and runtime. Each decode layer runs eight selected experts in one job. Prefill
+  packs eight slots of 16 rows per job and splits popular experts across slots.
+- **Experimental reduced routing** uses `"qwen35_grouped": "4-2-4"`. Decode keeps
+  four experts in layers 0–3 and 32–39 and two elsewhere. It rescales retained
+  weights by their mass raised to −0.65. Prefill keeps all eight. This can change
+  generated answers. Compare it separately against full routing.
 
 The split record writer packs weights offline directly from the checkpoint. It
 checks filter and scale layouts across widths before sharing one 1,585,152-byte
