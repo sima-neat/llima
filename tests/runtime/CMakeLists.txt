@@ -1,11 +1,37 @@
 # These are internal runtime tests; private headers are never exported to consumers.
 include_directories("${PROJECT_SOURCE_DIR}/runtime/src")
 add_subdirectory(host)
+find_package(Threads REQUIRED)
 install(TARGETS sima_lmm_attention_cache_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_eagle3_tree_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_cache_slots_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_relocation_layout_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
 install(TARGETS sima_lmm_rope_tables_test RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+install(TARGETS sima_lmm_audio_settings_test sima_lmm_mla_environment_test
+    RUNTIME DESTINATION lib/sima-lmm/tests COMPONENT extras)
+
+
+add_executable(sima_lmm_audio_generation_test AudioGenerationTest.cpp
+    "${PROJECT_SOURCE_DIR}/runtime/src/language/AudioGeneration.cpp")
+target_link_libraries(sima_lmm_audio_generation_test PRIVATE PkgConfig::FFTW3 Threads::Threads)
+target_compile_options(sima_lmm_audio_generation_test PRIVATE -UNDEBUG)
+add_test(NAME runtime.audio_generation COMMAND sima_lmm_audio_generation_test)
+set_tests_properties(runtime.audio_generation PROPERTIES LABELS "devkit;runtime;unit;audio" TIMEOUT 30)
+add_executable(sima_lmm_lfm2_audio_smoke Lfm2AudioSmoke.cpp)
+add_executable(sima_lmm_lfm2_audio_prefill_test Lfm2AudioPrefillTest.cpp)
+add_executable(sima_lmm_audio_component_test AudioComponentTest.cpp)
+add_executable(sima_lmm_audio_model_test AudioModelTest.cpp)
+foreach(audio_test IN ITEMS sima_lmm_lfm2_audio_smoke sima_lmm_lfm2_audio_prefill_test sima_lmm_audio_component_test sima_lmm_audio_model_test)
+    target_link_libraries(${audio_test} PRIVATE sima_lmm_runtime)
+    set_target_properties(${audio_test} PROPERTIES INSTALL_RPATH "$ORIGIN/../..;${CMAKE_INSTALL_FULL_LIBDIR}")
+endforeach()
+add_test(NAME runtime.lfm_audio.lfm25
+    COMMAND /usr/bin/python3 ${CMAKE_CURRENT_SOURCE_DIR}/run_lfm_audio_test.py
+            $<TARGET_FILE:sima_lmm_audio_model_test> lfm25)
+set_tests_properties(runtime.lfm_audio.lfm25 PROPERTIES
+    LABELS "devkit;runtime;mla;genai;audio;long" RESOURCE_LOCK mla TIMEOUT 900)
+install(FILES prepare_lfm_audio_models.py run_lfm_audio_test.py lfm_audio_models.json
+    DESTINATION lib/sima-lmm/tests COMPONENT extras)
 
 add_executable(sima_lmm_embedding_offload_generation_test EmbeddingOffloadGenerationTest.cpp)
 target_link_libraries(sima_lmm_embedding_offload_generation_test PRIVATE sima_lmm_runtime)
@@ -194,6 +220,11 @@ set_tests_properties(
 
 install(
     TARGETS
+        sima_lmm_audio_generation_test
+        sima_lmm_lfm2_audio_smoke
+        sima_lmm_lfm2_audio_prefill_test
+        sima_lmm_audio_component_test
+        sima_lmm_audio_model_test
         sima_lmm_embedding_offload_generation_test
         sima_lmm_embedding_offload_test
         sima_lmm_mla_rt_lifecycle_test
@@ -218,6 +249,12 @@ install(
 install(
     FILES
         CMakeLists.txt
+        AudioGenerationTest.cpp
+        AudioComponentTest.cpp
+        AudioModelTest.cpp
+        AudioTestUtils.hpp
+        Lfm2AudioSmoke.cpp
+        Lfm2AudioPrefillTest.cpp
         EmbeddingOffloadGenerationTest.cpp
         EmbeddingOffloadTest.cpp
         "${PROJECT_SOURCE_DIR}/runtime/src/language/EmbeddingOffload.hpp"

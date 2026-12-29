@@ -65,6 +65,8 @@ DEVKIT_PATHS = frozenset(
         "toolchain-sima.cmake",
         "tools/install_llima.sh",
         "tools/resolve_dependencies.py",
+        "tools/ci/publish_lfm_audio_fixtures.py",
+        "tests/ci/test_lfm_audio_fixtures.py",
     }
 )
 

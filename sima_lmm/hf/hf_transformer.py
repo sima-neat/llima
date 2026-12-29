@@ -274,10 +274,22 @@ class LocalHuggingFaceModel:
         if not directory.is_dir():
             raise NotADirectoryError(f"Expected a Hugging Face model directory: {directory}")
         # Load model config
-        config_file = find_file(directory=directory, filename="config.json", resolve=False)
+        config_file = directory / "config.json"
+        if not config_file.is_file():
+            config_file = find_file(directory=directory, filename="config.json", resolve=False)
         if config_file is None or not config_file.is_file():
             raise FileNotFoundError(f"Model config.json not found in {directory}")
-        hf_config = AutoConfig.from_pretrained(config_file.parent)
+        with config_file.open(encoding="utf-8") as stream:
+            source_config = json.load(stream)
+        if "Lfm2AudioForConditionalGeneration" in source_config.get("architectures", []):
+            raise NotImplementedError(
+                "LFM2 Audio requires the explicit experimental component compiler: "
+                "scripts/gen_models--liquidai--lfm2_audio.py. "
+                "The standard llima-compile/runtime entry points do not register "
+                "this audio architecture. See docs/lfm2_audio_development.md."
+            )
+        directory = config_file.parent
+        hf_config = AutoConfig.from_pretrained(directory)
         config = hf_config.to_dict()
 
         # HF has head_dim to be None for Mistral model
@@ -289,8 +301,8 @@ class LocalHuggingFaceModel:
 
         # Load and verify HF Index File
         # Some small models do not have an index file, so we need to build one here.
-        weight_file = find_file(directory=directory, filename=HF_SINGLE_MODEL_FILENAME)
-        if weight_file is not None and weight_file.is_file():
+        weight_file = directory / HF_SINGLE_MODEL_FILENAME
+        if weight_file.is_file():
             # Handles the case where only a single .safetensors file is found.
             # This means there is no .index.json, so the weight-map needs to be build manually.
             # Weight-map structure {'model_param_name': 'safetensors_file_name'}
@@ -300,10 +312,8 @@ class LocalHuggingFaceModel:
             index_data = {'weight_map': dict.fromkeys(tensor_names, HF_SINGLE_MODEL_FILENAME)}
         else:
             # There is no `model.safetensors`, so we use the `model.safetensors.index.json`.
-            index_file = find_file(
-                directory=directory, filename=HF_WEIGHT_INDEX_FILENAME
-            )
-            if index_file is None or not index_file.is_file():
+            index_file = directory / HF_WEIGHT_INDEX_FILENAME
+            if not index_file.is_file():
                 raise FileNotFoundError(
                     f"Model weights not found in {directory}: expected "
                     f"{HF_SINGLE_MODEL_FILENAME} or {HF_WEIGHT_INDEX_FILENAME}"
@@ -313,7 +323,7 @@ class LocalHuggingFaceModel:
             # Check Weights
             safetensors_filenames = set(index_data['weight_map'].values())
             weight_files = {
-                filename: find_file(directory=directory, filename=filename)
+                filename: directory / filename
                 for filename in safetensors_filenames
             }
         missing_weights = sorted(

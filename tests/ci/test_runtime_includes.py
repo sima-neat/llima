@@ -55,6 +55,16 @@ class RuntimeIncludesTest(unittest.TestCase):
         self.assertTrue(self.errors({"runtime/src/Utils.cpp": '#include "new_api.hpp"',
                                     "runtime/include/sima_lmm/new_api.hpp": ""}))
 
+    def test_example_http_server_must_use_the_public_model_api(self):
+        source = "examples/lfm2_audio/Server.cpp"
+        self.assertTrue(self.errors({source: '#include "language/Lfm2AudioModel.hpp"',
+                                    "runtime/src/language/Lfm2AudioModel.hpp": ""}))
+        self.assertEqual(self.errors({source: '#include <sima_lmm/AudioModel.hpp>',
+                                     "runtime/include/sima_lmm/AudioModel.hpp": ""}), [])
+
+    def test_unregistered_audio_component_is_rejected(self):
+        self.assertTrue(self.errors({"runtime/src/audio/Lfm2AudioModel.cpp": ""}))
+
     def test_private_includes_must_use_the_src_root(self):
         self.assertTrue(self.errors({"runtime/src/language/model.cpp": '#include "state.hpp"',
                                     "runtime/src/language/state.hpp": ""}))

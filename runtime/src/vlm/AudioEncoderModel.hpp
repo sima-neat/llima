@@ -12,11 +12,11 @@ namespace simaai::llima
 {
     class RequestScope;
 
-    class AudioModel
+    class AudioEncoderModel
     {
     public:
 
-        AudioModel(const std::filesystem::path& path, std::shared_ptr<FileProvider> files);
+        AudioEncoderModel(const std::filesystem::path& path, std::shared_ptr<FileProvider> files);
         void run(const AudioInput& audio, std::map<uint8_t, MlaBufferSlice>& destinations, const RequestScope& request);
 
     private:
