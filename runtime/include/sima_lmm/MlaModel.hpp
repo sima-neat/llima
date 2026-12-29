@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <vector>
@@ -68,12 +69,18 @@ namespace simaai::llima
 
         static void read_env_vars()
         {
-            s_profile      = get_env_flag("SIMA_LLIMA_RUN_PROFILE", s_profile);
-            s_print_inouts = get_env_flag("SIMA_LLIMA_RUN_PRINT_INOUTS", s_print_inouts);
-            s_save_inouts  = get_env_flag("SIMA_LLIMA_RUN_SAVE_INOUTS", s_save_inouts);
-            if (s_save_inouts) { s_save_inout_dir = get_env_string("SIMA_LLIMA_RUN_SAVE_INOUT_DIR", s_save_inout_dir); }
-            s_enable_queue          = !get_env_flag("SIMA_LLIMA_RUN_DISABLE_QUEUE", !s_enable_queue);
-            s_disable_parallel_load = get_env_flag("SIMA_LLIMA_RUN_DISABLE_PARALLEL_LOAD", s_disable_parallel_load);
+            static std::once_flag s_initialized;
+            std::call_once(s_initialized, [] {
+                s_profile      = get_env_flag("SIMA_LLIMA_RUN_PROFILE", s_profile);
+                s_print_inouts = get_env_flag("SIMA_LLIMA_RUN_PRINT_INOUTS", s_print_inouts);
+                s_save_inouts  = get_env_flag("SIMA_LLIMA_RUN_SAVE_INOUTS", s_save_inouts);
+                if (s_save_inouts)
+                {
+                    s_save_inout_dir = get_env_string("SIMA_LLIMA_RUN_SAVE_INOUT_DIR", s_save_inout_dir);
+                }
+                s_enable_queue          = !get_env_flag("SIMA_LLIMA_RUN_DISABLE_QUEUE", !s_enable_queue);
+                s_disable_parallel_load = get_env_flag("SIMA_LLIMA_RUN_DISABLE_PARALLEL_LOAD", s_disable_parallel_load);
+            });
         }
 
     private:

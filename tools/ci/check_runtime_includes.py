@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 PUBLIC_COMPONENTS = {
+    "AudioModel.hpp": "vlm",
     "VisionLanguageModel.hpp": "vlm",
     "Chat.hpp": "vlm",
     "ImageProcessor.hpp": "vlm",
@@ -56,6 +57,8 @@ INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^">]+)[">]', re.MULTILINE)
 
 
 def component(path: Path) -> str:
+    if path.parts[0] == "examples":
+        return "frontends"
     if path.parts[:3] == ("runtime", "include", "sima_lmm"):
         return PUBLIC_COMPONENTS[path.name]
     if path.parts[:2] == ("runtime", "devkit"):
@@ -67,7 +70,8 @@ def check(root: Path) -> list[str]:
     public = root / "runtime/include/sima_lmm"
     private = root / "runtime/src"
     files = sorted([*public.glob("*.hpp"), *private.rglob("*.hpp"),
-                    *private.rglob("*.cpp"), *root.glob("runtime/devkit/*.cpp")])
+                    *private.rglob("*.cpp"), *root.glob("runtime/devkit/*.cpp"),
+                    *root.glob("examples/**/*.cpp"), *root.glob("examples/**/*.hpp")])
     errors = []
     for source in files:
         relative = source.relative_to(root)
