@@ -16,9 +16,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sima_lmm.model.base import LayerConfiguration
+from sima_lmm.model.base import FileGenPrecision, LayerConfiguration
 from sima_lmm.model.language_part_base import LanguagePostBaseModel
 from sima_lmm.model.model_graph import ModelGraph
+from sima_lmm.model.qwen35_expert import split_mlp, split_projections
 from sima_lmm.utils import round_up_to
 
 # The template is compiled from this layer/expert's weights. The runtime replaces them through
@@ -110,6 +111,14 @@ class LanguageMoeExpertTemplateModel(LanguagePostBaseModel):
         assert self.num_tokens >= 1
         assert self.cfg.lm_cfg.moe_cfg is not None and self.cfg.lm_cfg.moe_cfg.streamed_experts
 
+    def quantize_model_sdk(self, layer_cfg: LayerConfiguration, log_level: int):
+        if self.cfg.lm_cfg.moe_cfg.split_expert_int4:
+            # Build with explicit scales from the source. Older SDKs quantize
+            # relocatable projections to INT8 even when INT4 is requested.
+            self.generate_graph(layer_cfg, quantizable=False)
+        else:
+            super().quantize_model_sdk(layer_cfg, log_level)
+
     def generate_graph(self, layer_cfg: LayerConfiguration, quantizable: bool):
         hidden_shape = (1, 1, self.num_tokens, self.cfg.lm_cfg.hidden_size)
         graph = ModelGraph(self, {
@@ -122,7 +131,16 @@ class LanguageMoeExpertTemplateModel(LanguagePostBaseModel):
             self.hf_model.language_model_param_base_name, TEMPLATE_LAYER_IDX, TEMPLATE_EXPERT_IDX
         )
         x = graph.inputs["norm_hidden"]
-        if fused_template_layout(moe):
+        if moe.split_expert_int4:
+            if layer_cfg["precision"] != FileGenPrecision.A_BF16_W_INT4:
+                raise ValueError("split_expert_int4 requires A_BF16_W_INT4 for both EXPERT widths")
+            weights = split_projections(expert_weights(self.get_hf_param, base, padded=True))
+            if self.num_tokens == 1:
+                x = graph.concat([x, graph.constant(np.zeros(hidden_shape, np.float32))], axis=2)
+            down = split_mlp(graph, x, f"{base}.", weights)
+            if self.num_tokens == 1:
+                down = graph.slice(down, start=0, stop=1, axis=2)
+        elif fused_template_layout(moe):
             down = padded_mlp(
                 graph, self.get_hf_param, base, x, self.cfg.lm_cfg, moe.moe_intermediate_size,
                 relocatable=True,

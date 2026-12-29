@@ -41,9 +41,9 @@ def check_streamed_moe_checkpoint(hf_config: dict) -> None:
     text_cfg = hf_config.get("text_config", hf_config)
     if not is_streamed_moe_text_config(text_cfg):
         return
-    if hf_config.get("model_type") == "qwen3_5_moe":
+    if hf_config.get("model_type") == "qwen3_5_moe" and not hf_config.get("vision_config"):
         raise ValueError(
-            "Qwen3.5-MoE is published as a VLM checkpoint; compile its text-only view "
+            "Qwen3.5-MoE requires vision_config or a text-only view "
             "(llima-text-only-checkpoint <checkpoint> <view>)"
         )
     if supported_streamed_moe_model(text_cfg) is None:
@@ -129,6 +129,7 @@ class ExpertStreamingConfig:
         prefetch_topk: Next-layer experts predicted and read ahead per decode layer (per model;
             0: off).
         prefetch_far_topk: Also read ahead the layer after next (per model; 0: off).
+        qwen35_grouped: Resident INT4 kernels, "off", "full", or experimental "4-2-4".
         fixed_order: Accumulate experts in routing order, so outputs do not depend on cache
             contents or read timing (reproducible outputs; slower).
     """
@@ -137,6 +138,7 @@ class ExpertStreamingConfig:
     prefetch_topk: int = 10
     prefetch_far_topk: int = 8
     fixed_order: bool = False
+    qwen35_grouped: str = "off"
     source: str = "pcie"
     pcie: ExpertStreamingPcieConfig = field(default_factory=ExpertStreamingPcieConfig)
     nvme: ExpertStreamingNvmeConfig = field(default_factory=ExpertStreamingNvmeConfig)
@@ -170,6 +172,10 @@ class ExpertStreamingConfig:
                     setattr(sub, sub_key, sub_value)
             else:
                 setattr(out, key, value)
+        if out.qwen35_grouped not in ("off", "full", "4-2-4"):
+            raise ValueError("expert_streaming.qwen35_grouped must be off, full or 4-2-4")
+        if out.qwen35_grouped != "off" and out.cache_bytes < 1585152 * 40 * 256:
+            raise ValueError("Grouped Qwen requires cache_bytes for all 10,240 split INT4 records")
         if out.source not in ("pcie", "nvme"):
             raise ValueError(f'expert_streaming.source must be "pcie" or "nvme", not {out.source!r}')
         if out.source == "nvme" and not out.nvme.records_dir:

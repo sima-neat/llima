@@ -273,7 +273,15 @@ class VisionLanguageModel(BaseModel):
 
         config_path = self.sima_devkit_path / "vlm_config.json"
         if config_path.is_file():
-            saved_audio = json.loads(config_path.read_text()).get("audio_cfg") or {}
+            saved = json.loads(config_path.read_text())
+            saved_audio = saved.get("audio_cfg") or {}
+            saved_moe = saved.get("lm_cfg", {}).get("moe_cfg") or {}
+            streaming = self.cfg.expert_streaming
+            if streaming is not None:
+                saved_streaming = saved.get("expert_streaming") or {}
+                if (saved_moe.get("split_expert_int4", False) != self.cfg.lm_cfg.moe_cfg.split_expert_int4
+                        or saved_streaming.get("qwen35_grouped", "off") != streaming.qwen35_grouped):
+                    raise ValueError("Expert layout or routing changed. Use a fresh output directory.")
             requested = self.cfg.audio_cfg.max_tokens if self.cfg.audio_cfg else None
             if saved_audio.get("max_tokens") != requested:
                 raise ValueError(

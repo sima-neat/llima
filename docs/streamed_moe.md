@@ -29,7 +29,8 @@ its own template instance, so a hit costs no rebind.
 
 ## Compile
 
-1. Qwen3.5-35B-A3B only: it is published as a VLM checkpoint. Make a text-only view of it:
+1. For text-only Qwen3.5-35B-A3B, create a text view of the VLM checkpoint.
+   For images, follow [Qwen3.5 multimodal and grouped experts](#qwen35-multimodal-and-grouped-experts).
 
    ```bash
    llima-text-only-checkpoint Qwen3.5-35B-A3B Qwen3.5-35B-A3B-text
@@ -45,7 +46,7 @@ its own template instance, so a hit costs no rebind.
    llima-compile gemma-4-26B-A4B-it -o out -c gemma4_26b_a4b_config.py --input_height 240 --input_width 240
    ```
 
-   Streamed experts are text only. For Gemma 4, the configuration file skips the vision and audio
+   For Gemma 4, the configuration file skips the vision and audio
    parts, and the package runs with vision off (`SIMA_LLIMA_RUN_DISABLE_VISION=1`). Gemma 4
    checkpoints still need `--input_height` and `--input_width`; their value does not change the
    text-only package, but must be a multiple of 48, such as 240.
@@ -146,6 +147,50 @@ its own template instance, so a hit costs no rebind.
 
    The fit changes only which records are read ahead, never the output. Gemma 4 reads two layers
    ahead only with `expert_streaming.prefetch_far_topk` set (for example 8).
+
+## Qwen3.5 multimodal and grouped experts
+
+The standard streaming path stays enabled unless explicitly overridden. The optional
+Qwen3.5-35B-A3B path uses the original floating-point Hugging Face checkpoint. It
+retains the router, shared expert and Gated DeltaNet units. Use a fresh output
+directory for each layout, image size and routing policy.
+
+### Compile and pack
+
+Use [the 128 px configuration](../tools/qwen35_streaming_config.py) from the repository root.
+Set `records_dir` to the directory that will contain the per-layer files on the card. This
+configuration keeps the first and last vision units in BF16, the intermediate vision weights
+in INT8, and the upstream INT8/BF16 router policy.
+
+```bash
+model=Qwen3.5-35B-A3B
+out=out-qwen35-128
+llima-compile "$model" -o "$out" -c tools/qwen35_streaming_config.py \
+  --input_height 128 --input_width 128 --language_group_size 128 \
+  --max_num_tokens 2048 --no-quantize_embeddings --no-quantize_kv_cache
+llima-expert-records "$model" "$out" --card-records ./qwen35-records -j 4
+llima-deploy "$out" ./qwen35-package
+```
+
+Transfer the package and the separate `qwen35-records` directory together. Run
+with the matching runtime. The example uses local deployment. The compiled vision
+shape, prompt placeholders and preprocessing settings must agree. For the 448 px
+baseline use 448 for both dimensions and BF16 for all vision layers.
+
+### Choosing the execution path
+
+- **Standard streaming** uses the existing native INT4 G256 compiler and the
+  normal cache, hot list and read-ahead. Omit both new options to retain it.
+- **Split INT4** uses two 1024-channel gate/up chunks and one 512-channel down
+  chunk with BF16 activations. This avoids the compiler requirement for
+  `ConvAttrs.reloc_block_quantize`. Set both `EXPERT` widths to `A_BF16_W_INT4`.
+  This path reads the original floating-point weights during quantization. With
+  `qwen35_grouped` omitted it can use ordinary streaming and a smaller cache.
+
+The split record writer packs weights offline directly from the checkpoint. It
+checks filter and scale layouts across widths before sharing one 1,585,152-byte
+record per expert. Regenerate indexes and records for a new build. An older bank
+with the same stride alone does not establish compatibility.
 
 ## Expert sources
 

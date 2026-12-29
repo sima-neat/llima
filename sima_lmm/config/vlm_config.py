@@ -17,6 +17,8 @@ _VISION_MODEL_TYPE_ALIASES = {
     "qwen2_5_vl_vision": "qwen2_5_vl",
     "qwen3_vl_vision": "qwen3_vl",
     "qwen3_5_vision": "qwen3_5",
+    "qwen3_5_moe": "qwen3_5",
+    "qwen3_5_moe_vision": "qwen3_5",
     "smolvlm_vision": "siglip",
 }
 
@@ -704,6 +706,7 @@ class MixtureOfExpertsConfig(BaseConfig):
             outputs to a multiple of 512 channels, so they split over 32 tiles (Gemma 4 MoE).
         fused_expert_gate_up: The expert template computes gate and up as one projection
             (Qwen3.5-MoE).
+        split_expert_int4: Use Qwen3.5 split INT4 expert projections on older compilers.
         dense_split: The single-token dense branch (shared expert or dense MLP) is its own unit,
             which the MLA runs while the host routes.
         linear_out_proj_in_router: Linear-attention layers whose single-token router, kept
@@ -718,6 +721,7 @@ class MixtureOfExpertsConfig(BaseConfig):
     expert_output_norm: bool = False
     pad_mlp_projections: bool = False
     fused_expert_gate_up: bool = False
+    split_expert_int4: bool = False
     dense_split: bool = False
     linear_out_proj_in_router: list[int] = field(default_factory=list)
 
@@ -1387,7 +1391,9 @@ class VlmConfig(BaseConfig):
             vlm_cfg.expert_streaming = ExpertStreamingConfig.for_model(text_model_type)
 
         if is_vlm:
-            vlm_cfg.model_type = VlmArchType(f"vlm-{model_type}")
+            # The Qwen3.5 MoE model shares the dense vision tower and image processor.
+            family = "qwen3_5" if model_type == "qwen3_5_moe" else model_type
+            vlm_cfg.model_type = VlmArchType(f"vlm-{family}")
             if image_resolution is None and vlm_cfg.vm_cfg.arch in (
                     VisionArchType.QWEN2_VISION_ENCODER,
                     VisionArchType.QWEN3_VISION_ENCODER,

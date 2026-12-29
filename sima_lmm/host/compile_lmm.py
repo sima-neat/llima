@@ -164,6 +164,14 @@ def gen_files(
                 mode, gen_config=gen_config, log_level=log_level, num_processes=num_processes,
                 resume=resume
             )
+            if mode == FileGenMode.MODEL_SDK_COMPILE and any(
+                layer.part == "single_expert_template" for layer in gen_config["precision"]
+            ):
+                streaming = model.cfg.expert_streaming
+                if streaming and streaming.qwen35_grouped != "off":
+                    from sima_lmm.host.compile_qwen35_experts import compile_grouped_package
+
+                    compile_grouped_package(model, resume=resume)
             print(f"Generated mode={mode.name} files for {model.model_name}", flush=True)
 
 def _safe_resolve(p: Path) -> Path:

@@ -184,7 +184,7 @@ def _fetch_configuration(
 # the checkpoint.
 COMPILE_SETTINGS = {
     "moe_cfg": frozenset({
-        "pad_mlp_projections", "fused_expert_gate_up", "dense_split", "linear_out_proj_in_router",
+        "pad_mlp_projections", "fused_expert_gate_up", "split_expert_int4", "dense_split", "linear_out_proj_in_router",
     }),
     "linear_attn_cfg": frozenset({"decode_state_late", "decode_head_transpose", "masked_chunk_inverse"}),
 }
@@ -225,6 +225,16 @@ def apply_model_configuration(model: VisionLanguageModel, configuration_path: Pa
             if key not in allowed:
                 _abort(f"{configuration_path}: {section}.{key} is not a compile setting ({', '.join(sorted(allowed))})")
             setattr(target, key, value)
+    if "split_expert_int4" in settings.get("moe_cfg", {}):
+        moe = lm_cfg.moe_cfg
+        if not isinstance(moe.split_expert_int4, bool):
+            _abort("moe_cfg.split_expert_int4 must be a boolean")
+        if moe.split_expert_int4 and not (
+            lm_cfg.streamed_moe and moe.fused_expert_gate_up and not moe.expert_output_norm
+            and lm_cfg.hidden_size == 2048 and moe.moe_intermediate_size == 512
+            and lm_cfg.num_hidden_layers == 40 and moe.num_experts == 256 and moe.num_experts_per_tok == 8
+        ):
+            _abort("split_expert_int4 requires Qwen3.5-35B-A3B with fused_expert_gate_up")
     if "linear_out_proj_in_router" in settings.get("moe_cfg", {}):
         for layer in lm_cfg.moe_cfg.linear_out_proj_in_router:
             if not (isinstance(layer, int) and 0 <= layer < len(lm_cfg.layer_types)
@@ -246,6 +256,10 @@ def apply_model_configuration(model: VisionLanguageModel, configuration_path: Pa
             model.cfg.expert_streaming = ExpertStreamingConfig.load(merged)
         except ValueError as e:
             _abort(f"{configuration_path}: {e}")
+        if model.cfg.expert_streaming.qwen35_grouped != "off" and not (
+            lm_cfg.moe_cfg.split_expert_int4 and model.cfg.pipeline_cfg.input_token_group_size == 128
+        ):
+            _abort("qwen35_grouped requires split_expert_int4 and --language_group_size 128")
 
 
 def read_configuration_file(

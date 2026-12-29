@@ -9,7 +9,8 @@ shapes, so each expert's weights are quantized exactly like the template's (the 
 One record per (layer, expert) serves every token width ("shared records"): the decode (n1)
 record holds the weights and the n1 scales, and the scales of every other width follow it, each
 section 4 KiB aligned. This needs the wider templates to lay out their weight sections like the
-decode one; that is checked for every record.
+decode one; that is checked for every record. Split INT4 uses one set of scales for all widths
+after checking that the complete relocation maps agree.
 
 Outputs:
     <card_out>/n<N>/index.json  per token width: record size, that width's sections (name, offset,
@@ -61,6 +62,7 @@ from sima_lmm.model.language_moe_streamed_model import (
     expert_param_base,
     expert_weights,
 )
+from sima_lmm.model.qwen35_expert import CHUNKS, quantize_chunk, split_projections
 from sima_lmm.utils import round_up_to
 
 # Record sections start on 4 KiB boundaries: O_DIRECT reads and DMA-BUF offsets both need it.
@@ -133,10 +135,14 @@ def layout_from_map(weight_map: dict, template_base: str) -> list[SectionSpec]:
     for key, (section, size) in sorted(extents.items(), key=lambda kv: kv[1][0]):
         weight_name = key.removeprefix("scale.")
         projection = weight_name.removeprefix(f"{template_base}.").removesuffix(".weight")
-        if projection not in EXPERT_PROJECTIONS + PADDED_EXPERT_PROJECTIONS:
+        if projection not in EXPERT_PROJECTIONS + PADDED_EXPERT_PROJECTIONS + CHUNKS:
             raise ValueError(f"Unexpected relocatable weight {weight_name} in the expert template")
         specs.append(SectionSpec(section, size, offset, key, projection, key.startswith("scale.")))
         offset += round_up_to(size, SECTION_ALIGNMENT)
+    if any(spec.projection in CHUNKS for spec in specs):
+        expected = {(name, scale) for name in CHUNKS for scale in (True, False)}
+        if {(spec.projection, spec.is_scale) for spec in specs} != expected or len(specs) != len(expected):
+            raise ValueError("Expected three split INT4 projections and their scales")
     return specs
 
 
@@ -154,8 +160,17 @@ def build_record(
     by_projection = {}
     for spec in specs:
         by_projection.setdefault(spec.projection, {})[spec.is_scale] = spec
+    split = any(name in CHUNKS for name in by_projection)
+    if split:
+        if precision != FileGenPrecision.A_BF16_W_INT4:
+            raise ValueError("Split Qwen3.5 records require INT4 expert templates")
+        weights = split_projections(weights)
     for projection, pair in by_projection.items():
-        qw, qs = quantize_lora_weight(dense_matrix_to_conv_weight(weights[projection]), precision)
+        if split:
+            qs, matrix = quantize_chunk(weights[projection])
+            qw = dense_matrix_to_conv_weight(matrix)
+        else:
+            qw, qs = quantize_lora_weight(dense_matrix_to_conv_weight(weights[projection]), precision)
         for is_scale, value, value_precision in (
             (False, qw, precision), (True, qs, FileGenPrecision.BF16)
         ):
@@ -179,7 +194,7 @@ def _expert_weights(
 
 def is_padded_layout(specs: list[SectionSpec]) -> bool:
     """Whether the template uses the pad_mlp_projections layout (a fused gate_up section)."""
-    return any(spec.projection == "gate_up_proj" for spec in specs)
+    return any(spec.projection == "gate_up_proj" or spec.projection in CHUNKS for spec in specs)
 
 
 @dataclass(frozen=True)
@@ -202,6 +217,19 @@ def shared_layout(layouts: dict[int, TemplateLayout]) -> tuple[int, dict[int, li
     decode = layouts[1].specs
     size = record_size(decode)
     offsets = {1: [spec.offset for spec in decode]}
+    # Split INT4 templates use identical filter and scale maps, so one packed
+    # record can serve every token width without duplicating scales.
+    if any(spec.projection in CHUNKS for spec in decode):
+        def canonical(layout):
+            return {key: sorted(rows, key=lambda row: row["dram_start"])
+                    for key, rows in layout.weight_map.items()}
+
+        reference = canonical(layouts[1])
+        for width, layout in layouts.items():
+            if layout.specs != decode or canonical(layout) != reference:
+                raise ValueError(f"n{width} split INT4 relocation map differs from n1")
+            offsets[width] = offsets[1]
+        return size, offsets
     decode_weights = {spec.key: spec for spec in decode if not spec.is_scale}
     for width, layout in sorted(layouts.items()):
         if width == 1:
@@ -257,7 +285,12 @@ def _write_layer(args) -> tuple[int, list[int]]:
     hf = LocalHuggingFaceModel.create_from_directory(model_dir)
     base_name = hf.language_model_param_base_name
 
+    split = any(spec.projection in CHUNKS for spec in layouts[1].specs)
+
     def build(expert: int) -> bytes:
+        if split:
+            weights = _expert_weights(hf, base_name, layer, expert, padded=True)
+            return build_record(weights, layouts[1].weight_map, layouts[1].specs, precision).tobytes()
         weights = {
             width: _expert_weights(hf, base_name, layer, expert, is_padded_layout(layout.specs))
             for width, layout in layouts.items()
