@@ -246,8 +246,30 @@ class LanguageModel(BaseModel):
                     )
                 )
 
+        if gen_mode != FileGenMode.DEVKIT:
+            self._check_expert_templates(model_list)
+
         # Finished creating model_list.  Compile these models.
         self.gen_files_from_model_list(model_list, gen_mode, num_processes, log_level, resume)
+
+    @staticmethod
+    def _check_expert_templates(model_list: list[tuple[BaseModel, dict]]):
+        """Reject expert-template precisions the records can't use, before any part compiles.
+
+        The records of both token widths come from one weight layout, so the templates compiled
+        together need one precision.
+        """
+        templates = [
+            (model, cfg["precision"]) for model, cfg in model_list
+            if isinstance(model, LanguageMoeExpertTemplateModel)
+        ]
+        for model, precision in templates:
+            model.check_expert_weights(precision)
+        if len({precision for _, precision in templates}) > 1:
+            raise ValueError(
+                "The group and single MoE expert templates need the same precision, got "
+                + ", ".join(f"{precision.name} (n{model.num_tokens})" for model, precision in templates)
+            )
 
     def run_model(
         self,

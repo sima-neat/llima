@@ -405,7 +405,12 @@ namespace simaai::llima
                 return link.string();
             }
             std::filesystem::remove(link, error);
-            std::filesystem::create_symlink(elf, link);
+            std::filesystem::create_symlink(elf, link, error);
+            // Another process starting the same package can create the link first.
+            if (error && !(std::filesystem::is_symlink(link) && std::filesystem::read_symlink(link) == elf))
+            {
+                throw std::filesystem::filesystem_error("Cannot create the model instance link", elf, link, error);
+            }
             return link.string();
         }
 
@@ -447,13 +452,14 @@ namespace simaai::llima
                 }
                 if (!batched)
                 {
-                    for (const std::size_t index : chunk)
+                    for (std::size_t i = 0; i < count; ++i)
                     {
-                        auto model = runner::DirectMlaModel::load(state.paths[index].string(), &error);
+                        const auto& link = link_paths[at + i];
+                        auto model       = runner::DirectMlaModel::load(link, &error);
                         if (!model)
                         {
-                            throw std::runtime_error(fmt::format("MLA-RT failed to load model: {}: {}",
-                                                                 state.paths[index], describe(error)));
+                            throw std::runtime_error(
+                                fmt::format("MLA-RT failed to load model: {}: {}", link, describe(error)));
                         }
                         models.push_back(std::move(model));
                     }

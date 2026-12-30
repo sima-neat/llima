@@ -319,7 +319,12 @@ namespace simaai::llima
         spdlog::info("MoE expert templates: {:.2f} GiB of record regions placed from {} in {} slabs ({:.1f} s)",
                      static_cast<double>(bytes) / double(1ull << 30), heap, slabs_.size() - first_slab,
                      std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
-        if (placed_ == order_.size()) { load_records(); }
+        // The records are read once, by the call that places their last region.
+        if (placed_ == order_.size() && !loaded_)
+        {
+            load_records();
+            loaded_ = true;
+        }
     }
 
     void ExpertTemplates::initialize()

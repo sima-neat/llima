@@ -1,6 +1,6 @@
 {
   "ja": {
-    "docs/compilation_genai.md": "632e2e043021a4dcb59d805d157275c1bdf78148cba43896fcecd1b3a4b6e855",
+    "docs/compilation_genai.md": "7c41e73f4bf5875c53454af809a8c7074553d8418a08c34b15d461f2d961130e",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "cba5f7b12bb3724930ed4278265d2e4d8c58f40996f457ba1ff8eb91063f15fa",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
@@ -9,7 +9,7 @@
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
   "ko": {
-    "docs/compilation_genai.md": "632e2e043021a4dcb59d805d157275c1bdf78148cba43896fcecd1b3a4b6e855",
+    "docs/compilation_genai.md": "7c41e73f4bf5875c53454af809a8c7074553d8418a08c34b15d461f2d961130e",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "cba5f7b12bb3724930ed4278265d2e4d8c58f40996f457ba1ff8eb91063f15fa",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
@@ -18,7 +18,7 @@
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
   "uk": {
-    "docs/compilation_genai.md": "632e2e043021a4dcb59d805d157275c1bdf78148cba43896fcecd1b3a4b6e855",
+    "docs/compilation_genai.md": "7c41e73f4bf5875c53454af809a8c7074553d8418a08c34b15d461f2d961130e",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "cba5f7b12bb3724930ed4278265d2e4d8c58f40996f457ba1ff8eb91063f15fa",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",
@@ -27,7 +27,7 @@
     "docs/setup.md": "ed34e9fa77e14282891bdfdf1904dd33d9e9336a2b4122d92edeb11fbf2c2533"
   },
   "zh-Hant": {
-    "docs/compilation_genai.md": "632e2e043021a4dcb59d805d157275c1bdf78148cba43896fcecd1b3a4b6e855",
+    "docs/compilation_genai.md": "7c41e73f4bf5875c53454af809a8c7074553d8418a08c34b15d461f2d961130e",
     "docs/contributing.md": "9632e43a8aee33192e8dffb10b31d39c96de3d9b61ab59c8223ec2000a41bfaa",
     "docs/deployment.md": "cba5f7b12bb3724930ed4278265d2e4d8c58f40996f457ba1ff8eb91063f15fa",
     "docs/index.md": "9841ef9b9eb429ef61c70198ab43ba5c49d42e176005bbf7c6569fa68f67434e",

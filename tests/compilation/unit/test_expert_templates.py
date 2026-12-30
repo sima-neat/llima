@@ -11,8 +11,10 @@ from sima_lmm.config.layer_id import LayerID
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
 from sima_lmm.host.compile_lora_adapter import _expert_template_targets, _layer_id_from_weight_map
 from sima_lmm.host.expert_templates.records import (
+    SectionSpec,
     adapter_sections_from_map,
     bind_expert_weights,
+    build_record,
     layout_from_map,
     quantized_projection,
 )
@@ -122,6 +124,7 @@ def test_adapter_files_of_a_template_are_written_per_expert():
 def _template(num_layers, rank):
     """An expert template whose config answers LoRA lookups with rank(base_name, module)."""
     cfg = SimpleNamespace(lm_cfg=SimpleNamespace(num_hidden_layers=num_layers, get_lora_rank=rank,
+                                                 moe_cfg=SimpleNamespace(num_experts=4),
                                                  speculative_decoding_cfg=None))
     model = LanguageMoeExpertTemplateModel.__new__(LanguageMoeExpertTemplateModel)
     model.cfg, model.layer_idx, model.expert_idx = cfg, TEMPLATE_LAYER_IDX, TEMPLATE_EXPERT_IDX
@@ -138,11 +141,20 @@ def test_template_has_lora_ports_when_an_adapter_skips_its_layer():
     assert ranks == {"gate_proj": 8, "up_proj": None, "down_proj": 8}
 
 
+def test_template_has_lora_ports_when_an_adapter_names_one_expert():
+    # The adapter adapts expert 3 of layer 1 only; the template, built from expert 0, still gets the port.
+    def rank(base_name, module):
+        return 8 if base_name.endswith(".layers.1.mlp.experts.3") and module == "up_proj" else None
+
+    ranks = _template(2, rank)._lora_ranks("model.layers.0.mlp.experts.0", ("gate_proj", "up_proj", "down_proj"))
+    assert ranks == {"gate_proj": None, "up_proj": 8, "down_proj": None}
+
+
 def test_template_rejects_lora_ranks_that_differ_between_layers():
     def rank(base_name, _module):
         return 8 if ".layers.1." in base_name else 16
 
-    with pytest.raises(NotImplementedError, match="differ between layers"):
+    with pytest.raises(NotImplementedError, match="differ"):
         _template(3, rank)._lora_ranks("model.layers.0.mlp.experts.0", ("gate_proj",))
 
 
@@ -200,3 +212,13 @@ def test_fused_chunked_experts_read_as_per_expert_tensors(tmp_path):
     np.testing.assert_array_equal(hf.load_np_param(f"{base}.1.up_proj.weight"), gate_up[1, inter:])
     np.testing.assert_array_equal(hf.load_np_param(f"{base}.1.down_proj.weight"), down[1])
     assert not hf.param_exists(f"{base}.1.gate_proj.bias")
+
+
+def test_records_reject_expert_biases_without_a_relocatable_bias_section():
+    # A template whose bias is compiled into the ELF (no bias section) would give every expert the
+    # template expert's bias; the records refuse to be built for it.
+    specs = [SectionSpec("reloc.filter.w", 4096, 0, "model.layers.0.mlp.experts.0.down_proj.weight",
+                         "down_proj", "weight")]
+    weights = {"down_proj": np.zeros((32, 32), np.float32), "down_proj.bias": np.zeros(32, np.float32)}
+    with pytest.raises(ValueError, match="no relocatable bias section"):
+        build_record(weights, {}, specs, FileGenPrecision.A_BF16_W_INT8)

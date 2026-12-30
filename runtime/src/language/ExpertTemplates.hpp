@@ -109,6 +109,7 @@ namespace simaai::llima
         std::vector<RelocationPlacement> placements_;
         std::vector<size_t> order_; // placements_ indexes (record * regions + region) in placement order
         size_t placed_ = 0;         // regions of order_ placed so far
+        bool loaded_   = false;     // the records are in their placed regions
         // The bindings' shared neutral (zero) relocation, allocated before the remaining records take the
         // memory left after the models load.
         std::shared_ptr<const void> zero_relocation_;

@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from sima_lmm.model.base import EvalMode, LayerConfiguration, LoraGenMode
+from sima_lmm.model.base import EvalMode, FileGenPrecision, LayerConfiguration, LoraGenMode
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.model_graph import ModelGraph
 
@@ -65,16 +65,32 @@ class LanguageMoeExpertTemplateModel(LanguagePostModel):
     # The quantized model, loaded once; run_expert binds each expert's weights into it.
     _sdk_model: object = field(default=None, init=False, repr=False, compare=False)
 
+    def check_expert_weights(self, precision: FileGenPrecision):
+        """Reject a checkpoint or precision the template can't compile, before any part compiles.
+
+        Args:
+            precision: The configured template precision. A pre-quantized checkpoint's weights keep
+                their own precision.
+        """
+        weight_name = f"{self._layer_base_name}.mlp.experts.{self.expert_idx}.gate_proj.weight"
+        if not self.check_hf_param(weight_name):
+            raise NotImplementedError(
+                f"No expert weights {weight_name}: the checkpoint needs per-expert or fused expert tensors"
+            )
+        if precision == FileGenPrecision.BF16 and not isinstance(self.get_hf_param(weight_name), tuple):
+            # Records share one weight layout between the token widths, which BF16 convs don't have,
+            # and BF16 convs keep the template expert's bias in the ELF.
+            raise NotImplementedError(
+                "MoE expert templates need INT4 or INT8 expert weights: set the EXPERT precision to "
+                "A_BF16_W_INT4 or A_BF16_W_INT8, or compile a pre-quantized checkpoint"
+            )
+
     def generate_graph(self, layer_cfg: LayerConfiguration, quantizable: bool):
         graph = ModelGraph(self, {
             "norm_hidden": (1, 1, self.num_tokens, self._input_hidden_size),
             "weight": (1, 1, self.num_tokens, 1),
         }, quantizable)
         mlp_base = f"{self._layer_base_name}.mlp.experts.{self.expert_idx}"
-        if not self.check_hf_param(f"{mlp_base}.gate_proj.weight"):
-            raise NotImplementedError(
-                f"No expert weights for {mlp_base}: the checkpoint needs per-expert or fused expert tensors"
-            )
         merged_lora = layer_cfg.get("lora", LoraGenMode.LORA_DISABLED) == LoraGenMode.LORA_MERGED
         expert = self._build_mlp(
             graph, mlp_base, [graph.inputs["norm_hidden"]], merged_lora, relocatable=True
@@ -82,22 +98,21 @@ class LanguageMoeExpertTemplateModel(LanguagePostModel):
         graph.save([graph.mul(expert, graph.inputs["weight"])])
 
     def _lora_ranks(self, base_name: str, projections: tuple[str, ...]) -> dict[str, int | None]:
-        """A projection's LoRA rank where the adapter adapts it in any layer: every layer's experts run on
-        this template, which is built from one layer, so its LoRA ports serve the adapted layers and are
-        bound to zeros in the others."""
+        """A projection's LoRA rank where the adapter adapts it in any layer or expert: every expert runs
+        on this template, so its LoRA ports serve the adapted experts and are bound to zeros elsewhere."""
         prefix = f"{self._layer_base_name}.mlp.experts."
         if not base_name.startswith(prefix):
             raise ValueError(f"Expert template MLP {base_name} is not under {prefix}")
-        expert = base_name.removeprefix(prefix)
         ranks = dict.fromkeys(projections)
         for layer in range(self.cfg.lm_cfg.num_hidden_layers):
-            layer_base = expert_param_base(self.hf_model.language_model_param_base_name, layer, int(expert))
-            for name, rank in super()._lora_ranks(layer_base, projections).items():
-                if rank is None:
-                    continue
-                if ranks[name] not in (None, rank):
-                    raise NotImplementedError(f"LoRA ranks of the experts' {name} differ between layers")
-                ranks[name] = rank
+            for expert in range(self.cfg.lm_cfg.moe_cfg.num_experts):
+                expert_base = expert_param_base(self.hf_model.language_model_param_base_name, layer, expert)
+                for name, rank in super()._lora_ranks(expert_base, projections).items():
+                    if rank is None:
+                        continue
+                    if ranks[name] not in (None, rank):
+                        raise NotImplementedError(f"LoRA ranks of the experts' {name} differ")
+                    ranks[name] = rank
         return ranks
 
     def _load_sdk_model(self):

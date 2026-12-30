@@ -10,7 +10,9 @@ from ml_dtypes import bfloat16
 from safetensors.numpy import save_file
 from sima_lmm.config.vlm_config import LlmArchType, PipelineConfig
 from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
+from sima_lmm.model.base import FileGenPrecision
 from sima_lmm.model.language_cache_model import LanguageCacheModel
+from sima_lmm.model.language_model import LanguageModel
 from sima_lmm.model.language_moe_router_model import LanguageMoeRouterModel
 from sima_lmm.model.language_moe_template_model import (
     TEMPLATE_EXPERT_IDX,
@@ -171,6 +173,34 @@ def test_moe_expert_template_weights_and_routing_weight(tmp_path, fused, tokens,
     u = np.clip(x @ up.T + up_bias, -7, 7)
     expected = ((u + 1) * g / (1 + np.exp(-1.702 * g))) @ down.T * 0.25
     np.testing.assert_allclose(outputs[0], expected, rtol=0.05 if not quantizable else 2e-5, atol=0.03 if not quantizable else 2e-6)
+
+
+def test_moe_expert_template_rejects_bf16_expert_weights(tmp_path):
+    # BF16 expert weights (not pre-quantized) cannot run on the relocatable template.
+    prefix = f"{BASE}.mlp.experts.0"
+    params = {f"{prefix}.{p}.weight": np.zeros((HIDDEN, HIDDEN), np.float32) for p in ("gate_proj", "up_proj", "down_proj")}
+    model = _model(
+        LanguageMoeExpertTemplateModel, _config(LlmArchType.GPT_OSS), params, tmp_path, num_tokens=1,
+        layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX, final_softcapping=None,
+    )
+    with pytest.raises(NotImplementedError, match="need INT4 or INT8 expert weights"):
+        model.check_expert_weights(FileGenPrecision.BF16)
+    model.check_expert_weights(FileGenPrecision.A_BF16_W_INT8)
+
+
+def test_moe_expert_templates_need_one_precision(tmp_path):
+    prefix = f"{BASE}.mlp.experts.0"
+    params = {f"{prefix}.{p}.weight": np.zeros((HIDDEN, HIDDEN), np.float32) for p in ("gate_proj", "up_proj", "down_proj")}
+    templates = [
+        (_model(
+            LanguageMoeExpertTemplateModel, _config(LlmArchType.GPT_OSS), params, tmp_path, num_tokens=tokens,
+            layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX, final_softcapping=None,
+        ), {"precision": precision})
+        for tokens, precision in ((1, FileGenPrecision.A_BF16_W_INT8), (4, FileGenPrecision.A_BF16_W_INT4))
+    ]
+    with pytest.raises(ValueError, match="need the same precision"):
+        LanguageModel._check_expert_templates(templates)
+    LanguageModel._check_expert_templates(templates[:1])
 
 
 @pytest.mark.parametrize("quantizable", [True, False])

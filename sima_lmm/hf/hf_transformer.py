@@ -397,7 +397,7 @@ class LocalHuggingFaceModel:
 
         if self._fused_expert_source(param_name) is not None:
             return load_fused_expert_param(
-                param_name, self._load_expert_slice, self._has_tensor, self.load_np_param,
+                param_name, self._load_expert_slice, self._has_tensor,
                 interleaved=self._interleaved_fused_experts,
             )
 

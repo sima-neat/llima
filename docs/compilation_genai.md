@@ -194,7 +194,11 @@ receives:
     `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`. `"EXPERT"` is the expert
     template, one per token width with index `0`: every layer's experts run on
     it, so all experts share its precision. Give the group and single
-    templates the same precision.
+    templates the same precision, `"A_BF16_W_INT4"` or `"A_BF16_W_INT8"`;
+    pre-quantized checkpoints keep their own expert weights. The layer
+    dictionary no longer has `"expert_idx"`, so remove it from older
+    configuration files, and recompile Mixture-of-Experts models and their
+    LoRA adapters compiled by earlier LLiMa versions.
   - `"is_group"`: `True` for a multi-token/group variant and `False` otherwise
   - `"index"`: Index of that compiler unit. For `"PRE"` and `"POST"` this
     normally corresponds to a transformer layer. For `"CACHE"` it identifies

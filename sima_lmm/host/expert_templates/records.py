@@ -209,6 +209,11 @@ def build_record(
     for spec in specs:
         by_projection.setdefault(spec.projection, {})[spec.kind] = spec
     for projection, by_kind in by_projection.items():
+        if f"{projection}.bias" in weights and "bias" not in by_kind:
+            raise ValueError(
+                f"The expert template's {projection} has no relocatable bias section, but the experts have "
+                "biases: every expert would run with the template expert's bias"
+            )
         qw, qs, extra, weight_precision = quantized_projection(weights[projection], precision)
         for kind, spec in by_kind.items():
             rows = np.zeros(
