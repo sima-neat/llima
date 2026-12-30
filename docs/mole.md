@@ -175,7 +175,7 @@ Measures Time To First Token (TTFT) and Tokens Per Second (TPS) on a Modalix boa
 | `--board_model` | Compiled model directory on the DevKit. Required when starting a server. |
 | `--max_num_tokens` | Maximum context length. Must be equal to or smaller than the value used during compilation. |
 | `--max_new_tokens` | Maximum number of tokens to generate in the output. |
-| `--input_lengths` | Optional exact input-token lengths to benchmark. Values must be unique and each value plus `--max_new_tokens` must fit within `--max_num_tokens`. When omitted, MoLE generates automatic power-of-two buckets. |
+| `--input_lengths` | Optional exact input-token lengths to benchmark. Values must be unique and each value plus `--max_new_tokens` plus 1 (the first generated token) must fit within `--max_num_tokens`. When omitted, MoLE generates automatic power-of-two buckets. |
 | `--board_ssh_user` | SSH username for the Modalix board. Optional, default: `sima`. |
 | `--board_ssh_pass` | SSH password for the Modalix board. Optional. Set to enable non-interactive automated benchmarking. |
 

@@ -175,7 +175,7 @@ llima-benchmark accuracy qwen3.5-2b -b modalix \
 | `--board_model` | DevKit 上已編譯模型的目錄。啟動伺服器時為必要選項。 |
 | `--max_num_tokens` | 最大上下文長度。必須小於或等於編譯時使用的值。 |
 | `--max_new_tokens` | 輸出中可生成的最大權杖數。 |
-| `--input_lengths` | 選填，指定要測試的確切輸入權杖長度。數值不得重複，且每個值加上 `--max_new_tokens` 都必須在 `--max_num_tokens` 以內。省略時，MoLE 會自動產生長度為 2 的冪次的分組。 |
+| `--input_lengths` | 選填，指定要測試的確切輸入權杖長度。數值不得重複，且每個值加上 `--max_new_tokens` 再加 1（第一個生成的權杖）都必須在 `--max_num_tokens` 以內。省略時，MoLE 會自動產生長度為 2 的冪次的分組。 |
 | `--board_ssh_user` | Modalix 開發板的 SSH 使用者名稱。選填，預設值為 `sima`。 |
 | `--board_ssh_pass` | Modalix 開發板的 SSH 密碼。選填。設定後可啟用非互動式自動基準測試。 |
 
