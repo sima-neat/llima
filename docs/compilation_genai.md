@@ -356,6 +356,7 @@ LoRA branches are always compiled in INT8 even if INT4 is specified, for better 
     ``` console
     sima-user@docker-image-id:/home/docker$ llima-compile-lora Llama-3.2-3B-Instruct ./lora-c \
         -w Llama-3.2-3B-lora-out/sima_files/mpk \
+        -c lora_config.py \
         -o Llama-3.2-3B-lora-out/sima_files/npy_files/adapter_c
     ```
 
@@ -367,3 +368,4 @@ LoRA branches are always compiled in INT8 even if INT4 is specified, for better 
     | `lora_path` | Path to the LoRA adapter directory to compile. |
     | `-w, --weight_map_path` | **Required.** Path to the `mpk/` folder from the base model compilation. Contains the weight maps needed to compile the adapter. |
     | `-o, --output` | Output directory for the compiled adapter `.npy` files. Defaults to the adapter directory name. |
+    | `-c, --configuration_file` | Python script to configure precision per layer. Pass the configuration file used to compile the base model (`lora_config.py` above). Without it, every layer defaults to BF16. |

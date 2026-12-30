@@ -319,6 +319,7 @@ LoRA (低ランク適応) を使用すると、ベースモデルを微調整し
     ``` console
     sima-user@docker-image-id:/home/docker$ llima-compile-lora Llama-3.2-3B-Instruct ./lora-c \
         -w Llama-3.2-3B-lora-out/sima_files/mpk \
+        -c lora_config.py \
         -o Llama-3.2-3B-lora-out/sima_files/npy_files/adapter_c
     ```
 
@@ -330,3 +331,4 @@ LoRA (低ランク適応) を使用すると、ベースモデルを微調整し
     | `lora_path` | コンパイルする際に使用する、LoRAアダプターディレクトリへのパス。 |
     | `-w, --weight_map_path` | **必須**。ベースモデルのコンパイルからの、`mpk/` フォルダへのパス。アダプターをコンパイルするために必要な重みマップが含まれています。 |
     | `-o, --output` | コンパイルされたアダプターファイル（`.npy`）の出力先ディレクトリ。デフォルトでは、アダプターのディレクトリ名が使用されます。 |
+    | `-c, --configuration_file` | Python スクリプトを使用して、レイヤーごとに精度を設定します。ベースモデルのコンパイルに使用した設定ファイル（上記の `lora_config.py`）を指定してください。指定しない場合、すべてのレイヤーがデフォルトの BF16 になります。 |
