@@ -3,9 +3,11 @@
 #include "language/Gemma4UnifiedAttention.hpp"
 #include "language/speculative/Gemma4MtpHelpers.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <iostream>
 #include <map>
+#include <set>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -139,6 +141,41 @@ namespace
                     fmt::format("{}: expected {} at port {} with the specified offset and shape", name, slice.buffer,
                                 port));
         }
+    }
+
+    void test_legacy_gemma2_cache_programs()
+    {
+        auto cfg                      = make_config({ SlidingAttention, FullAttention });
+        auto& attention               = cfg.lm_cfg.attn_cfg;
+        attention.head_dim            = 256;
+        attention.num_key_value_heads = 4;
+        attention.sliding_head_dim.reset();
+        attention.swa_enable     = true;
+        attention.sliding_window = 4096;
+
+        auto& pipeline                               = cfg.pipeline_cfg;
+        pipeline.max_num_tokens                      = 8192;
+        pipeline.input_token_group_size              = 128;
+        pipeline.future_token_mask_size              = 192;
+        pipeline.long_context_future_token_mask_size = 1024;
+
+        // Decode programs emitted by develop for Gemma 2 with a 192-token mask.
+        std::set<CacheProgramKey> programs { { 1, true, 4223 } };
+        for (uint16_t index :
+             { 191, 383, 575, 767, 959, 1151, 1343, 1535, 1727, 1919, 2111, 3071, 4095, 5119, 6143, 7167, 8191 })
+        {
+            programs.insert({ 1, false, index });
+        }
+
+        for (uint16_t pos = 0; pos < pipeline.max_num_tokens; ++pos)
+        {
+            const uint16_t begin = std::max(0, pos + 1 - static_cast<int>(*attention.sliding_window));
+            const auto key       = select_cache_program(cfg, SlidingAttention, 1, pos, begin);
+            require(programs.contains(key), "Gemma 2 requested a missing decode program");
+            require(begin + key.aligned_position < pipeline.max_num_tokens, "Gemma 2 cache read exceeds KV storage");
+        }
+        require(select_cache_program(cfg, SlidingAttention, 1, 8191, 4096) == CacheProgramKey { 1, false, 4095 },
+                "reuse the exact-width full cache at the end of the sliding window");
     }
 
     void test_ordinary_cache()
@@ -284,6 +321,7 @@ int main()
     {
         test_config_compatibility();
         test_layer_config();
+        test_legacy_gemma2_cache_programs();
         test_ordinary_cache();
         test_unified_image_window();
         test_mtp_shared_cache();

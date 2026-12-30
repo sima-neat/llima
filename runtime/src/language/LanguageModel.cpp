@@ -710,55 +710,7 @@ namespace simaai::llima
             return { num_tokens, true, static_cast<uint16_t>(capacity - num_tokens) };
         }
         const uint16_t cache_token_idx_begin = get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
-
-        const uint16_t eff_token_idx         = token_idx - cache_token_idx_begin;
-        const uint16_t eff_num_cached_tokens = token_idx + num_tokens - cache_token_idx_begin;
-        const uint16_t single_num_tokens     = cfg_.lm_cfg.get_single_num_tokens();
-        const bool is_single_model           = num_tokens == single_num_tokens;
-        const uint16_t sliding_window        = cfg_.lm_cfg.attn_cfg.sliding_window.value_or(0);
-        const auto& attention                = cfg_.lm_cfg.attn_cfg;
-        const bool separate_sliding_cache =
-            layer_type == LayerType::SlidingAttention
-            && (attention.get_head_dim(layer_type) != attention.head_dim
-                || attention.get_num_key_value_heads(layer_type) != attention.num_key_value_heads);
-        // Bucket differences matter only when the sliding window truncates the context.
-        const bool sliding_cache_mask_differs =
-            (layer_type == LayerType::SlidingAttention && !separate_sliding_cache
-             && sliding_window < cfg_.pipeline_cfg.max_num_tokens
-             && (get_cache_mask_size(LayerType::FullAttention, sliding_window, true)
-                     != get_cache_mask_size(LayerType::SlidingAttention, sliding_window, true)
-                 || get_cache_mask_size(LayerType::FullAttention, sliding_window, false)
-                        != get_cache_mask_size(LayerType::SlidingAttention, sliding_window, false)));
-        const bool use_sliding_cache =
-            (separate_sliding_cache
-             || (layer_type == LayerType::SlidingAttention && (!is_single_model || cfg_.lm_cfg.is_spec_decode())
-                 && token_idx + num_tokens > sliding_window)
-             || (is_single_model && sliding_cache_mask_differs && eff_num_cached_tokens >= sliding_window));
-        const LayerType cache_layer_type = (use_sliding_cache ? LayerType::SlidingAttention : LayerType::FullAttention);
-        const uint16_t cache_mask_size = get_cache_mask_size(cache_layer_type, eff_num_cached_tokens, !is_single_model);
-        const bool use_single_future_token_mask = is_single_model && cache_mask_size > 1;
-        const bool use_group_future_token_mask  = (!is_single_model && cache_mask_size > num_tokens);
-
-        uint16_t aligned_eff_token_idx;
-        if (use_single_future_token_mask)
-        {
-            aligned_eff_token_idx =
-                std::min(round_up_to(eff_num_cached_tokens, cache_mask_size) - 1, cfg_.pipeline_cfg.max_num_tokens - 1);
-        }
-        else if (use_group_future_token_mask)
-        {
-            const uint16_t aligned_eff_num_cached_tokens = std::min<uint16_t>(
-                round_up_to(eff_num_cached_tokens, cache_mask_size), cfg_.pipeline_cfg.max_num_tokens);
-            aligned_eff_token_idx = aligned_eff_num_cached_tokens - num_tokens;
-        }
-        else { aligned_eff_token_idx = eff_token_idx; }
-        if (use_sliding_cache && is_single_model)
-        {
-            // The last bucket spans the first query's window and the remaining verification rows.
-            aligned_eff_token_idx = std::min<int>(aligned_eff_token_idx, sliding_window + num_tokens - 2);
-        }
-
-        return { num_tokens, use_sliding_cache, aligned_eff_token_idx };
+        return select_cache_program(cfg_, layer_type, num_tokens, token_idx, cache_token_idx_begin);
     }
 
 

@@ -24,6 +24,7 @@
 #include "MlaModel.hpp"
 #include "TextStreamer.hpp"
 #include "VlmConfig.hpp"
+#include "language/AttentionCache.hpp"
 #include "language/CacheSlots.hpp"
 #include "language/MediaSpan.hpp"
 #include "language/RopeUtils.hpp"
@@ -50,15 +51,6 @@ namespace simaai::llima
         uint16_t width;
         uint8_t layer;
         auto operator<=>(const LayerProgramKey&) const = default;
-    };
-
-    // Identifies a cache program shared by layers with the same attention layout.
-    struct CacheProgramKey
-    {
-        uint16_t width;
-        bool sliding;
-        uint16_t aligned_position;
-        auto operator<=>(const CacheProgramKey&) const = default;
     };
 
     // Identifies one compiled MoE expert within a layer and query width.
@@ -400,17 +392,10 @@ namespace simaai::llima
         // 1 otherwise, plus the group width when group models are in use.
         [[nodiscard]] std::vector<uint16_t> get_per_layer_widths() const;
 
-        static constexpr uint16_t LongContextMinTokens  = 2048;
         static constexpr uint16_t MaxNumTokensAlignment = 1024;
         [[nodiscard]] uint16_t get_cache_mask_size(LayerType layer_type, uint16_t context_length, bool is_group) const
         {
-            if (layer_type != LayerType::SlidingAttention
-                && cfg_.pipeline_cfg.long_context_future_token_mask_size.has_value()
-                && context_length > LongContextMinTokens)
-            {
-                return cfg_.pipeline_cfg.long_context_future_token_mask_size.value();
-            }
-            return is_group ? cfg_.pipeline_cfg.input_token_group_size : cfg_.pipeline_cfg.future_token_mask_size;
+            return cache_mask_size(cfg_.pipeline_cfg, layer_type, context_length, is_group);
         }
         [[nodiscard]] uint16_t get_max_future_token_mask_size() const
         {
