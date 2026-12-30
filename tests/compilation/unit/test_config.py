@@ -8,6 +8,7 @@ import pytest
 
 from sima_lmm.config.vlm_config import (
     AttentionBlockConfig,
+    LanguageModelConfig,
     ModelFormat,
     PipelineConfig,
     SPECULATIVE_BUDGET,
@@ -46,6 +47,18 @@ def test_attention_config_preserves_positional_arguments():
     assert attention.swa_enable is True
     assert attention.sliding_window == 1024
     assert attention.sliding_num_key_value_heads is None
+
+
+def test_language_model_config_preserves_positional_softcaps():
+    cfg = _load_reference_config("gemma2_vlm_config.json").lm_cfg
+    model = LanguageModelConfig(
+        cfg.model_type, cfg.data_type, cfg.arch, cfg.token_cfg, cfg.rope_cfg, cfg.attn_cfg,
+        cfg.mlp_cfg, cfg.moe_cfg, cfg.hidden_size, cfg.num_hidden_layers, cfg.rms_norm_eps,
+        cfg.rms_norm_unit_offset, cfg.layer_types, 0, 0, False, 50.0, 30.0,
+    )
+    assert model.attn_logit_softcapping == 50.0
+    assert model.final_logit_softcapping == 30.0
+    assert model.attention_k_eq_v is False
 
 
 def test_whisper_finds_generation_config_in_cache_root(tmp_path):

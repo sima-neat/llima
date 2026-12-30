@@ -843,7 +843,6 @@ class LanguageModelConfig(BaseConfig):
     hidden_size_per_layer_input: int = 0
     num_kv_shared_layers: int = 0
     use_double_wide_mlp: bool = False
-    attention_k_eq_v: bool = False
     attn_logit_softcapping: float | None = None
     final_logit_softcapping: float | None = None
     lm_head_num_splits: int = 1
@@ -854,6 +853,7 @@ class LanguageModelConfig(BaseConfig):
     lora_cfg: LoraConfig | None  = None
     speculative_decoding_cfg: SpeculativeDecodingConfig | None = None
     linear_attn_cfg: LinearAttentionConfig | None = None
+    attention_k_eq_v: bool = False
 
     def __post_init__(self):
         self.lm_head_split_dim = (
