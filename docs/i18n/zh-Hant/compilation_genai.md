@@ -75,6 +75,7 @@ output_directory/
     │   ├── <adapter_name>/
     │   │   └── *.npy
     │   └── ...
+    ├── expert_files/          # MoE expert weights (only for Mixture-of-Experts models)
     └── ...
 ```
 
@@ -159,13 +160,13 @@ LLM 推論包含兩個不同的階段，編譯器會為每個階段產生最佳�
 - `layer`：包含以下詞彙的字典：
   - `"part"`：邏輯元件，例如 `"PRE"`、`"CACHE"`、`"POST"`。
     `"VISION"`、`"DRAFT_FC"` 或 `"PER_LAYER"`。Mixture-of-Experts 模型會新增
-    `"ROUTER"`、`"EXPERT"` 和 `"WEIGHTEDSUM"`。
+    `"ROUTER"`、`"EXPERT"` 和 `"WEIGHTEDSUM"`。`"EXPERT"` 是專家範本，每個權杖寬度一個，
+    索引為 `0`：每一層的專家都在它上面執行，因此所有專家共用它的精度。請為群組與單一範本指定相同的精度
+    （`"A_BF16_W_INT4"` 或 `"A_BF16_W_INT8"`）；預先量化的檢查點會保留其自身的專家權重。layer 字典已不再包含 `"expert_idx"`，請從舊的設定檔中移除；以先前 LLiMa 版本編譯的 Mixture-of-Experts 模型及其 LoRA 配接器需重新編譯。
   - `"is_group"`：對於多個詞彙/群組的變體，其值為`True`，否則為`False`。
   - `"index"`：該編譯單元的索引。對於 `"PRE"` 和 `"POST"`，
     通常對應於一個轉換器層。對於 `"CACHE"`，它會識別
 一個快取或權杖位置變體，而不是一個轉換器層。
-  - `"expert_idx"`：在 `"EXPERT"` 記錄中，表示該層內專家的索引。
-    其他所有元件（包括所有密集模型）皆為 `-1`。
 
   請透過鍵讀取所需的值。未來版本可能新增鍵，因此請勿將此字典解包為
   固定的引數清單，也不要斷言鍵的集合必須完全一致。

@@ -94,6 +94,7 @@ namespace simaai::llima
     {
         logger_->info("Language model initialize starting ...");
         assets_->prepare_embeddings();
+        if (cfg_.lm_cfg.is_moe()) { workspace_->expert_templates = std::make_unique<ExpertTemplates>(*this, *files_); }
         define_buffers();
         init_cache_layout();
         cache_slots_.front() = std::make_unique<SequenceCache>(*cache_layout_);
@@ -104,12 +105,21 @@ namespace simaai::llima
             for (auto& [name, buffer] : *buffers) { buffer.try_allocate(); }
         }
 
+        // Expert record filters fill DMS before the models load, so that the models' small sections fall back
+        // to fragmented Linux RAM and their large sections to CMA, instead of taking DMS the records need.
+        if (workspace_->expert_templates) { workspace_->expert_templates->place_records("simaai,dms", true); }
+
         // Define and load the models in parallel.
         define_models();
         MlaModelWithBuffer::load_all_models(elf_dir_ / cfg_.language_model_name, files_.get());
 
         // Resolve the MoE host round-trip handles once (buffers allocated above).
         if (cfg_.lm_cfg.is_moe()) { init_moe_host_cache(); }
+        if (workspace_->expert_templates)
+        {
+            workspace_->expert_templates->place_records();
+            workspace_->expert_templates->initialize();
+        }
 
         assets_->load();
 

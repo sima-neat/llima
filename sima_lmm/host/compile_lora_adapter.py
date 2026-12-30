@@ -1,4 +1,5 @@
 import argparse
+from collections.abc import Callable
 import logging
 from pathlib import Path
 import json
@@ -16,9 +17,10 @@ from mlc.compiler.data_type import DataType
 from mlc.compiler.numpy_helpers import convert_tensor_to_mla
 from mlc.compiler.tensor_format import TensorShape, TensorType
 
-from sima_lmm.config.vlm_config import ModelFormat, model_file_type
+from sima_lmm.config.vlm_config import MixtureOfExpertsConfig, ModelFormat, model_file_type
 from sima_lmm.config.layer_id import LayerID
 from sima_lmm.model import FileGenPrecision, LoraGenMode
+from sima_lmm.model.language_moe_template_model import TEMPLATE_EXPERT_IDX, TEMPLATE_LAYER_IDX
 from sima_lmm.model.model_graph import _derive_lora_name_from_base_model, _layout_array
 from sima_lmm.hf.hf_transformer import find_file, LocalHuggingFaceModel
 from sima_lmm.logging import ScopedLogLevel, sima_log_dbg, sima_log_info
@@ -37,10 +39,18 @@ _MODEL_ID_PATTERN = re.compile(
     r"_(n\d+)_(?:(pre|post)_layer(\d+)|layer(\d+)_(conv|linear))(?:_|\.|$)"
 )
 
-# MoE parts. Tried before _MODEL_ID_PATTERN, which would otherwise match the
-# "post_layer<N>" prefix of an expert file and lose the expert index.
-_EXPERT_ID_PATTERN = re.compile(r"_(n\d+)_post_layer(\d+)_expert(\d+)(?:_|\.|$)")
+# MoE parts, tried before _MODEL_ID_PATTERN.
+_TEMPLATE_ID_PATTERN = re.compile(r"_(n\d+)_moe_expert_template(?:_|\.|$)")
 _ROUTER_ID_PATTERN = re.compile(r"_(n\d+)_router_layer(\d+)(?:_|\.|$)")
+# The expert template's tensor names: those of the expert it is compiled from.
+_TEMPLATE_EXPERT_PREFIX = re.compile(
+    re.escape(f".layers.{TEMPLATE_LAYER_IDX}.mlp.experts.{TEMPLATE_EXPERT_IDX}.")
+)
+# A fused expert tensor's per-expert split (process_bundled_weights), and the per-expert name it has
+# in an adapter that targets the experts one by one.
+_SPLIT_EXPERT_LORA = re.compile(
+    r"^(.*\.layers\.\d+\.mlp)\.(gate_proj|up_proj|down_proj)\.expert\.(\d+)\.(lora_[AB]\.weight)$"
+)
 
 _LOGGING_LEVELS: dict[str, int] = {
     "DEBUG": logging.DEBUG,
@@ -65,11 +75,10 @@ def _layer_id_from_weight_map(weight_map_path: str | Path) -> LayerID:
     """Derive the compiled language-model part from a relocation-map path."""
     name = Path(weight_map_path).name
 
-    match = _EXPERT_ID_PATTERN.search(name)
+    match = _TEMPLATE_ID_PATTERN.search(name)
     if match:
-        group, layer_idx, expert_idx = match.groups()
-        model_size = "single" if group == "n1" else "group"
-        return LayerID(f"{model_size}_expert", int(layer_idx), int(expert_idx))
+        model_size = "single" if match.group(1) == "n1" else "group"
+        return LayerID(f"{model_size}_expert_template", 0)
 
     match = _ROUTER_ID_PATTERN.search(name)
     if match:
@@ -155,6 +164,12 @@ def populate_numpy(
 ):
     """
     Populate appropriate area in the numpy array using the provided DRAM entries.
+
+    Each entry's bytes follow the compiler's reloc entry layout (n2a RelocInfo): a weight entry
+    is its [in_0, in_1) x [out_0, out_1) slice as one MLA filter tensor; a scale entry is its
+    scale rows in_0 to in_1, one after another, each the [out_0, out_1) scales as one BF16 MLA
+    filter row vector.
+
     Args:
         numpy_value: Numpy value to populate.
         entries: List of entries from layer's weight mapping.
@@ -187,6 +202,15 @@ def populate_numpy(
             case FileGenPrecision.A_BF16_W_INT8:
                 tensor_shape = TensorShape(TensorType.FILTER, DataType.INT8, weight_slice.shape)
                 weight_slice_mla = convert_tensor_to_mla(tensor_shape, weight_slice)[0]
+            case FileGenPrecision.BF16 if is_scale:
+                # A scale entry holds its scale rows one after another, each row a BF16 vector of
+                # the entry's outputs, the order the compiler loads them in.
+                rows = []
+                for idx in range(in_1 - in_0):
+                    row = weight_slice[..., idx:idx + 1, :]
+                    tensor_shape = TensorShape(TensorType.FILTER, DataType.BF16_1, row.shape)
+                    rows.append(convert_tensor_to_mla(tensor_shape, row)[0])
+                weight_slice_mla = np.concatenate(rows)
             case FileGenPrecision.BF16:
                 tensor_shape = TensorShape(TensorType.FILTER, DataType.BF16_1, weight_slice.shape)
                 weight_slice_mla = convert_tensor_to_mla(tensor_shape, weight_slice)[0]
@@ -201,6 +225,60 @@ def populate_numpy(
 
         # Populate appropriate area in numpy area.
         numpy_value[dram_start:dram_start + dram_size, :] = weight_slice_mla
+
+
+def populate_bias_numpy(numpy_value: np.ndarray, entries: list, bias: np.ndarray):
+    """Populate a relocatable weight's bias section from its DRAM entries.
+
+    Each bias entry (n2a RelocInfo "bias.<name>") holds the FP32 biases of its output channels
+    [out_0, out_1) as one MLA feature map row vector.
+
+    Args:
+        numpy_value: The section's rows to populate.
+        entries: The bias entries of the weight's reloc map.
+        bias: The weight's bias, one value per output channel.
+    """
+    bias = np.asarray(bias, np.float32).reshape(-1)
+    for entry in entries:
+        _, _, out_0, out_1 = entry["channel_range"]
+        values = bias[out_0:out_1].reshape(1, 1, -1)
+        rows = convert_tensor_to_mla(TensorShape(TensorType.FM, DataType.FP32_1, values.shape), values)[0]
+        dram_start = entry["dram_start"] // ARCH_CONSTS.num_bytes_per_row
+        dram_size = entry["dram_size"] // ARCH_CONSTS.num_bytes_per_row
+        assert rows.shape[0] == dram_size, f"Bias entry {entry} holds {rows.shape[0]} rows"
+        assert (numpy_value[dram_start:dram_start + dram_size, :] == 0).all(), (
+            "DRAM space already populated"
+        )
+        numpy_value[dram_start:dram_start + dram_size, :] = rows.view(np.int8)
+
+
+def _expert_template_targets(
+    weight_map_path: str, base_model: LocalHuggingFaceModel
+) -> list[tuple[str, Callable[[str], str]]]:
+    """The routed experts an expert-template reloc map is written for.
+
+    Args:
+        weight_map_path: The template's reloc map.
+        base_model: The base model, for its layer and expert counts.
+
+    Returns:
+        Per (layer, expert): the name its tensors are saved under, the template's map name with
+        "_layer<L>_expert<E>" after the template name, and the mapping from a template tensor name
+        (layer 0, expert 0) to that expert's.
+    """
+    cfg = base_model.config.get("text_config", base_model.config)
+    moe = MixtureOfExpertsConfig()
+    moe.set_config(cfg)
+    path = Path(weight_map_path)
+    match = _TEMPLATE_ID_PATTERN.search(path.name)
+    targets = []
+    for layer in range(cfg["num_hidden_layers"]):
+        for expert in range(moe.num_experts):
+            name = f"{path.name[:match.end(1)]}_moe_expert_template_layer{layer}_expert{expert}" + \
+                path.name[match.end(1) + len("_moe_expert_template"):]
+            prefix = f".layers.{layer}.mlp.experts.{expert}."
+            targets.append((str(path.with_name(name)), lambda n, p=prefix: _TEMPLATE_EXPERT_PREFIX.sub(p, n, 1)))
+    return targets
 
 
 def save_numpy(
@@ -435,6 +513,11 @@ def compile_lora_adapter(
 
     # Split bundled adapter weights, if found, using derived shapes.
     process_bundled_weights(adapter_dict, weight_shapes)
+    # Expert templates look experts up by their per-expert names.
+    for name in list(adapter_dict):
+        if match := _SPLIT_EXPERT_LORA.match(name):
+            mlp, projection, expert, tensor = match.groups()
+            adapter_dict.setdefault(f"{mlp}.experts.{expert}.{projection}.{tensor}", adapter_dict[name])
 
     # Loop through reloc map files - quantize weights and store to a dictionary.
     for weight_map_path in weight_map_paths:
@@ -474,66 +557,87 @@ def compile_lora_adapter(
                 dtype=np.int8
             )
 
-        for key in weight_map:
-            if "scale." in key:
-                continue
+        # A MoE expert template serves every (layer, expert): its sections are written once per
+        # expert the adapter adapts, named after that expert (_expert_template_targets).
+        is_template = _TEMPLATE_ID_PATTERN.search(Path(weight_map_path).name) is not None
+        targets = (
+            _expert_template_targets(weight_map_path, base_model) if is_template
+            else [(weight_map_path, lambda name: name)]
+        )
+        for out_name, rename in targets:
+            for key in weight_map:
+                if "scale." in key:
+                    continue
 
-            w_name = key
-            s_name = f"scale.{key}"
-            w_section_name, numpy_w = _create_reloc_buffer(w_name)
-            s_section_name, numpy_s = _create_reloc_buffer(s_name)
+                w_name = key
+                s_name = f"scale.{key}"
+                if is_template:
+                    # Expert weights, scales and biases come from the records; an adapter fills the
+                    # LoRA sections (branch) or replaces the expert's weight sections (merged).
+                    if key.startswith("bias.") or ((".lora_" in key) != (curr_lora_mode == LoraGenMode.LORA_BRANCH)):
+                        continue
+                    src_name = rename(w_name)
+                    lora_src = src_name if ".lora_" in src_name else _derive_lora_name_from_base_model(
+                        src_name).replace(".weight", ".lora_A.weight")
+                    if lora_src not in adapter_dict:
+                        continue
+                else:
+                    src_name = w_name
+                w_section_name, numpy_w = _create_reloc_buffer(w_name)
+                s_section_name, numpy_s = _create_reloc_buffer(s_name)
 
-            # LoRA weights are set to int8 for int4 models because of accuracy loss for branched lora.
-            if (
-                curr_lora_mode == LoraGenMode.LORA_BRANCH and
-                curr_precision == FileGenPrecision.A_BF16_W_INT4
-            ):
-                curr_precision = FileGenPrecision.A_BF16_W_INT8
+                # LoRA weights are set to int8 for int4 models because of accuracy loss for branched lora.
+                if (
+                    curr_lora_mode == LoraGenMode.LORA_BRANCH and
+                    curr_precision == FileGenPrecision.A_BF16_W_INT4
+                ):
+                    curr_precision = FileGenPrecision.A_BF16_W_INT8
 
-            weight_size = weight_shapes[w_name][0] * weight_shapes[w_name][1] * _ITEMSIZE[curr_precision]
-            assert numpy_w.nbytes == weight_size, (
-                f"Size of numpy does not match weight size for layer {w_name}"
-            )
+                weight_size = weight_shapes[w_name][0] * weight_shapes[w_name][1] * _ITEMSIZE[curr_precision]
+                assert numpy_w.nbytes == weight_size, (
+                    f"Size of numpy does not match weight size for layer {w_name}"
+                )
 
-            # Because both branched lora and merged lora are supported, the keys in the weight_map
-            # may or may not contain "lora". When "lora" is not present in the key, it means that
-            # the lora adapter is merged to the base model; hence, the original weight from the base
-            # model is retrieved and added with the adapter weight to get the merged weight.
-            if ".lora_" in w_name:
-                assert curr_lora_mode == LoraGenMode.LORA_BRANCH
-                w = adapter_dict[w_name]
-                # Apply lora_alpha scaling to B matrix.
-                if ".lora_B." in w_name:
-                    w = b_scale * w
-            else:
-                assert curr_lora_mode == LoraGenMode.LORA_MERGED
-                base_w = base_model.load_np_param(w_name)
-                w = get_lora_merged_weight_tensor(w_name, base_w, adapter_dict, b_scale)
+                # Because both branched lora and merged lora are supported, the keys in the weight_map
+                # may or may not contain "lora". When "lora" is not present in the key, it means that
+                # the lora adapter is merged to the base model; hence, the original weight from the base
+                # model is retrieved and added with the adapter weight to get the merged weight.
+                if ".lora_" in w_name:
+                    assert curr_lora_mode == LoraGenMode.LORA_BRANCH
+                    w = adapter_dict[src_name]
+                    # Apply lora_alpha scaling to B matrix.
+                    if ".lora_B." in w_name:
+                        w = b_scale * w
+                else:
+                    assert curr_lora_mode == LoraGenMode.LORA_MERGED
+                    base_w = base_model.load_np_param(src_name)
+                    w = get_lora_merged_weight_tensor(src_name, base_w, adapter_dict, b_scale)
 
-            sima_log_dbg(f"Reloc weight = {w_name} {w.shape}, lora mode = {curr_lora_mode}")
+                sima_log_dbg(f"Reloc weight = {w_name} {w.shape}, lora mode = {curr_lora_mode}")
 
-            conv_weight = dense_matrix_to_conv_weight(w)
-            qw, qs = quantize_lora_weight(conv_weight, curr_precision)
-            sima_log_dbg(
-                f"--Quantized as {curr_precision.value}: weight shape = {qw.shape},"
-                f" scale shape = {qs.shape if qs is not None else None}"
-            )
+                conv_weight = dense_matrix_to_conv_weight(w)
+                qw, qs = quantize_lora_weight(conv_weight, curr_precision)
+                sima_log_dbg(
+                    f"--Quantized as {curr_precision.value}: weight shape = {qw.shape},"
+                    f" scale shape = {qs.shape if qs is not None else None}"
+                )
 
-            populate_numpy(numpy_w, weight_map[w_name], qw, curr_precision)
-            populate_numpy(numpy_s, weight_map[s_name], qs, FileGenPrecision.BF16, is_scale=True)
+                populate_numpy(numpy_w, weight_map[w_name], qw, curr_precision)
+                populate_numpy(numpy_s, weight_map[s_name], qs, FileGenPrecision.BF16, is_scale=True)
 
-            # TODO: produce only one numpy if filters are shared between group and single.
-            save_numpy(numpy_w, output_path, weight_map_path, w_section_name)
-            save_numpy(numpy_s, output_path, weight_map_path, s_section_name)
-            if curr_lora_mode == LoraGenMode.LORA_MERGED:
-                conv_base_weight = dense_matrix_to_conv_weight(base_w.astype(np.float32))
-                base_qw, base_qs = quantize_lora_weight(conv_base_weight, curr_precision)
-                base_numpy_w = np.zeros_like(numpy_w)
-                base_numpy_s = np.zeros_like(numpy_s)
-                populate_numpy(base_numpy_w, weight_map[w_name], base_qw, curr_precision)
-                populate_numpy(base_numpy_s, weight_map[s_name], base_qs, FileGenPrecision.BF16, is_scale=True)
-                save_numpy(base_numpy_w, output_path, weight_map_path, w_section_name, True)
-                save_numpy(base_numpy_s, output_path, weight_map_path, s_section_name, True)
+                # TODO: produce only one numpy if filters are shared between group and single.
+                save_numpy(numpy_w, output_path, out_name, w_section_name)
+                save_numpy(numpy_s, output_path, out_name, s_section_name)
+                # A template's base weights are the expert records.
+                if curr_lora_mode == LoraGenMode.LORA_MERGED and not is_template:
+                    conv_base_weight = dense_matrix_to_conv_weight(base_w.astype(np.float32))
+                    base_qw, base_qs = quantize_lora_weight(conv_base_weight, curr_precision)
+                    base_numpy_w = np.zeros_like(numpy_w)
+                    base_numpy_s = np.zeros_like(numpy_s)
+                    populate_numpy(base_numpy_w, weight_map[w_name], base_qw, curr_precision)
+                    populate_numpy(base_numpy_s, weight_map[s_name], base_qs, FileGenPrecision.BF16, is_scale=True)
+                    save_numpy(base_numpy_w, output_path, out_name, w_section_name, True)
+                    save_numpy(base_numpy_s, output_path, out_name, s_section_name, True)
 
 
 def main():

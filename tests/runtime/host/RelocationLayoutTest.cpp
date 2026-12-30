@@ -198,6 +198,29 @@ int main()
         apply_relocation(active, unknown, std::shared_ptr<const Relocation>(), update);
         require(issued == 3 && !active, "Returning to the base model was not issued");
 
+        // Slabs allocated one at a time keep what fit and place only the tail in smaller slabs: this heap
+        // grants two slabs of up to 64 MiB, then nothing above 16 MiB.
+        {
+            constexpr size_t mib = size_t { 1 } << 20;
+            const std::vector<size_t> sections(40, 5 * mib);
+            std::vector<size_t> granted;
+            const auto tail = allocate_relocation_slabs(sections, [&](size_t bytes) {
+                if (bytes > (granted.size() < 2 ? 64 * mib : 16 * mib)) { return false; }
+                granted.push_back(bytes);
+                return true;
+            });
+            require(granted == tail.slab_sizes, "The returned slabs are not the allocated ones");
+            validate(tail, sections, RelocationSlabBytes);
+            const std::vector<size_t> expected { 60 * mib, 60 * mib, 15 * mib, 15 * mib,
+                                                 15 * mib, 15 * mib, 15 * mib, 5 * mib };
+            require(granted == expected, "The kept slabs or the smaller tail slabs have the wrong sizes");
+        }
+        require_throws<std::runtime_error>(
+            [] { allocate_relocation_slabs({ 4096, 4096 }, [](size_t) { return false; }); },
+            "A heap without room for a single section was accepted");
+        require(allocate_relocation_slabs({}, [](size_t) { return true; }).slab_sizes.empty(),
+                "An empty layout needs no slab");
+
         require(pack_relocation_sections({}).slab_sizes.empty(), "An empty layout needs no slab");
         require_throws<std::invalid_argument>([] { pack_relocation_sections({ 16, 0 }); },
                                               "An empty section was accepted");

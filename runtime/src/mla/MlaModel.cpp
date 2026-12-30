@@ -1,9 +1,13 @@
+#include <unistd.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <map>
 #include <mutex>
 #include <new>
+#include <ranges>
 #include <span>
 #include <sstream>
 #include <stdexcept>
@@ -19,6 +23,7 @@
 
 #include "FileProvider.hpp"
 #include "MlaModel.hpp"
+#include "mla/MlaModelInstances.hpp"
 #include "mla/RelocationLayout.hpp"
 #include "mla/RuntimeContext.hpp"
 
@@ -371,6 +376,102 @@ namespace simaai::llima
             return MlaBufferSlice(buffer);
         }
 
+        // Directory for the instance links of one ELF: beside it when writable, else a per-user cache.
+        std::filesystem::path get_instance_link_dir(const std::filesystem::path& elf)
+        {
+            const auto beside = elf.parent_path() / ".llima_instances";
+            std::error_code error;
+            std::filesystem::create_directories(beside, error);
+            if (!error && ::access(beside.c_str(), W_OK) == 0) { return beside; }
+            const char* cache = std::getenv("XDG_CACHE_HOME");
+            const char* home  = std::getenv("HOME");
+            const std::filesystem::path root =
+                cache && *cache ? std::filesystem::path(cache) :
+                                  (home && *home ? std::filesystem::path(home) / ".cache" : std::filesystem::path());
+            if (root.empty()) { throw std::runtime_error("No writable directory for MLA model instance links"); }
+            const auto dir = root / "llima" / "instances"
+                             / fmt::format("{:016x}", std::hash<std::string> {}(elf.parent_path().string()));
+            std::filesystem::create_directories(dir);
+            return dir;
+        }
+
+        // Symlink i of elf in dir, created or repaired as needed (reused across runs).
+        std::string ensure_instance_link(const std::filesystem::path& dir, const std::filesystem::path& elf, size_t i)
+        {
+            const auto link = dir / fmt::format("{}.{}{}", elf.stem().string(), i, elf.extension().string());
+            std::error_code error;
+            if (std::filesystem::is_symlink(link, error) && std::filesystem::read_symlink(link, error) == elf)
+            {
+                return link.string();
+            }
+            std::filesystem::remove(link, error);
+            std::filesystem::create_symlink(elf, link, error);
+            // Another process starting the same package can create the link first.
+            if (error && !(std::filesystem::is_symlink(link) && std::filesystem::read_symlink(link) == elf))
+            {
+                throw std::filesystem::filesystem_error("Cannot create the model instance link", elf, link, error);
+            }
+            return link.string();
+        }
+
+        // Extra instances of one ELF (expert template instances, hundreds per package). Runner
+        // rejects a repeated path in a batch, and single loads are slow, so the instances load in
+        // parallel batches of distinct symlinks to the ELF. A batch MLA-RT rejects falls back to
+        // single loads of its instances.
+        void load_instances(RuntimeContext& state, const std::vector<std::size_t>& indices)
+        {
+            constexpr std::size_t batch_size = 256;
+            RunnerError error;
+            bool batched = true;
+            std::map<std::filesystem::path, std::filesystem::path> link_dirs;
+            std::map<std::filesystem::path, size_t> next_link;
+            std::vector<std::string> link_paths;
+            link_paths.reserve(indices.size());
+            for (const std::size_t index : indices)
+            {
+                const auto& elf      = state.paths[index];
+                auto [dir, inserted] = link_dirs.try_emplace(elf);
+                if (inserted) { dir->second = get_instance_link_dir(elf); }
+                link_paths.push_back(ensure_instance_link(dir->second, elf, next_link[elf]++));
+            }
+            for (std::size_t at = 0; at < indices.size(); at += batch_size)
+            {
+                const size_t count = std::min(batch_size, indices.size() - at);
+                const auto chunk   = std::span(indices).subspan(at, count);
+                std::vector<std::unique_ptr<runner::DirectMlaModel>> models;
+                if (batched)
+                {
+                    models = runner::DirectMlaModel::loadBatch(std::span(link_paths).subspan(at, count), &error);
+                    if (models.size() != count)
+                    {
+                        spdlog::warn("MLA-RT batch load of {} model instances failed ({}); loading them one at a time",
+                                     count, describe(error));
+                        batched = false;
+                        models.clear();
+                    }
+                }
+                if (!batched)
+                {
+                    for (std::size_t i = 0; i < count; ++i)
+                    {
+                        const auto& link = link_paths[at + i];
+                        auto model       = runner::DirectMlaModel::load(link, &error);
+                        if (!model)
+                        {
+                            throw std::runtime_error(
+                                fmt::format("MLA-RT failed to load model: {}: {}", link, describe(error)));
+                        }
+                        models.push_back(std::move(model));
+                    }
+                }
+                for (std::size_t i = 0; i < count; ++i)
+                {
+                    provision_ring(state, *models[i]);
+                    state.models[chunk[i]] = std::move(models[i]);
+                }
+            }
+        }
+
         void teardown_mla_rt(bool release_thread_queue)
         {
             auto& state = get_runtime_state();
@@ -425,11 +526,13 @@ namespace simaai::llima
         return s_context;
     }
 
-    std::shared_ptr<RuntimeProgram> RuntimeContext::reserve(std::filesystem::path path)
+    std::shared_ptr<RuntimeProgram> RuntimeContext::reserve(std::filesystem::path path, uint32_t instance)
     {
         path = std::filesystem::absolute(path).lexically_normal();
         std::lock_guard execution_lock(execution_mutex);
-        auto [it, inserted] = path_to_index.emplace(path, paths.size());
+        // Extra instances of one ELF are keyed "<path>#<instance>"; paths[] keeps the file.
+        auto key = instance == 0 ? path : std::filesystem::path(fmt::format("{}#{}", path.string(), instance));
+        auto [it, inserted] = path_to_index.emplace(std::move(key), paths.size());
         const auto index    = it->second;
         if (inserted)
         {
@@ -742,6 +845,45 @@ namespace simaai::llima
         }
     }
 
+    MlaModelWithBuffer MlaModelInstanceAccess::create_instance(const std::filesystem::path& model_path,
+                                                               std::vector<MlaBufferSlice> ifms,
+                                                               std::vector<MlaBufferSlice> ofms,
+                                                               uint32_t instance)
+    {
+        MlaModelWithBuffer model(model_path, std::move(ifms), std::move(ofms));
+        if (instance != 0) { model.program_ = RuntimeContext::get_instance().reserve(model_path, instance); }
+        return model;
+    }
+
+    void MlaModelInstanceAccess::bind_relocation(MlaModelWithBuffer& model,
+                                                 std::map<std::string, MlaRelocBinding> sections)
+    {
+        auto& state = get_runtime_state();
+        std::lock_guard execution_lock(state.execution_mutex);
+        if (model.program_->queued_runs != 0)
+        {
+            throw std::logic_error(
+                fmt::format("Relocation of {} changed while it has queued jobs", state.paths[model.program_->index]));
+        }
+        // prepare_reloc binds the sections in name order, the port order; the names also rebuild the
+        // relocation after a reconnect.
+        auto relocation = model.prepare_reloc(sections, true);
+        model.program_->activate_relocation(relocation);
+        model.reloc_buffers_.swap(sections);
+        model.relocation_ = std::move(relocation);
+    }
+
+    size_t MlaModelInstanceAccess::program_index(const MlaModelWithBuffer& model)
+    {
+        return model.program_->index;
+    }
+
+    std::shared_ptr<const void> MlaModelInstanceAccess::reserve_zero_relocation()
+    {
+        std::lock_guard execution_lock(get_runtime_state().execution_mutex);
+        return make_zero_relocation({});
+    }
+
     std::shared_ptr<const RuntimeRelocation>
     MlaModelWithBuffer::prepare_reloc(const std::map<std::string, MlaRelocBinding>& relocs, bool complete_sections)
     {
@@ -824,6 +966,18 @@ namespace simaai::llima
         require_connection();
         RunnerError error;
 
+        // Extra instances of one ELF (expert templates) load after the other models.
+        std::vector<std::size_t> instance_indices;
+        const auto defer_instance = [&](const std::filesystem::path& key, std::size_t index) {
+            const auto& path = state.paths[index];
+            if (key == path) { return false; }
+            if (!state.models[index] && !state.programs[index].expired() && path_matches_family(path, relative_dir))
+            {
+                instance_indices.push_back(index);
+            }
+            return true;
+        };
+
         // Deferred assets require serial fetch -> load -> evict, not batch loading.
         const bool must_pull = files != nullptr && files->pulls_files();
         if (!s_disable_parallel_load && !must_pull)
@@ -832,6 +986,7 @@ namespace simaai::llima
             std::vector<std::size_t> batch_indices;
             for (const auto& [path, index] : state.path_to_index)
             {
+                if (defer_instance(path, index)) { continue; }
                 if (!state.models[index] && !state.programs[index].expired() && path_matches_family(path, relative_dir))
                 {
                     batch_paths.push_back(path.string());
@@ -853,11 +1008,13 @@ namespace simaai::llima
                     spdlog::info("Loaded model: {}", batch_paths[i]);
                 }
             }
+            load_instances(state, instance_indices);
             return;
         }
 
         for (const auto& [path, index] : state.path_to_index)
         {
+            if (defer_instance(path, index)) { continue; }
             if (state.models[index] || state.programs[index].expired() || !path_matches_family(path, relative_dir))
             {
                 continue;
@@ -874,12 +1031,14 @@ namespace simaai::llima
             }
             provision_ring(state, *model);
             state.models[index] = std::move(model);
-            if (files)
+            // Instances of an ELF load from its file after this loop, so it stays on disk.
+            if (files && !state.path_to_index.contains(path.string() + "#1"))
             {
                 files->evict(path); // delete disk copy (no-op on disk)
             }
             spdlog::info("Loaded model: {}", path);
         }
+        load_instances(state, instance_indices);
     }
 
     void MlaModelWithBuffer::free_all_models(const std::optional<std::filesystem::path>& relative_dir)

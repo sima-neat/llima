@@ -58,9 +58,8 @@ class WeightOptions(TypedDict, total=False):
     q_size: int
     kv_size: int
     relocatable: bool
+    reloc_block_quantize: bool
     activation: ReluAttrs | ClipAttrs | None
-    expert_idx: int
-    de_interleave: bool
 
 
 def _validate_weight_options(options: dict) -> None:
@@ -392,13 +391,8 @@ class ModelGraph(SimaBuilder):
             a_shape = (lora_rank, input_channels)
             b_shape = (output_channels, lora_rank)
 
-            bundled_expert = (
-                kwargs.get("expert_idx", -1) >= 0
-                and not self.model.check_hf_param(f"{name}.weight")
-            )
-            lora_name = f"{name}.expert.{kwargs['expert_idx']}" if bundled_expert else name
-            lora_a = self._build_conv_lora(f"{lora_name}.lora_A", data, a_shape)
-            lora_b = self._build_conv_lora(f"{lora_name}.lora_B", lora_a, b_shape)
+            lora_a = self._build_conv_lora(f"{name}.lora_A", data, a_shape)
+            lora_b = self._build_conv_lora(f"{name}.lora_B", lora_a, b_shape)
             proj = self.create_add_node(proj, lora_b)
         return proj
 
@@ -874,11 +868,14 @@ class ModelGraph(SimaBuilder):
         residual: NodeOrHandle | None = None,
         lora_ranks: dict[str, int | None] | None = None,
         merged_lora: bool = False,
-        expert_idx: int = -1,
-        de_interleave: bool = False,
         swiglu_limit: float | None = None,
+        relocatable: bool = False,
     ) -> NodeOrHandle:
-        """Build dense or expert MLPs, optionally using GPT-OSS's clamped SwiGLU."""
+        """Build dense or expert MLPs, optionally using GPT-OSS's clamped SwiGLU.
+
+        With relocatable, every projection's weight, scales and bias are relocatable and quantized
+        like a fixed weight (the MoE expert template).
+        """
         if len(projections) not in (2, 3):
             raise ValueError("MLP needs two projection names or three names in gate/up/down order")
         ranks = lora_ranks or {}
@@ -894,9 +891,9 @@ class ModelGraph(SimaBuilder):
                     a_min=bounds[0], a_max=bounds[1],
                     shape=(*input_type.shape[:-1], channels), scalar_type=input_type.scalar,
                 )
+            reloc = {"relocatable": True, "reloc_block_quantize": True} if relocatable else {}
             output = self.linear(
-                f"{name}.{proj}", node, lora_rank=rank, merged_lora=merged_lora,
-                expert_idx=expert_idx, de_interleave=de_interleave, activation=clip,
+                f"{name}.{proj}", node, lora_rank=rank, merged_lora=merged_lora, activation=clip, **reloc,
             )
             return self.clip(output, *bounds) if bounds is not None and branch_lora else output
 
@@ -951,27 +948,10 @@ class ModelGraph(SimaBuilder):
         bias_process_func = kwargs.pop("bias_process_func", lambda x: x)
         q_size = kwargs.pop("q_size", None)
         kv_size = kwargs.pop("kv_size", None)
+        reloc_block_quantize = kwargs.pop("reloc_block_quantize", False)
         activation = kwargs.pop("activation", None)
-        expert_idx = kwargs.pop("expert_idx", -1)
-        de_interleave = kwargs.pop("de_interleave", False)
-        bundled_expert = expert_idx >= 0 and not check_param_func(src_weight_name)
-        expert_offset = None
-
         # Some models have bundled weights with a different name for a layer.
-        if bundled_expert:
-            projection = src_weight_name.removesuffix(".weight").rsplit(".", 1)[-1]
-            prefix = src_weight_name.rsplit(".", 2)[0]
-            if projection in ("gate_proj", "up_proj") and de_interleave:
-                src_weight_name = f"{prefix}.experts.gate_up_proj"
-                expert_offset = 0 if projection == "gate_proj" else 1
-            elif projection == "down_proj":
-                src_weight_name = f"{prefix}.experts.down_proj"
-            else:
-                raise NotImplementedError(f"{base_name}: unsupported bundled expert projection")
-            if relocatable:
-                raise NotImplementedError("Bundled MoE experts require LORA_BRANCH, not LORA_MERGED")
-            src_bias_name = f"{src_weight_name}_bias"
-        elif not check_param_func(src_weight_name):
+        if not check_param_func(src_weight_name):
             src_weight_name, partition = self._find_alternate_weight(
                 src_weight_name, q_size, kv_size
             )
@@ -984,14 +964,6 @@ class ModelGraph(SimaBuilder):
         params = get_param_func(src_weight_name)
         scales, weight_tensor, *metadata = params if isinstance(params, tuple) else (None, params)
         c_block_size = metadata[0] if metadata else None
-        if bundled_expert:
-            if scales is not None:
-                raise ValueError(
-                    f"{base_name}: bundled quantized experts need separate output-major weights and scales"
-                )
-            weight_tensor = weight_tensor[expert_idx].T
-            if expert_offset is not None:
-                weight_tensor = weight_tensor[expert_offset::2]
 
         # SiMaIR expects weights in the scales shape (num_c_blocks, out_channels)
         if scales is not None:
@@ -1030,10 +1002,6 @@ class ModelGraph(SimaBuilder):
 
         if check_param_func(src_bias_name):
             bias_tensor = get_param_func(src_bias_name)
-            if bundled_expert:
-                bias_tensor = bias_tensor[expert_idx].astype(np.float32)
-                if expert_offset is not None:
-                    bias_tensor = bias_tensor[expert_offset::2]
             bias_tensor = bias_process_func(bias_tensor)
             if bias_tensor.dtype in (_bfloat16, np.float16):
                 bias_tensor = bias_tensor.astype(np.float32)
@@ -1041,17 +1009,16 @@ class ModelGraph(SimaBuilder):
             bias_tensor = None
 
         output_channels = weight_tensor.shape[-1]
-        split_width = ((ceil_div_row(output_channels) + 31) // 32) * mla_row_size
         padded_channels = output_channels
         if (
-            pad_output and not relocatable and not self.quantizable
+            pad_output and not self.quantizable
             and weight_tensor.dtype.name == "int4" and scales is not None
-            and output_channels > 512 and output_channels % mla_row_size == 0
-            and output_channels - 31 * split_width <= 0
         ):
-            # Uniform 32-way partitions need a positive final partition. Pad only
-            # output rows; input-channel groups and their scales remain unchanged.
-            padded_channels = 32 * split_width
+            # Uniform 32-way partitions need a positive final partition. Pad only output rows;
+            # input-channel groups and their scales remain unchanged. Relocatable weights are padded
+            # the same way: their records follow (expert_templates.records).
+            padded_channels = self.int4_split_padded_channels(output_channels)
+        if padded_channels != output_channels:
             extra = padded_channels - output_channels
             weight_tensor = np.pad(weight_tensor, ((0, 0),) * 4 + ((0, extra),))
             scales = np.pad(scales, ((0, 0), (0, extra)), constant_values=1)
@@ -1073,6 +1040,8 @@ class ModelGraph(SimaBuilder):
             input_spatial_shape=ifm_type.shape[1:-1],
             batch_size=1,
             input_type=ifm_type.scalar,
+            # Only set when requested, so the attribute (an AFE addition) is not needed otherwise.
+            **({"reloc_block_quantize": True} if relocatable and reloc_block_quantize else {}),
         )
         conv = self.create_conv_node(
             ifm,
@@ -1086,6 +1055,23 @@ class ModelGraph(SimaBuilder):
         if padded_channels != output_channels:
             return self._create_channel_slice(conv, 0, output_channels)
         return conv
+
+    @staticmethod
+    def int4_split_padded_channels(output_channels: int) -> int:
+        """Output channels of a pre-quantized INT4 projection padded for a 32-way split.
+
+        The compiler splits a projection's outputs over tiles in equal groups of MLA rows; a 32-way
+        split needs a positive last group, so channel counts that leave it empty or negative are
+        zero-padded to 32 equal groups. Others (512 or fewer, not whole rows, already fitting) keep
+        their size.
+        """
+        split_width = ((ceil_div_row(output_channels) + 31) // 32) * mla_row_size
+        if (
+            output_channels > 512 and output_channels % mla_row_size == 0
+            and output_channels - 31 * split_width <= 0
+        ):
+            return 32 * split_width
+        return output_channels
 
     def _create_channel_slice(self, input_node: NodeOrHandle, begin: int, end: int) -> NodeOrHandle:
         """Slice channels with an aligned native slice or a selector convolution."""

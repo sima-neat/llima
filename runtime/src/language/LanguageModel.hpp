@@ -120,6 +120,7 @@ namespace simaai::llima
         friend class RequestScope;
         friend class LayerExecutor;
         friend struct LanguageModelTestAccess;
+        friend class ExpertTemplates;
 
         struct MediaOutputMaps
         {

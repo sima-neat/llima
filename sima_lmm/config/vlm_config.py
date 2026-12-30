@@ -652,6 +652,9 @@ class MixtureOfExpertsConfig(BaseConfig):
     For MoE models the dense MLP is replaced by a bank of expert MLPs plus a
     router that activates a subset of experts per token. The per-expert MLP
     dimensions and activation are described by the accompanying MlpBlockConfig.
+    Every expert runs on one relocatable expert template per token width; the
+    package holds each expert's weights as a record that the runtime binds to
+    its own instance of the template.
 
     Attributes:
         num_experts: Total number of experts in each MoE layer.
@@ -962,6 +965,10 @@ class LanguageModelConfig(BaseConfig):
         if cfg is None:
             self.speculative_decoding_cfg = None
         else:
+            if self.moe_cfg is not None:
+                # The MoE expert templates run one routed expert per job; the runtime has no
+                # speculative verification for them.
+                raise ValueError("Speculative decoding is not supported for Mixture-of-Experts models")
             method = cfg.get("method", SpeculativeDecodingMethod.EAGLE3)
             if method not in SpeculativeDecodingMethod.values():
                 raise ValueError(f"Unsupported speculative decoding method: {method}")
@@ -1483,25 +1490,19 @@ class VlmConfig(BaseConfig):
                         layers.append(LayerID("single_post", i))
                         continue
                     if lm_cfg.moe_cfg is not None:
-                        # MoE layers replace the single post (MLP) part with a router
-                        # plus one model per expert, for both group and single paths.
-                        num_experts = lm_cfg.moe_cfg.num_experts
+                        # MoE layers replace the single post (MLP) part with a router and a
+                        # weighted sum, for both group and single paths; the experts run on
+                        # the expert templates added below.
                         layers.append(LayerID("group_pre", i))
-                        # The last layer's post (router/experts/combine, and the
-                        # combine's folded-in lm_head) runs single-token only,
-                        # mirroring the non-MoE path which skips group_post on the
-                        # last layer. So skip the group router/experts/combine there.
+                        # The last layer's post (router/combine, and the combine's folded-in
+                        # lm_head) runs single-token only, mirroring the non-MoE path which
+                        # skips group_post on the last layer. So skip the group router/combine
+                        # there.
                         if i < lm_cfg.num_hidden_layers - 1 or is_speculative_draft:
                             layers.append(LayerID("group_router", i))
-                            layers.extend(
-                                LayerID("group_expert", i, e) for e in range(num_experts)
-                            )
                             layers.append(LayerID("group_weightedsum", i))
                         layers.append(LayerID("single_pre", i))
                         layers.append(LayerID("single_router", i))
-                        layers.extend(
-                            LayerID("single_expert", i, e) for e in range(num_experts)
-                        )
                         layers.append(LayerID("single_weightedsum", i))
                     else:
                         if not is_gemma4_mtp_draft:
@@ -1579,6 +1580,10 @@ class VlmConfig(BaseConfig):
                     ))
             if has_conv and layer_types[-1] == "conv":
                 layers.append(LayerID("conv_post_final", lm_cfg.num_hidden_layers - 1))
+            if lm_cfg.moe_cfg is not None:
+                # One relocatable expert template per token width serves every layer and expert.
+                layers.append(LayerID("group_expert_template", 0))
+                layers.append(LayerID("single_expert_template", 0))
         else:
             # Fallback: attention-only if no layer_types
             if not (is_gemma4_mtp_draft or is_dflash_draft):

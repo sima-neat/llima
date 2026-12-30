@@ -142,20 +142,24 @@ namespace simaai::llima
 
     void MlaBuffer::allocate()
     {
+        allocate("simaai,mla");
+    }
+
+
+    void MlaBuffer::allocate(const char* heap_name)
+    {
         // Check if the buffer is already allocated.
         if (simaai_dmabuf_ptr_)
         {
             throw std::runtime_error("Failed to allocate buffer (" + name_ + "): Already allocated");
         }
 
-        // Allocate the buffer.
-        // Use the same shared heap as the MLA driver so tensor allocations follow
-        // its DMS, ordinary Linux RAM, and CMA fallback policy. The heap endpoint
-        // is required; do not select a different allocation policy in userspace.
-        simaai_heap_t* heap = simaai_heap_open("simaai,mla");
+        // Allocate the buffer. allocate() uses the MLA driver's shared heap, so tensor allocations follow its
+        // DMS, ordinary Linux RAM, and CMA fallback policy.
+        simaai_heap_t* heap = simaai_heap_open(heap_name);
         if (!heap)
         {
-            throw std::runtime_error("Failed to open simaai,mla heap for buffer (" + name_
+            throw std::runtime_error(std::string("Failed to open ") + heap_name + " heap for buffer (" + name_
                                      + "): " + std::strerror(errno));
         }
         simaai_dmabuf_ptr_         = simaai_heap_alloc(heap, size_padded_, SIMAAI_HEAP_FLAG_DEFAULT);

@@ -99,6 +99,7 @@ output_directory/
     │   ├── <adapter_name>/
     │   │   └── *.npy
     │   └── ...
+    ├── expert_files/          # MoE expert weights (only for Mixture-of-Experts models)
     └── ...
 ```
 
@@ -190,13 +191,18 @@ receives:
 - `layer`: Dictionary with:
   - `"part"`: Logical component such as `"PRE"`, `"CACHE"`, `"POST"`,
     `"VISION"`, `"DRAFT_FC"`, or `"PER_LAYER"`. Mixture-of-Experts models add
-    `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`.
+    `"ROUTER"`, `"EXPERT"`, and `"WEIGHTEDSUM"`. `"EXPERT"` is the expert
+    template, one per token width with index `0`: every layer's experts run on
+    it, so all experts share its precision. Give the group and single
+    templates the same precision, `"A_BF16_W_INT4"` or `"A_BF16_W_INT8"`;
+    pre-quantized checkpoints keep their own expert weights. The layer
+    dictionary no longer has `"expert_idx"`, so remove it from older
+    configuration files, and recompile Mixture-of-Experts models and their
+    LoRA adapters compiled by earlier LLiMa versions.
   - `"is_group"`: `True` for a multi-token/group variant and `False` otherwise
   - `"index"`: Index of that compiler unit. For `"PRE"` and `"POST"` this
     normally corresponds to a transformer layer. For `"CACHE"` it identifies
     a cache or token-position variant rather than a transformer layer.
-  - `"expert_idx"`: Index of the expert within the layer, for `"EXPERT"`
-    records. `-1` for every other part, including all dense models.
 
   Read the values you need by key. New keys may be added in future releases,
   so avoid unpacking this dictionary into a fixed argument list or asserting

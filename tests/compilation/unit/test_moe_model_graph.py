@@ -1,19 +1,27 @@
 """Native MoE interfaces, weight extraction and routing numerics."""
+import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import numpy as np
 import pytest
-from ml_dtypes import bfloat16
-
 from afe.ir.execute import create_node_executor, create_node_quant_executor
-from sima_lmm.model.model_graph import ModelGraph
+from ml_dtypes import bfloat16
+from safetensors.numpy import save_file
 from sima_lmm.config.vlm_config import LlmArchType, PipelineConfig
+from sima_lmm.hf.hf_transformer import LocalHuggingFaceModel
+from sima_lmm.model.base import FileGenPrecision
 from sima_lmm.model.language_cache_model import LanguageCacheModel
+from sima_lmm.model.language_model import LanguageModel
 from sima_lmm.model.language_moe_router_model import LanguageMoeRouterModel
+from sima_lmm.model.language_moe_template_model import (
+    TEMPLATE_EXPERT_IDX,
+    TEMPLATE_LAYER_IDX,
+    LanguageMoeExpertTemplateModel,
+)
 from sima_lmm.model.language_moe_weightedsum_model import LanguageMoeWeightedSumModel
-from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.language_pre_model import LanguagePreModel
+from sima_lmm.model.model_graph import ModelGraph
 
 pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
@@ -111,10 +119,31 @@ def test_moe_router_outputs_and_embedding_scale(tmp_path, arch, norm, tokens, qu
     np.testing.assert_allclose(norm_hidden, 1.0, atol=0.01)
 
 
+def _fused_gpt_oss_checkpoint(path, gate, up, down, gate_bias, up_bias):
+    """A gpt-oss checkpoint with HF's fused expert tensors; expert 0 holds the given weights."""
+    rng = np.random.default_rng(4)
+    gate_up = rng.normal(0, 0.1, (EXPERTS, HIDDEN, 2 * INTERMEDIATE)).astype(np.float32)
+    gate_up_bias = rng.normal(0, 0.1, (EXPERTS, 2 * INTERMEDIATE)).astype(np.float32)
+    down_all = rng.normal(0, 0.1, (EXPERTS, INTERMEDIATE, HIDDEN)).astype(np.float32)
+    gate_up[0, :, 0::2], gate_up[0, :, 1::2] = gate.T, up.T
+    gate_up_bias[0, 0::2], gate_up_bias[0, 1::2] = gate_bias, up_bias
+    down_all[0] = down.T
+    path.mkdir()
+    (path / "config.json").write_text(json.dumps({"model_type": "gpt_oss"}))
+    save_file({
+        f"{BASE}.mlp.experts.gate_up_proj": gate_up,
+        f"{BASE}.mlp.experts.gate_up_proj_bias": gate_up_bias,
+        f"{BASE}.mlp.experts.down_proj": down_all,
+        f"{BASE}.mlp.experts.down_proj_bias": np.zeros((EXPERTS, HIDDEN), np.float32),
+        "model.embed_tokens.weight": np.zeros((4, HIDDEN), np.float32),
+    }, str(path / "model.safetensors"))
+    return LocalHuggingFaceModel.create_from_directory(path)
+
+
 @pytest.mark.parametrize("quantizable", [True, False])
 @pytest.mark.parametrize("tokens", [1, 4])
-@pytest.mark.parametrize("bundled", [True, False])
-def test_moe_expert_bundled_and_separate_weights(tmp_path, bundled, tokens, quantizable):
+@pytest.mark.parametrize("fused", [False, True])
+def test_moe_expert_template_weights_and_routing_weight(tmp_path, fused, tokens, quantizable):
     cfg = _config(LlmArchType.GPT_OSS)
     rng = np.random.default_rng(3)
     gate = rng.normal(0, 0.1, (INTERMEDIATE, HIDDEN)).astype(np.float32)
@@ -122,30 +151,56 @@ def test_moe_expert_bundled_and_separate_weights(tmp_path, bundled, tokens, quan
     down = rng.normal(0, 0.1, (HIDDEN, INTERMEDIATE)).astype(np.float32)
     gate_bias = np.linspace(-10, 10, INTERMEDIATE, dtype=np.float32)
     up_bias = -gate_bias
-    if bundled:
-        combined = np.stack([gate.T, up.T], axis=-1).reshape(HIDDEN, 2 * INTERMEDIATE)
-        combined_bias = np.stack([gate_bias, up_bias], axis=-1).reshape(-1)
-        params = {
-            f"{BASE}.mlp.experts.gate_up_proj": np.stack([combined] * EXPERTS),
-            f"{BASE}.mlp.experts.gate_up_proj_bias": np.stack([combined_bias] * EXPERTS),
-            f"{BASE}.mlp.experts.down_proj": np.stack([down.T] * EXPERTS),
-        }
-    else:
-        prefix = f"{BASE}.mlp.experts.1"
-        params = {
-            f"{prefix}.gate_proj.weight": gate, f"{prefix}.up_proj.weight": up,
-            f"{prefix}.down_proj.weight": down,
-            f"{prefix}.gate_proj.bias": gate_bias, f"{prefix}.up_proj.bias": up_bias,
-        }
-    model = _model(LanguagePostModel, cfg, params, tmp_path, num_tokens=tokens, layer_idx=0, final_softcapping=None, expert_idx=1)
+    prefix = f"{BASE}.mlp.experts.0"
+    params = {
+        f"{prefix}.gate_proj.weight": gate, f"{prefix}.up_proj.weight": up,
+        f"{prefix}.down_proj.weight": down,
+        f"{prefix}.gate_proj.bias": gate_bias, f"{prefix}.up_proj.bias": up_bias,
+    }
+    model = _model(
+        LanguageMoeExpertTemplateModel, cfg, params, tmp_path, num_tokens=tokens,
+        layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX, final_softcapping=None,
+    )
+    if fused:
+        # Experts read through the loader's per-expert views of the fused tensors.
+        hf = _fused_gpt_oss_checkpoint(tmp_path / "ckpt", gate, up, down, gate_bias, up_bias)
+        model.get_hf_param = hf.load_np_param
+        model.check_hf_param = hf.param_exists
     x = rng.normal(0, 0.1, (1, 1, tokens, HIDDEN)).astype(np.float32)
-    routing = np.zeros((1, 1, tokens, EXPERTS), np.float32)
-    routing[..., 1] = 0.25
-    outputs, _ = _run(model, {"norm_hidden": x, "router": routing}, quantizable)
+    weight = np.full((1, 1, tokens, 1), 0.25, np.float32)
+    outputs, _ = _run(model, {"norm_hidden": x, "weight": weight}, quantizable)
     g = np.minimum(x @ gate.T + gate_bias, 7)
     u = np.clip(x @ up.T + up_bias, -7, 7)
     expected = ((u + 1) * g / (1 + np.exp(-1.702 * g))) @ down.T * 0.25
     np.testing.assert_allclose(outputs[0], expected, rtol=0.05 if not quantizable else 2e-5, atol=0.03 if not quantizable else 2e-6)
+
+
+def test_moe_expert_template_rejects_bf16_expert_weights(tmp_path):
+    # BF16 expert weights (not pre-quantized) cannot run on the relocatable template.
+    prefix = f"{BASE}.mlp.experts.0"
+    params = {f"{prefix}.{p}.weight": np.zeros((HIDDEN, HIDDEN), np.float32) for p in ("gate_proj", "up_proj", "down_proj")}
+    model = _model(
+        LanguageMoeExpertTemplateModel, _config(LlmArchType.GPT_OSS), params, tmp_path, num_tokens=1,
+        layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX, final_softcapping=None,
+    )
+    with pytest.raises(NotImplementedError, match="need INT4 or INT8 expert weights"):
+        model.check_expert_weights(FileGenPrecision.BF16)
+    model.check_expert_weights(FileGenPrecision.A_BF16_W_INT8)
+
+
+def test_moe_expert_templates_need_one_precision(tmp_path):
+    prefix = f"{BASE}.mlp.experts.0"
+    params = {f"{prefix}.{p}.weight": np.zeros((HIDDEN, HIDDEN), np.float32) for p in ("gate_proj", "up_proj", "down_proj")}
+    templates = [
+        (_model(
+            LanguageMoeExpertTemplateModel, _config(LlmArchType.GPT_OSS), params, tmp_path, num_tokens=tokens,
+            layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX, final_softcapping=None,
+        ), {"precision": precision})
+        for tokens, precision in ((1, FileGenPrecision.A_BF16_W_INT8), (4, FileGenPrecision.A_BF16_W_INT4))
+    ]
+    with pytest.raises(ValueError, match="need the same precision"):
+        LanguageModel._check_expert_templates(templates)
+    LanguageModel._check_expert_templates(templates[:1])
 
 
 @pytest.mark.parametrize("quantizable", [True, False])

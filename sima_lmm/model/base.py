@@ -521,7 +521,6 @@ class BaseModel(ABC):
                         {
                             "part": layer_id.part,
                             "idx": layer_id.part_idx,
-                            "expert_idx": layer_id.expert_idx,
                             "precision": layer_p,
                         }
                     )
@@ -626,10 +625,14 @@ class BaseModel(ABC):
 
         return self.hf_model.load_np_param(name)
 
-    def _run_model_sdk_model(self, ifms: list[np.ndarray]) -> list[np.ndarray]:
-        model = SDKModel.load(
+    def _load_sdk_model(self) -> SDKModel:
+        """The model's quantized Model SDK file, loaded."""
+        return SDKModel.load(
             self.model_name, self.sima_model_sdk_path, include_unquantized_net=False
         )
+
+    def _run_model_sdk_model(self, ifms: list[np.ndarray]) -> list[np.ndarray]:
+        model = self._load_sdk_model()
         ifm_dict = {}
         for ifm_name, ifm in zip(model._net.input_node_names, ifms):
             ifm_dict[ifm_name] = ifm

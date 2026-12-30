@@ -74,6 +74,7 @@ output_directory/
     │   ├── <adapter_name>/
     │   │   └── *.npy
     │   └── ...
+    ├── expert_files/          # MoE expert weights (only for Mixture-of-Experts models)
     └── ...
 ```
 
@@ -158,12 +159,13 @@ LLM 추론은 두 개의 뚜렷한 단계로 구성되며, 컴파일러는 각 �
 - `layer`: 다음 항목이 포함된 사전:
   - `"part"`: `"PRE"`, `"CACHE"`, `"POST"`와 같은 논리적 구성 요소
     `"VISION"`, `"DRAFT_FC"` 또는 `"PER_LAYER"`. Mixture-of-Experts 모델은
-    `"ROUTER"`, `"EXPERT"`, `"WEIGHTEDSUM"`을 추가합니다.
+    `"ROUTER"`, `"EXPERT"`, `"WEIGHTEDSUM"`을 추가합니다. `"EXPERT"`는 전문가 템플릿으로,
+    토큰 폭마다 하나이며 인덱스는 `0`입니다. 모든 레이어의 전문가가 이 템플릿에서 실행되므로
+    모든 전문가가 같은 정밀도를 사용합니다. 그룹 템플릿과 단일 템플릿에는 같은 정밀도(`"A_BF16_W_INT4"` 또는
+    `"A_BF16_W_INT8"`)를 지정하십시오. 사전 양자화된 체크포인트는 자체 전문가 가중치를 유지합니다. layer 딕셔너리에 더 이상 `"expert_idx"`가 없으므로 이전 구성 파일에서 제거하고, 이전 LLiMa 버전으로 컴파일한 Mixture-of-Experts 모델과 해당 LoRA 어댑터는 다시 컴파일하십시오.
   - `"is_group"`: 다중 토큰/그룹 변형의 경우 `True`이고, 그렇지 않은 경우 `False`입니다.
   - `"index"`: 해당 컴파일러 단위의 인덱스입니다. `"PRE"` 및 `"POST"`의 경우
     일반적으로 트랜스포머 레이어에 해당합니다. `"CACHE"`의 경우 트랜스포머 레이어가 아닌 캐시 또는 토큰 위치 변형을 식별합니다.
-  - `"expert_idx"`: `"EXPERT"` 레코드에서 레이어 내 전문가의 인덱스입니다.
-    모든 밀집 모델을 포함한 다른 모든 구성 요소에서는 `-1`입니다.
 
   필요한 값은 키로 읽으십시오. 향후 릴리스에서 새 키가 추가될 수 있으므로
   이 사전을 고정된 인수 목록으로 풀거나 정확한 키 집합을 단언하지 마십시오.

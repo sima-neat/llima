@@ -21,6 +21,7 @@ sima-user@docker-image-id:/home/docker$ llima-deploy <source_directory> <destina
     - `devkit/` - 執行階段協調檔案
     - `elf_files/` - 提取的二進位檔案
     - `npy_files/` - LoRA 配接器權重（如果存在，則會自動包含）。
+    - `expert_files/` - Mixture-of-Experts 專家權重（如果存在，則會自動包含）。
 
 這個工具在內部使用 `rsync`，以實現高效的檔案傳輸，並且會跳過那些已經是最新的檔案。
 

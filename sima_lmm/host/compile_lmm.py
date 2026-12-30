@@ -19,6 +19,7 @@ from sima_lmm.host.configuration_helper import (
     _abort, default_configuration, read_configuration_file
 )
 from sima_lmm.host.compile_lora_adapter import compile_lora_adapter
+from sima_lmm.host.expert_templates.records import write_package_records
 from sima_lmm.model import FileGenMode, FileGenPrecision, VisionLanguageModel
 
 def _print_precisions(precision: dict[LayerID, FileGenPrecision], for_quantize: bool):
@@ -132,6 +133,12 @@ def gen_files(
                 resume=resume
             )
             print(f"Generated mode={mode.name} files for {model.model_name}", flush=True)
+        # The expert records the runtime binds into the expert templates.
+        if (
+            FileGenMode.MODEL_SDK_COMPILE in modes and model.cfg.lm_cfg.moe_cfg is not None
+            and write_package_records(model_path, output_path, num_processes) is not None
+        ):
+            print(f"Wrote the expert records of {model.model_name}", flush=True)
 
 def _safe_resolve(p: Path) -> Path:
     """

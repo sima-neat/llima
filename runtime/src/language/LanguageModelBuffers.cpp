@@ -325,14 +325,13 @@ namespace simaai::llima
                 define_buffer(fmt::format("n{}_router_indices", num_tokens), { num_tokens, top_k }, "int32");
                 define_buffer(fmt::format("n{}_residual", num_tokens), { num_tokens, cfg_.lm_cfg.hidden_size });
                 define_buffer(fmt::format("n{}_norm_hidden", num_tokens), { num_tokens, cfg_.lm_cfg.hidden_size });
-                // Dense per-expert routing weights (host scatters the k values here).
-                define_buffer(fmt::format("n{}_router_weights", num_tokens), { num_tokens, num_experts });
                 // Decode routes selected experts into top-k slots; prefill combines all experts.
                 const uint16_t num_outputs = num_tokens == 1 ? top_k : num_experts;
                 for (uint16_t e = 0; e < num_outputs; ++e)
                 {
                     define_buffer(fmt::format("n{}_expert{}", num_tokens, e), { num_tokens, cfg_.lm_cfg.hidden_size });
                 }
+                workspace_->expert_templates->define_buffers(num_tokens);
             }
 
             // Qwen3.5: transient gate buffer, written by Pre and consumed by Post within the same layer.

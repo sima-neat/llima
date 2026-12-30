@@ -15,6 +15,11 @@ from sima_lmm.model.base import BaseModel, EvalMode, FileGenMode, GenConfigurati
 from sima_lmm.model.language_pre_model import LanguagePreModel
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.language_moe_router_model import LanguageMoeRouterModel
+from sima_lmm.model.language_moe_template_model import (
+    TEMPLATE_EXPERT_IDX,
+    TEMPLATE_LAYER_IDX,
+    LanguageMoeExpertTemplateModel,
+)
 from sima_lmm.model.language_moe_weightedsum_model import LanguageMoeWeightedSumModel
 from sima_lmm.model.language_cache_model import LanguageCacheModel
 from sima_lmm.model.language_conv_model import LanguageConvModel
@@ -71,6 +76,10 @@ class LanguageModel(BaseModel):
     """
     dflash_target_hf_model: LocalHuggingFaceModel | GgufModel | None = field(
         default=None, kw_only=True
+    )
+    # Expert template of each token width, kept so its quantized model is loaded once.
+    _expert_templates: dict[int, LanguageMoeExpertTemplateModel] = field(
+        default_factory=dict, init=False, repr=False, compare=False
     )
 
     def __post_init__(self):
@@ -194,16 +203,10 @@ class LanguageModel(BaseModel):
                     part_model = self._get_part_model(
                         "router", single_model_num_tokens, layer_idx=layer_id.part_idx
                     )
-                case "group_expert":
-                    part_model = self._get_part_model(
-                        "post", num_tokens, layer_idx=layer_id.part_idx,
-                        expert_idx=layer_id.expert_idx,
-                    )
-                case "single_expert":
-                    part_model = self._get_part_model(
-                        "post", single_model_num_tokens, layer_idx=layer_id.part_idx,
-                        expert_idx=layer_id.expert_idx,
-                    )
+                case "group_expert_template":
+                    part_model = self._get_part_model("expert_template", num_tokens)
+                case "single_expert_template":
+                    part_model = self._get_part_model("expert_template", single_model_num_tokens)
                 case "group_weightedsum":
                     part_model = self._get_part_model(
                         "moe_weightedsum", num_tokens, layer_idx=layer_id.part_idx
@@ -243,8 +246,30 @@ class LanguageModel(BaseModel):
                     )
                 )
 
+        if gen_mode != FileGenMode.DEVKIT:
+            self._check_expert_templates(model_list)
+
         # Finished creating model_list.  Compile these models.
         self.gen_files_from_model_list(model_list, gen_mode, num_processes, log_level, resume)
+
+    @staticmethod
+    def _check_expert_templates(model_list: list[tuple[BaseModel, dict]]):
+        """Reject expert-template precisions the records can't use, before any part compiles.
+
+        The records of both token widths come from one weight layout, so the templates compiled
+        together need one precision.
+        """
+        templates = [
+            (model, cfg["precision"]) for model, cfg in model_list
+            if isinstance(model, LanguageMoeExpertTemplateModel)
+        ]
+        for model, precision in templates:
+            model.check_expert_weights(precision)
+        if len({precision for _, precision in templates}) > 1:
+            raise ValueError(
+                "The group and single MoE expert templates need the same precision, got "
+                + ", ".join(f"{precision.name} (n{model.num_tokens})" for model, precision in templates)
+            )
 
     def run_model(
         self,
@@ -534,11 +559,13 @@ class LanguageModel(BaseModel):
         # Only run experts at least one token selected; the rest have weight 0.
         activated = set(int(e) for e in idxs.flatten())
 
+        if num_tokens not in self._expert_templates:
+            self._expert_templates[num_tokens] = self._get_part_model("expert_template", num_tokens)
+        template = self._expert_templates[num_tokens]
+
         def run_expert(e):
-            ex_model = self._get_part_model(
-                "post", num_tokens, layer_idx=layer_idx, expert_idx=e
-            )
-            return ex_model.run_model(eval_mode, [norm_hidden, rw])[0]
+            ifms = [norm_hidden, rw[..., e:e + 1]]
+            return template.run_expert(eval_mode, ifms, layer_idx, e)[0]
 
         expert_outs = []
         if num_tokens > 1:
@@ -631,7 +658,7 @@ class LanguageModel(BaseModel):
 
     def _get_part_model(
         self, part: str, num_tokens: int, layer_idx: int | None = None,
-        token_idx: int | None = None, expert_idx: int = -1,
+        token_idx: int | None = None,
     ) -> BaseModel:
         match part:
             case "pre":
@@ -642,16 +669,12 @@ class LanguageModel(BaseModel):
                     hf_model=self.hf_model, num_tokens=num_tokens, layer_idx=layer_idx,
                 )
             case "post":
-                if expert_idx >= 0:
-                    model_name = f"{self.model_name}_n{num_tokens}_post_layer{layer_idx}_expert{expert_idx}"
-                else:
-                    model_name = f"{self.model_name}_n{num_tokens}_post_layer{layer_idx}"
+                model_name = f"{self.model_name}_n{num_tokens}_post_layer{layer_idx}"
                 assert layer_idx is not None
                 return LanguagePostModel(
                     self.cfg, model_name, sima_path=self.sima_path,
                     hf_model=self.hf_model, num_tokens=num_tokens, layer_idx=layer_idx,
                     final_softcapping=self.cfg.lm_cfg.final_logit_softcapping,
-                    expert_idx=expert_idx,
                     dflash_target_hf_model=self.dflash_target_hf_model,
                 )
             case "router":
@@ -660,6 +683,14 @@ class LanguageModel(BaseModel):
                 return LanguageMoeRouterModel(
                     self.cfg, model_name, sima_path=self.sima_path,
                     hf_model=self.hf_model, num_tokens=num_tokens, layer_idx=layer_idx,
+                )
+            case "expert_template":
+                return LanguageMoeExpertTemplateModel(
+                    self.cfg, f"{self.model_name}_n{num_tokens}_moe_expert_template",
+                    sima_path=self.sima_path, hf_model=self.hf_model, num_tokens=num_tokens,
+                    layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX,
+                    final_softcapping=self.cfg.lm_cfg.final_logit_softcapping,
+                    dflash_target_hf_model=self.dflash_target_hf_model,
                 )
             case "moe_weightedsum":
                 model_name = f"{self.model_name}_n{num_tokens}_moe_weightedsum_layer{layer_idx}"

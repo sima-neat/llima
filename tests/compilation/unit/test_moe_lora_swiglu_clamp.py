@@ -69,7 +69,7 @@ def _build(monkeypatch, lora_rank, merged_lora):
         graph, "model.layers.0.mlp.experts.1", 0.0, "silu",
         projections=("gate_proj", "up_proj", "down_proj"),
         lora_ranks={name: lora_rank for name in BASE},
-        merged_lora=merged_lora, expert_idx=1, swiglu_limit=LIMIT,
+        merged_lora=merged_lora, swiglu_limit=LIMIT,
     )
     return graph
 

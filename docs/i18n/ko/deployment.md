@@ -21,6 +21,7 @@ sima-user@docker-image-id:/home/docker$ llima-deploy <source_directory> <destina
     - `devkit/` - 런타임 오케스트레이션 파일
     - `elf_files/` - 추출된 바이너리 파일
     - `npy_files/` - LoRA 어댑터 가중치(해당 파일이 있는 경우 자동으로 포함됨)
+    - `expert_files/` - Mixture-of-Experts 전문가 가중치(해당 파일이 있는 경우 자동으로 포함됨)
 
 이 도구는 효율적인 파일 전송을 위해 내부적으로 `rsync`를 사용하며, 이미 최신 버전인 파일은 건너뜁니다.
 

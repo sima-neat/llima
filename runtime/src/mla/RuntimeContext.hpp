@@ -1,6 +1,7 @@
 #pragma once
 
 // Backend ownership stays private; model wrappers own bindings and lease programs.
+#include <cstdint>
 #include <filesystem>
 #include <limits>
 #include <map>
@@ -75,7 +76,9 @@ namespace simaai::llima
         // The largest timeout Runner accepts, so a job waits without a deadline.
         static constexpr uint32_t RunnerJobTimeoutMs = std::numeric_limits<uint32_t>::max();
         static RuntimeContext& get_instance();
-        std::shared_ptr<RuntimeProgram> reserve(std::filesystem::path path);
+        // instance > 0 reserves a separate copy of the ELF with its own relocation (MoE expert
+        // template instances).
+        std::shared_ptr<RuntimeProgram> reserve(std::filesystem::path path, uint32_t instance = 0);
         // Serializes MLA calls and the program/import ownership registry.
         std::recursive_mutex execution_mutex;
         std::unique_ptr<runner::DirectMlaContext> lease;
