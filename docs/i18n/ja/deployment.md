@@ -44,14 +44,15 @@ Llama-3.2-3B-Instruct_out/
 ホストマシンがModalixデバイスにネットワーク経由でアクセスできる場合：
 
 ``` console
-sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/llama3_2
+sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/models/llama3_2
 ```
 
 **オプションB：ローカルディレクトリに展開し、手動で転送する**
 
 ``` console
 sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out llama3_2
-sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/
+sima-user@docker-image-id:/home/docker$ ssh sima@192.168.1.20 mkdir -p /media/nvme/llima/models
+sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/models/
 ```
 
 :::note

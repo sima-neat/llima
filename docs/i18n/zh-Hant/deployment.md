@@ -44,14 +44,15 @@ Llama-3.2-3B-Instruct_out/
 如果您的主機機器可以透過網路連線到 Modalix 裝置：
 
 ``` console
-sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/llama3_2
+sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/models/llama3_2
 ```
 
 **選項 B：部署到本機目錄，以便手動傳輸**
 
 ``` console
 sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out llama3_2
-sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/
+sima-user@docker-image-id:/home/docker$ ssh sima@192.168.1.20 mkdir -p /media/nvme/llima/models
+sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/models/
 ```
 
 :::note

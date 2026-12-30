@@ -46,14 +46,15 @@ To deploy this to the Modalix device, you have two options:
 If your host machine has network access to the Modalix device:
 
 ``` console
-sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/llama3_2
+sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/models/llama3_2
 ```
 
 **Option B: Deploy to local directory for manual transfer**
 
 ``` console
 sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out llama3_2
-sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/
+sima-user@docker-image-id:/home/docker$ ssh sima@192.168.1.20 mkdir -p /media/nvme/llima/models
+sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/models/
 ```
 
 :::note
