@@ -320,6 +320,7 @@ LoRA (저랭크 적응)를 사용하면 기본 모델을 미세 조정하고 어
     ``` console
     sima-user@docker-image-id:/home/docker$ llima-compile-lora Llama-3.2-3B-Instruct ./lora-c \
         -w Llama-3.2-3B-lora-out/sima_files/mpk \
+        -c lora_config.py \
         -o Llama-3.2-3B-lora-out/sima_files/npy_files/adapter_c
     ```
 
@@ -331,3 +332,4 @@ LoRA (저랭크 적응)를 사용하면 기본 모델을 미세 조정하고 어
     | `lora_path` | 컴파일할 LoRA 어댑터 디렉터리의 경로입니다. |
     | `-w, --weight_map_path` | **필수.** 기본 모델 컴파일부터 시작하여 `mpk/` 폴더까지의 경로입니다. 어댑터를 컴파일하는 데 필요한 가중치 맵이 포함되어 있습니다. |
     | `-o, --output` | 컴파일된 어댑터의 출력 디렉터리 `.npy` 파일. 기본적으로 어댑터 디렉터리 이름을 사용합니다. |
+    | `-c, --configuration_file` | 각 레이어별 정밀도를 구성하기 위한 Python 스크립트입니다. 기본 모델을 컴파일할 때 사용한 구성 파일(위의 `lora_config.py`)을 지정하세요. 지정하지 않으면 모든 레이어가 기본값인 BF16을 사용합니다. |

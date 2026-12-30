@@ -322,6 +322,7 @@ LoRA（低階適應）允許對基礎模型進行微調，並且可以在執行�
     ``` console
     sima-user@docker-image-id:/home/docker$ llima-compile-lora Llama-3.2-3B-Instruct ./lora-c \
         -w Llama-3.2-3B-lora-out/sima_files/mpk \
+        -c lora_config.py \
         -o Llama-3.2-3B-lora-out/sima_files/npy_files/adapter_c
     ```
 
@@ -333,3 +334,4 @@ LoRA（低階適應）允許對基礎模型進行微調，並且可以在執行�
     | `lora_path` | 用於編譯的 LoRA 轉接器目錄路徑。 |
     | `-w, --weight_map_path` | **必要。** 從基礎模型編譯開始，指定到 `mpk/` 資料夾的路徑。其中包含編譯配接器所需權重地圖。 |
     | `-o, --output` | 編譯後的轉接器的輸出目錄。 `.npy` 檔案。預設為轉接器目錄名稱。 |
+    | `-c, --configuration_file` | Python 腳本，用於設定每個層級的精確度。請傳入編譯基礎模型時使用的設定檔（上方的 `lora_config.py`）。未指定時，所有層級預設為 BF16。 |
