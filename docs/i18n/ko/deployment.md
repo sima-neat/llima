@@ -44,14 +44,15 @@ Llama-3.2-3B-Instruct_out/
 호스트 장치가 Modalix 장치에 네트워크를 통해 연결되어 있는 경우:
 
 ``` console
-sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/llama3_2
+sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out sima@192.168.1.20:/media/nvme/llima/models/llama3_2
 ```
 
 **옵션 B: 로컬 디렉터리에 배포하여 수동으로 전송**
 
 ``` console
 sima-user@docker-image-id:/home/docker$ llima-deploy Llama-3.2-3B-Instruct_out llama3_2
-sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/
+sima-user@docker-image-id:/home/docker$ ssh sima@192.168.1.20 mkdir -p /media/nvme/llima/models
+sima-user@docker-image-id:/home/docker$ scp -r llama3_2 sima@192.168.1.20:/media/nvme/llima/models/
 ```
 
 :::note
