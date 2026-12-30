@@ -163,3 +163,30 @@ def test_installed_cli_start_query_quit(tmp_path):
         assert "Assistant:" in output
         assert "capital of Germany is Berlin" in output
         assert ">>> quit" in output
+
+
+@pytest.mark.no_hardware
+@pytest.mark.parametrize(
+    ("options", "returncode"),
+    [
+        (["--system_prompt", "Be brief.", "--chat_template_file", "tpl.jinja"], 1),
+        (["--system_prompt_file", "sys.txt", "--chat_template", "{{ messages }}"], 1),
+        (["--system_prompt", "Be brief.", "--system_prompt_file", "sys.txt"], 2),
+        (["--chat_template", "{{ messages }}", "--chat_template_file", "tpl.jinja"], 2),
+    ],
+)
+def test_installed_cli_prompt_options(tmp_path, options, returncode):
+    llima = shutil.which("llima")
+    assert llima is not None, "installed llima executable was not found"
+
+    result = subprocess.run(
+        [llima, "run", "missing-model", *options],
+        text=True,
+        capture_output=True,
+        cwd=tmp_path,
+        timeout=60,
+    )
+
+    assert result.returncode == returncode, result.stdout + result.stderr
+    assert ("Model not found." in result.stdout) == (returncode == 1)
+    assert ("not allowed with argument" in result.stderr) == (returncode == 2)

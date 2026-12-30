@@ -266,6 +266,7 @@ def _add_run_parser(subparsers: argparse._SubParsersAction) -> None:
         default=None,
         help="Path to the file with system prompt.",
     )
+    group = run_parser.add_mutually_exclusive_group()
     group.add_argument("--chat_template", type=str, default="", help="Use chat template.")
     group.add_argument(
         "--chat_template_file",
