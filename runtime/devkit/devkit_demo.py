@@ -49,7 +49,9 @@ def _resolve_run_model_path(model: str) -> Path:
 
 def _read_text_file(path: Path, label: str) -> str:
     if not path.is_file():
-        raise FileNotFoundError(f"Cannot open the {label} file: {path}")
+        message = f"Cannot open the {label} file: {path}"
+        print(message, flush=True)
+        raise FileNotFoundError(message)
     return path.read_text()
 
 
