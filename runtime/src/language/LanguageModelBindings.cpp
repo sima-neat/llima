@@ -37,7 +37,12 @@ namespace simaai::llima
     void LanguageModel::define_attn_models_iter(uint16_t num_tokens, uint16_t token_idx, uint8_t layer_idx)
     {
         const LayerProgramKey pre_post_key { num_tokens, layer_idx };
-        const auto cache_key       = get_cache_model_key(num_tokens, token_idx, layer_idx);
+        // At model load, enumerate all compiled sliding widths. A request chooses
+        // a width later, once its image ranges are known.
+        const bool unified_sliding =
+            cfg_.is_unified_prefill(num_tokens) && cfg_.lm_cfg.layer_types[layer_idx] == LayerType::SlidingAttention;
+        const auto cache_key       = unified_sliding ? CacheProgramKey { num_tokens, true, token_idx } :
+                                                       get_cache_model_key(num_tokens, token_idx, layer_idx);
         const bool define_pre      = !workspace_->stages.pre.contains(pre_post_key);
         const bool define_cache    = !workspace_->stages.cache.contains(cache_key);
         const auto& post_model_map = cfg_.lm_cfg.is_moe() ? workspace_->stages.router : workspace_->stages.post;
@@ -68,8 +73,8 @@ namespace simaai::llima
         if (cfg_.pipeline_cfg.use_strided_kv_cache)
         {
             pre_kv_cache_offset = { 0, token_idx, 0 };
-            pre_kv_cache_shape  = { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens,
-                                    cfg_.lm_cfg.attn_cfg.get_head_dim(layer_type) };
+            pre_kv_cache_shape  = { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type),
+                                    cfg_.pipeline_cfg.max_num_tokens, cfg_.lm_cfg.attn_cfg.get_head_dim(layer_type) };
         }
         else
         {
@@ -116,9 +121,9 @@ namespace simaai::llima
             );
             if (cfg_.pipeline_cfg.quantize_kv_cache)
             {
-                pre_ofms.emplace_back(
-                    MlaBufferSlice(&get_buffer(fmt::format("cache_key_scale_l{}", layer_idx)), { 0, token_idx, 0 },
-                                   { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens, 1 }));
+                pre_ofms.emplace_back(MlaBufferSlice(
+                    &get_buffer(fmt::format("cache_key_scale_l{}", layer_idx)), { 0, token_idx, 0 },
+                    { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type), cfg_.pipeline_cfg.max_num_tokens, 1 }));
             }
             pre_ofms.emplace_back(
 
@@ -127,9 +132,9 @@ namespace simaai::llima
             );
             if (cfg_.pipeline_cfg.quantize_kv_cache)
             {
-                pre_ofms.emplace_back(
-                    MlaBufferSlice(&get_buffer(fmt::format("cache_val_scale_l{}", layer_idx)), { 0, token_idx, 0 },
-                                   { cfg_.lm_cfg.attn_cfg.num_key_value_heads, cfg_.pipeline_cfg.max_num_tokens, 1 }));
+                pre_ofms.emplace_back(MlaBufferSlice(
+                    &get_buffer(fmt::format("cache_val_scale_l{}", layer_idx)), { 0, token_idx, 0 },
+                    { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type), cfg_.pipeline_cfg.max_num_tokens, 1 }));
             }
         }
         if (cfg_.lm_cfg.attn_cfg.attn_output_gate)
@@ -151,16 +156,19 @@ namespace simaai::llima
                                                const MlaBufferSlice& query,
                                                const MlaBufferSlice& output)
     {
-        const auto num_tokens                = key.width;
-        const auto layer_type                = cfg_.lm_cfg.layer_types[layer_idx];
-        const uint16_t cache_token_idx_begin = get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
-        const bool single                    = num_tokens == cfg_.lm_cfg.get_single_num_tokens();
-        const bool sliding                   = key.sliding;
-        const LayerType cache_type           = sliding ? LayerType::SlidingAttention : LayerType::FullAttention;
-        const uint16_t effective_length      = token_idx + num_tokens - cache_token_idx_begin;
-        const auto mask_size                 = get_cache_mask_size(cache_type, effective_length, !single);
+        const auto num_tokens      = key.width;
+        const auto layer_type      = cfg_.lm_cfg.layer_types[layer_idx];
+        const bool unified_sliding = key.sliding && cfg_.is_unified_prefill(num_tokens);
+        const uint16_t cache_token_idx_begin =
+            unified_sliding ? 0 : get_cache_token_idx_begin(num_tokens, token_idx, layer_type);
+        const bool single               = num_tokens == cfg_.lm_cfg.get_single_num_tokens();
+        const bool sliding              = key.sliding;
+        const LayerType cache_type      = sliding ? LayerType::SlidingAttention : LayerType::FullAttention;
+        const uint16_t effective_length = token_idx + num_tokens - cache_token_idx_begin;
+        const auto mask_size            = get_cache_mask_size(cache_type, effective_length, !single);
         const auto& ports =
-            workspace_->stages.cache_ports_by_key.try_emplace(key, cfg_, num_tokens, mask_size).first->second;
+            workspace_->stages.cache_ports_by_key.try_emplace(key, cfg_, num_tokens, mask_size, unified_sliding)
+                .first->second;
         const uint16_t aligned_idx = key.aligned_position;
         const CacheWindow window { cache_token_idx_begin, ports.get_context_width(aligned_idx, num_tokens),
                                    effective_length, num_tokens };
@@ -524,6 +532,12 @@ namespace simaai::llima
                 {
                     for (uint8_t layer_idx = 0; layer_idx < num_hidden_layers; ++layer_idx)
                     {
+                        if (cfg_.is_unified_prefill(num_tokens)
+                            && cfg_.lm_cfg.layer_types[layer_idx] == LayerType::SlidingAttention
+                            && token_idx >= cfg_.get_prefill_cache_capacity(LayerType::SlidingAttention))
+                        {
+                            continue;
+                        }
                         if (is_attention_layer(cfg_.lm_cfg.layer_types[layer_idx]))
                         {
                             define_attn_models_iter(num_tokens, token_idx, layer_idx);
@@ -615,7 +629,7 @@ namespace simaai::llima
                                                            std::vector<uint32_t> { 0, 0 };
                 const std::vector<uint32_t> kv_shape =
                     cfg_.pipeline_cfg.use_strided_kv_cache ?
-                        std::vector<uint32_t> { cfg_.lm_cfg.attn_cfg.num_key_value_heads, num_tokens,
+                        std::vector<uint32_t> { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type), num_tokens,
                                                 cfg_.lm_cfg.attn_cfg.get_head_dim(layer_type) } :
                         std::vector<uint32_t> { num_tokens, cfg_.lm_cfg.attn_cfg.get_kv_size(layer_type) };
                 outputs.emplace_back(&key, kv_begin, kv_shape);
@@ -624,7 +638,7 @@ namespace simaai::llima
                     outputs.emplace_back(
                         MlaBufferSlice { &get_buffer(fmt::format("cache_key_scale_l{}", layer_idx)),
                                          { 0, 0, 0 },
-                                         { cfg_.lm_cfg.attn_cfg.num_key_value_heads, num_tokens, 1 } });
+                                         { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type), num_tokens, 1 } });
                 }
                 outputs.emplace_back(&value, kv_begin, kv_shape);
                 if (cfg_.pipeline_cfg.quantize_kv_cache)
@@ -632,7 +646,7 @@ namespace simaai::llima
                     outputs.emplace_back(
                         MlaBufferSlice { &get_buffer(fmt::format("cache_val_scale_l{}", layer_idx)),
                                          { 0, 0, 0 },
-                                         { cfg_.lm_cfg.attn_cfg.num_key_value_heads, num_tokens, 1 } });
+                                         { cfg_.lm_cfg.attn_cfg.get_num_key_value_heads(layer_type), num_tokens, 1 } });
                 }
                 const LayerProgramKey key_id { num_tokens, layer_idx };
                 auto [model, inserted] = workspace_->stages.dflash_context.emplace(

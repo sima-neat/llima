@@ -81,6 +81,8 @@ output_directory/
 
 `llima-compile`ツールは、コンパイルプロセスをカスタマイズするためのさまざまな引数を受け付けます。以下の表に、利用可能なオプションについて説明します。
 
+Gemma 4 12B Unified では `--input_height` と `--input_width` を省略してください。プロセッサーは、チェックポイントの上限である 280 トークンに収まるように各画像を拡大または縮小し、幅と高さをそれぞれ 48 ピクセルの倍数に切り下げます。
+
 | 議論 | 説明 |
 |----|----|
 | `model_path` | モデルのパスを入力してください（HuggingFaceディレクトリ、GGUFファイル、または事前に量子化された圧縮テンソルディレクトリ）。 |
@@ -90,8 +92,8 @@ output_directory/
 | `--resume` | 既存のファイルをスキップすることで、中断されたビルドを再開します。 |
 | `-j, --jobs` | 並列コンパイルするジョブの数。デフォルト：物理CPUコアの数。 |
 | `--log_level` | ログレベル（DEBUG、INFO、WARNING、ERROR）。デフォルト：WARNING。 |
-| `--input_height` | 入力画像の高さ（ピクセル単位）。`--input_width` とともに指定する必要があります。Qwen 2 VL、Qwen 3 VL、Qwen3.5、および Gemma 4 の場合は必須ですが、SigLIP2 モデルの構成済みのサイズを上書きする場合はオプションです。 |
-| `--input_width` | 入力画像の幅をピクセル単位で指定します。`--input_height` とともに必ず指定してください。Qwen 2 VL、Qwen 3 VL、Qwen3.5、および Gemma 4 のモデルでは必須です。SigLIP2 モデルのデフォルトサイズを上書きする場合はオプションです。 |
+| `--input_height` | 入力画像の高さ（ピクセル単位）。`--input_width` とともに指定する必要があります。Qwen 2 VL、Qwen 3 VL、Qwen3.5、および Gemma 4（Unified を除く） の場合は必須ですが、SigLIP2 モデルの構成済みのサイズを上書きする場合はオプションです。 |
+| `--input_width` | 入力画像の幅をピクセル単位で指定します。`--input_height` とともに必ず指定してください。Qwen 2 VL、Qwen 3 VL、Qwen3.5、および Gemma 4（Unified を除く） のモデルでは必須です。SigLIP2 モデルのデフォルトサイズを上書きする場合はオプションです。 |
 | `--system_prompt` | CLIモードおよびモデルのウォームアップのために保存するシステムプロンプト。 |
 | `--system_prompt_file` | システムプロンプトが記述されたテキストファイルへのパス。 |
 | `--chat_template` | コンパイルされたモデルに保存するチャットテンプレート文字列です。`--chat_template_file` とは、どちらか一方のみを指定できます。 |
@@ -108,7 +110,7 @@ output_directory/
 | `--no-quantize_embeddings` | サポートされているLLMおよびVLMでは、デフォルトで有効になっている埋め込みテーブルの量子化を無効にします。 |
 | `--no-quantize_kv_cache` | デフォルトで有効になっている KV キャッシュの量子化を無効にします。 |
 | `--return_logits` | 最終層の出力におけるロジットを返します（モデル評価器に必要なもの）。 |
-| `--max_audio_duration` | 省略するか 0 を指定すると、音声エンコーダーのコンパイルをスキップします。1～30 秒を指定すると、その長さを上限としてコンパイルします。設定を変更するときは、新しい出力ディレクトリを使用してください。 |
+| `--max_audio_duration` | 省略するか 0 を指定すると、音声サポートのコンパイルをスキップします。1～30 秒を指定すると、その長さを上限としてコンパイルします。設定を変更するときは、新しい出力ディレクトリを使用してください。 |
 | `--draft_model_path` | 互換性のある EAGLE3、Gemma4 MTP、または DFlash のドラフトモデルへのパス。方式は自動検出されます。 |
 | `--speculative_block_size` | DFlash の検証幅: 4、8、または 16。デフォルト: 8。 |
 | `--lora_name` | ベースモデルと同時にコンパイルされている LoRA アダプターの名前。 |
@@ -156,7 +158,7 @@ LLM 推論は、2つの明確なフェーズで構成され、コンパイラは
 
 - `layer`：次の要素を含む辞書：
   - `"part"`：`"PRE"`、`"CACHE"`、`"POST"`などの論理コンポーネント。
-    `"VISION"`、`"DRAFT_FC"`、または`"PER_LAYER"`。Mixture-of-Experts モデルでは
+    `"VISION"`、`"AUDIO"`、`"DRAFT_FC"`、または`"PER_LAYER"`。Mixture-of-Experts モデルでは
     `"ROUTER"`、`"EXPERT"`、`"WEIGHTEDSUM"` が追加されます。
   - `"is_group"`: 複数のトークン/グループのバリアントの場合は`True`、それ以外の場合は`False`
   - `"index"`：そのコンパイラユニットのインデックス。`"PRE"`および`"POST"`の場合

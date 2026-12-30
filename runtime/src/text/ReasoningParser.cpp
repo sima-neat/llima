@@ -56,7 +56,7 @@ namespace simaai::llima
         {
             return ReasoningFormat::Qwen;
         }
-        if (model_type == "vlm-gemma4") { return ReasoningFormat::Gemma4; }
+        if (model_type == "vlm-gemma4" || model_type == "vlm-gemma4_unified") { return ReasoningFormat::Gemma4; }
         if (model_type == "llm-lfm2") { return ReasoningFormat::Lfm2; }
         if (model_type == "llm-gpt_oss") { return ReasoningFormat::GptOss; }
         return ReasoningFormat::None;

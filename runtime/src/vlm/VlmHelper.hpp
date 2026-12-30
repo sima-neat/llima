@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -17,6 +18,7 @@
 #include "ImageProcessor.hpp"
 #include "Tokenizer.hpp"
 #include "VlmConfig.hpp"
+#include "language/MediaSpan.hpp"
 #include "vlm/AudioPreprocessing.hpp"
 
 
@@ -30,9 +32,10 @@ namespace simaai::llima
         std::string formatted_prompt;
         std::vector<uint32_t> input_token_ids;
         uint16_t stable_prefix_token_count;
-        std::vector<std::vector<Eigen::bfloat16>> image_tensors;
+        std::vector<PreprocessedImage> image_tensors;
         uint32_t image_count = 0;
         std::vector<AudioInput> audio_tensors;
+        std::vector<MediaSpan> media_spans;
         std::chrono::steady_clock::duration preprocessing_time {};
     };
 
@@ -61,9 +64,8 @@ namespace simaai::llima
         [[nodiscard]] bool is_thinking_enabled() const { return enable_thinking_; }
         void set_reasoning_effort(std::string reasoning_effort) { reasoning_effort_ = std::move(reasoning_effort); }
         [[nodiscard]] const std::string& get_reasoning_effort() const { return reasoning_effort_; }
-        PreprocessedChat preprocess(const Chat& chat);
-        PreprocessedChat preprocess(const Chat& chat, bool load_images);
-        std::vector<Eigen::bfloat16> preprocess_image(const cv::Mat& image);
+        PreprocessedChat preprocess(const Chat& chat, std::span<const size_t> external_image_rows = {});
+        PreprocessedImage preprocess_image(const cv::Mat& image);
 
         [[nodiscard]] bool is_multimodal() const { return vlm_cfg_.is_multimodal() || supports_audio(); }
         [[nodiscard]] bool supports_image() const { return vlm_cfg_.supports_image(); }
@@ -76,6 +78,9 @@ namespace simaai::llima
 
     private:
 
+        std::vector<MediaSpan> collect_media_spans(std::span<const uint32_t> tokens,
+                                                   std::span<const size_t> image_rows,
+                                                   std::span<const AudioInput> audio) const;
         void init_chat_template(FileProvider& files,
                                 const nlohmann::json& tokenizer_config_json,
                                 std::optional<std::string> override_chat_template);

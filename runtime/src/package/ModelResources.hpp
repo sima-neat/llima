@@ -62,6 +62,25 @@ namespace simaai::llima
             if constexpr (language)
             {
                 // Normalize legacy metadata once, before sharing the configuration.
+                // Early Unified packages recorded a 384-token capacity instead of the processor budget.
+                if (cfg.is_gemma4_unified_target() && cfg.vm_cfg && cfg.vm_cfg->max_soft_tokens == 384)
+                {
+                    const auto processor = nlohmann::json::parse(*files->open_stream("devkit/processor_config.json"));
+                    const int budget     = processor.at("image_processor").value("max_soft_tokens", 280);
+                    if (budget <= 0 || budget > cfg.vm_cfg->max_soft_tokens)
+                    {
+                        throw std::invalid_argument(
+                            "Unified image token budget must be positive and fit the compiled capacity");
+                    }
+                    const auto capacity         = cfg.get_prefill_cache_capacity(LayerType::SlidingAttention);
+                    cfg.vm_cfg->max_soft_tokens = budget;
+                    cfg.mm_cfg.value().mm_tokens_per_image = budget;
+                    if (cfg.get_prefill_cache_capacity(LayerType::SlidingAttention) != capacity)
+                    {
+                        throw std::invalid_argument(
+                            "Recompile the Unified model for this processor's image token budget");
+                    }
+                }
                 if (cfg.lm_cfg.rope_cfg.rope_dimension_count == 0)
                 {
                     cfg.lm_cfg.rope_cfg.rope_dimension_count = cfg.lm_cfg.attn_cfg.head_dim;

@@ -657,7 +657,7 @@ namespace simaai::llima
     ToolCallFormat get_tool_call_format_for_model(std::string_view model_type)
     {
         if (model_type == "llm-lfm2" || model_type == "vlm-lfm2_vl") { return ToolCallFormat::Lfm; }
-        if (model_type == "vlm-gemma4") { return ToolCallFormat::Gemma; }
+        if (model_type == "vlm-gemma4" || model_type == "vlm-gemma4_unified") { return ToolCallFormat::Gemma; }
         if (model_type == "llm-mistral") { return ToolCallFormat::Mistral; }
         if (model_type == "llm-qwen2" || model_type == "llm-qwen3" || model_type == "vlm-qwen2_5_vl"
             || model_type == "vlm-qwen3_vl")

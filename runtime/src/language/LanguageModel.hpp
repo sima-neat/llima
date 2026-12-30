@@ -24,7 +24,9 @@
 #include "MlaModel.hpp"
 #include "TextStreamer.hpp"
 #include "VlmConfig.hpp"
+#include "language/AttentionCache.hpp"
 #include "language/CacheSlots.hpp"
+#include "language/MediaSpan.hpp"
 #include "language/RopeUtils.hpp"
 #include "language/speculative/EagleHelpers.hpp"
 #include <spdlog/logger.h>
@@ -49,15 +51,6 @@ namespace simaai::llima
         uint16_t width;
         uint8_t layer;
         auto operator<=>(const LayerProgramKey&) const = default;
-    };
-
-    // Identifies a cache program shared by layers with the same attention layout.
-    struct CacheProgramKey
-    {
-        uint16_t width;
-        bool sliding;
-        uint16_t aligned_position;
-        auto operator<=>(const CacheProgramKey&) const = default;
     };
 
     // Identifies one compiled MoE expert within a layer and query width.
@@ -126,7 +119,12 @@ namespace simaai::llima
             std::vector<std::map<uint8_t, MlaBufferSlice>> images;
             std::vector<std::map<uint8_t, MlaBufferSlice>> audio;
         };
-        MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids);
+        MediaOutputMaps create_input_buffers(std::span<const uint32_t> input_token_ids,
+                                             std::span<const MediaSpan> spans = {});
+        void prepare_image_attention(std::span<const MediaSpan> spans, size_t prompt_length);
+        void
+        upload_image_attention_masks(uint16_t begin, uint16_t valid_end, std::optional<uint16_t> scratch_slot = {});
+        uint32_t run_image_window(uint16_t begin, uint16_t end, uint16_t prompt_length);
         uint32_t run_model_once(uint16_t num_tokens,
                                 uint16_t token_idx,
                                 uint16_t num_input_tokens,
@@ -141,7 +139,7 @@ namespace simaai::llima
             uint32_t rows;
         };
         StepInput decode_embedding(uint32_t token_id);
-        StepInput select_step_input(uint16_t num_tokens, uint16_t token_idx, bool use_input_tokens, uint32_t token_id);
+        StepInput prompt_input(uint16_t num_tokens, uint16_t token_idx);
         void queue_step_layers(uint16_t num_tokens,
                                uint16_t token_idx,
                                uint16_t next_token_idx,
@@ -394,17 +392,10 @@ namespace simaai::llima
         // 1 otherwise, plus the group width when group models are in use.
         [[nodiscard]] std::vector<uint16_t> get_per_layer_widths() const;
 
-        static constexpr uint16_t LongContextMinTokens  = 2048;
         static constexpr uint16_t MaxNumTokensAlignment = 1024;
         [[nodiscard]] uint16_t get_cache_mask_size(LayerType layer_type, uint16_t context_length, bool is_group) const
         {
-            if (layer_type != LayerType::SlidingAttention
-                && cfg_.pipeline_cfg.long_context_future_token_mask_size.has_value()
-                && context_length > LongContextMinTokens)
-            {
-                return cfg_.pipeline_cfg.long_context_future_token_mask_size.value();
-            }
-            return is_group ? cfg_.pipeline_cfg.input_token_group_size : cfg_.pipeline_cfg.future_token_mask_size;
+            return cache_mask_size(cfg_.pipeline_cfg, layer_type, context_length, is_group);
         }
         [[nodiscard]] uint16_t get_max_future_token_mask_size() const
         {
@@ -446,8 +437,10 @@ namespace simaai::llima
         struct LmHeadLogitView;
         void
         prepare_lm_head_logit_views(uint16_t num_tokens, uint16_t output_rows, std::vector<LmHeadLogitView>& views);
-        static uint32_t argmax_lm_head_row(std::span<const LmHeadLogitView> views, uint16_t row);
-        static uint32_t read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row);
+        std::pair<float, uint32_t>
+        argmax_token_range(const Eigen::bfloat16* logits, uint32_t begin, uint32_t count) const;
+        uint32_t argmax_lm_head_row(std::span<const LmHeadLogitView> views, uint16_t row) const;
+        uint32_t read_lm_head_logit_row(std::span<const LmHeadLogitView> views, uint16_t row) const;
         uint32_t argmax_gemma4_mtp_masked_row(uint16_t num_tokens, uint16_t row);
         std::vector<uint32_t> argmax_lm_head_rows(uint16_t num_tokens,
                                                   uint16_t valid_tokens,

@@ -105,12 +105,26 @@ namespace simaai::llima
             }
             if (supports_audio())
             {
-                audio_token_       = tokenizer_config_json.at("audio_token").get<std::string>();
-                audio_begin_token_ = tokenizer_config_json.at("boa_token").get<std::string>();
-                audio_end_token_   = tokenizer_config_json.at("eoa_token").get<std::string>();
-                audio_token_id_    = tokenizer_ptr_->token_to_id(audio_token_);
+                if (vlm_cfg_.is_gemma4_unified_target())
+                {
+                    const auto& audio = vlm_cfg_.audio_cfg.value();
+                    if (audio.sampling_rate != 16000 || !audio.samples_per_token || !audio.max_tokens)
+                    {
+                        throw std::invalid_argument("Invalid Unified PCM frame configuration");
+                    }
+                    audio_token_       = tokenizer_ptr_->id_to_token(audio.token_id);
+                    audio_begin_token_ = tokenizer_ptr_->id_to_token(audio.begin_token_id);
+                    audio_end_token_   = tokenizer_ptr_->id_to_token(audio.end_token_id);
+                }
+                else
+                {
+                    audio_token_         = tokenizer_config_json.at("audio_token").get<std::string>();
+                    audio_begin_token_   = tokenizer_config_json.at("boa_token").get<std::string>();
+                    audio_end_token_     = tokenizer_config_json.at("eoa_token").get<std::string>();
+                    audio_processor_ptr_ = std::make_unique<Gemma4AudioPreprocessor>(*vlm_cfg_.audio_cfg, files);
+                }
+                audio_token_id_ = tokenizer_ptr_->token_to_id(audio_token_);
                 init_pad_token_id(tokenizer_config_json);
-                audio_processor_ptr_ = std::make_unique<Gemma4AudioPreprocessor>(*vlm_cfg_.audio_cfg, files);
             }
         }
         else
@@ -140,18 +154,54 @@ namespace simaai::llima
     }
 
 
-    std::vector<Eigen::bfloat16> VlmHelper::preprocess_image(const cv::Mat& image)
+    PreprocessedImage VlmHelper::preprocess_image(const cv::Mat& image)
     {
         if (!image_processor_ptr_) { throw std::logic_error("Model does not support images"); }
-        return image_processor_ptr_->preprocess(image);
+        return image_processor_ptr_->preprocess_with_positions(image);
     }
 
-    PreprocessedChat VlmHelper::preprocess(const Chat& chat)
+    std::vector<MediaSpan> VlmHelper::collect_media_spans(std::span<const uint32_t> tokens,
+                                                          std::span<const size_t> image_rows,
+                                                          std::span<const AudioInput> audio) const
     {
-        return preprocess(chat, true);
+        if (tokens.size() > vlm_cfg_.pipeline_cfg.max_num_tokens)
+        {
+            throw std::invalid_argument("Prompt exceeds the compiled context");
+        }
+
+        // Each placeholder run consumes the next attachment of its kind in prompt order.
+        std::vector<MediaSpan> spans;
+        size_t next_image = 0, next_audio = 0;
+        for (size_t begin = 0; begin < tokens.size();)
+        {
+            const auto token = tokens[begin];
+            if (token != image_token_id_ && token != audio_token_id_)
+            {
+                ++begin;
+                continue;
+            }
+
+            const bool image = token == image_token_id_;
+            size_t rows;
+            if (image && next_image < image_rows.size()) { rows = image_rows[next_image++]; }
+            else if (!image && next_audio < audio.size()) { rows = audio[next_audio++].num_tokens; }
+            else { throw std::invalid_argument("Media placeholder has no matching attachment"); }
+
+            size_t end = begin + 1;
+            while (end < tokens.size() && tokens[end] == token) { ++end; }
+            if (end - begin != rows) { throw std::invalid_argument("Media token count does not match the attachment"); }
+            spans.push_back({ image ? MediaKind::Image : MediaKind::Audio, static_cast<uint16_t>(begin),
+                              static_cast<uint16_t>(end) });
+            begin = end;
+        }
+        if (next_image != image_rows.size() || next_audio != audio.size())
+        {
+            throw std::invalid_argument("Media attachment has no matching placeholder");
+        }
+        return spans;
     }
 
-    PreprocessedChat VlmHelper::preprocess(const Chat& chat, bool load_images)
+    PreprocessedChat VlmHelper::preprocess(const Chat& chat, std::span<const size_t> external_image_rows)
     {
         // Apply chat template.
         minja::chat_template_inputs inputs;
@@ -168,7 +218,10 @@ namespace simaai::llima
 
         // Construct the actual prompt with full image tokens. Manually process the prompt because there
         // is no known automatic way.
-        std::vector<std::vector<Eigen::bfloat16>> image_tensors;
+        std::vector<PreprocessedImage> image_tensors;
+        std::vector<size_t> local_image_rows;
+        auto image_rows     = external_image_rows;
+        const bool unified  = vlm_cfg_.is_gemma4_unified_target();
         uint32_t num_images = 0;
         if (vlm_cfg_.supports_image())
         {
@@ -224,13 +277,13 @@ namespace simaai::llima
                 for (uint32_t i = 0; i < vlm_cfg_.mm_cfg.value().mm_tokens_per_image; ++i) { replace += "<|image|>"; }
                 num_images = find_and_replace_all(formatted_prompt, search, replace);
             }
-            else
+            else if (!unified)
             {
                 throw std::runtime_error(fmt::format("Image support for {} is not implemented", vlm_cfg_.model_type));
             }
 
             // Preprocess images.
-            if (load_images)
+            if (external_image_rows.empty())
             {
                 // Images are embedded in the messages.
                 for (const auto& message : chat.get_messages())
@@ -252,18 +305,46 @@ namespace simaai::llima
                                 throw std::invalid_argument("Expected a base64 PNG or JPEG image");
                             }
                             auto image_bytes = decode_base64(image_str.substr(comma + 1));
-                            image_tensors.emplace_back(image_processor_ptr_->preprocess(image_bytes));
+                            image_tensors.emplace_back(image_processor_ptr_->preprocess_with_positions(image_bytes));
                         }
                         else
                         {
                             // Assume regular file.
-                            assert(std::filesystem::is_regular_file(image_str));
-                            image_tensors.emplace_back(image_processor_ptr_->preprocess(image_str));
+                            image_tensors.emplace_back(image_processor_ptr_->preprocess_with_positions(image_str));
                         }
                     }
                 }
             }
-            if (load_images && image_tensors.size() != num_images)
+            const size_t supplied = external_image_rows.empty() ? image_tensors.size() : external_image_rows.size();
+            if (unified)
+            {
+                if (external_image_rows.empty())
+                {
+                    for (const auto& image : image_tensors) { local_image_rows.push_back(image.positions.size() / 2); }
+                    image_rows = local_image_rows;
+                }
+                // The number of tokens per image follows its aspect ratio after preprocessing.
+                size_t cursor = 0;
+                for (const auto rows : image_rows)
+                {
+                    const auto at = formatted_prompt.find("<|image|>", cursor);
+                    if (at == std::string::npos || rows == 0 || rows > vlm_cfg_.vm_cfg->max_soft_tokens)
+                    {
+                        throw std::invalid_argument("Image patches do not match the prompt");
+                    }
+                    std::string expanded = "<|image>";
+                    for (size_t row = 0; row < rows; ++row) { expanded += "<|image|>"; }
+                    expanded += "<image|>";
+                    formatted_prompt.replace(at, 9, expanded);
+                    cursor = at + expanded.size();
+                }
+                if (formatted_prompt.find("<|image|>", cursor) != std::string::npos)
+                {
+                    throw std::invalid_argument("Image placeholder has no matching attachment");
+                }
+                num_images = supplied;
+            }
+            else if (supplied != num_images)
             {
                 throw std::invalid_argument("Chat template image placeholders do not match image inputs");
             }
@@ -283,7 +364,9 @@ namespace simaai::llima
                     throw std::invalid_argument("This model has no compiled audio frontend");
                 }
                 const auto& source  = item.at("audio");
-                const size_t budget = audio_processor_ptr_->max_samples();
+                const auto& config  = vlm_cfg_.audio_cfg.value();
+                const size_t budget = unified ? static_cast<size_t>(config.max_tokens) * config.samples_per_token :
+                                                audio_processor_ptr_->max_samples();
                 ArrayXf samples;
                 if (source.is_string())
                 {
@@ -309,7 +392,20 @@ namespace simaai::llima
                     samples          = load_audio(std::span<const uint8_t>(bytes), budget);
                 }
                 else { throw std::invalid_argument("Audio input requires a path or base64 data with wav/mp3 format"); }
-                auto features = audio_processor_ptr_->preprocess(samples);
+                AudioInput features;
+                if (unified)
+                {
+                    // Unified projects fixed-size PCM frames. Only the last frame needs zero padding.
+                    if (!samples.size() || !samples.isFinite().all())
+                    {
+                        throw std::invalid_argument("Audio is empty or nonfinite");
+                    }
+                    features.num_tokens = (samples.size() + config.samples_per_token - 1) / config.samples_per_token;
+                    features.features.resize(static_cast<size_t>(features.num_tokens) * config.samples_per_token,
+                                             Eigen::bfloat16 { 0.0f });
+                    Eigen::Map<ArrayXbf>(features.features.data(), samples.size()) = samples.cast<Eigen::bfloat16>();
+                }
+                else { features = audio_processor_ptr_->preprocess(samples); }
                 const auto at = formatted_prompt.find(audio_token_, audio_cursor);
                 if (at == std::string::npos)
                 {
@@ -336,6 +432,9 @@ namespace simaai::llima
         {
             throw std::invalid_argument("Audio and text exceed the compiled context length");
         }
+
+        std::vector<MediaSpan> media_spans;
+        if (unified) { media_spans = collect_media_spans(input_token_ids, image_rows, audio_tensors); }
 
         uint16_t stable_prefix_token_count = 0;
         const auto& messages               = chat.get_messages();
@@ -375,7 +474,8 @@ namespace simaai::llima
                  stable_prefix_token_count,
                  std::move(image_tensors),
                  num_images,
-                 std::move(audio_tensors) };
+                 std::move(audio_tensors),
+                 std::move(media_spans) };
     }
 
 

@@ -49,6 +49,11 @@ class LanguageCacheModel(LanguagePartBaseModel):
         assert self.num_tokens >= 1
 
     @property
+    def dynamic_mask(self) -> bool:
+        return (self.cfg.lm_cfg.is_gemma4_unified_target
+                and self.layer_type == "sliding_attention" and self._is_group_model)
+
+    @property
     def _is_speculative_decoding(self) -> bool:
         return (self.cfg.lm_cfg.speculative_decoding_cfg is not None
                 and self.num_tokens == self.cfg.lm_cfg.speculative_decoding_cfg.speculative_budget)
@@ -102,7 +107,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
         quantizable: bool,
     ):
         assert (
-            self.cfg.lm_cfg.attn_cfg.num_attention_heads % self.cfg.lm_cfg.attn_cfg.num_key_value_heads
+            self.cfg.lm_cfg.attn_cfg.num_attention_heads % self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type)
             == 0
         )
         quantize_kv_cache = self.cfg.pipeline_cfg.quantize_kv_cache
@@ -110,12 +115,12 @@ class LanguageCacheModel(LanguagePartBaseModel):
         # Shape of input key and value tensors.
         kv_tensor_shape = (
             1,
-            self.cfg.lm_cfg.attn_cfg.num_key_value_heads,
+            self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type),
             self.context_length,
             self._head_dim,
         )
         # Shape of scale tensors for quantized KV cache (per-token)
-        kv_scale_shape = (1, self.cfg.lm_cfg.attn_cfg.num_key_value_heads, self.context_length, 1)
+        kv_scale_shape = (1, self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type), self.context_length, 1)
         input_shape = (1, self.cfg.lm_cfg.attn_cfg.num_attention_heads, self.num_tokens, self._head_dim)
         output_shape = (1, 1, self.num_tokens, self._q_size)
 
@@ -132,7 +137,8 @@ class LanguageCacheModel(LanguagePartBaseModel):
 
         # Shape of the attention mask
         if (
-            (self.cfg.model_type == VlmArchType.VLM_PALIGEMMA and self.num_tokens > 1)
+            self.dynamic_mask
+            or (self.cfg.model_type == VlmArchType.VLM_PALIGEMMA and self.num_tokens > 1)
             or self._is_speculative_decoding
             or self._uses_group_future_token_mask
         ):
@@ -151,7 +157,8 @@ class LanguageCacheModel(LanguagePartBaseModel):
         if quantize_kv_cache:
             input_specs["cached_keys_scale"] = kv_scale_shape
         if (
-            self.cfg.model_type == VlmArchType.VLM_PALIGEMMA
+            self.dynamic_mask
+            or self.cfg.model_type == VlmArchType.VLM_PALIGEMMA
             and self.num_tokens > 1
             or self._cache_mask_size > 1
             and self.num_tokens == 1
@@ -194,7 +201,8 @@ class LanguageCacheModel(LanguagePartBaseModel):
 
         if self.num_tokens > 1:
             if (
-                self.cfg.model_type == VlmArchType.VLM_PALIGEMMA
+                self.dynamic_mask
+                or self.cfg.model_type == VlmArchType.VLM_PALIGEMMA
                 or self._is_speculative_decoding
                 or self._uses_group_future_token_mask
             ):
@@ -270,7 +278,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
         # Define DRAM shape to enable strided KV cache access for kv cache outputs.
         dram_shape = (
             1,
-            self.cfg.lm_cfg.attn_cfg.num_key_value_heads,
+            self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type),
             max(self.context_length, self.cfg.pipeline_cfg.max_num_tokens),
             self._head_dim
         )
@@ -288,7 +296,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
         if quantize_kv_cache:
             scale_dram_shape = (
                 1,
-                self.cfg.lm_cfg.attn_cfg.num_key_value_heads,
+                self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type),
                 max(self.context_length, self.cfg.pipeline_cfg.max_num_tokens),
                 1
             )
@@ -302,7 +310,7 @@ class LanguageCacheModel(LanguagePartBaseModel):
             idx += 1
 
         # attn_mask
-        if (self.cfg.model_type == VlmArchType.VLM_PALIGEMMA and self.num_tokens > 1) or\
+        if self.dynamic_mask or (self.cfg.model_type == VlmArchType.VLM_PALIGEMMA and self.num_tokens > 1) or\
                 (self._cache_mask_size > 1 and self.num_tokens == 1) or\
                 self._is_speculative_decoding or self._uses_group_future_token_mask:
             attn_mask_tessellate_params = TensorTessellateParameters(

@@ -3,6 +3,7 @@
 // Private resource, cache and workspace owners; not an installed API header.
 #include "language/AttentionCache.hpp"
 #include "language/EmbeddingOffload.hpp"
+#include "language/Gemma4UnifiedAttention.hpp"
 #include "language/LanguageModel.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
@@ -46,6 +47,7 @@ namespace simaai::llima
         std::vector<MlaBuffer*> per_layer_embedding_shards;
         std::vector<int32_t> d2t;
         std::vector<uint32_t> gemma4_token_ordering;
+        std::vector<bool> suppressed_tokens;
         eagle_helpers::EagleTreeMask eagle3_initial_mask;
     };
 
@@ -189,6 +191,11 @@ namespace simaai::llima
         std::vector<uint32_t> offload_prompt_ids;
         bool offload_chunk_staging = false;
         std::vector<uint32_t> prompt_per_layer_token_ids;
+        // Image attention can span multiple prefill groups. Scratch grows to fit the largest window.
+        std::vector<MediaSpan> media_spans;
+        std::vector<ImageWindow> image_windows;
+        std::vector<CacheView> sliding_cache_views;
+        uint16_t image_scratch_rows = 0;
         LanguageModel::DflashScratch dflash;
 
         // EAGLE3 hidden-state captures and the mask shared during a proposal round.

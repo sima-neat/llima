@@ -5,6 +5,8 @@ import math
 
 import numpy as np
 
+from sima_lmm.config.vlm_config import UnifiedAudioConfig
+from sima_lmm.model.gemma4_unified_model import Gemma4UnifiedAudioModel
 from sima_lmm.model.base import BaseModel, EvalMode, GenConfiguration, FileGenMode, LayerConfiguration
 from sima_lmm.model.model_graph import ModelGraph, Node, tensor_type
 
@@ -18,11 +20,13 @@ _ACTIVATION_CLIP = 1e10
 class AudioModel(BaseModel):
     enable_filter_sharing = False
 
-    def _get_part_model(self, layer_idx: int) -> "Gemma4AudioLayerModel":
-        if self.cfg.audio_cfg is None or not 0 <= layer_idx < self.cfg.audio_cfg.num_hidden_layers:
+    def _get_part_model(self, layer_idx: int) -> "Gemma4AudioLayerModel | Gemma4UnifiedAudioModel":
+        names = self.cfg.get_audio_model_names(self.model_name)
+        if not 0 <= layer_idx < len(names):
             raise ValueError(f"Invalid audio encoder layer index {layer_idx}")
-        return Gemma4AudioLayerModel(
-            self.cfg, self.cfg.get_audio_model_names(self.model_name)[layer_idx],
+        part = Gemma4UnifiedAudioModel if isinstance(self.cfg.audio_cfg, UnifiedAudioConfig) else Gemma4AudioLayerModel
+        return part(
+            self.cfg, names[layer_idx],
             sima_path=self.sima_path, hf_model=self.hf_model, layer_idx=layer_idx,
         )
 
@@ -37,6 +41,8 @@ class AudioModel(BaseModel):
         self.gen_files_from_model_list(models, gen_mode, num_processes, log_level, resume)
 
     def run_model(self, eval_mode: EvalMode, ifms: list[np.ndarray]) -> list[np.ndarray]:
+        if isinstance(self.cfg.audio_cfg, UnifiedAudioConfig):
+            return self._get_part_model(0).run_model(eval_mode, ifms)
         hidden, mask = ifms
         for layer_idx in range(self.cfg.audio_cfg.num_hidden_layers):
             outputs = self._get_part_model(layer_idx).run_model(eval_mode, [hidden, mask])

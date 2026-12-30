@@ -98,8 +98,9 @@ def _standard_models(
         from sima_lmm.model.gemma4_audio_model import AudioModel
 
         audio = AudioModel(cfg, vlm_model.model_name, sima_path=vlm_model.sima_path, hf_model=vlm_model.hf_model)
-        return [audio._get_part_model(index) for index in (0, cfg.audio_cfg.num_hidden_layers // 2,
-                                                         cfg.audio_cfg.num_hidden_layers - 1)], FileGenPrecision.BF16
+        num_parts = len(cfg.get_audio_model_names(vlm_model.model_name))
+        indices = (0,) if num_parts == 1 else (0, num_parts // 2, num_parts - 1)
+        return [audio._get_part_model(i) for i in indices], FileGenPrecision.BF16
     elif case.component == "vision":
         vision_model = VisionModel(
             cfg,
@@ -108,6 +109,8 @@ def _standard_models(
             hf_model=vlm_model.hf_model,
         )
         num_layers = vision_model.cfg.num_vision_layers
+        if num_layers == 1:
+            return [vision_model._get_part_model(0)], FileGenPrecision.BF16
         if num_layers < 3:
             raise ValueError(f"{case.id}: vision regression needs at least three layers")
         digest = hashlib.sha256(case.id.encode("utf-8")).digest()

@@ -176,9 +176,8 @@ namespace simaai::llima
         using ChatSource = std::variant<std::reference_wrapper<const Chat>, std::reference_wrapper<PreparedChat>>;
         ChatResult generate_chat(ChatSource source, const GenerationOptions& options, ChatBenchmark* benchmark);
         void check_chat_prompt(PreprocessedChat& prompt, const GenerationOptions& options, ChatBenchmark* benchmark);
-        void prepare_external_images(PreprocessedChat& prompt,
-                                     std::span<const ImageInput> images,
-                                     const RequestScope* request = nullptr);
+        PreprocessedChat
+        preprocess_chat(const Chat& chat, std::span<const ImageInput> images, const RequestScope* request = nullptr);
         void stage_chat_inputs(const RequestScope& request,
                                const PreprocessedChat& prompt,
                                std::span<const ImageInput> images);

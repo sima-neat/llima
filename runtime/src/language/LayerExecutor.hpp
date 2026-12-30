@@ -80,15 +80,14 @@ namespace simaai::llima
 
         static std::unique_lock<std::recursive_mutex> lock_execution();
 
-    private:
-
         static Overrides make_post_rows(LanguageModel& model,
                                         uint16_t width,
                                         uint8_t layer,
                                         uint16_t position,
                                         uint32_t first,
                                         uint16_t rows,
-                                        MlaBuffer* hidden = nullptr);
+                                        MlaBuffer* hidden      = nullptr,
+                                        uint32_t hidden_offset = 0);
         static AttentionPrograms bind_attention(LanguageModel& model,
                                                 uint16_t width,
                                                 uint16_t position,

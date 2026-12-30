@@ -22,7 +22,7 @@ _VISION_MODEL_TYPE_ALIASES = {
 
 def _normalize_attention_config(text_cfg: dict) -> dict:
     """Translate Gemma 4 per-layer overrides into our full/sliding contract."""
-    if text_cfg.get("model_type") != "gemma4_text" or not text_cfg.get("per_layer_config"):
+    if text_cfg.get("model_type") not in ("gemma4_text", "gemma4_unified_text") or not text_cfg.get("per_layer_config"):
         return text_cfg
 
     layer_types = text_cfg["layer_types"]
@@ -32,22 +32,29 @@ def _normalize_attention_config(text_cfg: dict) -> dict:
         raise ValueError("Gemma 4 layer override index is out of range")
 
     dimensions = {}
+    kv_heads = {}
     for index, layer_type in enumerate(layer_types):
         if layer_type not in ("full_attention", "sliding_attention"):
             raise ValueError(f"Unsupported Gemma 4 layer type: {layer_type}")
         values = overrides.get(index, {})
         for key, value in values.items():
-            if key != "head_dim" and value != text_cfg.get(key):
+            if key not in ("head_dim", "num_key_value_heads") and value != text_cfg.get(key):
                 raise ValueError(f"Unsupported Gemma 4 layer {index} override: {key}={value!r}")
         default = text_cfg.get("global_head_dim") if layer_type == "full_attention" else None
         dimension = values.get("head_dim", default or text_cfg["head_dim"])
         if dimensions.setdefault(layer_type, dimension) != dimension:
             raise ValueError(f"Inconsistent Gemma 4 head dimensions for {layer_type}")
+        default_heads = text_cfg.get("num_global_key_value_heads") if layer_type == "full_attention" else None
+        heads = values.get("num_key_value_heads", default_heads or text_cfg["num_key_value_heads"])
+        if kv_heads.setdefault(layer_type, heads) != heads:
+            raise ValueError(f"Inconsistent Gemma 4 KV head counts for {layer_type}")
 
     normalized = dict(text_cfg)
     normalized["head_dim"] = dimensions.get("sliding_attention", text_cfg["head_dim"])
     if "full_attention" in dimensions:
         normalized["global_head_dim"] = dimensions["full_attention"]
+        normalized["num_global_key_value_heads"] = kv_heads["full_attention"]
+    normalized["num_key_value_heads"] = kv_heads.get("sliding_attention", text_cfg["num_key_value_heads"])
     return normalized
 
 
@@ -112,6 +119,7 @@ class VlmArchType(str, ExtensibleEnum):
     VLM_CUSTOM = "vlm-custom"
     VLM_GEMMA3 = "vlm-gemma3"
     VLM_GEMMA4 = "vlm-gemma4"
+    VLM_GEMMA4_UNIFIED = "vlm-gemma4_unified"
     VLM_LFM2_VL = "vlm-lfm2_vl"
     VLM_LLAVA = "vlm-llava"
     VLM_PALIGEMMA = "vlm-paligemma"
@@ -119,6 +127,12 @@ class VlmArchType(str, ExtensibleEnum):
     VLM_QWEN3_VL = "vlm-qwen3_vl"
     VLM_QWEN3_5_VL = "vlm-qwen3_5"
     VLM_SMOLVLM = "vlm-smolvlm"
+
+GEMMA4_ASSISTANT_TARGETS = {
+    "gemma4_assistant": VlmArchType.VLM_GEMMA4,
+    "gemma4_unified_assistant": VlmArchType.VLM_GEMMA4_UNIFIED,
+}
+
 
 class VisionArchType(str, ExtensibleEnum):
     """Vision architecture type.
@@ -129,6 +143,7 @@ class VisionArchType(str, ExtensibleEnum):
     QWEN2_VISION_ENCODER = "qwen2_5_vl"
     QWEN3_VISION_ENCODER = "qwen3_vl"
     GEMMA4_VISION_ENCODER = "gemma4_vision"
+    GEMMA4_UNIFIED = "gemma4_unified_vision"
     QWEN3_5_VISION_ENCODER = "qwen3_5"
 
 
@@ -263,6 +278,7 @@ class VisionModelConfig(BaseConfig):
     fullatt_block_indexes: list[int] = field(default_factory=list)
     deepstack_visual_indexes: list[int] = field(default_factory=list)
     rope_theta: float = 10000.0
+    max_soft_tokens: int = 0
 
     def set_config(self, arch: VisionArchType, model_cfg: dict, vision_cfg: dict):
         if "num_attention_heads" not in vision_cfg and "num_heads" in vision_cfg:
@@ -277,6 +293,13 @@ class VisionModelConfig(BaseConfig):
         self.cls_embed = arch == VisionArchType.CLIP
         if arch == VisionArchType.GEMMA4_VISION_ENCODER:
             self.spatial_merge_size = vision_cfg.get("pooling_kernel_size", 1)
+        elif arch == VisionArchType.GEMMA4_UNIFIED:
+            self.spatial_merge_size = vision_cfg["pooling_kernel_size"]
+            self.hidden_size = vision_cfg["mm_embed_dim"]
+            self.num_hidden_layers = 1
+            self.max_soft_tokens = vision_cfg.get("num_soft_tokens", 280)
+            self.num_position_embeddings = vision_cfg["mm_posemb_size"]
+            self.image_size = self.patch_size * self.spatial_merge_size
         if "rope_parameters" in vision_cfg:
             rope_params = vision_cfg["rope_parameters"]
             self.rope_theta = rope_params.get("rope_theta", self.rope_theta)
@@ -299,6 +322,29 @@ class VisionModelConfig(BaseConfig):
             return int(np.prod(self.num_patches)) + self.cls_embed
         else:
             raise ValueError("image_size must be int or list of int")
+
+
+@dataclass
+class UnifiedAudioConfig(BaseConfig):
+    """Waveform framing and prompt tokens for the Unified audio projector."""
+
+    samples_per_token: int = 640
+    sampling_rate: int = 16000
+    max_tokens: int = 750
+    rms_norm_eps: float = 1e-6
+    token_id: int = 0
+    begin_token_id: int = 0
+    end_token_id: int = 0
+
+    def set_duration(self, seconds: int, processor: dict):
+        feature = processor["feature_extractor"]
+        self.sampling_rate = feature["sampling_rate"]
+        if (self.sampling_rate != 16000 or self.samples_per_token <= 0
+                or feature["audio_samples_per_token"] != self.samples_per_token):
+            raise ValueError("Unified audio requires matching waveform frames and 16-kHz samples")
+        self.max_tokens = ceil_div(seconds * self.sampling_rate, self.samples_per_token)
+        if self.max_tokens > processor["audio_seq_length"]:
+            raise ValueError("Requested audio duration exceeds the model's audio sequence length")
 
 
 @dataclass
@@ -550,6 +596,7 @@ class AttentionBlockConfig(BaseConfig):
         num_key_value_heads: The number of key/value heads.
         head_dim: The full/default dimension of query, key, and value heads.
         sliding_head_dim: Optional sliding-attention head dimension override.
+        sliding_num_key_value_heads: Optional KV head count for sliding attention.
         swa_enable: The flag to turn on sliding window attention.
         sliding_window: The size of sliding window for SWA.
         attention_bias: Reserved for future.
@@ -566,6 +613,7 @@ class AttentionBlockConfig(BaseConfig):
     attention_dropout: float = 0.0
     query_pre_attn_scalar: int = 0
     attn_output_gate: bool = False  # Qwen3.5: per-head sigmoid gate on attention output.
+    sliding_num_key_value_heads: int | None = None
 
     def set_config(self, text_cfg: dict, layer_types: list[str]):
         super().set_config(text_cfg)
@@ -577,6 +625,13 @@ class AttentionBlockConfig(BaseConfig):
         if "global_head_dim" in text_cfg and text_cfg["global_head_dim"] is not None:
             self.sliding_head_dim = self.head_dim
             self.head_dim = text_cfg["global_head_dim"]
+        if text_cfg.get("num_global_key_value_heads") is not None and text_cfg["num_global_key_value_heads"] != self.num_key_value_heads:
+            self.sliding_num_key_value_heads = self.num_key_value_heads
+            self.num_key_value_heads = text_cfg["num_global_key_value_heads"]
+        for layer_type in set(layer_types) & {"full_attention", "sliding_attention"}:
+            heads = self.get_num_key_value_heads(layer_type)
+            if heads <= 0 or self.num_attention_heads <= 0 or self.num_attention_heads % heads:
+                raise ValueError(f"Q heads must be divisible by KV heads for {layer_type}")
         self.swa_enable = any("sliding_attention" in lt for lt in layer_types)
         if self.sliding_window is None:
             self.sliding_window = 0
@@ -590,7 +645,12 @@ class AttentionBlockConfig(BaseConfig):
         return self.num_attention_heads * self.get_head_dim(layer_type)
 
     def get_kv_size(self, layer_type: str) -> int:
-        return self.num_key_value_heads * self.get_head_dim(layer_type)
+        return self.get_num_key_value_heads(layer_type) * self.get_head_dim(layer_type)
+
+    def get_num_key_value_heads(self, layer_type: str) -> int:
+        if layer_type == "sliding_attention" and self.sliding_num_key_value_heads is not None:
+            return self.sliding_num_key_value_heads
+        return self.num_key_value_heads
 
 
 @dataclass
@@ -793,11 +853,19 @@ class LanguageModelConfig(BaseConfig):
     lora_cfg: LoraConfig | None  = None
     speculative_decoding_cfg: SpeculativeDecodingConfig | None = None
     linear_attn_cfg: LinearAttentionConfig | None = None
+    attention_k_eq_v: bool = False
 
     def __post_init__(self):
         self.lm_head_split_dim = (
             self.draft_vocab_size if self.draft_vocab_size > 0
             else self.token_cfg.vocab_size
+        )
+
+    @property
+    def is_gemma4_unified_target(self) -> bool:
+        """Unified targets need image-window prefill; speculative drafts do not."""
+        return self.model_type == "gemma4_unified_text" and not (
+            self.speculative_decoding_cfg is not None and self.speculative_decoding_cfg.is_draft
         )
 
     @property
@@ -812,6 +880,7 @@ class LanguageModelConfig(BaseConfig):
 
     @staticmethod
     def load(cfg: dict) -> "LanguageModelConfig":
+        cfg.pop("vision_bidirectional_attention", None)  # Ignore the former serialized flag.
         cfg["token_cfg"] = TokenEmbedConfig(**cfg["token_cfg"])
         if cfg["rope_cfg"].get("rope_scaling") is not None:
             cfg["rope_cfg"]["rope_scaling"] = RopeScalingConfig(**cfg["rope_cfg"]["rope_scaling"])
@@ -910,6 +979,7 @@ class LanguageModelConfig(BaseConfig):
             "hidden_size_per_layer_input",
             "num_kv_shared_layers",
             "use_double_wide_mlp",
+            "attention_k_eq_v",
         ):
             if key in text_cfg:
                 setattr(self, key, text_cfg[key])
@@ -1187,12 +1257,12 @@ class VlmConfig(BaseConfig):
     mm_cfg: MMConnectionConfig | None = None
     lm_cfg: LanguageModelConfig = field(default_factory=LanguageModelConfig)
     pipeline_cfg: PipelineConfig = field(default_factory=PipelineConfig)
-    audio_cfg: AudioModelConfig | None = None
+    audio_cfg: AudioModelConfig | UnifiedAudioConfig | None = None
 
     @staticmethod
     def load(vlm_cfg: dict) -> "VlmConfig":
         if vlm_cfg.get("audio_cfg") is not None:
-            audio = AudioModelConfig()
+            audio = UnifiedAudioConfig() if vlm_cfg["model_type"] == VlmArchType.VLM_GEMMA4_UNIFIED else AudioModelConfig()
             audio.set_config(vlm_cfg["audio_cfg"])
             vlm_cfg["audio_cfg"] = audio
         if vlm_cfg.get("vm_cfg") is not None:
@@ -1219,6 +1289,13 @@ class VlmConfig(BaseConfig):
         if vm_arch is not None:
             self.vm_cfg.set_config(vm_arch, model_cfg, vision_cfg)
             self.mm_cfg.set_config(vm_arch, self.lm_cfg.hidden_size, model_cfg)
+            if vm_arch == VisionArchType.GEMMA4_UNIFIED:
+                policy = text_cfg.get("use_bidirectional_attention", "vision")
+                if policy != "vision":
+                    raise ValueError(f"Gemma 4 Unified requires use_bidirectional_attention='vision', got {policy!r}")
+                if "sliding_attention" not in self.lm_cfg.layer_types:
+                    raise ValueError("Gemma 4 Unified prefill requires at least one sliding_attention layer")
+                self.mm_cfg.mm_tokens_per_image = self.vm_cfg.max_soft_tokens
         self.pipeline_cfg = PipelineConfig()
 
     @staticmethod
@@ -1243,7 +1320,7 @@ class VlmConfig(BaseConfig):
         """
         source_model_name = model_path.name
         is_vlm = _is_vlm_model(model_cfg)
-        is_gemma4_assistant = model_cfg.get("model_type") == "gemma4_assistant"
+        is_gemma4_assistant = model_cfg.get("model_type") in GEMMA4_ASSISTANT_TARGETS
         text_config = model_cfg["text_config"] if (is_vlm or is_gemma4_assistant) else model_cfg
         vision_config = model_cfg["vision_config"] if is_vlm else None
 
@@ -1295,6 +1372,8 @@ class VlmConfig(BaseConfig):
                     f"{vlm_cfg.vm_cfg.arch} models require --input_height and --input_width arguments"
                 )
             if image_resolution is not None:
+                if vlm_cfg.vm_cfg.arch == VisionArchType.GEMMA4_UNIFIED:
+                    raise ValueError("Gemma 4 Unified uses an aspect-preserving image token budget; omit --input_height/--input_width")
                 if vlm_cfg.vm_cfg.arch == VisionArchType.SIGLIP2:
                     height, width = image_resolution
                     if height * width > 262144:
@@ -1370,7 +1449,16 @@ class VlmConfig(BaseConfig):
             vlm_cfg.mm_cfg = None
             vlm_cfg.vm_cfg = None
 
-        if model_format == ModelFormat.FORMAT_HF and model_type == "gemma4" and model_cfg.get("audio_config"):
+        if vlm_cfg.model_type == VlmArchType.VLM_GEMMA4_UNIFIED and model_cfg.get("audio_config"):
+            audio = model_cfg["audio_config"]
+            vlm_cfg.audio_cfg = UnifiedAudioConfig(
+                samples_per_token=audio.get("audio_samples_per_token", audio.get("audio_embed_dim", 640)),
+                rms_norm_eps=audio.get("rms_norm_eps", 1e-6),
+                token_id=model_cfg["audio_token_id"],
+                begin_token_id=model_cfg["boa_token_id"],
+                end_token_id=model_cfg.get("eoa_token_id", model_cfg.get("eoa_token_index")),
+            )
+        elif model_format == ModelFormat.FORMAT_HF and model_type == "gemma4" and model_cfg.get("audio_config"):
             vlm_cfg.audio_cfg = AudioModelConfig()
             vlm_cfg.audio_cfg.set_config(model_cfg["audio_config"])
         return vlm_cfg
@@ -1401,8 +1489,23 @@ class VlmConfig(BaseConfig):
             for layer_idx in range(self.num_vision_layers)
         ]
 
+    def get_prefill_cache_capacity(self, layer_type: str) -> int:
+        """Maximum grouped KV capacity covering the causal window and same-image keys."""
+        context = self.pipeline_cfg.max_num_tokens
+        if layer_type != "sliding_attention":
+            return context
+        return min(context, round_up_to(
+            self.lm_cfg.attn_cfg.sliding_window + self.pipeline_cfg.input_token_group_size
+            + self.vm_cfg.max_soft_tokens - 2,
+            self.pipeline_cfg.input_token_group_size,
+        ))
+
     def get_audio_model_names(self, model_name: str) -> list[str]:
-        return [f"{model_name}_audio_layer{i}" for i in range(self.audio_cfg.num_hidden_layers)] if self.audio_cfg else []
+        if self.audio_cfg is None:
+            return []
+        if isinstance(self.audio_cfg, UnifiedAudioConfig):
+            return [f"{model_name}_audio"]
+        return [f"{model_name}_audio_layer{i}" for i in range(self.audio_cfg.num_hidden_layers)]
 
     def config_pipeline(
         self,
@@ -1417,6 +1520,16 @@ class VlmConfig(BaseConfig):
         self.pipeline_cfg.set_max_num_tokens(max_num_tokens)
         self.pipeline_cfg.set_group_size(language_group_size)
         self.pipeline_cfg.set_future_token_mask_size(future_token_mask_size)
+
+        if self.lm_cfg.is_gemma4_unified_target:
+            if (self.lm_cfg.hidden_size_per_layer_input or self.lm_cfg.moe_cfg is not None
+                    or any(kind not in ("full_attention", "sliding_attention") for kind in self.lm_cfg.layer_types)):
+                raise ValueError("Gemma 4 Unified currently requires dense attention layers without per-layer embedding inputs")
+            group_size = self.pipeline_cfg.input_token_group_size
+            if group_size <= 1 or max_num_tokens % group_size:
+                raise ValueError("Gemma 4 Unified requires grouped prefill and context divisible by language_group_size")
+            if not 0 < self.vm_cfg.max_soft_tokens <= self.lm_cfg.attn_cfg.sliding_window:
+                raise ValueError("Gemma 4 Unified image token budget must be positive and fit within sliding_window")
 
         group_size = self.pipeline_cfg.input_token_group_size
         if (
@@ -1520,11 +1633,12 @@ class VlmConfig(BaseConfig):
                 group_cache_indices = group_cache_model_indices(pipeline_cfg)
                 single_cache_indices = single_cache_model_indices(pipeline_cfg)
                 has_sliding_attn = "sliding_attention" in layer_types
-                separate_sliding_cache = (
-                    lm_cfg.attn_cfg.sliding_head_dim is not None
-                    and lm_cfg.attn_cfg.sliding_head_dim != lm_cfg.attn_cfg.head_dim
+                attention = lm_cfg.attn_cfg
+                separate_sliding_cache = has_sliding_attn and (
+                    attention.get_head_dim("sliding_attention") != attention.head_dim
+                    or attention.get_num_key_value_heads("sliding_attention") != attention.num_key_value_heads
                 )
-                terminal_sliding_cache = False
+                first_sliding_index = 0 if separate_sliding_cache else None
                 if has_sliding_attn and not separate_sliding_cache:
                     sliding_window = lm_cfg.attn_cfg.sliding_window
                     mask_context = min(sliding_window, pipeline_cfg.max_num_tokens)
@@ -1537,10 +1651,11 @@ class VlmConfig(BaseConfig):
                         )
                         for is_group in (False, True)
                     )
-                    terminal_sliding_cache = (
-                        (sliding_cache_mask_differs or verification_width > 1)
-                        and sliding_window <= pipeline_cfg.max_num_tokens
-                    )
+                    # Shared decode graphs cover the prefix. Verification can cross the window.
+                    if sliding_cache_mask_differs or is_gemma4_mtp_draft:
+                        first_sliding_index = sliding_window - 1
+                    elif verification_width > 1:
+                        first_sliding_index = sliding_window
                     if not sliding_cache_mask_differs:
                         single_cache_indices = single_shared_sliding_cache_model_indices(
                             pipeline_cfg, sliding_window
@@ -1551,32 +1666,20 @@ class VlmConfig(BaseConfig):
                 if has_sliding_attn and not (is_gemma4_mtp_draft or is_dflash_draft):
                     layers.extend(
                         LayerID("group_sliding_cache", n)
-                        for n in group_sliding_cache_model_indices(
-                            pipeline_cfg, lm_cfg.attn_cfg.sliding_window
-                        )
-                        if separate_sliding_cache
+                        for n in (range(0, self.get_prefill_cache_capacity("sliding_attention"), pipeline_cfg.input_token_group_size)
+                                  if lm_cfg.is_gemma4_unified_target else
+                                  group_sliding_cache_model_indices(pipeline_cfg, lm_cfg.attn_cfg.sliding_window))
+                        if lm_cfg.is_gemma4_unified_target or separate_sliding_cache
                         or n + pipeline_cfg.input_token_group_size > lm_cfg.attn_cfg.sliding_window
                     )
-                if separate_sliding_cache:
+                if first_sliding_index is not None:
                     layers.extend(
                         LayerID("single_sliding_cache", n)
                         for n in single_sliding_cache_model_indices(
-                            pipeline_cfg, lm_cfg.attn_cfg.sliding_window, verification_width
+                            pipeline_cfg, attention.sliding_window, verification_width
                         )
+                        if n >= first_sliding_index
                     )
-                elif terminal_sliding_cache:
-                    layers.append(LayerID(
-                        "single_sliding_cache",
-                        min(sliding_window + verification_width - 1, pipeline_cfg.max_num_tokens) - 1
-                        if verification_width > 1 else
-                        _cache_model_index(
-                            pipeline_cfg,
-                            "sliding_attention",
-                            sliding_window,
-                            1,
-                            is_group=False,
-                        ),
-                    ))
             if has_conv and layer_types[-1] == "conv":
                 layers.append(LayerID("conv_post_final", lm_cfg.num_hidden_layers - 1))
         else:
@@ -1611,8 +1714,7 @@ class VlmConfig(BaseConfig):
             layers.append(LayerID("group_per_layer", 0))
             layers.append(LayerID("single_per_layer", 0))
 
-        if self.audio_cfg is not None:
-            layers.extend(LayerID("audio", i) for i in range(self.audio_cfg.num_hidden_layers))
+        layers.extend(LayerID("audio", i) for i, _ in enumerate(self.get_audio_model_names(self.model_name)))
         return layers
 
 
@@ -1673,7 +1775,7 @@ def get_model_arch_gen(
     lm_arch = None
     t_reg = re.fullmatch(
         r"(?P<arch>[a-zA-Z]+(?:_[a-zA-Z]+)*?)(?P<gen>\d+(?:_\d+)*)?(?:_vl|_vision)?(?:_text)?",
-        text_type,
+        text_type.replace("gemma4_unified_text", "gemma4_text"),
     )
     for arch in LlmArchType.values():
         if arch == t_reg.group("arch"):
@@ -1811,34 +1913,21 @@ def single_cache_model_indices(cfg: PipelineConfig) -> list[int]:
 def single_sliding_cache_model_indices(
     cfg: PipelineConfig, sliding_window: int, num_tokens: int = 1
 ) -> list[int]:
-    """
-    Get the indices of all single-token sliding-window cache models.
-
-    For single-token decode, the effective cache index saturates at sliding_window - 1 once
-    the window is fully filled. Only the future_token_mask_size-aligned bucket indices up to
-    and including sliding_window - 1 are unique; everything beyond maps to the same compiled
-    model.
-
-    Returns:
-        Indices of single sliding cache models in ascending order.
-    """
-    indices = [
-        n for n in _single_cache_model_indices(cfg, "sliding_attention")
-        if n < sliding_window
-    ]
-    if num_tokens > 1:
-        # Verification retains the union of all query-row windows.
-        indices.append(min(sliding_window + num_tokens - 1, cfg.max_num_tokens) - 1)
-    return sorted(set(indices))
+    """Cap each decode bucket at the union of the query rows' sliding windows."""
+    last_index = sliding_window + num_tokens - 2
+    return sorted({
+        min(index, last_index) for index in _single_cache_model_indices(cfg, "sliding_attention")
+    })
 
 
 def single_shared_sliding_cache_model_indices(
     cfg: PipelineConfig, sliding_window: int
 ) -> list[int]:
     """Get cache indices needed by single-token full and sliding attention."""
-    return sorted(set(single_cache_model_indices(cfg)) | set(
-        single_sliding_cache_model_indices(cfg, sliding_window)
-    ))
+    return sorted(set(single_cache_model_indices(cfg)) | {
+        index for index in _single_cache_model_indices(cfg, "sliding_attention")
+        if index < sliding_window
+    })
 
 
 if __name__ == "__main__":

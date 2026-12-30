@@ -82,6 +82,8 @@ output_directory/
 
 `llima-compile` 工具接受各種參數，以便自訂編譯程序。以下表格描述了可用的選項：
 
+使用 Gemma 4 12B Unified 時，請省略 `--input_height` 和 `--input_width`。處理器會放大或縮小每張圖片，以符合模型檢查點的 280 個權杖上限，再將寬度和高度分別向下取整為 48 像素的倍數。
+
 | 論點；爭論 | 描述 |
 |----|----|
 | `model_path` | 輸入模型路徑（可以是 HuggingFace 目錄、GGUF 檔案，或是預先量化壓縮的張量目錄）。 |
@@ -91,8 +93,8 @@ output_directory/
 | `--resume` | 透過略過現有檔案來恢復中斷的建置程序。 |
 | `-j, --jobs` | 並行編譯作業的數量。預設值：實體 CPU 核心的數量。 |
 | `--log_level` | 日誌記錄層級（DEBUG、INFO、WARNING、ERROR）。預設值：WARNING。 |
-| `--input_height` | 輸入圖片的高度，以像素為單位。必須與 `--input_width` 一起提供。對於 Qwen 2 VL、Qwen 3 VL、Qwen3.5 和 Gemma 4 而言，這是必需的；對於覆寫 SigLIP2 模型已設定的大小而言，則是可選的。 |
-| `--input_width` | 輸入圖片的寬度，單位為像素。必須與 `--input_height` 一起提供。對於 Qwen 2 VL、Qwen 3 VL、Qwen3.5 和 Gemma 4 而言，這是必需的；對於覆寫 SigLIP2 模型已設定的大小而言，則是可選的。 |
+| `--input_height` | 輸入圖片的高度，以像素為單位。必須與 `--input_width` 一起提供。對於 Qwen 2 VL、Qwen 3 VL、Qwen3.5 和 Gemma 4（Unified 除外） 而言，這是必需的；對於覆寫 SigLIP2 模型已設定的大小而言，則是可選的。 |
+| `--input_width` | 輸入圖片的寬度，單位為像素。必須與 `--input_height` 一起提供。對於 Qwen 2 VL、Qwen 3 VL、Qwen3.5 和 Gemma 4（Unified 除外） 而言，這是必需的；對於覆寫 SigLIP2 模型已設定的大小而言，則是可選的。 |
 | `--system_prompt` | 系統提示，用於儲存以供 CLI 模式使用，以及用於模型預熱。 |
 | `--system_prompt_file` | 指向包含系統提示的文字檔案的路徑。 |
 | `--chat_template` | 聊天範本字串，用於儲存在編譯後的模型中。與 `--chat_template_file` 互斥。 |
@@ -109,7 +111,7 @@ output_directory/
 | `--no-quantize_embeddings` | 停用嵌入表格量化功能。預設情況下，此功能會針對支援的 LLM 和 VLM 啟用。 |
 | `--no-quantize_kv_cache` | 停用 KV 快取量化功能，因為預設情況下已啟用此功能。 |
 | `--return_logits` | 傳回最後一層輸出的 logits 值（模型評估器需要此值）。 |
-| `--max_audio_duration` | 省略此選項或設為 0 會略過音訊編碼器。設為 1 至 30 秒時，會以指定的片段長度上限編譯音訊編碼器。變更此設定時，請使用新的輸出目錄。 |
+| `--max_audio_duration` | 省略此選項或設為 0 會略過音訊支援的編譯。設為 1 至 30 秒時，會以指定的片段長度上限編譯音訊支援。變更此設定時，請使用新的輸出目錄。 |
 | `--draft_model_path` | 相容的 EAGLE3、Gemma4 MTP 或 DFlash 草稿模型路徑。方法會自動偵測。 |
 | `--speculative_block_size` | DFlash 驗證寬度：4、8 或 16。預設：8。 |
 | `--lora_name` | 與基礎模型一同編譯的 LoRA 配接器的名稱。 |
@@ -158,7 +160,7 @@ LLM 推論包含兩個不同的階段，編譯器會為每個階段產生最佳�
 
 - `layer`：包含以下詞彙的字典：
   - `"part"`：邏輯元件，例如 `"PRE"`、`"CACHE"`、`"POST"`。
-    `"VISION"`、`"DRAFT_FC"` 或 `"PER_LAYER"`。Mixture-of-Experts 模型會新增
+    `"VISION"`、`"AUDIO"`、`"DRAFT_FC"` 或 `"PER_LAYER"`。Mixture-of-Experts 模型會新增
     `"ROUTER"`、`"EXPERT"` 和 `"WEIGHTEDSUM"`。
   - `"is_group"`：對於多個詞彙/群組的變體，其值為`True`，否則為`False`。
   - `"index"`：該編譯單元的索引。對於 `"PRE"` 和 `"POST"`，
