@@ -194,7 +194,7 @@ def test_fused_gpt_oss_experts_read_as_per_expert_tensors(tmp_path, expert):
     # A layer without fused tensors has no per-expert view.
     assert not hf.param_exists("model.layers.5.mlp.experts.0.gate_proj.weight")
     # The record builder reads the same per-expert views.
-    weights = expert_weights(hf.load_np_param, name, hf.param_exists)
+    weights = expert_weights(hf.load_np_param, name, False, hf.param_exists)
     assert set(weights) == {"gate_proj", "up_proj", "down_proj", "gate_proj.bias", "up_proj.bias",
                             "down_proj.bias"}
 

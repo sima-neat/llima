@@ -19,7 +19,9 @@ class LayerID:
             and for Mixture-of-Experts models 'group_router',
             'single_router', 'group_weightedsum', 'single_weightedsum',
             'group_expert_template' and 'single_expert_template' (one expert
-            template per token width serves every layer and expert).
+            template per token width serves every layer and expert), and for
+            streamed experts 'single_final_head', 'group_moe_combine',
+            'single_moe_combine' and 'single_moe_dense'.
         part_idx: Index of the layer.
     """
     part: str

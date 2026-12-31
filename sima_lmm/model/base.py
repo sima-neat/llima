@@ -442,6 +442,8 @@ class BaseModel(ABC):
 
         if write_cfg:
             cfg_dict = asdict(self.cfg)
+            if cfg_dict.get("expert_streaming") is None:
+                cfg_dict.pop("expert_streaming", None)
             cfg_dict["language_model_name"] = self.language_model_name
             if self.cfg.audio_cfg is not None:
                 cfg_dict["audio_model_name"] = self.cfg.get_audio_model_names(self.model_name)

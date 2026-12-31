@@ -476,7 +476,8 @@ namespace simaai::llima
         }
         else { throw std::runtime_error("Failed to determine the stop token ids"); }
 
-        if (vlm_cfg_.model_type == "vlm-qwen3_5" && tokenizer_config_json != nullptr)
+        if ((vlm_cfg_.model_type == "vlm-qwen3_5" || vlm_cfg_.model_type == "llm-qwen3_5_moe")
+            && tokenizer_config_json != nullptr)
         {
             stop_token_ids_.emplace(
                 tokenizer_ptr_->token_to_id(tokenizer_config_json->at("eos_token").get<std::string>()));

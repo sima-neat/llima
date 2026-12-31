@@ -21,6 +21,11 @@ from sima_lmm.model.language_moe_template_model import (
     LanguageMoeExpertTemplateModel,
 )
 from sima_lmm.model.language_moe_weightedsum_model import LanguageMoeWeightedSumModel
+from sima_lmm.model.language_moe_streamed_model import (
+    LanguageFinalHeadModel,
+    LanguageMoeCombineModel,
+    LanguageMoeDenseModel,
+)
 from sima_lmm.model.language_cache_model import LanguageCacheModel
 from sima_lmm.model.language_conv_model import LanguageConvModel
 from sima_lmm.model.language_conv_post_model import LanguageConvPostModel
@@ -207,6 +212,22 @@ class LanguageModel(BaseModel):
                     part_model = self._get_part_model("expert_template", num_tokens)
                 case "single_expert_template":
                     part_model = self._get_part_model("expert_template", single_model_num_tokens)
+                case "group_moe_combine":
+                    part_model = self._get_part_model(
+                        "moe_combine", num_tokens, layer_idx=layer_id.part_idx
+                    )
+                case "single_moe_combine":
+                    part_model = self._get_part_model(
+                        "moe_combine", single_model_num_tokens, layer_idx=layer_id.part_idx
+                    )
+                case "single_moe_dense":
+                    part_model = self._get_part_model(
+                        "moe_dense", single_model_num_tokens, layer_idx=layer_id.part_idx
+                    )
+                case "single_final_head":
+                    part_model = self._get_part_model(
+                        "final_head", single_model_num_tokens, layer_idx=layer_id.part_idx
+                    )
                 case "group_weightedsum":
                     part_model = self._get_part_model(
                         "moe_weightedsum", num_tokens, layer_idx=layer_id.part_idx
@@ -299,27 +320,20 @@ class LanguageModel(BaseModel):
             local_freq_real, local_freq_imag = self.calc_freq_real_imag(True)
 
         # Initialize cache.
-        num_kv_heads = self.cfg.lm_cfg.attn_cfg.num_key_value_heads
-        head_dim = self.cfg.lm_cfg.attn_cfg.head_dim
+        # Per layer: KV heads and head size can differ between sliding and full layers (Gemma 4).
+        attn_cfg = self.cfg.lm_cfg.attn_cfg
+        max_tokens = self.cfg.pipeline_cfg.max_num_tokens
+        kv_shapes = [
+            (1, attn_cfg.get_num_key_value_heads(t), max_tokens, attn_cfg.get_head_dim(t))
+            for t in (layer_types or ["full_attention"] * self.cfg.lm_cfg.num_hidden_layers)
+        ]
         quantize_kv_cache = self.cfg.pipeline_cfg.quantize_kv_cache
         kv_dtype = np.int8 if quantize_kv_cache else np.float32
-        cache_key = [
-            np.zeros((1, num_kv_heads, self.cfg.pipeline_cfg.max_num_tokens, head_dim), dtype=kv_dtype)
-            for _ in range(self.cfg.lm_cfg.num_hidden_layers)
-        ]
-        cache_val = [
-            np.zeros((1, num_kv_heads, self.cfg.pipeline_cfg.max_num_tokens, head_dim), dtype=kv_dtype)
-            for _ in range(self.cfg.lm_cfg.num_hidden_layers)
-        ]
+        cache_key = [np.zeros(shape, dtype=kv_dtype) for shape in kv_shapes]
+        cache_val = [np.zeros(shape, dtype=kv_dtype) for shape in kv_shapes]
         if quantize_kv_cache:
-            cache_key_scale = [
-                np.zeros((1, num_kv_heads, self.cfg.pipeline_cfg.max_num_tokens, 1), dtype=np.float32)
-                for _ in range(self.cfg.lm_cfg.num_hidden_layers)
-            ]
-            cache_val_scale = [
-                np.zeros((1, num_kv_heads, self.cfg.pipeline_cfg.max_num_tokens, 1), dtype=np.float32)
-                for _ in range(self.cfg.lm_cfg.num_hidden_layers)
-            ]
+            cache_key_scale = [np.zeros((*shape[:3], 1), dtype=np.float32) for shape in kv_shapes]
+            cache_val_scale = [np.zeros((*shape[:3], 1), dtype=np.float32) for shape in kv_shapes]
 
         # Determine group models.
         token_group_offsets = self.cfg.pipeline_cfg.input_token_group_offsets
@@ -691,6 +705,30 @@ class LanguageModel(BaseModel):
                     layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX,
                     final_softcapping=self.cfg.lm_cfg.final_logit_softcapping,
                     dflash_target_hf_model=self.dflash_target_hf_model,
+                )
+            case "moe_dense":
+                model_name = f"{self.model_name}_n{num_tokens}_moe_dense_layer{layer_idx}"
+                assert layer_idx is not None
+                return LanguageMoeDenseModel(
+                    self.cfg, model_name, sima_path=self.sima_path,
+                    hf_model=self.hf_model, num_tokens=num_tokens, layer_idx=layer_idx,
+                    final_softcapping=None,
+                )
+            case "moe_combine":
+                model_name = f"{self.model_name}_n{num_tokens}_moe_combine_layer{layer_idx}"
+                assert layer_idx is not None
+                return LanguageMoeCombineModel(
+                    self.cfg, model_name, sima_path=self.sima_path,
+                    hf_model=self.hf_model, num_tokens=num_tokens, layer_idx=layer_idx,
+                    final_softcapping=None,
+                )
+            case "final_head":
+                model_name = f"{self.model_name}_n{num_tokens}_final_head_layer{layer_idx}"
+                assert layer_idx is not None
+                return LanguageFinalHeadModel(
+                    self.cfg, model_name, sima_path=self.sima_path,
+                    hf_model=self.hf_model, num_tokens=num_tokens, layer_idx=layer_idx,
+                    final_softcapping=self.cfg.lm_cfg.final_logit_softcapping,
                 )
             case "moe_weightedsum":
                 model_name = f"{self.model_name}_n{num_tokens}_moe_weightedsum_layer{layer_idx}"

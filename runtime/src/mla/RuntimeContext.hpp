@@ -48,12 +48,14 @@ namespace simaai::llima
         bool relocation_unknown = false;                       // A failed update left either binding in effect.
     };
 
-    // One fixed submission lane; every lane is idle whenever execution_mutex is free.
+    // One fixed submission lane. Every lane is idle whenever execution_mutex is free, except the
+    // lanes of jobs streamed MoE left in flight (MlaModelStreamingAccess::submit_queue), which
+    // every other use of the lanes reaps first.
     struct RuntimeSlot
     {
         runner::DirectMlaJob job { runner::DirectMlaCollection::Caller };
         runner::DirectMlaPreparedBinding binding;
-        // Imports this lane's binding or job may still hold since it was last rebuilt.
+        // Imports this lane's binding or job may still hold since it was last rebuilt (sorted).
         std::vector<const runner::DirectMlaImport*> imports;
         size_t model_index = 0;
         // A released lane holds no job and is rebuilt before its next submission.
@@ -67,7 +69,8 @@ namespace simaai::llima
     public:
 
         // Lanes in the submission ring, MLA-RT's per-connection job limit. A queue's job i takes
-        // lane i every step, so a lane keeps the binding and imports of one job.
+        // lane i every step, so a lane keeps the binding and imports of one job. Streamed MoE,
+        // which leaves jobs in flight, takes the most recently freed lane instead.
         static constexpr size_t RunnerQueueDepth = 256;
         // Jobs LLiMa keeps outstanding at once. MLA-RT runs a context's jobs in submit order, so
         // another workload's job waits behind at most this many.

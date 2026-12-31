@@ -5,6 +5,7 @@
 #include "language/EmbeddingOffload.hpp"
 #include "language/ExpertTemplates.hpp"
 #include "language/LanguageModel.hpp"
+#include "language/streamed_moe/StreamedMoe.hpp"
 #include "package/ModelResources.hpp"
 #include <atomic>
 #include <stdexcept>
@@ -276,6 +277,9 @@ namespace simaai::llima
         // MoE experts on relocatable expert templates, for packages with them. Declared after the
         // buffers and stages it binds, so it is destroyed first.
         std::unique_ptr<ExpertTemplates> expert_templates;
+        // Streamed-MoE execution, for packages with streamed experts. Declared after the buffers,
+        // stages and expert templates (whose instance pools it runs), so it is destroyed first.
+        std::unique_ptr<StreamedMoe> streamed_moe;
     };
 
     // Stop-token IDs and total token limit, including the prompt.

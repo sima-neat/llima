@@ -1,6 +1,7 @@
 import json
 import math
 import os
+import re
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
@@ -14,7 +15,12 @@ from PIL import Image
 from ml_dtypes import bfloat16, int4
 from transformers import AutoConfig, MistralConfig
 from transformers.image_utils import load_images
-from sima_lmm.hf.fused_expert_params import fused_expert_source, load_fused_expert_param
+from sima_lmm.config.streamed_moe import is_streamed_moe_text_config
+from sima_lmm.hf.fused_expert_params import (
+    fused_expert_source,
+    load_fused_expert_param,
+    per_expert_scale_name,
+)
 from sima_lmm.logging import sima_log_info
 
 
@@ -201,6 +207,30 @@ def unpack_from_int32(
     return unpacked
 
 
+# A per-expert projection name as llima asks for it.
+_MLP_EXPERT_NAME = re.compile(
+    r"(?P<layer>.*)\.mlp\.experts\.(?P<expert>\d+)\.(?P<proj>gate_proj|up_proj|down_proj)\.weight"
+)
+
+
+def dequantize_packed(packed: tuple) -> np.ndarray:
+    """Float32 weight (out, in) of a compressed-tensors (scales, codes[, block size]) tuple.
+
+    Scales hold one column per input-channel group of ``block size`` channels; the last group may be
+    partial. Each value is the integer code times its group's scale, which float32 represents exactly
+    for INT4/INT8 codes and BF16 scales.
+    """
+    scales, codes, *metadata = packed
+    codes = np.asarray(codes).astype(np.float32)
+    out_channels, in_channels = codes.shape
+    scales = np.asarray(scales, np.float32).reshape(out_channels, -1)
+    if scales.shape[1] == 1:
+        return codes * scales
+    block = metadata[0]
+    if scales.shape[1] != -(-in_channels // block):
+        raise ValueError(f"{scales.shape[1]} scale groups do not cover {in_channels} channels in blocks of {block}")
+    return codes * np.repeat(scales, block, axis=1)[:, :in_channels]
+
 
 DEFAULT_LAYER_NAMES = {
     'model': {'key': 'model', 'prefix': 'layers'},
@@ -352,8 +382,24 @@ class LocalHuggingFaceModel:
         return False
 
     def is_compressed_tensors_model(self) -> bool:
-        """Check if this is an llm-compressor quantized model."""
-        return self.compressed_tensors_config is not None
+        """Check if this is an llm-compressor quantized model whose weights are loaded pre-quantized
+        (load_np_param returns (scales, codes[, block size])); see dequantizes_prequantized."""
+        return self.compressed_tensors_config is not None and not self.dequantizes_prequantized
+
+    @property
+    def dequantizes_prequantized(self) -> bool:
+        """Whether the checkpoint's compressed-tensors (pack-quantized INT4/INT8) weights are read as
+        floating-point weights: streamed-MoE checkpoints (Gemma 4 and Qwen3.5-MoE family, e.g. GPTQ and
+        AutoRound).
+
+        Each weight is then exactly its integer codes times their group scales (float32), and the model
+        compiles on the floating-point path, so every unit keeps its configured precision. INT4 units
+        keep the checkpoint's codes and scales: AFE's INT4 block quantization keeps a block that already
+        lies on an INT4 grid. Other compressed-tensors models (gpt-oss) keep the pre-quantized path.
+        """
+        return self.compressed_tensors_config is not None and is_streamed_moe_text_config(
+            self.config.get("text_config") or self.config
+        )
 
     @staticmethod
     def load_lora_adapter(lora_path: Path | str) -> dict:
@@ -376,10 +422,12 @@ class LocalHuggingFaceModel:
         if self._fused_expert_source(param_name) is not None:
             return True
         # For llm-compressor models, check for packed version
-        if self.is_compressed_tensors_model() and param_name.endswith('.weight'):
+        if self.compressed_tensors_config is not None and param_name.endswith('.weight'):
             packed_name = param_name + "_packed"
             if self.weight_map.get(packed_name) is not None:
                 return True
+        if self._per_expert_packed_source(param_name) is not None:
+            return True
         return False
 
     def load_np_param(self, param_name: str) -> np.ndarray | tuple:
@@ -397,48 +445,18 @@ class LocalHuggingFaceModel:
 
         if self._fused_expert_source(param_name) is not None:
             return load_fused_expert_param(
-                param_name, self._load_expert_slice, self._has_tensor,
+                param_name, self._load_expert_slice, self._has_tensor, self.load_np_param,
                 interleaved=self._interleaved_fused_experts,
             )
 
+        per_expert = self._per_expert_packed_source(param_name)
+        if per_expert is not None:
+            return self._load_per_expert_packed(*per_expert)
+
         # For llm-compressor models, check for packed version
-        packed_name = param_name + "_packed"
-        if packed_name in self.weight_map:
-            # Load the three associated tensors for quantized weights
-            scale_name = param_name + "_scale"
-            shape_name = param_name + "_shape"
-
-            packed = self._load_raw_tensor(packed_name)
-            scale = self._load_raw_tensor(scale_name)
-            shape_tensor = self._load_raw_tensor(shape_name)
-            zero_point_name = param_name + "_zero_point"
-            if zero_point_name in self.weight_map:
-                raise ValueError(
-                    f"Asymmetric quantization is not supported for {param_name} "
-                    f"(found tensor {zero_point_name})."
-                )
-
-            original_shape = tuple(shape_tensor.astype(int))
-            num_bits = infer_num_bits_from_packed_shape(packed.shape, original_shape)
-
-            unpacked = unpack_compressed_tensor(
-                packed, original_shape=original_shape, num_bits=num_bits
-            )
-            if unpacked.size != math.prod(original_shape):
-                raise ValueError(
-                    f"Unpacked weight size mismatch for {param_name}: "
-                    f"got {unpacked.size}, expected {math.prod(original_shape)} "
-                    f"from shape {original_shape}."
-                )
-            scale = scale.astype(np.float32)
-            num_scale_groups = scale.size // original_shape[0]
-            if num_scale_groups == 1:
-                return scale, unpacked
-            minimum_group_size = math.ceil(original_shape[1] / num_scale_groups)
-            # Recover the configured block size by rounding up to the next power of two.
-            group_size = 2 ** math.ceil(math.log2(minimum_group_size))
-
-            return scale, unpacked, group_size
+        if param_name + "_packed" in self.weight_map:
+            packed = self._load_packed(param_name)
+            return dequantize_packed(packed) if self.dequantizes_prequantized else packed
 
         # shard -> the safetensors symlink file, usually called 'model-00001-of-00002.safetensors'
         model_shard = self.weight_map.get(param_name)
@@ -446,6 +464,70 @@ class LocalHuggingFaceModel:
 
         safetensors_file = self.weights[model_shard]
         return self._load_safetensors_tensor(safetensors_file, param_name)
+
+    def _load_packed(self, param_name: str) -> tuple:
+        """A compressed-tensors weight as (scales, quantized weight[, block size])."""
+        packed_name = param_name + "_packed"
+        # Load the three associated tensors for quantized weights
+        scale_name = param_name + "_scale"
+        shape_name = param_name + "_shape"
+
+        packed = self._load_raw_tensor(packed_name)
+        scale = self._load_raw_tensor(scale_name)
+        shape_tensor = self._load_raw_tensor(shape_name)
+        zero_point_name = param_name + "_zero_point"
+        if zero_point_name in self.weight_map:
+            raise ValueError(
+                f"Asymmetric quantization is not supported for {param_name} "
+                f"(found tensor {zero_point_name})."
+            )
+
+        original_shape = tuple(shape_tensor.astype(int))
+        num_bits = infer_num_bits_from_packed_shape(packed.shape, original_shape)
+
+        unpacked = unpack_compressed_tensor(
+            packed, original_shape=original_shape, num_bits=num_bits
+        )
+        if unpacked.size != math.prod(original_shape):
+            raise ValueError(
+                f"Unpacked weight size mismatch for {param_name}: "
+                f"got {unpacked.size}, expected {math.prod(original_shape)} "
+                f"from shape {original_shape}."
+            )
+        scale = scale.astype(np.float32)
+        num_scale_groups = scale.size // original_shape[0]
+        if num_scale_groups == 1:
+            return scale, unpacked
+        minimum_group_size = math.ceil(original_shape[1] / num_scale_groups)
+        # Recover the configured block size by rounding up to the next power of two.
+        group_size = 2 ** math.ceil(math.log2(minimum_group_size))
+
+        return scale, unpacked, group_size
+
+    def _per_expert_packed_source(self, param_name: str) -> tuple[str, int, str] | None:
+        """(checkpoint weight name, expert, projection) of a per-expert name whose expert is stored
+        unfused and packed under ``<layer>.experts.<e>`` (Gemma 4 pre-quantized checkpoints), while
+        llima asks for ``<layer>.mlp.experts.<e>``; else None."""
+        if not self.dequantizes_prequantized or self._has_tensor(param_name):
+            return None
+        match = _MLP_EXPERT_NAME.fullmatch(param_name)
+        if match is None:
+            return None
+        name = f"{match['layer']}.experts.{match['expert']}.{match['proj']}.weight"
+        if name + "_packed" not in self.weight_map:
+            return None
+        return name, int(match["expert"]), match["proj"]
+
+    def _load_per_expert_packed(self, name: str, expert: int, proj: str) -> np.ndarray:
+        """One unfused packed expert projection, dequantized; Gemma 4's router per-expert scale is
+        folded into down_proj as load_fused_expert_param does for the fused layout."""
+        weight = dequantize_packed(self._load_packed(name))
+        if proj == "down_proj":
+            scale_name = per_expert_scale_name(name.rsplit(".", 3)[0] + ".down_proj")
+            if scale_name is not None and self._has_tensor(scale_name):
+                scale = np.asarray(self.load_np_param(scale_name), np.float32)
+                weight = weight * scale[expert]
+        return weight
 
     def _has_tensor(self, tensor_name: str) -> bool:
         """Whether a tensor is stored under this exact name (weights or in-memory params)."""

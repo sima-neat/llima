@@ -11,20 +11,35 @@ record holds the weights and the n1 scales and biases, and the scales and biases
 width follow it, each section 4 KiB aligned. This needs the wider templates to lay out their weight
 sections like the decode one; that is checked for every record.
 
-Outputs, in the package's expert_files directory (llima-compile writes them):
+Outputs, in the package's expert_files directory (llima-compile writes them for resident records):
     n<N>/index.json     per token width: record size, that width's sections (name, offset, size)
                         in reloc order, and the template's LoRA sections (adapter_sections), which
                         LoRA adapters fill per (layer, expert) instead of the records.
     layer_<L>.bin       the records of layer L back to back, expert e at e x record_size. The
                         runtime reads them into MLA memory at load.
+    n1/record_crc32.bin zlib CRC-32 of every record, uint32 little-endian, layer-major (the streamed
+                        runtime's expert_streaming.debug.verify_crc).
+    expert_hotlist.txt  the model's shipped cache preload hot list, for streamed models (hotlist).
+
+Streamed packages (MixtureOfExpertsConfig.streamed_experts) keep their records outside the package;
+``llima-expert-records`` (main) writes the indexes into the package and the records to one or both
+of the expert sources:
+    <host_out>/<layer>/<expert>.bin
+                        the record tree of the host expert server (llima-pcie-expert-server) of the
+                        PCIe source.
+    <card_records>/layer_<L>.bin
+                        the layer files above (the same bytes as the host tree), for the NVMe source
+                        on the card (expert_streaming.nvme.records_dir).
 
 Reloc order is the sorted section-name order, which is the order MLA-RT expects reloc ports in.
 """
 
+import argparse
 import dataclasses
 import json
 import multiprocessing
 import re
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -41,9 +56,11 @@ from sima_lmm.host.compile_lora_adapter import (
     populate_numpy,
     quantize_lora_weight,
 )
+from sima_lmm.host.expert_streaming.hotlist import install_hot_list
 from sima_lmm.model import FileGenPrecision
 from sima_lmm.model.language_moe_template_model import (
     EXPERT_PROJECTIONS,
+    PADDED_EXPERT_PROJECTIONS,
     TEMPLATE_EXPERT_IDX,
     TEMPLATE_LAYER_IDX,
     expert_param_base,
@@ -153,7 +170,7 @@ def layout_from_map(weight_map: dict, template_base: str) -> list[SectionSpec]:
             continue
         kind, weight_name = section_kind(key)
         projection = weight_name.removeprefix(f"{template_base}.").removesuffix(".weight")
-        if projection not in EXPERT_PROJECTIONS:
+        if projection not in EXPERT_PROJECTIONS + PADDED_EXPERT_PROJECTIONS:
             raise ValueError(f"Unexpected relocatable weight {weight_name} in the expert template")
         specs.append(SectionSpec(section, size, offset, key, projection, kind))
         offset += round_up_to(size, SECTION_ALIGNMENT)
@@ -292,6 +309,21 @@ def bind_expert_weights(net: AwesomeNet, weights: dict[str, np.ndarray]) -> None
         )
 
 
+def _expert_weights(
+    hf: LocalHuggingFaceModel, base_name: str, layer: int, expert: int, padded: bool = False
+) -> dict[str, np.ndarray]:
+    """The expert's weights and biases in the template's layout (padded: pad_mlp_projections)."""
+    # load_np_param also slices fused expert tensors (Qwen3.5-MoE, Gemma 4, gpt-oss).
+    return expert_weights(
+        hf.load_np_param, expert_param_base(base_name, layer, expert), padded, hf.param_exists
+    )
+
+
+def is_padded_layout(specs: list[SectionSpec]) -> bool:
+    """Whether the template uses the pad_mlp_projections layout (a fused gate_up section)."""
+    return any(spec.projection == "gate_up_proj" for spec in specs)
+
+
 @dataclass(frozen=True)
 class TemplateLayout:
     """One token width's expert template: its reloc map and record sections."""
@@ -335,17 +367,17 @@ def shared_layout(layouts: dict[int, TemplateLayout]) -> tuple[int, dict[int, li
 
 
 def build_shared_record(
-    weights: dict[str, np.ndarray], layouts: dict[int, TemplateLayout],
+    weights: dict[int, dict[str, np.ndarray]], layouts: dict[int, TemplateLayout],
     size: int, offsets: dict[int, list[int]], precision: FileGenPrecision,
 ) -> np.ndarray:
-    """One expert's shared record (see shared_layout) from its weights (expert_weights)."""
+    """One expert's shared record (see shared_layout); weights per width in its layout."""
     shared = np.zeros(size, dtype=np.int8)
-    decode = build_record(weights, layouts[1].weight_map, layouts[1].specs, precision)
+    decode = build_record(weights[1], layouts[1].weight_map, layouts[1].specs, precision)
     shared[:decode.size] = decode
     for width, layout in layouts.items():
         if width == 1:
             continue
-        record = build_record(weights, layout.weight_map, layout.specs, precision)
+        record = build_record(weights[width], layout.weight_map, layout.specs, precision)
         for spec, offset in zip(layout.specs, offsets[width], strict=True):
             section = record[spec.offset:spec.offset + spec.size]
             if spec.kind != "weight":
@@ -359,66 +391,107 @@ def build_shared_record(
 
 
 def layer_file_name(layer: int) -> str:
-    """Name of a layer's record file in the package's expert_files directory."""
+    """Name of a layer's record file (the package's expert_files, or the card records directory)."""
     return f"layer_{layer}.bin"
 
 
-def _write_layer(args) -> int:
-    model_dir, out_dir, layer, num_experts, layouts, size, offsets, precision = args
+def _write_layer(args) -> tuple[int, list[int]]:
+    model_dir, host_out, records_dir, layer, num_experts, layouts, size, offsets, precision = args
     hf = LocalHuggingFaceModel.create_from_directory(model_dir)
     base_name = hf.language_model_param_base_name
 
     def build(expert: int) -> bytes:
-        weights = expert_weights(
-            hf.load_np_param, expert_param_base(base_name, layer, expert), hf.param_exists
-        )
+        weights = {
+            width: _expert_weights(hf, base_name, layer, expert, is_padded_layout(layout.specs))
+            for width, layout in layouts.items()
+        }
         return build_shared_record(weights, layouts, size, offsets, precision).tobytes()
 
-    write_layer_records(Path(out_dir), layer, num_experts, build)
-    return layer
+    host_dir = Path(host_out) if host_out else None
+    layer_dir = Path(records_dir) if records_dir else None
+    return layer, write_layer_records(host_dir, layer_dir, layer, num_experts, build)
 
 
 def write_layer_records(
-    out_dir: Path, layer: int, num_experts: int, build: Callable[[int], bytes]
-) -> None:
-    """Write one layer's records back to back, in expert order, to <out_dir>/layer_<layer>.bin.
+    host_out: Path | None, records_dir: Path | None, layer: int, num_experts: int,
+    build: Callable[[int], bytes],
+) -> list[int]:
+    """Write one layer's records; return the CRC-32 of each.
 
     Args:
-        out_dir: The package's expert_files directory.
+        host_out: Host record tree, or None; the records go to <host_out>/<layer>/<expert>.bin.
+        records_dir: Layer file directory (the package's expert_files, or the card records
+            directory), or None; the records go back to back, in expert order, to
+            <records_dir>/layer_<layer>.bin.
         layer: Layer index.
         num_experts: Experts of the layer.
         build: Returns the record bytes of an expert.
 
-    The file is written under a temporary name and renamed when complete.
+    Every file is written under a temporary name and renamed when complete.
     """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    layer_path = out_dir / layer_file_name(layer)
-    layer_tmp = layer_path.with_suffix(".bin.partial")
-    with layer_tmp.open("wb") as layer_file:
+    if host_out is None and records_dir is None:
+        raise ValueError("write_layer_records needs a host tree or a layer file directory")
+    layer_dir = None
+    if host_out is not None:
+        layer_dir = host_out / str(layer)
+        layer_dir.mkdir(parents=True, exist_ok=True)
+    layer_file = None
+    if records_dir is not None:
+        records_dir.mkdir(parents=True, exist_ok=True)
+        layer_path = records_dir / layer_file_name(layer)
+        layer_tmp = layer_path.with_suffix(".bin.partial")
+        layer_file = layer_tmp.open("wb")
+    crcs = []
+    try:
         for expert in range(num_experts):
-            layer_file.write(build(expert))
-    layer_tmp.replace(layer_path)
+            record = build(expert)
+            if layer_dir is not None:
+                path = layer_dir / f"{expert}.bin"
+                tmp = path.with_suffix(".bin.partial")
+                tmp.write_bytes(record)
+                tmp.replace(path)
+            if layer_file is not None:
+                layer_file.write(record)
+            crcs.append(zlib.crc32(record))
+    finally:
+        if layer_file is not None:
+            layer_file.close()
+    if layer_file is not None:
+        layer_tmp.replace(layer_path)
+    return crcs
+
+
+_SAME_AS_OUT_DIR = object()
 
 
 def generate(
     model_dir: Path, compile_out: Path, out_dir: Path, precision: FileGenPrecision, jobs: int,
-    widths: list[int],
+    widths: list[int], layers: list[int] | None = None,
+    records_dir: Path | None | object = _SAME_AS_OUT_DIR, host_out: Path | None = None,
 ) -> dict[int, dict]:
-    """Write the record indexes and the per-layer record files.
+    """Write the record indexes, the record CRCs, the hot list and the per-layer records.
 
     Args:
         model_dir: HF checkpoint directory.
         compile_out: llima-compile output with the expert templates.
-        out_dir: The package's expert_files directory.
+        out_dir: The package's expert_files directory (indexes, CRCs, hot list).
         precision: Expert weight precision.
         jobs: Layers written in parallel.
         widths: Token widths of the compiled expert templates.
+        layers: Only these layers (default: all).
+        records_dir: Directory of the layer record files (default: out_dir, resident records;
+            the card records directory of a streamed package's NVMe source; None: not written).
+        host_out: Record tree of the host expert server (None: not written).
 
     Returns:
         The record index of each width.
     """
+    if records_dir is _SAME_AS_OUT_DIR:
+        records_dir = out_dir
+    if records_dir is None and host_out is None:
+        raise ValueError("Expert records need a layer file directory (records_dir) or a host tree (host_out)")
     hf = LocalHuggingFaceModel.create_from_directory(model_dir)
-    # VLM checkpoints keep the language model's settings under text_config.
+    # VLM checkpoints (Gemma 4) keep the language model's settings under text_config.
     cfg = hf.config.get("text_config", hf.config)
     moe = MixtureOfExpertsConfig()
     moe.set_config(cfg)
@@ -433,12 +506,16 @@ def generate(
         layouts[width] = TemplateLayout(width, weight_map, layout_from_map(weight_map, template_base))
     size, offsets = shared_layout(layouts)
 
+    layers = list(range(num_layers)) if layers is None else layers
     work = [
-        (str(model_dir), str(out_dir), L, num_experts, layouts, size, offsets, precision)
-        for L in range(num_layers)
+        (str(model_dir), str(host_out) if host_out else None, str(records_dir) if records_dir else None, L,
+         num_experts, layouts, size, offsets, precision)
+        for L in layers
     ]
+    crc_table = np.zeros((num_layers, num_experts), dtype="<u4")
     with multiprocessing.get_context("spawn").Pool(jobs) as pool:
-        for layer in pool.imap_unordered(_write_layer, work):
+        for layer, crcs in pool.imap_unordered(_write_layer, work):
+            crc_table[layer] = crcs
             print(f"layer {layer}: {num_experts} expert records of {size} bytes", flush=True)
 
     indexes = {}
@@ -465,6 +542,11 @@ def generate(
         width_dir.mkdir(parents=True, exist_ok=True)
         (width_dir / "index.json").write_text(json.dumps(index, indent=2))
         indexes[width] = index
+    if layers == list(range(num_layers)):
+        crc_table.tofile(Path(out_dir) / "n1" / "record_crc32.bin")
+    hot_list = install_hot_list(cfg, Path(out_dir))
+    if hot_list:
+        print(f"hot list: {hot_list}", flush=True)
     return indexes
 
 
@@ -486,3 +568,41 @@ def write_package_records(model_dir: Path, compile_out: Path, jobs: int) -> dict
         model_dir, compile_out, compile_out / "sima_files" / "expert_files",
         find_template_precision(compile_out), jobs, find_template_widths(compile_out),
     )
+
+
+def main():
+    """llima-expert-records: the records of a streamed-MoE package, outside the package."""
+    parser = argparse.ArgumentParser(
+        description="Write the expert record indexes of a streamed-MoE package and its records for the "
+                    "PCIe host (--host-out) and/or the card's NVMe (--card-records)"
+    )
+    parser.add_argument("model_path", type=Path, help="HF checkpoint directory")
+    parser.add_argument("compile_out", type=Path, help="llima-compile output with the expert templates")
+    parser.add_argument("--host-out", type=Path, default=None,
+                        help="Record tree for the host expert server of the PCIe source "
+                             "(<layer>/<expert>.bin)")
+    parser.add_argument("--card-out", type=Path, default=None,
+                        help="Record indexes for the package (default <compile_out>/sima_files/expert_files)")
+    parser.add_argument("--card-records", type=Path, default=None,
+                        help="Per-layer record files (layer_<L>.bin) for the NVMe source on the card")
+    parser.add_argument("--num_tokens", type=int, nargs="+", default=None,
+                        help="Token widths of the expert templates (default: every compiled width)")
+    parser.add_argument("--precision", default=None,
+                        choices=[FileGenPrecision.A_BF16_W_INT4.value, FileGenPrecision.A_BF16_W_INT8.value],
+                        help="Expert weight precision (default: the templates' precision in the package)")
+    parser.add_argument("-j", "--jobs", type=int, default=1)
+    parser.add_argument("--layers", type=int, nargs="*", help="Only these layers (default: all)")
+    args = parser.parse_args()
+    if args.host_out is None and args.card_records is None:
+        parser.error("give --host-out (PCIe source), --card-records (NVMe source) or both")
+    card_out = args.card_out or args.compile_out / "sima_files" / "expert_files"
+    precision = find_template_precision(args.compile_out)
+    if args.precision is not None and FileGenPrecision(args.precision) != precision:
+        parser.error(f"--precision {args.precision}: the expert templates were compiled {precision.value}")
+    generate(args.model_path, args.compile_out, card_out, precision, args.jobs,
+             args.num_tokens or find_template_widths(args.compile_out), args.layers,
+             records_dir=args.card_records, host_out=args.host_out)
+
+
+if __name__ == "__main__":
+    main()

@@ -21,7 +21,7 @@ pytestmark = [pytest.mark.premerge, pytest.mark.compiler_unit]
 
 def _config(tokens, *, draft=True):
     attn = SimpleNamespace(
-        num_attention_heads=2, num_key_value_heads=1, attn_output_gate=False,
+        num_attention_heads=2, num_key_value_heads=1, get_num_key_value_heads=lambda _: 1, attn_output_gate=False,
         get_head_dim=lambda _: 16, get_q_size=lambda _: 32, get_kv_size=lambda _: 16,
     )
     lm = SimpleNamespace(

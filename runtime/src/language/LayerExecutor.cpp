@@ -214,6 +214,11 @@ namespace simaai::llima
             program.bind_ifm(1, scales, { scale_row, 0 });
         }
         program.add_to_queue(bindings.input, bindings.output);
+        // Streamed MoE: the router reads the linear unit's residual sum, not the layer input.
+        if (type == LayerType::LinearAttention && model.workspace_->streamed_moe)
+        {
+            model.run_moe_post(nullptr, width, layer);
+        }
         if (type == LayerType::Conv && output == LayerOutput::LogitsRow)
         {
             Overrides row;

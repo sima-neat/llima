@@ -120,16 +120,13 @@ class LanguagePreModel(LanguagePartBaseModel):
             mla_q_out = mla_q_result
         output_nodes = [mla_q_out]
         if not self.cfg.lm_cfg.is_kv_shared_layer(self.layer_idx):
-            mla_k_out = self._build_attn_key(
+            mla_k_out, mla_v_out = self._build_attn_key_value(
                 graph,
                 f"{base_name}.self_attn",
                 attn_input,
                 rope_cos,
                 rope_sin,
                 merged_lora,
-            )
-            mla_v_out = self._build_attn_value(
-                graph, f"{base_name}.self_attn", attn_input, merged_lora
             )
 
             if self.cfg.pipeline_cfg.quantize_kv_cache:
@@ -214,7 +211,7 @@ class LanguagePreModel(LanguagePartBaseModel):
             return rotary_emb, gate_out
         return rotary_emb
 
-    def _build_attn_key(
+    def _build_attn_key_value(
         self,
         graph: ModelGraph,
         base_name: str,
@@ -222,7 +219,12 @@ class LanguagePreModel(LanguagePartBaseModel):
         rope_cos: Node,
         rope_sin: Node,
         merged_lora: bool = False,
-    ) -> Node:
+    ) -> tuple[Node, Node]:
+        """Build one layer's attention keys (with RoPE) and values, as (keys, values).
+
+        With LanguageModelConfig.attention_k_eq_v, full-attention layers have no v_proj: their values
+        are the normalized key projection.
+        """
         lora_rank = None
         if self.cfg.lm_cfg.lora_cfg is not None:
             lora_rank = self.cfg.lm_cfg.get_lora_rank(base_name, "k_proj")
@@ -244,36 +246,38 @@ class LanguagePreModel(LanguagePartBaseModel):
         if k_norm_name and self.cfg.lm_cfg.arch == LlmArchType.OLMOE:
             k_proj = graph.rms_norm(k_norm_name, k_proj)
 
-        reshape1 = graph.split_heads(k_proj, self.cfg.lm_cfg.attn_cfg.num_key_value_heads)
+        num_kv_heads = self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type)
+        reshape1 = graph.split_heads(k_proj, num_kv_heads)
+        value = None
+        if (
+            self.cfg.model_type == VlmArchType.VLM_GEMMA4
+            and self.cfg.lm_cfg.attention_k_eq_v
+            and self.layer_type == "full_attention"
+        ):
+            value = graph.rms_norm(None, reshape1)
 
         if k_norm_name and self.cfg.lm_cfg.arch != LlmArchType.OLMOE:
             reshape1 = graph.rms_norm(k_norm_name, reshape1)
 
         rotary_emb = self._build_rotary_emb(graph, reshape1, rope_cos, rope_sin)
-        return rotary_emb
-
-    def _build_attn_value(
-        self, graph: ModelGraph, base_name: str, input_node: Node, merged_lora: bool = False
-    ) -> Node:
-        lora_rank = None
-        if self.cfg.lm_cfg.lora_cfg is not None:
-            lora_rank = self.cfg.lm_cfg.get_lora_rank(base_name, "v_proj")
-        v_proj = graph.linear(
-            f"{base_name}.v_proj",
-            input_node,
-            merged_lora=merged_lora,
-            q_size=self._q_size,
-            kv_size=self._kv_size,
-            lora_rank=lora_rank,
-        )
-        if self.cfg.model_type != VlmArchType.VLM_GEMMA4:
+        if value is None:
+            lora_rank = None
+            if self.cfg.lm_cfg.lora_cfg is not None:
+                lora_rank = self.cfg.lm_cfg.get_lora_rank(base_name, "v_proj")
+            v_proj = graph.linear(
+                f"{base_name}.v_proj",
+                rms_norm,
+                merged_lora=merged_lora,
+                q_size=self._q_size,
+                kv_size=self._kv_size,
+                lora_rank=lora_rank,
+            )
             # Strided cache stores KV heads explicitly instead of flattened into kv_size.
-            return graph.split_heads(v_proj, self.cfg.lm_cfg.attn_cfg.num_key_value_heads)
-
-        # Gemma4 applies value RMS norm per KV head before writing V to cache.
-        split = graph.split_heads(v_proj, self.cfg.lm_cfg.attn_cfg.num_key_value_heads)
-        split = graph.rms_norm(None, split)
-        return split
+            value = graph.split_heads(v_proj, num_kv_heads)
+            if self.cfg.model_type == VlmArchType.VLM_GEMMA4:
+                # Gemma4 applies value RMS norm per KV head before writing V to cache.
+                value = graph.rms_norm(None, value)
+        return rotary_emb, value
 
     def get_mla_output_tessellate_params(self) -> dict[int, TensorTessellateParameters] :
         """
@@ -282,7 +286,7 @@ class LanguagePreModel(LanguagePartBaseModel):
         # Define DRAM shape to enable strided KV cache access for kv cache outputs.
         dram_shape = (
             1,
-            self.cfg.lm_cfg.attn_cfg.num_key_value_heads,
+            self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type),
             self.cfg.pipeline_cfg.max_num_tokens,
             self._head_dim
         )
@@ -304,7 +308,7 @@ class LanguagePreModel(LanguagePartBaseModel):
         if self.cfg.pipeline_cfg.quantize_kv_cache:
             scale_dram_shape = (
                 1,
-                self.cfg.lm_cfg.attn_cfg.num_key_value_heads,
+                self.cfg.lm_cfg.attn_cfg.get_num_key_value_heads(self.layer_type),
                 self.cfg.pipeline_cfg.max_num_tokens,
                 1
             )

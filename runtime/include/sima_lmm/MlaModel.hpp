@@ -42,6 +42,7 @@ namespace simaai::llima
         friend class LayerExecutor;
         friend struct MlaModelTestAccess;
         friend struct MlaModelInstanceAccess;
+        friend struct MlaModelStreamingAccess;
 
     public:
 

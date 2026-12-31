@@ -19,7 +19,8 @@ class LanguageLinearModel(LanguagePartBaseModel):
         - linear_delta_state: (1, num_value_heads, key_head_dim, value_head_dim)
 
     Outputs are NHWC:
-        - hidden: (1, 1, num_tokens, hidden)
+        - hidden: (1, 1, num_tokens, hidden); with streamed MoE, the residual before the MoE
+          block, which the router consumes
         - linear_conv_state_out: (1, 1, num_tokens + kernel - 2, linear_conv_dim)
         - linear_delta_state_out: (1, num_value_heads, key_head_dim, value_head_dim)
 
@@ -179,8 +180,11 @@ class LanguageLinearModel(LanguagePartBaseModel):
             graph.constant(1.0 / math.sqrt(self.cfg.lm_cfg.linear_attn_cfg.key_head_dim)),
         )
 
+        scalar_transpose = self.num_tokens == 1 and self.cfg.lm_cfg.linear_attn_cfg.decode_head_transpose
         beta = graph.sigmoid(b)
-        beta = graph.split_heads(beta, self.cfg.lm_cfg.linear_attn_cfg.num_value_heads)
+        beta = graph.split_heads(
+            beta, self.cfg.lm_cfg.linear_attn_cfg.num_value_heads, scalar_transpose=scalar_transpose
+        )
         if mla_valid_mask is not None:
             beta = graph.mul(beta, mla_valid_mask)
 
@@ -193,7 +197,9 @@ class LanguageLinearModel(LanguagePartBaseModel):
             (-np.exp(graph.parameter(f"{linear_base}.A_log").astype(np.float32))).reshape(1, 1, 1, -1),
         )
         g = graph.mul(softplus, neg_a)
-        g = graph.split_heads(g, self.cfg.lm_cfg.linear_attn_cfg.num_value_heads)
+        g = graph.split_heads(
+            g, self.cfg.lm_cfg.linear_attn_cfg.num_value_heads, scalar_transpose=scalar_transpose
+        )
         if mla_valid_mask is not None:
             g = graph.mul(g, mla_valid_mask)
 
@@ -235,6 +241,13 @@ class LanguageLinearModel(LanguagePartBaseModel):
         core_attn_out = graph.mul(core_attn_out, z_heads)
         core_attn_out = graph.merge_heads(core_attn_out)
 
+        lm_cfg = self.cfg.lm_cfg
+        if lm_cfg.streamed_moe and lm_cfg.moe_cfg.linear_out_proj_runs_in_router(self.num_tokens, self.layer_idx):
+            # The router applies out_proj: output the residual (a copy, as a graph input cannot be an
+            # output) and, last, the core output.
+            hidden_out = graph.mul(residual, graph.constant([1.0]))
+            graph.save([hidden_out, linear_conv_state_out, linear_delta_state_out, core_attn_out])
+            return
         lora_rank = None
         if self.cfg.lm_cfg.lora_cfg is not None:
             lora_rank = self.cfg.lm_cfg.get_lora_rank(linear_base, "out_proj")
@@ -242,15 +255,19 @@ class LanguageLinearModel(LanguagePartBaseModel):
             f"{linear_base}.out_proj", core_attn_out, lora_rank=lora_rank, merged_lora=merged_lora
         )
         add1 = graph.add(residual, out_proj)
-        rms_norm2 = graph.rms_norm(f"{base_layer}.post_attention_layernorm", add1)
-        mlp = self._build_mlp(
-            graph,
-            f"{base_layer}.mlp",
-            [rms_norm2, add1],
-            merged_lora=merged_lora,
-            with_residual_add=True,
-        )
-        outputs = [mlp, linear_conv_state_out, linear_delta_state_out]
+        if lm_cfg.streamed_moe:
+            # The router owns the MoE block, including post_attention_layernorm.
+            hidden_out = add1
+        else:
+            rms_norm2 = graph.rms_norm(f"{base_layer}.post_attention_layernorm", add1)
+            hidden_out = self._build_mlp(
+                graph,
+                f"{base_layer}.mlp",
+                [rms_norm2, add1],
+                merged_lora=merged_lora,
+                with_residual_add=True,
+            )
+        outputs = [hidden_out, linear_conv_state_out, linear_delta_state_out]
         if self._emit_dflash_resolver_inputs:
             outputs.extend([resolver_key, resolver_value, resolver_decay_mask])
         graph.save(outputs)
@@ -432,6 +449,8 @@ class LanguageLinearModel(LanguagePartBaseModel):
         chunk_size: int,
     ) -> Node:
         """Build the exact NHWC lower-triangular inverse for one folded token block."""
+        if self.cfg.lm_cfg.linear_attn_cfg.masked_chunk_inverse:
+            return self._build_masked_chunk_inverse(graph, initial_attn, chunk_size)
         if chunk_size == 4:
             eye = graph.constant(
                 np.eye(chunk_size, dtype=np.float32).reshape(1, 1, chunk_size, chunk_size),
@@ -467,6 +486,43 @@ class LanguageLinearModel(LanguagePartBaseModel):
         top = graph.concat([inv00, inv01], 3)
         bottom = graph.concat([inv10, inv11], 3)
         return graph.concat([top, bottom], 2)
+
+    def _build_masked_chunk_inverse(
+        self,
+        graph: ModelGraph,
+        initial_attn: Node,
+        chunk_size: int,
+    ) -> Node:
+        """Build the exact NHWC inverse of (I - A) for strictly lower-triangular folded blocks.
+
+        The halving recurrence on the whole block, with constant masks instead of slices: with T_s
+        the inverses of the s x s diagonal blocks, T_1 = I and T_2s = T_s + T_s (A o C_s) T_s, where
+        C_s selects the lower-left s x s block of each 2s x 2s diagonal block.
+        """
+        assert chunk_size >= 2 and chunk_size & (chunk_size - 1) == 0, chunk_size
+        rows, cols = np.indices((chunk_size, chunk_size))
+        eye = graph.constant(
+            np.eye(chunk_size, dtype=np.float32).reshape(1, 1, chunk_size, chunk_size),
+        )
+        inverse = None
+        span = 1
+        while span < chunk_size:
+            lower_left = (
+                (rows // (2 * span) == cols // (2 * span))
+                & ((rows // span) % 2 == 1)
+                & ((cols // span) % 2 == 0)
+            ).astype(np.float32)
+            off_diag = graph.mul(
+                initial_attn, graph.constant(lower_left.reshape(1, 1, chunk_size, chunk_size))
+            )
+            if inverse is None:
+                inverse = graph.add(off_diag, eye)  # T_1 = I, so T_2 = I + A o C_1
+            else:
+                inverse = graph.add(
+                    inverse, graph.matmul(inverse, graph.matmul(off_diag, inverse))
+                )
+            span *= 2
+        return inverse
 
     def _build_block_chunk_inverse(
         self, graph: ModelGraph, initial_attn: Node, block_size: int = 32
@@ -557,12 +613,13 @@ class LanguageLinearModel(LanguagePartBaseModel):
         state: Node,
     ) -> tuple[Node, Node]:
         """Build the NHWC single-token recurrent Gated DeltaNet update."""
-        state = graph.mul(state, decay)
+        state_late = self.cfg.lm_cfg.linear_attn_cfg.decode_state_late
+        state = graph.mul(decay, state) if state_late else graph.mul(state, decay)
         kv_mem = graph.matmul(key, state)
         delta = graph.sub(value, kv_mem)
         delta = graph.mul(delta, beta)
         state_add = graph.matmul(key, delta, transpose_a=True)
-        state = graph.add(state, state_add)
+        state = graph.add(state_add, state) if state_late else graph.add(state, state_add)
         out = graph.matmul(query, state)
         return out, state
 

@@ -1,12 +1,16 @@
 #pragma once
 
-// MoE experts on relocatable expert templates. One template ELF per token width runs every expert:
-// each (width, layer, expert) gets its own instance of the template, bound once at load to that
-// expert's record in MLA memory. The template reads the expert's routing weight from a buffer the
-// host fills after the router (upload_weights).
-//
-// The package carries the record index of each width (expert_files/n<N>/index.json) and the records
-// of each layer back to back (expert_files/layer_<L>.bin), written by llima-compile.
+// MoE experts on relocatable expert templates. One template ELF per token width runs every expert;
+// an instance of the template runs an expert once its relocation is bound to the expert's record in
+// MLA memory. The package carries the record index of each width (expert_files/n<N>/index.json).
+// How the records are placed (ExpertPlacement):
+// - resident: the package carries the records of each layer back to back (expert_files/layer_<L>.bin,
+//   written by llima-compile). Each (width, layer, expert) gets its own instance, bound once at load
+//   to that expert's record. The template reads the expert's routing weight from a buffer the host
+//   fills after the router (upload_weights).
+// - streamed: the records stay in an expert source (language/streamed_moe). Each width gets a pool of
+//   instances (create_pool), which StreamedMoe binds to the records it reads into its cache
+//   (bind_record), rebinding an instance when its cache entry receives another expert.
 
 #include <cstdint>
 #include <filesystem>
@@ -24,6 +28,7 @@
 
 #include "MlaBuffer.hpp"
 #include "MlaModel.hpp"
+#include "language/ExpertRecords.hpp"
 #include "language/LanguageModel.hpp"
 #include "mla/RelocationLayout.hpp"
 
@@ -32,35 +37,47 @@ namespace simaai::llima
 
     class FileProvider;
 
-    // One relocatable section inside an expert record.
-    struct ExpertSection
+    // Where a MoE package's expert records live while it runs.
+    enum class ExpertPlacement
     {
-        std::string name;
-        uint64_t offset = 0;
-        uint64_t size   = 0;
-    };
-
-    // Record layout of one token width's expert template.
-    struct ExpertIndex
-    {
-        uint32_t num_layers  = 0;
-        uint32_t num_experts = 0;
-        uint64_t record_size = 0;
-        std::vector<ExpertSection> sections; // relocation port order
-        // The template's LoRA sections (offset 0): not part of the records; an adapter fills them per
-        // (layer, expert), and they read zeros otherwise.
-        std::vector<ExpertSection> adapter_sections;
-
-        // Parses an index document (the content of index.json); dir names it in errors.
-        static ExpertIndex parse(std::string_view json, const std::string& dir);
+        Resident, // every record in MLA memory, one bound instance per (width, layer, expert)
+        Streamed, // records read on demand into a cache, instance pools bound to cache entries
     };
 
     class ExpertTemplates
     {
     public:
 
-        ExpertTemplates(LanguageModel& model, FileProvider& files);
+        // Reads and checks the record index of every compiled width. Streamed placement rejects
+        // templates with LoRA ports: an adapter's expert sections are bound per (layer, expert), which
+        // a pool instance serving any expert cannot keep.
+        ExpertTemplates(LanguageModel& model, FileProvider& files, ExpertPlacement placement);
 
+        [[nodiscard]] ExpertPlacement get_placement() const { return placement_; }
+        [[nodiscard]] const ExpertIndex& get_index(uint16_t moe_nt) const { return indexes_.at(moe_nt); }
+        // The template ELF of a token width, reserved at the first call.
+        const std::filesystem::path& get_template_elf(uint16_t moe_nt);
+
+        // Streamed placement: count instances of the width's template with the given IO bindings (jobs
+        // override them), owned here and destroyed with the templates. Once per width.
+        std::vector<MlaModelWithBuffer>& create_pool(uint16_t moe_nt,
+                                                     uint32_t count,
+                                                     const std::vector<MlaBufferSlice>& ifms,
+                                                     const std::vector<MlaBufferSlice>& ofms);
+        // Binds an instance of the width's template to the record at offset in slab: each section of the
+        // width's index at offset + its record offset. Replaces the instance's previous binding; no queued or
+        // running job may use the instance.
+        void bind_record(uint16_t moe_nt, MlaModelWithBuffer& instance, MlaBuffer& slab, uint64_t offset) const;
+        // Allocates slabs from heap for sections of the given lengths (allocate_relocation_slabs: 4 KiB
+        // aligned, slabs up to RelocationSlabBytes, halved on a fragmented heap), appending them to slabs
+        // named prefix<n>. until_full returns the sections placed when the heap is full instead of throwing.
+        static RelocationLayout allocate_slabs(const std::vector<size_t>& lengths,
+                                               const char* heap,
+                                               bool until_full,
+                                               std::vector<std::unique_ptr<MlaBuffer>>& slabs,
+                                               const std::string& prefix);
+
+        // Resident placement only, from here on.
         // The routing-weight buffer the templates of a token width read: decode, one row per top-k
         // slot; prefill, each expert's rows back to back.
         void define_buffers(uint16_t num_tokens);
@@ -94,11 +111,14 @@ namespace simaai::llima
 
         LanguageModel& model_;
         FileProvider& files_;
+        ExpertPlacement placement_;
         std::map<uint16_t, ExpertIndex> indexes_;
         std::map<uint16_t, std::filesystem::path> template_elfs_;
         // Bound instances, and the experts-map keys each one serves.
         std::map<InstanceKey, MlaModelWithBuffer> instances_;
         std::map<InstanceKey, std::vector<ExpertProgramKey>> users_;
+        // Streamed placement: the instance pool of each width.
+        std::map<uint16_t, std::vector<MlaModelWithBuffer>> pools_;
         std::vector<std::unique_ptr<MlaBuffer>> slabs_;
         // Zeros the LoRA sections of instances read when no adapter adapts their expert.
         std::unique_ptr<MlaBuffer> adapter_zero_;

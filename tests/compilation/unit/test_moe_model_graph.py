@@ -33,7 +33,8 @@ BASE = "model.layers.0"
 
 def _config(arch, *, norm_topk_prob=False, quantize_embeddings=False):
     attn = SimpleNamespace(
-        num_attention_heads=2, num_key_value_heads=1, head_dim=16, attn_output_gate=False,
+        num_attention_heads=2, num_key_value_heads=1, get_num_key_value_heads=lambda _: 1, head_dim=16,
+        attn_output_gate=False,
         get_head_dim=lambda _: 16, get_q_size=lambda _: 32, get_kv_size=lambda _: 16,
     )
     lm = SimpleNamespace(
@@ -42,7 +43,11 @@ def _config(arch, *, norm_topk_prob=False, quantize_embeddings=False):
         rms_norm_eps=1e-5, rms_norm_unit_offset=False,
         mlp_cfg=SimpleNamespace(act="silu", swiglu_limit=7.0 if arch == LlmArchType.GPT_OSS else None),
         get_effective_intermediate_size=lambda _: INTERMEDIATE,
-        moe_cfg=SimpleNamespace(num_experts=EXPERTS, num_experts_per_tok=2, norm_topk_prob=norm_topk_prob),
+        moe_cfg=SimpleNamespace(
+            num_experts=EXPERTS, num_experts_per_tok=2, norm_topk_prob=norm_topk_prob,
+            streamed_experts=False, pad_mlp_projections=False, fused_expert_gate_up=False,
+        ),
+        streamed_moe=False,
         speculative_decoding_cfg=None, is_kv_shared_layer=lambda _: False,
         rope_cfg=SimpleNamespace(
             get_rope_dimension_count=lambda _: 16,
@@ -201,6 +206,37 @@ def test_moe_expert_templates_need_one_precision(tmp_path):
     with pytest.raises(ValueError, match="need the same precision"):
         LanguageModel._check_expert_templates(templates)
     LanguageModel._check_expert_templates(templates[:1])
+
+
+@pytest.mark.parametrize("quantizable", [True, False])
+@pytest.mark.parametrize("tokens", [1, 4])
+@pytest.mark.parametrize("layout", ["fused_expert_gate_up", "pad_mlp_projections"])
+def test_streamed_expert_template_accumulates(tmp_path, tokens, quantizable, layout):
+    """The streamed template (Qwen3.5-MoE fused gate_up, Gemma 4 padded) adds the weighted expert to acc."""
+    cfg = _config(LlmArchType.OLMOE)
+    cfg.lm_cfg.moe_cfg.streamed_experts = True
+    setattr(cfg.lm_cfg.moe_cfg, layout, True)
+    cfg.lm_cfg.moe_cfg.moe_intermediate_size = INTERMEDIATE
+    cfg.lm_cfg.streamed_moe = True
+    rng = np.random.default_rng(4)
+    prefix = f"{BASE}.mlp.experts.0"
+    gate, up = (rng.normal(0, 0.1, (INTERMEDIATE, HIDDEN)).astype(np.float32) for _ in range(2))
+    down = rng.normal(0, 0.1, (HIDDEN, INTERMEDIATE)).astype(np.float32)
+    params = {f"{prefix}.gate_proj.weight": gate, f"{prefix}.up_proj.weight": up, f"{prefix}.down_proj.weight": down}
+    model = _model(
+        LanguageMoeExpertTemplateModel, cfg, params, tmp_path, num_tokens=tokens,
+        layer_idx=TEMPLATE_LAYER_IDX, expert_idx=TEMPLATE_EXPERT_IDX, final_softcapping=None,
+    )
+    x = rng.normal(0, 0.1, (1, 1, tokens, HIDDEN)).astype(np.float32)
+    acc = rng.normal(0, 0.1, (1, 1, tokens, HIDDEN)).astype(np.float32)
+    weight = np.full((1, 1, tokens, 1), 0.25, np.float32)
+    outputs, net = _run(model, {"norm_hidden": x, "weight": weight, "acc": acc}, quantizable)
+    # The runtime binds the chain's IFMs in this order.
+    assert list(net.input_node_names) == ["norm_hidden", "weight", "acc"]
+    g = x @ gate.T
+    expected = acc + ((g / (1 + np.exp(-g))) * (x @ up.T)) @ down.T * 0.25
+    np.testing.assert_allclose(outputs[0], expected, rtol=0.05 if not quantizable else 2e-5,
+                               atol=0.03 if not quantizable else 2e-6)
 
 
 @pytest.mark.parametrize("quantizable", [True, False])

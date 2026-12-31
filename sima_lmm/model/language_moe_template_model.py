@@ -2,8 +2,11 @@
 
 The template computes one routed expert, ``expert(norm_hidden) * weight``, with relocatable weights
 and the expert's routing weight as an input. The compiler builds it from one expert's weights; the
-runtime binds each expert's record (the template's relocatable sections, written into the package by
-the records generator) to its own instance of the template.
+runtime binds each expert's record (the template's relocatable sections, written by the records
+generator) to an instance of the template: its own instance per expert when the records are resident,
+or a cache entry's instance when they are streamed (MixtureOfExpertsConfig.streamed_experts). A
+streamed template also takes the expert accumulator and outputs ``acc + weight * expert(norm_hidden)``,
+so a layer's selected experts run as one chain of jobs.
 """
 
 from dataclasses import dataclass, field
@@ -13,6 +16,7 @@ import numpy as np
 from sima_lmm.model.base import EvalMode, FileGenPrecision, LayerConfiguration, LoraGenMode
 from sima_lmm.model.language_post_model import LanguagePostModel
 from sima_lmm.model.model_graph import ModelGraph
+from sima_lmm.utils import round_up_to
 
 # The template is compiled from this layer/expert's weights. The runtime replaces them through the
 # reloc sections, so any expert works; every expert has the same shapes.
@@ -21,6 +25,26 @@ TEMPLATE_EXPERT_IDX = 0
 
 # Projection names in gate/up/down order, as in the HF expert MLP.
 EXPERT_PROJECTIONS = ("gate_proj", "up_proj", "down_proj")
+# With the fused layout (fused_template_layout): gate and up as one projection, and every
+# projection's outputs zero-padded to a multiple of PADDED_EXPERT_CHANNELS (also used for Gemma 4's
+# dense MLP).
+PADDED_EXPERT_PROJECTIONS = ("gate_up_proj", "down_proj")
+# 512 channels = 32 rows of 16: the compiler splits a projection's outputs over tiles in equal
+# groups of 16-channel rows (splits 1, 2, 3, 4, 8, 16, 32), so 32 rows allow the 32-tile split.
+PADDED_EXPERT_CHANNELS = 512
+
+
+def pad_rows(weight: np.ndarray) -> np.ndarray:
+    """Zero-pad a weight's output rows (out, in) to a multiple of PADDED_EXPERT_CHANNELS."""
+    rows = weight.shape[0]
+    target = round_up_to(rows, PADDED_EXPERT_CHANNELS)
+    return np.pad(np.asarray(weight, np.float32), ((0, target - rows), (0, 0)))
+
+
+def fused_template_layout(moe) -> bool:
+    """Whether the expert template (and so its records) uses the fused gate_up layout: Gemma 4
+    (pad_mlp_projections) and Qwen3.5-MoE (fused_expert_gate_up), both streamed."""
+    return moe.pad_mlp_projections or moe.fused_expert_gate_up
 
 
 def expert_param_base(base_name: str, layer_idx: int, expert_idx: int) -> str:
@@ -28,14 +52,17 @@ def expert_param_base(base_name: str, layer_idx: int, expert_idx: int) -> str:
     return f"{base_name}.layers.{layer_idx}.mlp.experts.{expert_idx}"
 
 
-def expert_weights(load, prefix: str, exists=lambda _: False) -> dict[str, np.ndarray]:
+def expert_weights(load, prefix: str, padded: bool, exists=lambda _: False) -> dict[str, np.ndarray]:
     """One expert's projection weights (out, in) and biases as the expert template compiles them.
 
     Shared by the template and the records generator, so records match the template's layout.
 
     Args:
-        load: Loads a parameter by name.
+        load: Loads a parameter by name (fused expert tensors are sliced by the loader).
         prefix: The expert's parameter prefix (expert_param_base).
+        padded: The fused layout (fused_template_layout): gate_up = [gate; up] and every
+            projection's output rows zero-padded to a multiple of PADDED_EXPERT_CHANNELS; else
+            gate/up/down.
         exists: Whether a parameter exists; projections with a bias (gpt-oss) get it under
             "<projection>.bias".
 
@@ -51,15 +78,53 @@ def expert_weights(load, prefix: str, exists=lambda _: False) -> dict[str, np.nd
         f"{proj}.bias": np.asarray(load(f"{prefix}.{proj}.bias"), np.float32)
         for proj in EXPERT_PROJECTIONS if exists(f"{prefix}.{proj}.bias")
     }
-    return raw | biases
+    if not padded:
+        return raw | biases
+    if biases or any(isinstance(weight, tuple) for weight in raw.values()):
+        raise NotImplementedError(
+            "The fused expert template layout needs floating-point expert weights without biases"
+        )
+    return {
+        "gate_up_proj": pad_rows(np.concatenate([raw["gate_proj"], raw["up_proj"]])),
+        "down_proj": pad_rows(raw["down_proj"]),
+    }
+
+
+def padded_mlp(graph, load, prefix, x, lm_cfg, intermediate, relocatable=False):
+    """Gated MLP with gate and up fused and outputs padded (the fused layout).
+
+    Args:
+        graph: The model graph.
+        load: Loads a parameter by name.
+        prefix: The MLP's parameter prefix (with gate_proj/up_proj/down_proj below it).
+        x: The MLP input.
+        lm_cfg: Language model configuration (activation, hidden size).
+        intermediate: Intermediate size (gate/up output channels before padding).
+        relocatable: Relocatable INT4 block weights (expert template); else fixed weights.
+    """
+    weights = expert_weights(load, prefix, padded=True)
+    reloc = {"relocatable": True, "reloc_block_quantize": True} if relocatable else {}
+
+    def project(proj, node):
+        return graph.linear(
+            f"{prefix}.{proj}", node, get_param_func=lambda _, w=weights[proj]: w,
+            check_param_func=lambda n: n.endswith(".weight"), **reloc,
+        )
+
+    gate_up = project("gate_up_proj", x)
+    gate = graph.slice(gate_up, start=0, stop=intermediate, axis=3)
+    up = graph.slice(gate_up, start=intermediate, stop=2 * intermediate, axis=3)
+    hidden = graph.mul(graph.activation(gate, lm_cfg.mlp_cfg.act), up)
+    return graph.slice(project("down_proj", hidden), start=0, stop=lm_cfg.hidden_size, axis=3)
 
 
 @dataclass
 class LanguageMoeExpertTemplateModel(LanguagePostModel):
     """Routed expert with relocatable weights, scaled by its routing weight.
 
-    Inputs are NHWC: norm_hidden (1, 1, num_tokens, hidden) and weight (1, 1, num_tokens, 1). The
-    output is expert(norm_hidden) * weight.
+    Inputs are NHWC: norm_hidden (1, 1, num_tokens, hidden) and weight (1, 1, num_tokens, 1), and
+    for streamed experts acc (1, 1, num_tokens, hidden). The output is expert(norm_hidden) * weight,
+    or for streamed experts acc + expert(norm_hidden) * weight.
     """
 
     # The quantized model, loaded once; run_expert binds each expert's weights into it.
@@ -86,16 +151,26 @@ class LanguageMoeExpertTemplateModel(LanguagePostModel):
             )
 
     def generate_graph(self, layer_cfg: LayerConfiguration, quantizable: bool):
-        graph = ModelGraph(self, {
-            "norm_hidden": (1, 1, self.num_tokens, self._input_hidden_size),
-            "weight": (1, 1, self.num_tokens, 1),
-        }, quantizable)
+        moe = self.cfg.lm_cfg.moe_cfg
+        hidden_shape = (1, 1, self.num_tokens, self._input_hidden_size)
+        inputs = {"norm_hidden": hidden_shape, "weight": (1, 1, self.num_tokens, 1)}
+        if moe.streamed_experts:
+            if self.cfg.lm_cfg.lora_cfg is not None:
+                raise NotImplementedError("LoRA is not supported with streamed experts")
+            inputs["acc"] = hidden_shape
+        graph = ModelGraph(self, inputs, quantizable)
         mlp_base = f"{self._layer_base_name}.mlp.experts.{self.expert_idx}"
         merged_lora = layer_cfg.get("lora", LoraGenMode.LORA_DISABLED) == LoraGenMode.LORA_MERGED
-        expert = self._build_mlp(
-            graph, mlp_base, [graph.inputs["norm_hidden"]], merged_lora, relocatable=True
-        )
-        graph.save([graph.mul(expert, graph.inputs["weight"])])
+        x = graph.inputs["norm_hidden"]
+        if fused_template_layout(moe):
+            expert = padded_mlp(
+                graph, self.get_hf_param, mlp_base, x, self.cfg.lm_cfg, moe.moe_intermediate_size,
+                relocatable=True,
+            )
+        else:
+            expert = self._build_mlp(graph, mlp_base, [x], merged_lora, relocatable=True)
+        weighted = graph.mul(expert, graph.inputs["weight"])
+        graph.save([graph.add(graph.inputs["acc"], weighted) if moe.streamed_experts else weighted])
 
     def _lora_ranks(self, base_name: str, projections: tuple[str, ...]) -> dict[str, int | None]:
         """A projection's LoRA rank where the adapter adapts it in any layer or expert: every expert runs
@@ -138,7 +213,9 @@ class LanguageMoeExpertTemplateModel(LanguagePostModel):
         # The records module imports this one.
         from sima_lmm.host.expert_templates.records import bind_expert_weights  # noqa: PLC0415
 
+        if self.cfg.lm_cfg.moe_cfg.streamed_experts:
+            raise NotImplementedError("Host evaluation of streamed experts is not supported")
         prefix = expert_param_base(self.hf_model.language_model_param_base_name, layer_idx, expert_idx)
-        weights = expert_weights(self.hf_model.load_np_param, prefix, self.hf_model.param_exists)
+        weights = expert_weights(self.hf_model.load_np_param, prefix, False, self.hf_model.param_exists)
         bind_expert_weights(self._load_sdk_model()._net, weights)
         return self.run_model(eval_mode, ifms)

@@ -130,6 +130,12 @@ namespace simaai::llima
     void LanguageModel::set_reloc(const std::string& reloc_name)
     {
         if (workspace_->bound_adapter && workspace_->bound_adapter->name == reloc_name) { return; }
+        if (workspace_->streamed_moe)
+        {
+            // A streamed package's template instances serve whichever expert their cache entry holds, so
+            // they cannot keep an adapter's per-(layer, expert) sections.
+            throw std::runtime_error("LoRA adapters are not supported with streamed MoE experts");
+        }
         if (files_->pulls_files())
         {
             throw std::runtime_error("LoRA requires a local model directory; the asset provider cannot list npy_files");

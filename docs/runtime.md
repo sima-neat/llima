@@ -71,6 +71,10 @@ offloading and fail if the raw files are missing or invalid.
 modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+Streamed-MoE packages need their expert source: the PCIe expert server running on the host, or
+the record files on the card's NVMe. Their settings are in `expert_streaming` of the package's
+`devkit/vlm_config.json` ([Streamed Mixture-of-Experts](streamed_moe.md)).
+
 ## Interactive Commands
 
 Once `llima run` starts in CLI mode, use these commands at the prompt:

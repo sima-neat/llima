@@ -37,54 +37,8 @@ namespace simaai::llima
         }
     } // namespace
 
-    ExpertIndex ExpertIndex::parse(std::string_view json, const std::string& dir)
-    {
-        const auto doc = nlohmann::json::parse(json);
-        if (doc.value("format", std::string {}) != "sima-llima-expert-records/1")
-        {
-            throw std::runtime_error(fmt::format("Unsupported expert record format in {}", dir));
-        }
-        ExpertIndex index;
-        index.num_layers     = doc.at("num_layers").get<uint32_t>();
-        index.num_experts    = doc.at("num_experts").get<uint32_t>();
-        index.record_size    = doc.at("record_size").get<uint64_t>();
-        const auto alignment = doc.value("section_alignment", uint64_t { RelocationAlignment });
-        for (const auto& section : doc.at("sections"))
-        {
-            index.sections.push_back({ section.at("name").get<std::string>(), section.at("offset").get<uint64_t>(),
-                                       section.at("size").get<uint64_t>() });
-        }
-        for (const auto& section : doc.value("adapter_sections", nlohmann::json::array()))
-        {
-            index.adapter_sections.push_back(
-                { section.at("name").get<std::string>(), 0, section.at("size").get<uint64_t>() });
-            if (index.adapter_sections.back().size == 0)
-            {
-                throw std::runtime_error(fmt::format("Empty LoRA section in the expert record index of {}", dir));
-            }
-        }
-        if (index.num_layers == 0 || index.num_experts == 0 || index.sections.empty())
-        {
-            throw std::runtime_error(fmt::format("Expert record index in {} describes no records", dir));
-        }
-        if (index.record_size == 0 || alignment == 0 || index.record_size % alignment != 0)
-        {
-            throw std::runtime_error(
-                fmt::format("Expert record size in {} is not a positive multiple of its alignment", dir));
-        }
-        for (const auto& section : index.sections)
-        {
-            if (section.size == 0 || section.offset % alignment != 0 || section.offset > index.record_size
-                || section.size > index.record_size - section.offset)
-            {
-                throw std::runtime_error(fmt::format(
-                    "Expert record section {} in {} is misaligned or outside the record", section.name, dir));
-            }
-        }
-        return index;
-    }
-
-    ExpertTemplates::ExpertTemplates(LanguageModel& model, FileProvider& files) : model_(model), files_(files)
+    ExpertTemplates::ExpertTemplates(LanguageModel& model, FileProvider& files, ExpertPlacement placement) :
+        model_(model), files_(files), placement_(placement)
     {
         const auto& lm = model_.cfg_.lm_cfg;
         num_experts_   = lm.moe_cfg.value().num_experts;
@@ -119,7 +73,17 @@ namespace simaai::llima
             {
                 throw std::runtime_error(fmt::format("Expert records of {} differ in size from the other widths", dir));
             }
+            if (placement_ == ExpertPlacement::Streamed && !index.adapter_sections.empty())
+            {
+                throw std::runtime_error(fmt::format("The expert template of {} has LoRA sections; LoRA adapters are "
+                                                     "not supported with streamed experts",
+                                                     dir));
+            }
             indexes_.emplace(width, std::move(index));
+        }
+        if (placement_ == ExpertPlacement::Streamed && !indexes_.contains(lm.get_single_num_tokens()))
+        {
+            throw std::runtime_error("Streamed MoE needs decode expert records");
         }
         // The widths share a record but may each read their own sections of it (the filters are common,
         // biases and scales can differ), so the placed regions are the union of every width's sections.
@@ -160,11 +124,81 @@ namespace simaai::llima
         model_.define_buffer(weights_buffer(num_tokens), { rows, 1 });
     }
 
-    void ExpertTemplates::define_experts(uint16_t num_tokens, uint8_t layer, uint16_t moe_nt)
+    const std::filesystem::path& ExpertTemplates::get_template_elf(uint16_t moe_nt)
     {
         auto [elf, inserted] = template_elfs_.try_emplace(moe_nt);
         if (inserted) { elf->second = model_.reserve_elf(fmt::format("n{}_moe_expert_template", moe_nt)); }
-        auto buffer = [&](const std::string& name) {
+        return elf->second;
+    }
+
+    std::vector<MlaModelWithBuffer>& ExpertTemplates::create_pool(uint16_t moe_nt,
+                                                                  uint32_t count,
+                                                                  const std::vector<MlaBufferSlice>& ifms,
+                                                                  const std::vector<MlaBufferSlice>& ofms)
+    {
+        if (placement_ != ExpertPlacement::Streamed)
+        {
+            throw std::logic_error("Expert template instance pools need streamed placement");
+        }
+        auto [pool, inserted] = pools_.try_emplace(moe_nt);
+        if (!inserted) { throw std::logic_error(fmt::format("Expert template n{} has a pool already", moe_nt)); }
+        const auto& elf = get_template_elf(moe_nt);
+        pool->second.reserve(count);
+        for (uint32_t s = 0; s < count; ++s)
+        {
+            pool->second.push_back(MlaModelInstanceAccess::create_instance(elf, ifms, ofms, s));
+        }
+        return pool->second;
+    }
+
+    void
+    ExpertTemplates::bind_record(uint16_t moe_nt, MlaModelWithBuffer& instance, MlaBuffer& slab, uint64_t offset) const
+    {
+        std::map<std::string, MlaRelocBinding> sections;
+        for (const auto& section : indexes_.at(moe_nt).sections)
+        {
+            sections.emplace(section.name, MlaRelocBinding { &slab, offset + section.offset, section.size });
+        }
+        MlaModelInstanceAccess::bind_relocation(instance, std::move(sections));
+    }
+
+    RelocationLayout ExpertTemplates::allocate_slabs(const std::vector<size_t>& lengths,
+                                                     const char* heap,
+                                                     bool until_full,
+                                                     std::vector<std::unique_ptr<MlaBuffer>>& slabs,
+                                                     const std::string& prefix)
+    {
+        size_t bytes = 0;
+        return allocate_relocation_slabs(
+            lengths,
+            [&](size_t size) {
+                auto slab = std::make_unique<MlaBuffer>(fmt::format("{}{}", prefix, slabs.size()),
+                                                        std::vector<size_t> { size }, "int8", false);
+                try
+                {
+                    slab->allocate(heap);
+                }
+                catch (const std::exception&)
+                {
+                    spdlog::info("MoE expert templates: no {}-byte slab from {} after {:.2f} GiB", size, heap,
+                                 static_cast<double>(bytes) / double(1ull << 30));
+                    return false;
+                }
+                bytes += size;
+                slabs.push_back(std::move(slab));
+                return true;
+            },
+            until_full);
+    }
+
+    void ExpertTemplates::define_experts(uint16_t num_tokens, uint8_t layer, uint16_t moe_nt)
+    {
+        if (placement_ != ExpertPlacement::Resident)
+        {
+            throw std::logic_error("Per-expert template instances need resident placement");
+        }
+        const auto& elf_path = get_template_elf(moe_nt);
+        auto buffer          = [&](const std::string& name) {
             return MlaBufferSlice { &model_.get_buffer(name) };
         };
         MlaBuffer& weights = model_.get_buffer(weights_buffer(moe_nt));
@@ -183,7 +217,7 @@ namespace simaai::llima
             std::vector<MlaBufferSlice> ofms { buffer(fmt::format("n{}_expert{}", moe_nt, moe_nt == 1 ? 0 : e)) };
             const uint32_t record = static_cast<uint32_t>(layer) * num_experts_ + e;
             instances_.emplace(
-                key, MlaModelInstanceAccess::create_instance(elf->second, std::move(ifms), std::move(ofms), record));
+                key, MlaModelInstanceAccess::create_instance(elf_path, std::move(ifms), std::move(ofms), record));
         }
         if (slot_ifm_.empty())
         {
@@ -290,27 +324,9 @@ namespace simaai::llima
             lengths.push_back(regions_[order_[i] % regions_.size()].second);
         }
         const size_t first_slab = slabs_.size();
-        size_t bytes            = 0;
-        const auto layout       = allocate_relocation_slabs(
-            lengths,
-            [&](size_t size) {
-                auto slab = std::make_unique<MlaBuffer>(fmt::format("expert_slab{}", slabs_.size()),
-                                                              std::vector<size_t> { size }, "int8", false);
-                try
-                {
-                    slab->allocate(heap);
-                }
-                catch (const std::exception&)
-                {
-                    spdlog::info("MoE expert templates: no {}-byte slab from {} after {:.2f} GiB", size, heap,
-                                       static_cast<double>(bytes) / double(1ull << 30));
-                    return false;
-                }
-                bytes += size;
-                slabs_.push_back(std::move(slab));
-                return true;
-            },
-            until_full);
+        const auto layout       = allocate_slabs(lengths, heap, until_full, slabs_, "expert_slab");
+        uint64_t bytes          = 0;
+        for (size_t slab = first_slab; slab < slabs_.size(); ++slab) { bytes += slabs_[slab]->get_allocation_size(); }
         for (size_t i = 0; i < layout.placements.size(); ++i)
         {
             placements_[order_[placed_ + i]] = { first_slab + layout.placements[i].slab, layout.placements[i].offset };

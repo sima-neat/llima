@@ -102,10 +102,12 @@ def test_linear_attention_selects_supported_delta_block_sizes():
             model.__post_init__()
 
 
+@pytest.mark.parametrize("masked", [False, True])
 @pytest.mark.parametrize("num_tokens", [4, 8, 16, 32])
-def test_linear_attention_single_block_inverse(num_tokens):
+def test_linear_attention_single_block_inverse(num_tokens, masked):
     model = _linear_model(quantize_embeddings=False)
     model.num_tokens = num_tokens
+    model.cfg.lm_cfg.linear_attn_cfg.masked_chunk_inverse = masked
     model.model_name = "single_block_inverse"
     shape = (1, 1, num_tokens, num_tokens)
     graph = ModelGraph(model, {"attn": shape}, quantizable=True)

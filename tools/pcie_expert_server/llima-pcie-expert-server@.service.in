@@ -1,0 +1,21 @@
+# Streamed-MoE expert server for PCIe data queue %i. Settings: @CMAKE_INSTALL_FULL_SYSCONFDIR@/llima/pcie-expert-server-%i.conf
+# Start it once and keep it running: opening a data queue allocates contiguous DMA buffers, which
+# can fail once the page cache fills RAM (see tools/pcie_expert_server/README.md).
+[Unit]
+Description=LLiMa streamed-MoE expert server (PCIe data queue %i)
+After=local-fs.target
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=simple
+EnvironmentFile=@CMAKE_INSTALL_FULL_SYSCONFDIR@/llima/pcie-expert-server-%i.conf
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/llima-pcie-expert-server --queue %i --records ${RECORDS} --record-size ${RECORD_SIZE} \
+    --buffers ${BUFFERS} --inflight ${INFLIGHT} --readers ${READERS} --entries ${ENTRIES}
+KillSignal=SIGTERM
+TimeoutStopSec=20
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target
