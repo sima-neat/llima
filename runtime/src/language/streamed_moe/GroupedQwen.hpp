@@ -16,8 +16,8 @@
 
 namespace simaai::llima::grouped_qwen
 {
-    constexpr uint32_t Slots = 8;
-    constexpr uint32_t Rows = 16;
+    constexpr uint32_t Slots  = 8;
+    constexpr uint32_t Rows   = 16;
     constexpr uint32_t Tokens = 128;
 
     inline void check_index(const ExpertIndex& index)
@@ -50,7 +50,7 @@ namespace simaai::llima::grouped_qwen
         // The final prefill layer uses the single-token template too. Keep all eight there.
         if (!reduced || !decode) { return Slots; }
         const size_t count = layer < 4 || layer >= 32 ? 4 : 2;
-        float mass = 0.0f;
+        float mass         = 0.0f;
         for (size_t i = 0; i < count; ++i) { mass += float(weights[i]); }
         if (!(mass > 0.0f) || !std::isfinite(mass)) { throw std::runtime_error("Invalid retained router mass"); }
         const float divisor = std::pow(mass, 0.65f);
@@ -113,13 +113,13 @@ namespace simaai::llima::grouped_qwen
         for (uint32_t i = 0; i < rows * Slots; ++i)
         {
             const auto expert = static_cast<uint32_t>(indices[i]);
-            auto& pos = active.at(expert);
+            auto& pos         = active.at(expert);
             if (pos < 0 || slots[pos].count == Rows)
             {
                 pos = static_cast<int>(slots.size());
                 slots.push_back({ expert });
             }
-            auto& slot = slots[pos];
+            auto& slot                   = slots[pos];
             slot.selection[slot.count++] = i;
         }
         return slots;

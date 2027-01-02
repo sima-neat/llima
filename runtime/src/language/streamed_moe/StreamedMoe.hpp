@@ -132,8 +132,11 @@ namespace simaai::llima
         // Read of key into cache entry `entry`.
         [[nodiscard]] static ExpertReader::Request make_read(const RecordStore& store, ExpertKey key, uint32_t entry);
         void define_grouped(Width& width, uint16_t nt);
-        void queue_grouped(uint16_t nt, uint8_t layer, std::span<const int32_t> indices,
-                           std::span<const Eigen::bfloat16> values, const MlaBufferSlice& output);
+        void queue_grouped(uint16_t nt,
+                           uint8_t layer,
+                           std::span<const int32_t> indices,
+                           std::span<const Eigen::bfloat16> values,
+                           const MlaBufferSlice& output);
         void bind_slot(Width& width, uint32_t slot, uint32_t entry);
         std::unique_ptr<ExpertReader> create_reader(bool urgent);
         void verify_landed(const ExpertReader::Request& request);

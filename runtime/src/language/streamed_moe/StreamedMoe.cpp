@@ -169,7 +169,7 @@ namespace simaai::llima
         const auto& lm    = model_.cfg_.lm_cfg;
         if (!units.streamed_experts) { throw std::logic_error("StreamedMoe needs a streamed-MoE package"); }
         if (lm.is_spec_decode()) { throw std::runtime_error("Streamed MoE does not support speculative decoding"); }
-        const auto& s = cfg_.settings;
+        const auto& s   = cfg_.settings;
         const auto mask = get_env_string("SIMA_LLIMA_QWEN_EXPERT_MASK", std::string {});
         if (!mask.empty())
         {
@@ -426,9 +426,9 @@ namespace simaai::llima
     {
         if (!width.grouped.empty()) { return; }
         width.norm_hidden = &model_.get_buffer(fmt::format("n{}_norm_hidden", nt));
-        width.acc[0] = &model_.get_buffer(fmt::format("n{}_moe_acc0", nt));
-        width.acc[1] = &model_.get_buffer(fmt::format("n{}_moe_acc1", nt));
-        const auto add = [&](size_t count, const std::string& name) {
+        width.acc[0]      = &model_.get_buffer(fmt::format("n{}_moe_acc0", nt));
+        width.acc[1]      = &model_.get_buffer(fmt::format("n{}_moe_acc1", nt));
+        const auto add    = [&](size_t count, const std::string& name) {
             std::vector<MlaBufferSlice> inputs { width.norm_hidden, width.acc[0] };
             if (nt == 1)
             {
@@ -444,7 +444,7 @@ namespace simaai::llima
                 inputs.emplace_back(&model_.get_buffer("moe_scales"));
             }
             width.grouped.try_emplace(count, model_.reserve_elf("moe_" + name), std::move(inputs),
-                                      std::vector<MlaBufferSlice> { width.acc[1] });
+                                         std::vector<MlaBufferSlice> { width.acc[1] });
         };
         if (nt == 1 && cfg_.settings.qwen35_grouped == "4-2-4")
         {
@@ -455,16 +455,19 @@ namespace simaai::llima
         add(8, nt == 1 ? "decode8" : "prefill8x16");
     }
 
-    void StreamedMoe::queue_grouped(uint16_t nt, uint8_t layer, std::span<const int32_t> indices,
-                                    std::span<const Eigen::bfloat16> values, const MlaBufferSlice& output)
+    void StreamedMoe::queue_grouped(uint16_t nt,
+                                    uint8_t layer,
+                                    std::span<const int32_t> indices,
+                                    std::span<const Eigen::bfloat16> values,
+                                    const MlaBufferSlice& output)
     {
         using namespace grouped_qwen;
-        auto& width = get_width(nt);
-        auto& store = *width.store;
-        auto& stats = stats_[decode_phase_ ? 1 : 0];
+        auto& width        = get_width(nt);
+        auto& store        = *width.store;
+        auto& stats        = stats_[decode_phase_ ? 1 : 0];
         const bool prefill = nt != 1;
-        const auto count = prefill ? Slots : indices.size();
-        auto& kernel = width.grouped.at(count);
+        const auto count   = prefill ? Slots : indices.size();
+        auto& kernel       = width.grouped.at(count);
         std::vector<Slot> slots;
         if (prefill)
         {
@@ -529,10 +532,10 @@ namespace simaai::llima
                 }
                 for (uint32_t j = 0; j < slot.count; ++j)
                 {
-                    const auto sel = slot.selection[j];
-                    const auto row = i * Rows + j;
+                    const auto sel                        = slot.selection[j];
+                    const auto row                        = i * Rows + j;
                     selectors[row * Tokens + sel / Slots] = Eigen::bfloat16(1.0f);
-                    scales[row] = values[sel];
+                    scales[row]                           = values[sel];
                 }
             }
             if (prefill)
@@ -551,7 +554,8 @@ namespace simaai::llima
                     for (size_t k = base; k < base + 3; ++k)
                     {
                         const auto& section = width.index.sections[k];
-                        ports.push_back({ store.slabs.at(entry.slab).get(), entry.offset + section.offset, section.size });
+                        ports.push_back(
+                            { store.slabs.at(entry.slab).get(), entry.offset + section.offset, section.size });
                     }
                 }
             }
@@ -701,7 +705,7 @@ namespace simaai::llima
             auto& state = entry.second;
             state.store = store;
             if (!state.grouped.empty()) { continue; }
-            state.pool  = std::make_unique<ExpertSlotPool>(
+            state.pool = std::make_unique<ExpertSlotPool>(
                 state.num_slots, [this, &state](uint32_t slot, uint32_t entry) { bind_slot(state, slot, entry); });
         }
         decode.store->reader = create_reader(PcieExpertTransport::DemandReadsFirst);
@@ -823,8 +827,8 @@ namespace simaai::llima
 
     void StreamedMoe::preload_records(const std::vector<ExpertKey>& keys)
     {
-        auto& decode = widths_.at(get_single_width());
-        auto& cache = *decode.store->cache;
+        auto& decode     = widths_.at(get_single_width());
+        auto& cache      = *decode.store->cache;
         const auto start = std::chrono::steady_clock::now();
         // Acquire the least important first, so the most important end up most recently used.
         std::vector<ExpertReader::Request> reads;
@@ -1291,8 +1295,8 @@ namespace simaai::llima
             if (budget_) { selected = QwenExpertBudget::decode_count(values, layer, decode_phase_); }
             else if (grouped)
             {
-                selected = grouped_qwen::decode_count(values, layer, cfg_.settings.qwen35_grouped == "4-2-4",
-                                                       decode_phase_);
+                selected =
+                    grouped_qwen::decode_count(values, layer, cfg_.settings.qwen35_grouped == "4-2-4", decode_phase_);
             }
             if (!weight_slots_)
             {

@@ -34,16 +34,18 @@ namespace simaai::llima
                 auto& row = eligible_[layer];
                 if (!(in >> bits) || bits.size() != 64
                     || bits.find_first_not_of("0123456789abcdef") != std::string::npos)
+                {
                     throw std::invalid_argument("Expected 40 lines of 64 hexadecimal digits");
+                }
                 for (size_t j = 0; j < 64; ++j)
                 {
                     unsigned byte = bits[j] <= '9' ? bits[j] - '0' : bits[j] - 'a' + 10;
-                    for (unsigned i = 0; i < 4; ++i) row[j * 4 + i] = (byte & (8 >> i)) != 0;
+                    for (unsigned i = 0; i < 4; ++i) { row[j * 4 + i] = (byte & (8 >> i)) != 0; }
                 }
                 auto n = std::count(row.begin(), row.end(), true);
-                if (n != (layer == 39 ? 256 : 160)) throw std::invalid_argument("Unexpected resident count");
+                if (n != (layer == 39 ? 256 : 160)) { throw std::invalid_argument("Unexpected resident count"); }
             }
-            if (in >> bits) throw std::invalid_argument("Trailing mask data");
+            if (in >> bits) { throw std::invalid_argument("Trailing mask data"); }
         }
 
         [[nodiscard]] bool resident(uint32_t layer, uint32_t expert) const { return eligible_.at(layer).at(expert); }
@@ -70,7 +72,9 @@ namespace simaai::llima
         {
             if (layer < 0 || layer >= 39 || rows < 1 || rows > 128 || ids.size() != weights.size()
                 || int(weights.size()) < 8 * rows)
+            {
                 throw std::invalid_argument("Unexpected Qwen prefill shape");
+            }
             // Retain more routes in the first three and final three multi-token layers.
             const int limit = (images ? 40 : 88) + ((layer < 3 || layer >= 36) ? 16 : 0);
             struct Candidate
@@ -87,13 +91,18 @@ namespace simaai::llima
             for (int i = 0; i < 8 * rows; ++i)
             {
                 if (!std::isfinite(float(weights[i])) || float(weights[i]) < 0)
+                {
                     throw std::runtime_error("Invalid router value");
-                if (eligible_[layer].at(ids[i])) grouped[ids[i]].push_back(i);
+                }
+                if (eligible_[layer].at(ids[i])) { grouped[ids[i]].push_back(i); }
             }
             for (int e = 0; e < 256; ++e)
             {
                 auto& g = grouped[e];
-                if (g.size() > 16) std::sort(g.begin(), g.end(), [&](int a, int b) { return weights[a] > weights[b]; });
+                if (g.size() > 16)
+                {
+                    std::sort(g.begin(), g.end(), [&](int a, int b) { return weights[a] > weights[b]; });
+                }
                 for (int a = 0; a < int(g.size()); a += 16)
                 {
                     float gain = 0;
@@ -124,18 +133,18 @@ namespace simaai::llima
                     int local = -1, any = r * 8;
                     for (int j = r * 8; j < r * 8 + 8; j++)
                     {
-                        if (weights[j] > weights[any]) any = j;
-                        if (eligible_[layer][ids[j]] && (local < 0 || weights[j] > weights[local])) local = j;
+                        if (weights[j] > weights[any]) { any = j; }
+                        if (eligible_[layer][ids[j]] && (local < 0 || weights[j] > weights[local])) { local = j; }
                     }
                     // A token with no positive resident route gets its strongest trained
                     // expert from the original NVMe bank in a temporary record.
                     const int best = local >= 0 && float(weights[local]) > 0 ? local : any;
-                    if (!(float(weights[best]) > 0)) throw std::runtime_error("Empty prefill route");
+                    if (!(float(weights[best]) > 0)) { throw std::runtime_error("Empty prefill route"); }
                     keep[best] = true;
                     mass[r]    = float(weights[best]);
                 }
                 float scale = std::pow(std::max(mass[r], .16f), -.65f);
-                for (int i = 8 * r; i < 8 * r + 8; i++) weights[i] = BF(keep[i] ? float(weights[i]) * scale : 0.f);
+                for (int i = 8 * r; i < 8 * r + 8; i++) { weights[i] = BF(keep[i] ? float(weights[i]) * scale : 0.f); }
             }
         }
     };
