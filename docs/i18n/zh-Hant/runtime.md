@@ -28,6 +28,9 @@ modalix:~$ llima list
 modalix:~$ llima rm Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+串流 MoE 套件需要在主機執行 PCIe 專家伺服器，或將記錄檔存放在卡上的 NVMe。
+`expert_streaming` 設定位於套件的 `devkit/vlm_config.json`（[串流 MoE](streamed_moe.md)）。
+
 ## 執行 LLiMa
 
 使用 `llima run` 作為一個簡單的執行階段，用於在 Modalix 上進行初始模型驗證。
@@ -67,6 +70,9 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 - Qwen2.5-VL、Qwen3-VL 和多模態 Qwen3.5 支援合併權杖。
   其他模型會被拒絕。
+- 使用串流 Qwen3.5 MoE 的 ToMe 時，請取消設定 `COUPANG_VISUAL_GRID`。
+  空間池化需要完整的影像網格。縮減影像的網格與大於零的合併比例無法同時使用。
+  兩種方式都可透過 `SIMA_LLIMA_QWEN_FAST=1` 平行預處理多張影像。
 - **比例：** 最多 0.5。
   預設值 0 會關閉合併。
 - **速度：** 預填（prefill）以固定的權杖群組執行（已發布的 Qwen 模型為 128），因此只有在合併移除整個群組時才會縮短時間，而合併本身每張影像需要 10–20 ms。

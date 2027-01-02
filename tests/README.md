@@ -419,6 +419,11 @@ the number of tokens the prompt reserves, and the merged BF16 and int8
 embeddings and deepstack features. It also runs on a development host and is
 included in the runtime extras package.
 
+`runtime.streamed_moe` checks that adaptive expert routing ignores padding in the
+last group of merged Qwen3.5 prompts. `runtime.rope_tables` covers both rectangular
+pooling and the original grid positions of merged tokens. It also checks that
+combining ToMe with a smaller pooling grid raises an error.
+
 For Qwen3.5, `runtime.vision_generation` also exercises 25% and 50% image token
 merging. It compares fresh and cached image swaps, replays a prepared prompt
 after a fraction change and checks that text-only generation recovers its

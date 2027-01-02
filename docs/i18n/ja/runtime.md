@@ -28,6 +28,9 @@ modalix:~$ llima list
 modalix:~$ llima rm Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+ストリーミング MoE パッケージでは、ホストで PCIe エキスパートサーバーを実行するか、カードの NVMe にレコードファイルを配置します。
+`expert_streaming` はパッケージの `devkit/vlm_config.json` で設定します（[ストリーミング MoE](streamed_moe.md)）。
+
 ## LLiMa を実行中
 
 `llima run` を、Modalix 上で初期モデルの検証を行うためのシンプルなランタイムとして使用してください。
@@ -68,6 +71,9 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 
 - マージをサポートするモデルは Qwen2.5-VL、Qwen3-VL、マルチモーダルの Qwen3.5 です。
   その他のモデルは拒否されます。
+- ストリーミング Qwen3.5 MoE で ToMe を使用する場合は `COUPANG_VISUAL_GRID` の設定を解除してください。
+  空間プーリングには画像グリッド全体が必要です。画像を縮小するグリッドと正のマージ割合は併用できません。
+  どちらの方式でも `SIMA_LLIMA_QWEN_FAST=1` で複数画像の並列前処理を利用できます。
 - **割合:** 最大 0.5。
   既定値の 0 ではマージを行いません。
 - **速度:** プリフィルは固定のトークングループ単位（公開されている Qwen モデルでは 128）で実行されるため、マージによってグループが丸ごと 1 つ減る場合にのみ時間が短縮されます。

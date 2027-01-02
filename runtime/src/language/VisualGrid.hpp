@@ -23,7 +23,8 @@ namespace simaai::llima
 
         [[nodiscard]] uint16_t tokens() const { return columns * rows; }
 
-        static std::optional<VisualGrid> parse(const VlmConfig& cfg, std::string_view value)
+        static std::optional<VisualGrid>
+        parse(const VlmConfig& cfg, std::string_view value, double image_token_merge = 0.0)
         {
             if (cfg.model_type != "vlm-qwen3_5" || !cfg.vm_cfg || !cfg.mm_cfg || !cfg.lm_cfg.is_moe()
                 || cfg.lm_cfg.hidden_size != 2048 || cfg.vm_cfg->spatial_merge_size != 2
@@ -42,7 +43,7 @@ namespace simaai::llima
                 throw std::invalid_argument("Image token count does not match the projector");
             }
             const auto dimension = [side](std::string_view text) {
-                uint16_t n = 0;
+                uint16_t n              = 0;
                 const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), n);
                 if (error != std::errc {} || end != text.data() + text.size() || !n || n > side)
                 {
@@ -50,10 +51,15 @@ namespace simaai::llima
                 }
                 return n;
             };
-            const auto sep = value.find('x');
+            const auto sep   = value.find('x');
             const uint16_t w = dimension(value.substr(0, sep));
             const uint16_t h = sep == value.npos ? w : dimension(value.substr(sep + 1));
             if (w == side && h == side) { return std::nullopt; }
+            // Pooling reads the full projector grid. ToMe has already removed some of its cells.
+            if (image_token_merge > 0.0)
+            {
+                throw std::invalid_argument("Unset COUPANG_VISUAL_GRID before using image token merging");
+            }
             return VisualGrid { side, w, h };
         }
 
@@ -68,7 +74,7 @@ namespace simaai::llima
         void compact(std::vector<uint32_t>& ids, uint32_t image_id, std::span<Eigen::bfloat16> data) const
         {
             constexpr size_t width = 2048;
-            const size_t full = source * source;
+            const size_t full      = source * source;
             if (data.size() < ids.size() * width) { throw std::invalid_argument("Short image embedding buffer"); }
             std::vector<Eigen::bfloat16> pooled(tokens() * width);
             size_t out = 0;
@@ -79,8 +85,9 @@ namespace simaai::llima
                     ids[out++] = ids[pos++];
                     continue;
                 }
-                if (pos + full > ids.size()
-                    || !std::all_of(ids.begin() + pos, ids.begin() + pos + full, [=](auto id) { return id == image_id; }))
+                if (pos + full > ids.size() || !std::all_of(ids.begin() + pos, ids.begin() + pos + full, [=](auto id) {
+                        return id == image_id;
+                    }))
                 {
                     throw std::invalid_argument("Incomplete visual feature span");
                 }
@@ -90,8 +97,8 @@ namespace simaai::llima
                     const unsigned y1 = (y + 1) * source / rows;
                     for (unsigned x = 0; x < columns; ++x)
                     {
-                        const unsigned x0 = x * source / columns;
-                        const unsigned x1 = (x + 1) * source / columns;
+                        const unsigned x0                 = x * source / columns;
+                        const unsigned x1                 = (x + 1) * source / columns;
                         Eigen::Array<float, width, 1> sum = Eigen::Array<float, width, 1>::Zero();
                         for (unsigned i = y0; i < y1; ++i)
                         {
@@ -101,8 +108,8 @@ namespace simaai::llima
                                 sum += Eigen::Map<const Eigen::Array<Eigen::bfloat16, width, 1>>(row).cast<float>();
                             }
                         }
-                        Eigen::Map<Eigen::Array<Eigen::bfloat16, width, 1>> dst(
-                            pooled.data() + (y * columns + x) * width);
+                        Eigen::Map<Eigen::Array<Eigen::bfloat16, width, 1>> dst(pooled.data()
+                                                                                + (y * columns + x) * width);
                         dst = (sum / float((y1 - y0) * (x1 - x0))).cast<Eigen::bfloat16>();
                     }
                 }

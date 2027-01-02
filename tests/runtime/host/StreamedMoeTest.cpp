@@ -4,6 +4,7 @@
 #include "MlaBuffer.hpp"
 #include "TestSupport.hpp"
 #include "VlmConfig.hpp"
+#include "language/ImageTokenLayout.hpp"
 #include "language/streamed_moe/ExpertCache.hpp"
 #include "language/streamed_moe/ExpertPredictor.hpp"
 #include "language/streamed_moe/ExpertReader.hpp"
@@ -647,6 +648,36 @@ namespace
             "Invalid model accepted");
     }
 
+    void check_merged_prompt_routing(const simaai::llima::QwenExpertBudget& policy)
+    {
+        namespace q = simaai::llima::grouped_qwen;
+        // A 196-cell image and 148 text tokens straddle the two-group boundary after merging.
+        for (const double fraction : { 0.4, 0.5 })
+        {
+            const auto tokens = 148 + simaai::llima::count_kept_image_tokens(196, fraction);
+            require(tokens == (fraction == 0.4 ? 266 : 246), "Unexpected merged prompt length");
+            const auto rows = static_cast<uint16_t>(tokens % q::Tokens);
+            std::vector<int32_t> ids(q::Tokens * q::Slots, -1);
+            std::vector<Eigen::bfloat16> weights(ids.size(), Eigen::bfloat16(0.125f));
+            // Invalid padding IDs must never reach expert selection or packing.
+            for (size_t i = 0; i < rows * q::Slots; ++i) { ids[i] = static_cast<int32_t>(i % 16); }
+            policy.select_prefill(ids, weights, rows, 5, true);
+            std::vector<bool> routed(rows);
+            for (const auto& slot : q::pack(ids, rows, weights))
+            {
+                for (uint32_t j = 0; j < slot.count; ++j)
+                {
+                    const auto i = slot.selection[j];
+                    require(i < rows * q::Slots && slot.expert == static_cast<uint32_t>(ids[i]),
+                            "Merged prefill routed padding or selected the wrong expert");
+                    routed[i / q::Slots] = true;
+                }
+            }
+            require(std::all_of(routed.begin(), routed.end(), [](bool hit) { return hit; }),
+                    "A merged prompt row has no expert");
+        }
+    }
+
     void test_qwen_budget()
     {
         using BF     = Eigen::bfloat16;
@@ -664,6 +695,7 @@ namespace
         require_throws<std::invalid_argument>([&] { parse(mask + "\nf"); }, "Trailing mask accepted");
         require_throws<std::invalid_argument>([&] { parse("z" + mask.substr(1)); }, "Invalid mask character");
         const auto policy = parse(mask);
+        check_merged_prompt_routing(policy);
         require(policy.resident(38, 159) && !policy.resident(38, 160) && policy.resident(39, 255),
                 "Incorrect mask ordering");
         require(uint64_t(Policy::Resident + Policy::Scratch) * 1585152 == 10500046848ULL,

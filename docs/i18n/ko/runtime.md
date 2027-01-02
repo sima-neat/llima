@@ -28,6 +28,9 @@ modalix:~$ llima list
 modalix:~$ llima rm Qwen3-VL-4B-Instruct-GPTQ-a16w4
 ```
 
+스트리밍 MoE 패키지를 실행하려면 호스트에서 PCIe 전문가 서버를 실행하거나 카드의 NVMe에 레코드 파일을 저장해야 합니다.
+`expert_streaming` 항목은 패키지의 `devkit/vlm_config.json`에서 설정합니다([스트리밍 MoE](streamed_moe.md)).
+
 ## LLiMa를 실행 중입니다.
 
 Modalix에서 초기 모델 검증을 위해 간단한 런타임으로 `llima run`을 사용합니다.
@@ -67,6 +70,9 @@ modalix:~$ llima run Qwen3-VL-4B-Instruct-GPTQ-a16w4
 위치를 유지합니다.
 
 - Qwen2.5-VL, Qwen3-VL 및 멀티모달 Qwen3.5는 병합을 지원합니다. 다른 모델은 거부됩니다.
+- 스트리밍 Qwen3.5 MoE에서 ToMe를 사용할 때는 `COUPANG_VISUAL_GRID` 설정을 해제하세요.
+  공간 풀링에는 전체 이미지 그리드가 필요합니다. 이미지를 축소하는 그리드와 양수 병합 비율은 함께 사용할 수 없습니다.
+  두 방식 모두 `SIMA_LLIMA_QWEN_FAST=1`로 여러 이미지를 병렬 전처리할 수 있습니다.
 - **비율:** 최대 0.5. 기본값 0은 병합을 끕니다.
 - **속도:** 프리필은 고정된 토큰 그룹 단위(공개된 Qwen 모델은 128)로 실행되므로, 병합으로 그룹 하나가 통째로
   줄어들 때만 시간이 단축되며, 병합 자체에 이미지당 10~20 ms가 걸립니다. Modalix에서 0.25로 설정했을 때 단일 이미지

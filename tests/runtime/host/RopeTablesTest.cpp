@@ -101,17 +101,20 @@ namespace
 
     void test_visual_grid()
     {
-        auto cfg = mrope_config(false, false);
+        auto cfg       = mrope_config(false, false);
         cfg.model_type = "vlm-qwen3_5";
         cfg.lm_cfg.moe_cfg.emplace();
-        cfg.lm_cfg.hidden_size = 2048;
-        cfg.pipeline_cfg.max_num_tokens = 128;
+        cfg.lm_cfg.hidden_size               = 2048;
+        cfg.pipeline_cfg.max_num_tokens      = 128;
         cfg.pipeline_cfg.quantize_embeddings = false;
-        cfg.vm_cfg->num_spatial_patches = { 8, 8 };
-        cfg.mm_cfg->mm_tokens_per_image = 16;
+        cfg.vm_cfg->num_spatial_patches      = { 8, 8 };
+        cfg.mm_cfg->mm_tokens_per_image      = 16;
         require(!VisualGrid::parse(cfg, "4"), "Identity grid should bypass pooling");
+        require(!VisualGrid::parse(cfg, "4", 0.5), "Identity grid should leave token merging enabled");
+        simaai::llima::test::require_throws<std::invalid_argument>([&] { VisualGrid::parse(cfg, "4x3", 0.5); },
+                                                                   "Pooling accepted a merged image");
         const auto grid = VisualGrid::parse(cfg, "4x3").value();
-        auto positions = grid.position_config(cfg);
+        auto positions  = grid.position_config(cfg);
         require(positions.vm_cfg->num_spatial_patches == std::vector<uint16_t> { 6, 8 }
                     && positions.mm_cfg->mm_tokens_per_image == 12 && cfg.mm_cfg->mm_tokens_per_image == 16,
                 "Incorrect rectangular rotary grid");
@@ -135,17 +138,17 @@ namespace
             require(float(features[start * 2048]) == 16 * i && float(features[(start + 8) * 2048]) == 16 * i + 10,
                     "Pooled image order or average changed");
         }
-        const auto& rope = positions.lm_cfg.rope_cfg;
+        const auto& rope  = positions.lm_cfg.rope_cfg;
         const auto master = calc_freq_real_imag(128, "mrope", rope.rope_theta, 32, 32, rope.rope_scaling, false);
-        const auto table = calc_mrope_with_image(positions, master, 9, ids);
+        const auto table  = calc_mrope_with_image(positions, master, 9, ids);
         // First image starts at 1. Its last row uses height 3 and width 4.
         require(table.re[12 * 16 + 4] == master.re[3 * 16 + 4] && table.re[12 * 16 + 10] == master.re[4 * 16 + 10],
                 "Wrong mRoPE image coordinates");
-        simaai::llima::test::require_throws<std::invalid_argument>(
-            [&] { VisualGrid::parse(cfg, "5x3"); }, "Oversized visual grid accepted");
+        simaai::llima::test::require_throws<std::invalid_argument>([&] { VisualGrid::parse(cfg, "5x3"); },
+                                                                   "Oversized visual grid accepted");
         std::vector<uint32_t> short_ids { 1, 9, 2 };
-        simaai::llima::test::require_throws<std::invalid_argument>(
-            [&] { grid.compact(short_ids, 9, features); }, "Incomplete visual span accepted");
+        simaai::llima::test::require_throws<std::invalid_argument>([&] { grid.compact(short_ids, 9, features); },
+                                                                   "Incomplete visual span accepted");
     }
 
     void check_qwen35_merged_positions(bool full_width)

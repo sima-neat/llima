@@ -257,7 +257,7 @@ namespace simaai::llima
         {
             // Previous or current input has image.
             logger_->info("Update rope table");
-            const auto& grid = workspace_->rope.pooled_grid;
+            const auto& grid     = workspace_->rope.pooled_grid;
             const auto positions = [&](const VlmConfig& cfg) {
                 return calc_mrope_with_image(cfg, assets_->master_rope_table, image_token_id_.value(), input_token_ids,
                                              workspace_->image_layouts);

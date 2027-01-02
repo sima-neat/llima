@@ -84,6 +84,9 @@ split into two alternating sets, and the most similar pairs across them are aver
 become shorter, and kept tokens keep their positions in the image grid.
 
 - Qwen2.5-VL, Qwen3-VL and multimodal Qwen3.5 support merging. Other models are rejected.
+- For streamed Qwen3.5 MoE, unset `COUPANG_VISUAL_GRID` when using ToMe. Spatial pooling needs the
+  full image grid. A grid that reduces the image and a positive merge fraction cannot be used together.
+  Multi-image preprocessing with `SIMA_LLIMA_QWEN_FAST=1` works with either option.
 - **Fraction:** at most 0.5. 0, the default, turns merging off.
 - **Speed:** prefill runs in fixed groups of tokens (128 for the published Qwen models), so time drops only when
   merging removes a whole group, and the merge itself adds 10–20 ms per image. On Modalix at 0.25, single-image

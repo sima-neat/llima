@@ -338,6 +338,12 @@ namespace simaai::llima
 
         language_->resources->logger->info("Preprocess time: {:.2f}s", timer_ttft.stop());
 
+        const auto* grid_setting = std::getenv("COUPANG_VISUAL_GRID");
+        const auto grid          = grid_setting && input.image_count ?
+                                       VisualGrid::parse(get_config(), grid_setting, input.image_token_merge) :
+                                       std::nullopt;
+        if (grid && models.get_draft()) { throw std::invalid_argument("Spatial pooling requires ordinary generation"); }
+
         request.start();
         if (benchmark)
         {
@@ -346,27 +352,22 @@ namespace simaai::llima
         }
         stage_chat_inputs(request, input, chat ? options.images : std::span<const ImageInput>(prepared_images));
 
-        const auto* grid_setting = std::getenv("COUPANG_VISUAL_GRID");
-        if (grid_setting && input.image_count && !request.is_cancelled())
+        if (grid && !request.is_cancelled())
         {
-            auto& target = models.get_target();
-            auto& grid = target.workspace_->rope.pooled_grid;
-            grid = VisualGrid::parse(get_config(), grid_setting);
-            if (grid)
+            auto& target                        = models.get_target();
+            target.workspace_->rope.pooled_grid = grid;
+            auto& buffer                        = target.get_buffer("input_embeds");
+            if (buffer.get_dtype() != "bfloat16" || buffer.get_buf_len() != buffer.get_num_elems() * 2)
             {
-                auto& buffer = target.get_buffer("input_embeds");
-                if (buffer.get_dtype() != "bfloat16" || buffer.get_buf_len() != buffer.get_num_elems() * 2)
-                {
-                    throw std::invalid_argument("Visual pooling requires contiguous BF16 embeddings");
-                }
-                buffer.invalidate_cache();
-                grid->compact(input.input_token_ids, target.image_token_id_.value(),
-                              { static_cast<Eigen::bfloat16*>(buffer.get_virtual_addr()), buffer.get_num_elems() });
-                buffer.flush_cache();
-                input.stable_prefix_token_count = 0;
-                request.invalidate_prompt_reuse();
-                if (benchmark) { benchmark->input_tokens = input.input_token_ids.size(); }
+                throw std::invalid_argument("Visual pooling requires contiguous BF16 embeddings");
             }
+            buffer.invalidate_cache();
+            grid->compact(input.input_token_ids, target.image_token_id_.value(),
+                          { static_cast<Eigen::bfloat16*>(buffer.get_virtual_addr()), buffer.get_num_elems() });
+            buffer.flush_cache();
+            input.stable_prefix_token_count = 0;
+            request.invalidate_prompt_reuse();
+            if (benchmark) { benchmark->input_tokens = input.input_token_ids.size(); }
         }
         const auto limit = get_context_limit(input.input_token_ids.size(), options.max_new_tokens,
                                              get_config().pipeline_cfg.max_num_tokens);
@@ -510,9 +511,12 @@ namespace simaai::llima
             && !get_env_flag("SIMA_LLIMA_RUN_SAVE_PREPROC_IMAGES"))
         {
             // OpenCV joins all workers before the request can consume or release the tensors.
-            cv::parallel_for_(cv::Range(0, static_cast<int>(images.size())), [&](const cv::Range& range) {
-                for (int i = range.start; i < range.end; ++i) { prepare(i); }
-            }, 4);
+            cv::parallel_for_(
+                cv::Range(0, static_cast<int>(images.size())),
+                [&](const cv::Range& range) {
+                    for (int i = range.start; i < range.end; ++i) { prepare(i); }
+                },
+                4);
         }
         else
         {
